@@ -1,6 +1,8 @@
 node_modules/
 # What an update from the app keeps while it works (src/server/update-state.ts).
 /.pocket-update/
+# Which container image a copy came from (docker/checkout.ts, docker/app-volume.ts).
+/.pocket-image.json
 *.log
 .env
 .env.*

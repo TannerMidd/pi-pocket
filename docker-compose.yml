@@ -8,6 +8,9 @@
 # Pi's sign-ins in ./data/pi, and put the projects Pi works on in ./data/workspace.
 # Set the variables in .env (or the shell) to use folders anywhere else on the host.
 #
+# Pi Pocket itself runs from the `app` volume, so that Menu → Update Pi Pocket
+# works and its updates stay when the container is made again.
+#
 # Sign in at the link the launcher prints:
 #   docker compose logs pi-pocket | grep '/login?token='
 #   podman logs pi-pocket | grep '/login?token='
@@ -20,6 +23,12 @@ services:
         build:
             context: .
             dockerfile: docker/Dockerfile
+            args:
+                # The tag, branch, or commit of Pi Pocket to build. Empty: the version
+                # this folder has (its tag), or the default branch when it matches.
+                PI_POCKET_REF: ${PI_POCKET_REF:-}
+                # The repository to clone it from. Empty: the one in package.json.
+                PI_POCKET_REPOSITORY: ${PI_POCKET_REPOSITORY:-}
         image: pi-pocket:local
         container_name: pi-pocket
         restart: unless-stopped
@@ -43,6 +52,10 @@ services:
             # OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
         volumes:
+            # Pi Pocket's own code, a git checkout that the app updates. The image's
+            # copy goes here when it is new, or when you rebuild with a newer version.
+            # PI_POCKET_APP=. runs this checkout instead, and updates it (docs/docker.md).
+            - ${PI_POCKET_APP:-app}:/app
             # Pi Pocket's database, people, settings, uploads, worktrees, and themes.
             - ${PI_POCKET_DATA:-./data}:/data
             # The owner's drop-in extensions, loaded from this external folder.
@@ -81,3 +94,8 @@ services:
             timeout: 5s
             start_period: 20s
             retries: 3
+
+volumes:
+    # Pi Pocket's code (see /app above). Remove it to start again from the image:
+    #   docker compose down && docker volume rm pi-pocket_app
+    app:
