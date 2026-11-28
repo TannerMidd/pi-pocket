@@ -46,7 +46,11 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import {
+    type NodeSqliteDatabase,
+    openNodeSqliteDatabase,
+} from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
@@ -565,6 +569,8 @@ export class PocketApp {
     #unsubscribeBrowsers: (() => void) | undefined;
     #lockFile: string;
     #releaseLock: (() => void) | undefined;
+    #db: NodeSqliteDatabase | undefined;
+    #dbPath: string | undefined;
     #openingStorage: Storage | undefined;
     #restoredThrough = 0;
     #closing: Promise<void> | undefined;
@@ -1204,8 +1210,12 @@ export class PocketApp {
         await this.#themeDefaultStillHere();
         await this.loader.loadAll();
 
-        const storage = await openNodeSqliteStorage(join(this.dataDir, "pocket.sqlite"));
+        const dbPath = join(this.dataDir, "pocket.sqlite");
+        const db = await openNodeSqliteDatabase(dbPath);
+        const storage = await SqliteStorage.open(db);
 
+        this.#db = db;
+        this.#dbPath = dbPath;
         this.#openingStorage = storage;
         this.harness = await Harness.open(
             storage,
@@ -3529,6 +3539,42 @@ export class PocketApp {
         return meta !== undefined && meta.pip === undefined
             ? this.managedStorage.folder("background", name, create)
             : undefined;
+    }
+
+    /** Internal SQLite handle shared with `SqliteStorage`, serialized through its queue (for `SessionCleanup`). */
+    sqliteDatabase(): { db: NodeSqliteDatabase; path: string } | undefined {
+        return this.#db !== undefined && this.#dbPath !== undefined
+            ? { db: this.#db, path: this.#dbPath }
+            : undefined;
+    }
+
+    /** Release in-memory caches for conversations whose SQLite rows were permanently purged. */
+    forgetConversations(ids: readonly number[]): void {
+        const convIds = ids.map((id) => id as unknown as ConversationId);
+
+        for (const id of convIds) {
+            const room = this.#rooms.get(id);
+
+            if (room !== undefined) {
+                this.#rooms.delete(id);
+                void room.then(
+                    (open) => open.close(),
+                    () => {},
+                );
+            }
+
+            this.#busy.delete(id);
+            this.#endedAt.delete(id);
+            this.#failed.delete(id);
+            this.#background.delete(id);
+            this.#agents.delete(id);
+            this.#compacting.delete(id);
+            this.#lastChat.delete(String(id));
+            this.#parents.delete(id);
+            this.#subagents.delete(id);
+        }
+
+        this.spend.forget(convIds);
     }
 
     /** The catalogue entry of a session; undefined for subagents and other conversations. */

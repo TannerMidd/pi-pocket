@@ -709,7 +709,10 @@ export interface PocketHost {
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
     readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "task">;
     /** Archived sessions cleaned up and removed from the app. */
-    readonly sessionCleanup: Pick<SessionCleanup, "plan" | "cleanUp" | "remove">;
+    readonly sessionCleanup: Pick<
+        SessionCleanup,
+        "plan" | "cleanUp" | "remove" | "removeWithStats" | "storageStatus" | "purgeAndCompact"
+    >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */

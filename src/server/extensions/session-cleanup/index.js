@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Its transcript stays in Pi Pocket's database until Pi Durable can remove it. This cannot be undone."
-        : "Their transcripts stay in Pi Pocket's database until Pi Durable can remove them. This cannot be undone.";
+        ? "Its transcript and data are permanently deleted from Pi Pocket's database unless a live fork still reads it. This cannot be undone."
+        : "Their transcripts and data are permanently deleted from Pi Pocket's database unless a live fork still reads them. This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -34,12 +34,13 @@ function bytes(count) {
 
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** What a removal frees: the clean worktree, the uploads no fork reads, the logs. */
+/** What a removal frees: the clean worktree, the uploads no fork reads, the logs, and its database rows. */
 function freed(plan) {
     return (
         (plan.worktree?.state === "clean" ? plan.worktree.bytes : 0) +
         (plan.uploads.removableBytes ?? (plan.uploads.kept ? 0 : plan.uploads.bytes)) +
-        plan.logs
+        plan.logs +
+        (plan.dbBytes ?? 0)
     );
 }
 
@@ -88,7 +89,10 @@ export default function setup(pocket) {
             setState({ loading: true });
             pocket
                 .api("plan", body)
-                .then((answer) => live && setState({ plans: answer.sessions }))
+                .then(
+                    (answer) =>
+                        live && setState({ plans: answer.sessions, storage: answer.storage }),
+                )
                 .catch((failure) => live && setState({ error: failure.message }));
 
             return () => {
@@ -134,18 +138,18 @@ export default function setup(pocket) {
             setError(null);
 
             try {
-                const { outcomes } = await pocket.api("remove", {
+                const { outcomes, dbFreedBytes = 0 } = await pocket.api("remove", {
                     ids: going.map((plan) => plan.id),
                 });
                 const done = outcomes.filter((outcome) => outcome.done);
                 const failed = outcomes.filter((outcome) => !outcome.done);
+                const totalBytes =
+                    done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0) + dbFreedBytes;
 
                 pocket.notify(
                     failed.length === 0 ? "info" : "warning",
                     failed.length === 0
-                        ? `Removed ${plural(done.length, "session")} and cleaned up ${bytes(
-                              done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0),
-                          )}.`
+                        ? `Removed ${plural(done.length, "session")} and freed ${bytes(totalBytes)}.`
                         : `Removed ${plural(done.length, "session")}. ${plural(failed.length, "session")} stayed: ${failed[0].why}`,
                 );
                 onDone?.();
@@ -164,9 +168,9 @@ export default function setup(pocket) {
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
                               </strong>
-                              ${` the app. Pi Pocket removes its own files of ${going.length === 1 ? "it" : "them"}: `}
+                              ${` the app. Pi Pocket deletes its data and files: `}
                               <strong>${bytes(size)}</strong>
-                              ${" (worktrees, uploads, and background logs). All artifact versions in the removed sessions are deleted too."}
+                              ${" (database, worktrees, uploads, and background logs). All artifact versions in the removed sessions are deleted too."}
                           </p>
                           <p class="muted">${stays(going.length)}</p>
                           ${ends && html`<p class="muted small">${ends}</p>`}
@@ -271,6 +275,34 @@ export default function setup(pocket) {
             setWorking(false);
         };
 
+        const storage = state.storage;
+
+        const compact = async () => {
+            setWorking(true);
+            setError(null);
+
+            try {
+                const result = await pocket.api("compact", {});
+                const parts = [];
+
+                if (result.purgedSessions > 0) {
+                    parts.push(`purged ${plural(result.purgedSessions, "removed session")}`);
+                }
+
+                parts.push(
+                    result.freedBytes > 0
+                        ? `freed ${bytes(result.freedBytes)}`
+                        : `database is now ${bytes(result.afterBytes)}`,
+                );
+                pocket.notify("info", `Database compacted: ${parts.join(", ")}.`);
+                setRound(round + 1);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setWorking(false);
+        };
+
         return html`<div class="cleanup-sheet">
             <div class="cleanup-age">
                 <span class="muted small">Archived and not used for</span>
@@ -329,7 +361,7 @@ export default function setup(pocket) {
                             ${
                                 going.length === 0
                                     ? "No session of these can be removed now."
-                                    : `The sessions leave the app, and Pi Pocket removes its own files of them: ${bytes(going.reduce((total, plan) => total + freed(plan), 0))}. ${stays(going.length)}`
+                                    : `The sessions leave the app, and Pi Pocket deletes their database rows and files: ${bytes(going.reduce((total, plan) => total + freed(plan), 0))}. ${stays(going.length)}`
                             }
                         </p>
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
@@ -341,6 +373,39 @@ export default function setup(pocket) {
                             ${`Remove ${plural(going.length, "session")}…`}
                         </button>
                     </section>`
+            }
+            ${
+                storage !== undefined &&
+                html`<section class="cleanup-part">
+                    <h3>Database</h3>
+                    <p class="muted small">
+                        ${`Database size: ${bytes(storage.fileBytes)}.`}
+                        ${
+                            storage.pendingPurge > 0
+                                ? ` ${plural(storage.pendingPurge, "previously removed session")} can be purged.`
+                                : ""
+                        }
+                        ${
+                            storage.retainedByForks > 0
+                                ? ` ${plural(storage.retainedByForks, "removed session")} kept for live forks.`
+                                : ""
+                        }
+                        ${
+                            storage.freeBytes > 0
+                                ? ` ${bytes(storage.freeBytes)} of free space can be reclaimed.`
+                                : ""
+                        }
+                    </p>
+                    <button class="button" disabled=${working} onClick=${compact}>
+                        ${
+                            working
+                                ? "Compacting…"
+                                : storage.pendingPurge > 0
+                                  ? "Purge & compact database"
+                                  : "Compact database"
+                        }
+                    </button>
+                </section>`
             }
             ${error && html`<div class="error-box">${error}</div>`}
             <div class="cleanup-buttons">

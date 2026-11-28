@@ -114,8 +114,82 @@ function wrapFs(
     };
 
     return {
-        readFile: (path, signal) =>
-            call(async () => new Uint8Array(await vm.fs.readFile(path, { signal }))),
+        readFile: (path, signal, maxBytes) =>
+            call(async () => {
+                if (maxBytes !== undefined) {
+                    const stats = await vm.fs.stat(path, { signal });
+
+                    if (stats.isDirectory()) {
+                        const error = new Error(`EISDIR: Is a directory: ${path}`) as GuestError;
+
+                        error.code = "EISDIR";
+
+                        throw error;
+                    }
+
+                    if (!stats.isFile()) {
+                        const error = new Error(
+                            `EINVAL: Not a regular file: ${path}`,
+                        ) as GuestError;
+
+                        error.code = "EINVAL";
+
+                        throw error;
+                    }
+
+                    if (stats.size > maxBytes) {
+                        const error = new Error(
+                            `EFBIG: File exceeds ${Math.max(1, Math.round(maxBytes / 1024 / 1024))} MiB sandbox read limit.`,
+                        ) as GuestError;
+
+                        error.code = "EFBIG";
+
+                        throw error;
+                    }
+
+                    if (typeof vm.fs.readFileStream === "function") {
+                        const chunks: Uint8Array[] = [];
+                        let total = 0;
+
+                        for await (const chunk of vm.fs.readFileStream(path, { signal })) {
+                            const part =
+                                chunk instanceof Uint8Array
+                                    ? chunk
+                                    : new Uint8Array(Buffer.from(chunk));
+
+                            total += part.byteLength;
+
+                            if (total > maxBytes) {
+                                const error = new Error(
+                                    `EFBIG: File exceeds ${Math.max(1, Math.round(maxBytes / 1024 / 1024))} MiB sandbox read limit.`,
+                                ) as GuestError;
+
+                                error.code = "EFBIG";
+
+                                throw error;
+                            }
+
+                            chunks.push(part);
+                        }
+
+                        return new Uint8Array(Buffer.concat(chunks));
+                    }
+                }
+
+                const data = new Uint8Array(await vm.fs.readFile(path, { signal }));
+
+                if (maxBytes !== undefined && data.byteLength > maxBytes) {
+                    const error = new Error(
+                        `EFBIG: File exceeds ${Math.max(1, Math.round(maxBytes / 1024 / 1024))} MiB sandbox read limit.`,
+                    ) as GuestError;
+
+                    error.code = "EFBIG";
+
+                    throw error;
+                }
+
+                return data;
+            }),
         writeFile: (path, data, signal) =>
             call(() => vm.fs.writeFile(path, Buffer.from(data), { signal })),
         stat: (path, follow, signal) =>

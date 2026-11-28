@@ -55,7 +55,13 @@ export function isExcludedSeedPath(relativePath: string): boolean {
 
     const base = parts.at(-1) ?? "";
 
-    return /^\.env($|\.)/i.test(base) || /\.(pem|key|p12|pfx)$/i.test(base);
+    return (
+        /^\.env($|\.)/i.test(base) ||
+        /\.env$/i.test(base) ||
+        /\.(pem|key|p12|pfx)$/i.test(base) ||
+        /^\.(npmrc|netrc|pypirc)$/i.test(base) ||
+        /^id_(rsa|ed25519|ecdsa|dsa)$/i.test(base)
+    );
 }
 
 /**
@@ -465,17 +471,32 @@ export async function seedWorkspace(
     // Local repo or plain folder: build a filtered single-commit snapshot (no raw .git history or excluded secrets).
     const sourcePath = realpathSync(options.sourcePath);
     const excludedHostRoots = sensitiveRoots(options.dataDir);
-    const isGitRepo = await execFileAsync(
+    const gitToplevel = await execFileAsync(
         "git",
-        [...SEED_GIT_FLAGS, "rev-parse", "--verify", "HEAD"],
+        [...SEED_GIT_FLAGS, "rev-parse", "--show-toplevel"],
         {
             cwd: sourcePath,
             env: cleanGitEnv(),
         },
     ).then(
-        () => true,
-        () => false,
+        async ({ stdout }) => {
+            const ok = await execFileAsync(
+                "git",
+                [...SEED_GIT_FLAGS, "rev-parse", "--verify", "HEAD"],
+                {
+                    cwd: sourcePath,
+                    env: cleanGitEnv(),
+                },
+            ).then(
+                () => true,
+                () => false,
+            );
+
+            return ok ? canonicalPath(stdout.trim()) : undefined;
+        },
+        () => undefined,
     );
+    const isGitRepo = gitToplevel !== undefined;
 
     let copiedFiles = 0;
     let copiedBytes = 0;
@@ -514,116 +535,120 @@ export async function seedWorkspace(
             maxBuffer: maxTotalBytes,
         });
 
-        const seenPaths = new Set<string>();
+        // If `sourcePath` is an untracked subfolder sitting inside an enclosing git checkout (`gitToplevel !== sourcePath`),
+        // `ls-tree`/`ls-files` returns nothing. Fall through to the plain-folder walk instead of silently seeding empty.
+        if (lsOut !== "" || gitToplevel === sourcePath) {
+            const seenPaths = new Set<string>();
 
-        for (const entry of lsOut.split("\0")) {
-            if (entry === "") {
-                continue;
-            }
-
-            signal?.throwIfAborted();
-
-            const tab = entry.indexOf("\t");
-
-            if (tab < 0) {
-                continue;
-            }
-
-            const meta = entry.slice(0, tab).split(" ");
-            const relPath = entry.slice(tab + 1);
-
-            if (seenPaths.has(relPath)) {
-                continue;
-            }
-
-            const mode = meta[0];
-            // `ls-tree` format: "<mode> <type> <sha>"; `ls-files --stage` format: "<mode> <sha> <stage>".
-            const isBlob =
-                options.includeUncommitted === true
-                    ? mode === "100644" || mode === "100755"
-                    : meta[1] === "blob" && (mode === "100644" || mode === "100755");
-
-            if (
-                !isBlob ||
-                isExcludedSeedPath(relPath) ||
-                isUnderSensitiveRoot(join(sourcePath, relPath), excludedHostRoots)
-            ) {
-                continue;
-            }
-
-            seenPaths.add(relPath);
-
-            let bytes: Uint8Array;
-            let executable = mode === "100755";
-
-            if (options.includeUncommitted === true) {
-                // Confined working-tree read: rejects any symlink in intermediate folders or the file itself.
-                const confined = readConfinedHostFile(sourcePath, relPath, maxFileBytes);
-
-                if (confined === undefined) {
+            for (const entry of lsOut.split("\0")) {
+                if (entry === "") {
                     continue;
                 }
 
-                bytes = confined.bytes;
-                executable = executable || confined.executable;
-            } else {
-                const obj = meta[2];
+                signal?.throwIfAborted();
 
-                if (!obj || !/^[0-9a-f]{40,64}$/i.test(obj)) {
+                const tab = entry.indexOf("\t");
+
+                if (tab < 0) {
                     continue;
                 }
 
-                const { stdout: blob } = await execFileAsync(
-                    "git",
-                    [...SEED_GIT_FLAGS, "cat-file", "blob", obj],
-                    {
-                        cwd: sourcePath,
-                        env: cleanGitEnv(),
-                        encoding: "buffer",
-                        maxBuffer: maxFileBytes + 4096,
-                    },
-                ).catch((error: unknown) => {
-                    const code = (error as { code?: string }).code;
+                const meta = entry.slice(0, tab).split(" ");
+                const relPath = entry.slice(tab + 1);
 
-                    if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-                        throw new Error(
-                            `Cannot seed sandbox: "${relPath}" exceeds the ${maxFileBytes / 1024 / 1024} MiB per-file snapshot limit.`,
-                        );
+                if (seenPaths.has(relPath)) {
+                    continue;
+                }
+
+                const mode = meta[0];
+                // `ls-tree` format: "<mode> <type> <sha>"; `ls-files --stage` format: "<mode> <sha> <stage>".
+                const isBlob =
+                    options.includeUncommitted === true
+                        ? mode === "100644" || mode === "100755"
+                        : meta[1] === "blob" && (mode === "100644" || mode === "100755");
+
+                if (
+                    !isBlob ||
+                    isExcludedSeedPath(relPath) ||
+                    isUnderSensitiveRoot(join(sourcePath, relPath), excludedHostRoots)
+                ) {
+                    continue;
+                }
+
+                seenPaths.add(relPath);
+
+                let bytes: Uint8Array;
+                let executable = mode === "100755";
+
+                if (options.includeUncommitted === true) {
+                    // Confined working-tree read: rejects any symlink in intermediate folders or the file itself.
+                    const confined = readConfinedHostFile(sourcePath, relPath, maxFileBytes);
+
+                    if (confined === undefined) {
+                        continue;
                     }
 
-                    throw error;
-                });
+                    bytes = confined.bytes;
+                    executable = executable || confined.executable;
+                } else {
+                    const obj = meta[2];
 
-                bytes = new Uint8Array(blob);
+                    if (!obj || !/^[0-9a-f]{40,64}$/i.test(obj)) {
+                        continue;
+                    }
+
+                    const { stdout: blob } = await execFileAsync(
+                        "git",
+                        [...SEED_GIT_FLAGS, "cat-file", "blob", obj],
+                        {
+                            cwd: sourcePath,
+                            env: cleanGitEnv(),
+                            encoding: "buffer",
+                            maxBuffer: maxFileBytes + 4096,
+                        },
+                    ).catch((error: unknown) => {
+                        const code = (error as { code?: string }).code;
+
+                        if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+                            throw new Error(
+                                `Cannot seed sandbox: "${relPath}" exceeds the ${maxFileBytes / 1024 / 1024} MiB per-file snapshot limit.`,
+                            );
+                        }
+
+                        throw error;
+                    });
+
+                    bytes = new Uint8Array(blob);
+                }
+
+                checkLimits(relPath, bytes.byteLength);
+
+                const guestPath = posix.join("/workspace", relPath);
+                const guestParent = posix.dirname(guestPath);
+
+                if (guestParent !== "/workspace") {
+                    await vm.fs.mkdir(guestParent, true, signal);
+                }
+
+                await vm.fs.writeFile(guestPath, bytes, signal);
+
+                if (executable) {
+                    executables.push(guestPath);
+                }
+
+                copiedFiles++;
+                copiedBytes += bytes.byteLength;
             }
 
-            checkLimits(relPath, bytes.byteLength);
+            const baseCommit = await initGuestSnapshotRepo(
+                vm,
+                "Initial workspace snapshot",
+                executables,
+                signal,
+            );
 
-            const guestPath = posix.join("/workspace", relPath);
-            const guestParent = posix.dirname(guestPath);
-
-            if (guestParent !== "/workspace") {
-                await vm.fs.mkdir(guestParent, true, signal);
-            }
-
-            await vm.fs.writeFile(guestPath, bytes, signal);
-
-            if (executable) {
-                executables.push(guestPath);
-            }
-
-            copiedFiles++;
-            copiedBytes += bytes.byteLength;
+            return { ...(baseCommit === undefined ? {} : { baseCommit }) };
         }
-
-        const baseCommit = await initGuestSnapshotRepo(
-            vm,
-            "Initial workspace snapshot",
-            executables,
-            signal,
-        );
-
-        return { ...(baseCommit === undefined ? {} : { baseCommit }) };
     }
 
     // Plain folder snapshot: copy regular non-secret files safely without following symlinks.

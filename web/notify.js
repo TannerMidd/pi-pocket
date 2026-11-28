@@ -8,6 +8,7 @@ const supported =
     "serviceWorker" in navigator && "PushManager" in globalThis && "Notification" in globalThis;
 
 let registering = null;
+let syncedUser = null;
 
 /** The service worker that shows notifications. Push needs a secure page: https, or localhost. */
 export function registerWorker() {
@@ -18,6 +19,53 @@ export function registerWorker() {
     registering ??= navigator.serviceWorker.register("/sw.js").catch(() => null);
 
     return registering;
+}
+
+/**
+ * Re-binds an already-granted browser push subscription with the server once per sign-in, without prompting.
+ * Handles upgrades (e.g. 0.30.x -> 0.31.0 where legacy subscriptions without device bindings were dropped) while
+ * respecting explicit opt-out (turning notifications off unsubscribes in the browser, so `getSubscription()` is null).
+ */
+export function syncPushSubscription(state) {
+    const userId = state?.me?.id;
+
+    if (!userId || userId === syncedUser || !supported || !isSecureContext) {
+        return;
+    }
+
+    if (Notification.permission !== "granted") {
+        syncedUser = userId;
+
+        return;
+    }
+
+    syncedUser = userId;
+
+    void (async () => {
+        const registration = await registerWorker();
+
+        if (!registration) {
+            return;
+        }
+
+        const current = await registration.pushManager.getSubscription();
+
+        if (!current) {
+            return;
+        }
+
+        const info = await api("push");
+
+        if (
+            !info?.publicKey ||
+            info.endpoint === current.endpoint ||
+            !sameKey(current, info.publicKey)
+        ) {
+            return;
+        }
+
+        await api("push/subscribe", { subscription: current.toJSON() });
+    })().catch(() => {});
 }
 
 /** The count on the icon, null until this page sets it: the service worker may have set one meanwhile. */

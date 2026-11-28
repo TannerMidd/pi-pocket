@@ -12,6 +12,7 @@ import {
     renameSync,
     rmSync,
     symlinkSync,
+    truncateSync,
     writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -35,11 +36,13 @@ import {
     validBranchName,
 } from "../src/server/extensions/gondolin/patch.ts";
 import {
+    isExcludedSeedPath,
     seedWorkspace,
     validateGitUrl,
     validateSeedSource,
 } from "../src/server/extensions/gondolin/seed.ts";
 import {
+    MAX_SNAPSHOT_ARCHIVE_BYTES,
     parseSandboxUri,
     SandboxManager,
     sandboxUri,
@@ -1666,5 +1669,244 @@ test("sandbox tool lets owner host sessions start/list/diff/stop sandboxes with 
         rmSync(isolatedDataDir, { recursive: true, force: true });
         rmSync(repo, { recursive: true, force: true });
         await app.close();
+    }
+});
+
+test("G1: patch inspection and staged-tree check block modifying tracked symlinks and submodules", async () => {
+    // 1. Retargeting an existing tracked symlink emits `index <old>..<new> 120000` with no mode header.
+    const symlinkRetargetPatch = [
+        "diff --git a/link.txt b/link.txt",
+        "index 1111111..2222222 120000",
+        "--- a/link.txt",
+        "+++ b/link.txt",
+        "@@ -1 +1 @@",
+        "-safe.txt",
+        "\\ No newline at end of file",
+        "+/home/owner/.ssh/authorized_keys",
+        "\\ No newline at end of file",
+        "",
+    ].join("\n");
+    const symInspection = inspectPatch(symlinkRetargetPatch);
+
+    assert.equal(symInspection.ok, false);
+    assert.ok(symInspection.blocked.some((msg) => /120000|symlink/i.test(msg)));
+
+    // 2. Updating a submodule commit emits `index <old>..<new> 160000` with no mode header.
+    const submoduleUpdatePatch = [
+        "diff --git a/sub b/sub",
+        "index 1111111..2222222 160000",
+        "--- a/sub",
+        "+++ b/sub",
+        "@@ -1 +1 @@",
+        "-Subproject commit 1111111111111111111111111111111111111111",
+        "+Subproject commit 2222222222222222222222222222222222222222",
+        "",
+    ].join("\n");
+    const subInspection = inspectPatch(submoduleUpdatePatch);
+
+    assert.equal(subInspection.ok, false);
+    assert.ok(subInspection.blocked.some((msg) => /160000|submodule|gitlink/i.test(msg)));
+
+    // 3. Belt-and-suspenders: even a hand-crafted patch that strips `120000` from the `index` line
+    // is blocked by applyPatchToNewBranch's post-apply `git diff --cached --raw` check!
+    const repo = mkdtempSync(join(tmpdir(), "gondolin-g1-repo-"));
+
+    try {
+        execFileSync("git", ["init", "-q"], { cwd: repo });
+        execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repo });
+        execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+        writeFileSync(join(repo, "safe.txt"), "ok\n");
+        symlinkSync("safe.txt", join(repo, "link.txt"));
+        execFileSync("git", ["add", "-A"], { cwd: repo });
+        execFileSync("git", ["commit", "-qm", "init"], { cwd: repo });
+
+        const strippedModePatch = [
+            "diff --git a/link.txt b/link.txt",
+            "--- a/link.txt",
+            "+++ b/link.txt",
+            "@@ -1 +1 @@",
+            "-safe.txt",
+            "\\ No newline at end of file",
+            "+/etc/passwd",
+            "\\ No newline at end of file",
+            "",
+        ].join("\n");
+
+        assert.equal(inspectPatch(strippedModePatch).ok, true);
+        await assert.rejects(
+            applyPatchToNewBranch({
+                repoPath: repo,
+                branchName: "sandbox/symlink-attack",
+                patch: strippedModePatch,
+            }),
+            /symlink mode \(120000\)/i,
+        );
+    } finally {
+        rmSync(repo, { recursive: true, force: true });
+    }
+});
+
+test("G2: bounded guest file reads block oversized sparse files in GuestEnv, AGENTS.md, and snapshots", async () => {
+    let readFileCalls = 0;
+    let fakeTarSize = 0;
+    const vms: FakeVm[] = [];
+    const driver: SandboxDriver = {
+        installed: () => true,
+        check: async () => ({ ok: true, lines: [], backend: "qemu", images: [] }),
+        setup: async () => {},
+        start: async (spec) => {
+            const vm = new FakeVm(spec.sandboxId);
+            const origRead = vm.fs.readFile.bind(vm.fs);
+            const origStat = vm.fs.stat.bind(vm.fs);
+
+            vm.fs.readFile = async (p, signal, maxBytes) => {
+                readFileCalls++;
+
+                return origRead(p, signal, maxBytes);
+            };
+
+            vm.fs.stat = async (p, follow, signal) => {
+                if (p === "/tmp/pocket-workspace.tar.gz" && fakeTarSize > 0) {
+                    return { kind: "file", size: fakeTarSize, mtimeMs: Date.now() };
+                }
+
+                return origStat(p, follow, signal);
+            };
+
+            vms.push(vm);
+
+            return vm;
+        },
+    };
+    const dataDir = mkdtempSync(join(tmpdir(), "gondolin-g2-"));
+
+    try {
+        const manager = new SandboxManager({
+            dir: join(dataDir, "gondolin"),
+            dataDir,
+            driver,
+            settings: () => ({
+                backend: "auto",
+                image: "alpine-base:latest",
+                networkMode: "off",
+                allowedHosts: [],
+                memoryMb: 512,
+                cpus: 1,
+                diskMb: 2048,
+                idleMinutes: 30,
+            }),
+            onChange: () => {},
+            onWarning: () => {},
+        });
+        const rec = manager.create({ name: "g2-test", source: { kind: "empty" } });
+        const env = manager.env(sandboxUri(rec.id));
+
+        // Start VM cleanly with a normal file first.
+        const okWrite = await env.writeFile("small.txt", "hello\n", BACKGROUND_CONTEXT);
+
+        assert.equal(okWrite.ok, true);
+
+        const vm = vms[0]!;
+        const hugeHostPath = join(vm.rootDir, "workspace", "huge.bin");
+
+        writeFileSync(hugeHostPath, "");
+        truncateSync(hugeHostPath, 65 * 1024 * 1024);
+
+        const hugeAgentsPath = join(vm.rootDir, "workspace", "AGENTS.md");
+
+        writeFileSync(hugeAgentsPath, "");
+        truncateSync(hugeAgentsPath, 2 * 1024 * 1024);
+
+        readFileCalls = 0;
+
+        // None of these may call vm.fs.readFile on the 65 MiB sparse file!
+        const rText = await env.readTextFile("huge.bin", BACKGROUND_CONTEXT);
+        const rBin = await env.readBinaryFile("huge.bin", BACKGROUND_CONTEXT);
+        const rLines = await env.openTextLineReader("huge.bin", BACKGROUND_CONTEXT);
+        const rAppend = await env.appendFile("huge.bin", "more", BACKGROUND_CONTEXT);
+        const rTrunc = await env.truncateFile("huge.bin", 10, BACKGROUND_CONTEXT);
+        const rBigTrunc = await env.truncateFile("small.txt", 65 * 1024 * 1024, BACKGROUND_CONTEXT);
+        const agents = await manager.readGuestAgentsMd(sandboxUri(rec.id));
+
+        assert.equal(rText.ok, false);
+        assert.equal(rBin.ok, false);
+        assert.equal(rLines.ok, false);
+        assert.equal(rAppend.ok, false);
+        assert.equal(rTrunc.ok, false);
+        assert.equal(rBigTrunc.ok, false);
+        assert.equal(agents, undefined);
+        assert.equal(readFileCalls, 0, "oversized guest files must be rejected before readFile()");
+
+        // Oversized workspace snapshot archive is rejected without calling readFile().
+        rmSync(hugeHostPath);
+        rmSync(hugeAgentsPath);
+        fakeTarSize = MAX_SNAPSHOT_ARCHIVE_BYTES + 1;
+        await assert.rejects(manager.stop(rec.id, { saveSnapshot: true }), /sandbox read limit/i);
+        assert.equal(readFileCalls, 0, "oversized snapshot archive must not be read into host RAM");
+
+        fakeTarSize = 0;
+        await manager.stop(rec.id, { saveSnapshot: false });
+    } finally {
+        for (const vm of vms) {
+            rmSync(vm.rootDir, { recursive: true, force: true });
+        }
+
+        rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
+test("seeding excludes secret dotfiles/keys and handles untracked folders inside another git repo", async () => {
+    for (const secret of [
+        ".env",
+        ".env.local",
+        "prod.env",
+        "config/staging.env",
+        ".npmrc",
+        "sub/.netrc",
+        ".pypirc",
+        "id_rsa",
+        "keys/id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "cert.pem",
+        "server.key",
+    ]) {
+        assert.equal(isExcludedSeedPath(secret), true, `${secret} should be excluded`);
+    }
+
+    assert.equal(isExcludedSeedPath("src/app.ts"), false);
+    assert.equal(isExcludedSeedPath("id_ed25519.pub"), false);
+
+    // An untracked plain folder sitting inside an enclosing git repository must still seed its files!
+    const parentRepo = mkdtempSync(join(tmpdir(), "gondolin-parent-repo-"));
+    const nestedPlain = join(parentRepo, "untracked-project");
+    const vm = new FakeVm("nested-seed");
+
+    try {
+        execFileSync("git", ["init", "-q"], { cwd: parentRepo });
+        execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: parentRepo });
+        execFileSync("git", ["config", "user.name", "T"], { cwd: parentRepo });
+        writeFileSync(join(parentRepo, "parent.txt"), "parent\n");
+        execFileSync("git", ["add", "parent.txt"], { cwd: parentRepo });
+        execFileSync("git", ["commit", "-qm", "init"], { cwd: parentRepo });
+
+        mkdirSync(nestedPlain, { recursive: true });
+        writeFileSync(join(nestedPlain, "hello.txt"), "from untracked subfolder\n");
+        writeFileSync(join(nestedPlain, ".npmrc"), "//registry/:_authToken=secret\n");
+        writeFileSync(join(nestedPlain, "prod.env"), "API_KEY=secret\n");
+        writeFileSync(join(nestedPlain, "id_ed25519"), "PRIVATE KEY\n");
+
+        await seedWorkspace(vm, { kind: "repo", sourcePath: nestedPlain });
+
+        assert.equal(
+            readFileSync(join(vm.rootDir, "workspace", "hello.txt"), "utf8"),
+            "from untracked subfolder\n",
+        );
+        assert.equal(existsSync(join(vm.rootDir, "workspace", ".npmrc")), false);
+        assert.equal(existsSync(join(vm.rootDir, "workspace", "prod.env")), false);
+        assert.equal(existsSync(join(vm.rootDir, "workspace", "id_ed25519")), false);
+    } finally {
+        rmSync(parentRepo, { recursive: true, force: true });
+        rmSync(vm.rootDir, { recursive: true, force: true });
     }
 });

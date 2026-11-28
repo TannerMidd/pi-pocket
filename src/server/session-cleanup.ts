@@ -1,7 +1,7 @@
 /**
- * Removing a session takes it out of the app, but its transcript stays in storage: Pi Durable cannot purge a
- * conversation yet. `pocket.deleted` keeps each removed session, the queue for such a purge. A removal is one commit,
- * then the files: after a restart, `resume` goes on with the files.
+ * Removing a session takes it out of the app, deletes Pocket's own files (worktree, uploads, background logs), and
+ * purges the session's transcript and documents from `pocket.sqlite` once no live fork still reads them, then compacts
+ * the database to reclaim disk space. `pocket.deleted` records each removal so a restart finishes anything interrupted.
  */
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
@@ -26,6 +26,12 @@ import { git } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
 import { isEnvFile } from "./secrets.ts";
+import {
+    compactSqliteDatabase,
+    databaseStats,
+    estimateConversationBytes,
+    purgeConversationsFromSqlite,
+} from "./sqlite-purge.ts";
 import { inWorktree, removeWorktree, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -49,6 +55,8 @@ export type SessionPlan = {
     worktree?: { path: string; branch: string; bytes: number; state: WorktreeState };
     uploads: UploadEstimate;
     logs: number;
+    /** Approximate bytes used by this session's transcript and documents in `pocket.sqlite`. */
+    dbBytes: number;
     ends: {
         schedules: number;
         background: number;
@@ -73,6 +81,29 @@ function noUploads(): UploadEstimate {
 }
 
 export type CleanupOutcome = { id: number; done: boolean; why?: string; bytes?: number };
+
+export type StorageStatus = {
+    fileBytes: number;
+    freeBytes: number;
+    pendingPurge: number;
+    retainedByForks: number;
+};
+
+export type RemoveResult = {
+    outcomes: CleanupOutcome[];
+    purgedSessions: number;
+    retainedByForks: number;
+    dbFreedBytes: number;
+};
+
+export type PurgeCompactResult = {
+    purgedSessions: number;
+    purgedConversations: number;
+    retainedByForks: number;
+    beforeBytes: number;
+    afterBytes: number;
+    freedBytes: number;
+};
 
 /** Links not followed; 0 when it is not there. */
 async function sizeOf(path: string): Promise<number> {
@@ -272,6 +303,8 @@ function uploadRetention(
 
 export class SessionCleanup {
     readonly #app: PocketApp;
+    #resuming: Promise<void> | undefined;
+    #purgeLock: Promise<unknown> = Promise.resolve();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -528,6 +561,12 @@ export class SessionCleanup {
                         ? ENV_STAYS
                         : unverified;
 
+        const sqlite = app.sqliteDatabase();
+        const dbBytes =
+            sqlite === undefined
+                ? 0
+                : await estimateConversationBytes(sqlite.db, [...numbers]).catch(() => 0);
+
         return {
             id: Number(id),
             title: meta.title ?? "New session",
@@ -537,6 +576,7 @@ export class SessionCleanup {
             ...(worktree === undefined ? {} : { worktree }),
             uploads: noUploads(),
             logs,
+            dbBytes,
             ends: {
                 schedules,
                 background,
@@ -654,7 +694,13 @@ export class SessionCleanup {
 
     /** Each is checked again first: one that cannot go now stays, with why. */
     async remove(userId: string, ids: readonly unknown[]): Promise<CleanupOutcome[]> {
+        return (await this.removeWithStats(userId, ids)).outcomes;
+    }
+
+    /** Removes the chosen sessions, purges eligible removed sessions from SQLite, and compacts the database. */
+    async removeWithStats(userId: string, ids: readonly unknown[]): Promise<RemoveResult> {
         this.#requireOwner(userId);
+        await this.#resuming?.catch(() => undefined);
 
         const depth = (id: ConversationId) => {
             let count = 0;
@@ -666,7 +712,7 @@ export class SessionCleanup {
             return count;
         };
 
-        // Forks before the sessions they came from: a parent's uploads go only once no fork that stays reads them.
+        // Forks before the sessions they came from: a parent's uploads and transcript go only once no fork that stays reads them.
         const named = this.#ids(ids);
         const chosen = [...named].sort((a, b) => depth(b) - depth(a));
         const removed = new Set<number>();
@@ -688,14 +734,88 @@ export class SessionCleanup {
             outcomes.set(Number(id), outcome);
         }
 
+        let purgedSessions = 0;
+        let retainedByForks = 0;
+        let dbFreedBytes = 0;
+
         if (removed.size > 0) {
             startAssetSweep(this.#app);
             await this.#releaseUploads().catch((error: unknown) =>
                 this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
             );
+
+            const purged = await this.#purgeDeleted({ compact: true }).catch((error: unknown) => {
+                this.#app.log(
+                    `Removed sessions could not be purged from SQLite: ${describe(error)}`,
+                );
+
+                return undefined;
+            });
+
+            if (purged !== undefined) {
+                purgedSessions = purged.purgedSessions;
+                retainedByForks = purged.retainedByForks;
+                dbFreedBytes = purged.freedBytes;
+            }
         }
 
-        return named.map((id) => outcomes.get(Number(id))!);
+        return {
+            outcomes: named.map((id) => outcomes.get(Number(id))!),
+            purgedSessions,
+            retainedByForks,
+            dbFreedBytes,
+        };
+    }
+
+    /** Current database disk usage and how many previously removed sessions can be purged. */
+    async storageStatus(userId: string): Promise<StorageStatus> {
+        this.#requireOwner(userId);
+        const sqlite = this.#app.sqliteDatabase();
+        const stats =
+            sqlite === undefined
+                ? { fileBytes: 0, freeBytes: 0 }
+                : await databaseStats(sqlite.db, sqlite.path);
+        const sessions = (await this.#app.harness.snapshot(SessionsDoc, context))?.items ?? {};
+        const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
+        const unpurged = Object.entries(items).filter(
+            ([, record]) => record.done !== undefined && record.purged === undefined,
+        );
+
+        // Identify removed sessions still in the fork ancestry of any surviving session.
+        const retained = new Set<string>();
+
+        for (const meta of Object.values(sessions)) {
+            let link = meta.forkedFrom;
+            const seen = new Set<number>();
+
+            while (link !== undefined && !seen.has(link.id)) {
+                seen.add(link.id);
+                const key = String(link.id);
+
+                if (items[key] !== undefined && items[key]!.purged === undefined) {
+                    retained.add(key);
+                }
+
+                link = (sessions[key] ?? items[key])?.forkedFrom;
+            }
+        }
+
+        const retainedByForks = unpurged.filter(([key]) => retained.has(key)).length;
+
+        return {
+            fileBytes: stats.fileBytes,
+            freeBytes: stats.freeBytes,
+            pendingPurge: Math.max(0, unpurged.length - retainedByForks),
+            retainedByForks,
+        };
+    }
+
+    /** Purges any previously removed sessions that no live fork reads and compacts `pocket.sqlite`. */
+    async purgeAndCompact(userId: string): Promise<PurgeCompactResult> {
+        this.#requireOwner(userId);
+        await this.#resuming?.catch(() => undefined);
+
+        return this.#purgeDeleted({ compact: true, forceCompact: true });
     }
 
     async #removeOne(
@@ -996,8 +1116,101 @@ export class SessionCleanup {
         }
     }
 
-    /** Also removes uploads that no fork reads any more. */
-    async resume(): Promise<void> {
+    #purgeDeleted(options: {
+        compact: boolean;
+        forceCompact?: boolean;
+    }): Promise<PurgeCompactResult> {
+        const run = this.#purgeLock.then(
+            () => this.#runPurgeDeleted(options),
+            () => this.#runPurgeDeleted(options),
+        );
+
+        this.#purgeLock = run.then(
+            () => undefined,
+            () => undefined,
+        );
+
+        return run;
+    }
+
+    async #runPurgeDeleted(options: {
+        compact: boolean;
+        forceCompact?: boolean;
+    }): Promise<PurgeCompactResult> {
+        const sqlite = this.#app.sqliteDatabase();
+
+        if (sqlite === undefined) {
+            return {
+                purgedSessions: 0,
+                purgedConversations: 0,
+                retainedByForks: 0,
+                beforeBytes: 0,
+                afterBytes: 0,
+                freedBytes: 0,
+            };
+        }
+
+        const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
+        const groups = new Map<string, readonly number[]>();
+
+        for (const [key, record] of Object.entries(items)) {
+            if (record.done !== undefined && record.purged === undefined) {
+                groups.set(key, record.conversations);
+            }
+        }
+
+        const result = await purgeConversationsFromSqlite(sqlite.db, groups);
+
+        if (result.purgedConversations.length > 0) {
+            this.#app.forgetConversations(result.purgedConversations);
+        }
+
+        if (result.purgedKeys.length > 0) {
+            const now = Date.now();
+
+            await this.#app.harness.commit(async (tx) => {
+                const doc = await tx.doc(DeletedDoc);
+
+                for (const key of result.purgedKeys) {
+                    const item = doc.items[key];
+
+                    if (item !== undefined && item.purged === undefined) {
+                        item.purged = now;
+                    }
+                }
+            }, context);
+        }
+
+        const shouldCompact =
+            options.forceCompact === true || (options.compact && result.rowsDeleted > 0);
+        const compacted = shouldCompact
+            ? await compactSqliteDatabase(sqlite.db, sqlite.path)
+            : { beforeBytes: 0, afterBytes: 0, freedBytes: 0 };
+
+        return {
+            purgedSessions: result.purgedKeys.length,
+            purgedConversations: result.purgedConversations.length,
+            retainedByForks: result.keptKeys.length,
+            beforeBytes: compacted.beforeBytes,
+            afterBytes: compacted.afterBytes,
+            freedBytes: compacted.freedBytes,
+        };
+    }
+
+    /** Also removes uploads that no fork reads any more, and purges any unpurged removed sessions from SQLite. */
+    resume(): Promise<void> {
+        const work = this.#runResume();
+
+        this.#resuming = work;
+
+        return work.finally(() => {
+            if (this.#resuming === work) {
+                this.#resuming = undefined;
+            }
+        });
+    }
+
+    async #runResume(): Promise<void> {
         const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
 
         for (const [key, record] of Object.entries(items)) {
@@ -1011,6 +1224,9 @@ export class SessionCleanup {
 
         await this.#releaseUploads().catch((error: unknown) =>
             this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
+        );
+        await this.#purgeDeleted({ compact: true }).catch((error: unknown) =>
+            this.#app.log(`Removed sessions could not be purged from SQLite: ${describe(error)}`),
         );
     }
 }

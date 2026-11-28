@@ -12,7 +12,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
@@ -113,7 +113,7 @@ function filesOf(id: ConversationId) {
 const archive = (id: ConversationId) =>
     app.commands.updateSession(id, owner(app), { archived: true });
 
-test("an archived session leaves the app with Pocket's own files; its transcript stays; a guest cannot", async () => {
+test("an archived session leaves the app with Pocket's own files and purges its transcript; a guest cannot", async () => {
     const id = await worktreeSession("Old work");
     const other = await newSession(app);
     const worktree = app.sessionMeta(id)!.worktree!;
@@ -168,11 +168,20 @@ test("an archived session leaves the app with Pocket's own files; its transcript
 
     assert.deepEqual(record.folders, folders);
     assert.ok(record.done !== undefined);
+    assert.ok(record.purged !== undefined, "its SQLite rows were purged immediately");
     assert.ok(record.conversations.includes(Number(id)));
-    assert.ok(
-        (await modelTexts(app, id)).some((text) => text.includes("hello")),
-        "the transcript stays in storage for a later purge",
-    );
+
+    const sqlite = app.sqliteDatabase()!;
+    const remainingRows = (await sqlite.db.get(
+        "SELECT (SELECT COUNT(*) FROM conversations WHERE id = ?) + (SELECT COUNT(*) FROM entries WHERE conversation_id = ?) + (SELECT COUNT(*) FROM tasks WHERE conversation_id = ?) + (SELECT COUNT(*) FROM submissions WHERE conversation_id = ?) + (SELECT COUNT(*) FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?) AS n",
+        Number(id),
+        Number(id),
+        Number(id),
+        Number(id),
+        Number(id),
+    )) as { n: number };
+
+    assert.equal(remainingRows.n, 0, "all SQLite rows for the removed session are purged");
 });
 
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {
@@ -605,4 +614,110 @@ test("an env file that git ignores keeps a worktree, also in an ignored folder",
     assert.match(kept.why, /env file that git ignores/);
     assert.equal(stays.done, false);
     assert.ok(existsSync(env));
+});
+
+test("purging retains a removed parent's transcript while a live fork exists, then purges both once the fork leaves", async () => {
+    const parent = await newSession(app);
+
+    await say(app, parent, "parent secret context for fork");
+    const entryId = (await app.transcripts.allEntries(parent, false)).at(-1)!.id;
+    const child = (await app.commands.fork(parent, owner(app), { entryId })).id;
+
+    await archive(parent);
+    const removeParent = await call("/api/x/session-cleanup/remove", { ids: [parent] });
+
+    assert.equal(removeParent.data.outcomes[0].done, true);
+    assert.ok(removeParent.data.retainedByForks >= 1);
+
+    const parentRecord = (await app.harness.snapshot(DeletedDoc, context))!.items[String(parent)]!;
+
+    assert.equal(
+        parentRecord.purged,
+        undefined,
+        "parent stays in SQLite while its live fork reads it",
+    );
+
+    // Restart and confirm the child fork still reads the full inherited transcript from SQLite.
+    await stop();
+    await start();
+    assert.ok(
+        (await modelTexts(app, child)).some((text) =>
+            text.includes("parent secret context for fork"),
+        ),
+        "live fork still reads inherited history across restart",
+    );
+
+    // Removing the child fork now purges BOTH child and parent from SQLite!
+    await archive(child);
+    const removeChild = await call("/api/x/session-cleanup/remove", { ids: [child] });
+
+    assert.equal(removeChild.data.outcomes[0].done, true);
+    assert.ok(removeChild.data.purgedSessions >= 2);
+
+    const deletedAfter = (await app.harness.snapshot(DeletedDoc, context))!.items;
+
+    assert.ok(deletedAfter[String(parent)]?.purged !== undefined);
+    assert.ok(deletedAfter[String(child)]?.purged !== undefined);
+
+    const sqlite = app.sqliteDatabase()!;
+    const remaining = (await sqlite.db.get(
+        "SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)",
+        Number(parent),
+        Number(child),
+    )) as { n: number };
+
+    assert.equal(remaining.n, 0, "both parent and child are gone from SQLite");
+});
+
+test("removing a large session and compacting shrinks pocket.sqlite on disk and keeps future sessions healthy", async () => {
+    const big = await newSession(app);
+    const payload = "A".repeat(200_000);
+
+    await say(app, big, "start");
+    await app.harness.commit(async (tx) => {
+        for (let i = 0; i < 6; i++) {
+            await tx.appendEntry(big, {
+                kind: "pocket.activity",
+                data: { kind: "activity", text: `chunk-${i}-${payload}`, at: Date.now() },
+            });
+        }
+    }, context);
+
+    const dbPath = join(dataDir, "pocket.sqlite");
+    const dbSize = () =>
+        statSync(dbPath).size + (existsSync(`${dbPath}-wal`) ? statSync(`${dbPath}-wal`).size : 0);
+
+    await app.sqliteDatabase()!.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const sizeBefore = dbSize();
+
+    await archive(big);
+    const planRes = await call("/api/x/session-cleanup/plan", { ids: [big] });
+
+    assert.ok(planRes.data.sessions[0].dbBytes > 1_000_000, "plan reports SQLite size");
+    assert.ok(planRes.data.storage.fileBytes > 0, "plan reports database storage stats");
+
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [big] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+    assert.ok(removed.data.dbFreedBytes > 500_000, "database compaction reclaims disk space");
+    assert.ok(dbSize() < sizeBefore - 500_000, "pocket.sqlite actually shrank on disk");
+
+    // Compact route also works on demand and is owner-only.
+    assert.equal((await call("/api/x/session-cleanup/compact", {}, guest)).status, 404);
+    const compacted = await call("/api/x/session-cleanup/compact", {});
+
+    assert.equal(compacted.status, 200);
+    assert.ok(compacted.data.afterBytes > 0);
+
+    // Restart and verify new sessions and commits continue cleanly with no ID collisions.
+    await stop();
+    await start();
+    const fresh = await newSession(app);
+
+    await say(app, fresh, "still healthy after purge and vacuum");
+    assert.ok(
+        (await modelTexts(app, fresh)).some((text) =>
+            text.includes("still healthy after purge and vacuum"),
+        ),
+    );
 });

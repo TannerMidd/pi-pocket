@@ -3368,6 +3368,14 @@ export class Commands {
         };
 
         const ownership = { kind: "ownerless" } as const;
+
+        if (
+            at !== undefined &&
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)] !== undefined
+        ) {
+            throw new HttpError(409, "That session was removed.");
+        }
+
         const forked =
             at === undefined
                 ? // Before the first message there is nothing to fork: a new session that runs like this one.
@@ -3391,7 +3399,20 @@ export class Commands {
                   )
                 : await (
                       await app.conversation(id)
-                  ).fork(at as unknown as EntryId, { ownership, agent, init }, context);
+                  )
+                      .fork(at as unknown as EntryId, { ownership, agent, init }, context)
+                      .catch(async (error: unknown) => {
+                          if (
+                              !(error instanceof HttpError) &&
+                              (await app.harness.snapshot(DeletedDoc, context))?.items[
+                                  String(id)
+                              ] !== undefined
+                          ) {
+                              throw new HttpError(409, "That session was removed.");
+                          }
+
+                          throw error;
+                      });
         const where =
             place.worktree === undefined
                 ? ""

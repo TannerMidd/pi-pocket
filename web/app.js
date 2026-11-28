@@ -21,7 +21,7 @@ import { Splash } from "./home.js";
 import { Launcher } from "./launcher.js";
 import "./embedder.js";
 import "./window-controls.js";
-import { registerWorker, updateBadge } from "./notify.js";
+import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
 import {
     PEEK_WIDE,
     PeekHost,
@@ -1036,6 +1036,7 @@ if (new URLSearchParams(location.search).has("pip")) {
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).
 registerWorker();
 store.subscribe(updateBadge);
+store.subscribe(syncPushSubscription);
 start();
 // Something shared from another app: the service worker kept it, and redirected here to choose where it goes.
 const shared = new URLSearchParams(location.search).get("share");

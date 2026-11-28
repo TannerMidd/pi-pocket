@@ -13,6 +13,7 @@ import {
     type NetworkMode,
     type SandboxDriver,
     parseAllowedHosts,
+    readGuestFileBounded,
 } from "./guest.ts";
 import { GuestEnv, type GuestLease } from "./guest-env.ts";
 import { inspectPatch, MAX_PATCH_BYTES, type PatchInspection } from "./patch.ts";
@@ -78,6 +79,9 @@ interface RunningEntry {
 
 const SANDBOX_ID_PATTERN = /^[a-z0-9][a-z0-9-]{3,47}$/;
 const MAX_AGENTS_MD_BYTES = 32 * 1024;
+const MAX_AGENTS_MD_READ_BYTES = 1 * 1024 * 1024;
+
+export const MAX_SNAPSHOT_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const DEFAULT_CAPTURE_MAX_BYTES = 1 * 1024 * 1024;
 
 export function sandboxUri(id: string): string {
@@ -703,7 +707,11 @@ export class SandboxManager {
         let bytes: Uint8Array;
 
         try {
-            bytes = await vm.fs.readFile("/tmp/pocket-workspace.tar.gz");
+            bytes = await readGuestFileBounded(
+                vm.fs,
+                "/tmp/pocket-workspace.tar.gz",
+                MAX_SNAPSHOT_ARCHIVE_BYTES,
+            );
         } finally {
             await vm.fs
                 .remove("/tmp/pocket-workspace.tar.gz", { recursive: false, force: true })
@@ -877,7 +885,11 @@ export class SandboxManager {
         }
 
         try {
-            const bytes = await lease.vm.fs.readFile("/workspace/AGENTS.md");
+            const bytes = await readGuestFileBounded(
+                lease.vm.fs,
+                "/workspace/AGENTS.md",
+                MAX_AGENTS_MD_READ_BYTES,
+            );
             const sliced = bytes.subarray(0, MAX_AGENTS_MD_BYTES);
             const text = Buffer.from(sliced).toString("utf8").trim();
 

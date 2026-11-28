@@ -95,6 +95,8 @@ export type RemovedSession = {
     /** Upload folders still retained or awaiting owner review. */
     keepUploads?: number[];
     done?: number;
+    /** When the session's rows were purged from `pocket.sqlite`. Absent while a live fork still reads it. */
+    purged?: number;
     left?: string[];
 };
 

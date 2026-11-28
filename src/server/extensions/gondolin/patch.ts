@@ -540,11 +540,24 @@ export function inspectPatch(rawPatch: string): PatchInspection {
             continue;
         }
 
-        if (
-            /^(?:index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?|similarity index \d+%|dissimilarity index \d+%)$/.test(
-                line,
-            )
-        ) {
+        const indexMatch = /^index [0-9a-f]+\.\.[0-9a-f]+(?: ([0-7]+))?$/.exec(line);
+
+        if (indexMatch !== null) {
+            // An unchanged mode appears only on the index line: a changed symlink target or submodule commit has no mode header.
+            if (indexMatch[1] === "120000") {
+                blocked.push(
+                    `Symlink mode (120000)${current ? ` on "${current.path}"` : ""} is not allowed.`,
+                );
+            } else if (indexMatch[1] === "160000") {
+                blocked.push(
+                    `Submodule/gitlink mode (160000)${current ? ` on "${current.path}"` : ""} is not allowed.`,
+                );
+            }
+
+            continue;
+        }
+
+        if (/^(?:similarity index \d+%|dissimilarity index \d+%)$/.test(line)) {
             continue;
         }
 
@@ -790,6 +803,32 @@ export async function applyPatchToNewBranch(options: {
             [...noFilters, "apply", "--index", "--whitespace=nowarn"],
             patch,
         );
+
+        // Belt-and-suspenders: verify the staged tree contains no symlink (120000) or submodule/gitlink (160000) entries,
+        // even if a hand-crafted patch omitted the optional mode on an `index` line.
+        const stagedRaw = (
+            await runHardenedGit(worktreeDir, [...noFilters, "diff", "--cached", "--raw", "-z"])
+        ).stdout;
+
+        for (const record of stagedRaw.split("\0")) {
+            if (!record.startsWith(":")) {
+                continue;
+            }
+
+            const [oldMode, newMode] = record.slice(1).split(" ");
+
+            if (oldMode === "120000" || newMode === "120000") {
+                throw new Error(
+                    "Patch refused for safety: symlink mode (120000) change detected in staged tree.",
+                );
+            }
+
+            if (oldMode === "160000" || newMode === "160000") {
+                throw new Error(
+                    "Patch refused for safety: submodule/gitlink mode (160000) change detected in staged tree.",
+                );
+            }
+        }
 
         const message =
             options.commitMessage?.trim() ||

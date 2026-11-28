@@ -36,7 +36,7 @@ export interface GuestProcess {
 }
 
 export interface GuestFs {
-    readFile(path: string, signal?: AbortSignal): Promise<Uint8Array>;
+    readFile(path: string, signal?: AbortSignal, maxBytes?: number): Promise<Uint8Array>;
     writeFile(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void>;
     stat(path: string, follow: boolean, signal?: AbortSignal): Promise<GuestStat>;
     list(path: string, signal?: AbortSignal): Promise<string[]>;
@@ -47,6 +47,65 @@ export interface GuestFs {
         signal?: AbortSignal,
     ): Promise<void>;
     rename(from: string, to: string, signal?: AbortSignal): Promise<void>;
+}
+
+function guestFsError(code: string, message: string): GuestError {
+    const error = new Error(message) as GuestError;
+
+    error.code = code;
+
+    return error;
+}
+
+function formatByteLimit(maxBytes: number): string {
+    if (maxBytes >= 1024 * 1024 && maxBytes % (1024 * 1024) === 0) {
+        return `${maxBytes / (1024 * 1024)} MiB`;
+    }
+
+    if (maxBytes >= 1024 && maxBytes % 1024 === 0) {
+        return `${maxBytes / 1024} KiB`;
+    }
+
+    return `${maxBytes} bytes`;
+}
+
+/**
+ * Reads a regular file from the guest VM, refusing directories, special files (e.g. FIFOs/devices), and files larger
+ * than `maxBytes` BEFORE loading their contents into host memory (and re-checking length after read against TOCTOU).
+ */
+export async function readGuestFileBounded(
+    fs: GuestFs,
+    path: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+): Promise<Uint8Array> {
+    const stat = await fs.stat(path, true, signal);
+
+    if (stat.kind === "directory") {
+        throw guestFsError("EISDIR", `Is a directory: ${path}`);
+    }
+
+    if (stat.kind !== "file") {
+        throw guestFsError("EINVAL", `Not a regular file: ${path}`);
+    }
+
+    if (stat.size > maxBytes) {
+        throw guestFsError(
+            "EFBIG",
+            `File exceeds ${formatByteLimit(maxBytes)} sandbox read limit.`,
+        );
+    }
+
+    const bytes = await fs.readFile(path, signal, maxBytes);
+
+    if (bytes.byteLength > maxBytes) {
+        throw guestFsError(
+            "EFBIG",
+            `File exceeds ${formatByteLimit(maxBytes)} sandbox read limit.`,
+        );
+    }
+
+    return bytes;
 }
 
 export interface GuestVm {

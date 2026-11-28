@@ -28,7 +28,7 @@ import {
     err,
     ok,
 } from "@earendil-works/pi-durable/env";
-import type { GuestError, GuestStat, GuestVm } from "./guest.ts";
+import { readGuestFileBounded, type GuestError, type GuestStat, type GuestVm } from "./guest.ts";
 
 export interface GuestLease {
     vm: GuestVm;
@@ -60,6 +60,7 @@ function fileError(error: unknown, path?: string): FileError {
         ENOTDIR: "not_directory",
         EISDIR: "is_directory",
         EINVAL: "invalid",
+        EFBIG: "invalid",
         ABORT_ERR: "aborted",
     };
 
@@ -348,12 +349,16 @@ export class GuestEnv implements ExecutionEnv {
 
     readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
         return this.#fs(path, context, async (vm, resolved, signal) =>
-            Buffer.from(await vm.fs.readFile(resolved, signal)).toString("utf8"),
+            Buffer.from(
+                await readGuestFileBounded(vm.fs, resolved, MAX_READER_BYTES, signal),
+            ).toString("utf8"),
         );
     }
 
     readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
-        return this.#fs(path, context, (vm, resolved, signal) => vm.fs.readFile(resolved, signal));
+        return this.#fs(path, context, (vm, resolved, signal) =>
+            readGuestFileBounded(vm.fs, resolved, MAX_READER_BYTES, signal),
+        );
     }
 
     async openTextLineReader(
@@ -431,7 +436,17 @@ export class GuestEnv implements ExecutionEnv {
                 );
             }
 
-            return new MemoryBinaryReader(target, info.value, await vm.fs.readFile(target, signal));
+            const bytes = await vm.fs.readFile(target, signal, MAX_READER_BYTES);
+
+            if (bytes.byteLength > MAX_READER_BYTES) {
+                throw new FileError(
+                    "invalid",
+                    `File exceeds ${MAX_READER_BYTES / 1024 / 1024} MiB sandbox read limit.`,
+                    target,
+                );
+            }
+
+            return new MemoryBinaryReader(target, info.value, bytes);
         });
 
         return opened;
@@ -457,7 +472,12 @@ export class GuestEnv implements ExecutionEnv {
         context: Context,
     ): Promise<Result<void, FileError>> {
         return this.#fs(path, context, async (vm, resolved, signal) => {
-            const existing = await vm.fs.readFile(resolved, signal).catch((error: unknown) => {
+            const existing = await readGuestFileBounded(
+                vm.fs,
+                resolved,
+                MAX_READER_BYTES,
+                signal,
+            ).catch((error: unknown) => {
                 if ((error as GuestError).code === "ENOENT") {
                     return new Uint8Array();
                 }
@@ -466,13 +486,29 @@ export class GuestEnv implements ExecutionEnv {
             });
             const added = typeof content === "string" ? Buffer.from(content, "utf8") : content;
 
+            if (existing.byteLength + added.byteLength > MAX_READER_BYTES) {
+                throw new FileError(
+                    "invalid",
+                    `File exceeds ${MAX_READER_BYTES / 1024 / 1024} MiB sandbox write limit.`,
+                    resolved,
+                );
+            }
+
             await vm.fs.writeFile(resolved, Buffer.concat([existing, added]), signal);
         });
     }
 
     truncateFile(path: string, size: number, context: Context): Promise<Result<void, FileError>> {
         return this.#fs(path, context, async (vm, resolved, signal) => {
-            const existing = await vm.fs.readFile(resolved, signal);
+            if (!Number.isSafeInteger(size) || size < 0 || size > MAX_READER_BYTES) {
+                throw new FileError(
+                    "invalid",
+                    `Truncate size must be between 0 and ${MAX_READER_BYTES / 1024 / 1024} MiB.`,
+                    resolved,
+                );
+            }
+
+            const existing = await readGuestFileBounded(vm.fs, resolved, MAX_READER_BYTES, signal);
             const next = Buffer.alloc(size);
 
             Buffer.from(existing).copy(next, 0, 0, Math.min(size, existing.length));
