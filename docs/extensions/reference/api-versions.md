@@ -18,6 +18,8 @@ Since 0.28.0 (Pi 1.5), the main entry of `@earendil-works/pi-ai` does not export
 
 Since 0.30.0 (Pi 1.6), Pi Durable names `runEndTask` and `RunEndTask` `hookTask` and `HookTask`. A drop-in that imports the old names still gets them. A tool's `execute` can return a park in place of a result ([Tools](../tools.md#return-a-result)), and a sleeping task's `until` can be missing. The `durationMs` of a tool result is the time from the call's first run to its result, not the time of its last run.
 
+Since 0.31.0 (Pi 1.7), Pi Durable tags tool parks (`{ kind: "sleep" | "wait", … }`), wraps (`{ kind: "tool" | "section", … }`), `onYield` results (`{ kind: "continue" | "tasks", … }`), `beforeCompact` results (`{ kind: "decline" }` / `{ kind: "summary", summary }`), and `SignalState` (`{ kind: "value", value }` / `{ kind: "expired" }`), and names the transactional submission method `Conversation.admit(tx, draft)`.
+
 ## `pocketApi`
 
 A module can export `pocketApi`: the server module, the browser module, or both.

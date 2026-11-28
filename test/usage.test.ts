@@ -1,5 +1,8 @@
 // Provider usage: what a response's limit headers say, kept in memory for each provider, and who may see it.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
     type Api,
@@ -856,6 +859,7 @@ test("on-demand subscription parsers read Anthropic and Codex usage JSON bodies"
     assert.equal(canRefreshUsage("anthropic", "subscription"), true);
     assert.equal(canRefreshUsage("anthropic", "key"), false);
     assert.equal(canRefreshUsage("openai-codex", "subscription"), true);
+    assert.equal(canRefreshUsage("openai", "subscription"), false);
     assert.equal(canRefreshUsage("faux", "subscription"), false);
 });
 
@@ -1040,4 +1044,68 @@ test("model-specific windows only limit matching models, and forget() discards i
         90,
         "new account's 90% left stays intact, never overwritten by old account's 5% left",
     );
+});
+
+test("UsageStore persists non-secret windows across restarts, drops expired entries, and clears on forget", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-usage-"));
+    const file = join(dir, "provider-usage.json");
+
+    try {
+        let now = AT;
+        const first = new UsageStore({ now: () => now, changed: () => {}, file });
+
+        first.record(
+            "openai",
+            facts({
+                "x-codex-primary-used-percent": "35",
+                "x-codex-primary-window-minutes": "300",
+                "x-codex-primary-reset-after-seconds": "7200",
+            }),
+            now,
+        );
+        first.record("silent-provider", facts({}, 200), now);
+
+        // Fresh store right after restart reloads valid usage and silent status.
+        now += 60_000;
+        const restored = new UsageStore({ now: () => now, changed: () => {}, file });
+        const openai = restored.view({ id: "openai", name: "OpenAI", kind: "subscription" });
+
+        assert.equal(openai.status, "reported");
+        assert.equal(openai.windows[0]?.left, 65);
+        assert.equal(openai.asOf, AT);
+        assert.equal(
+            restored.view({ id: "silent-provider", name: "Silent", kind: "key" }).status,
+            "not-reported",
+        );
+
+        // Once every window's resetAt has passed while down, the stale entry is dropped on load.
+        now = AT + 7_300_000;
+        const afterReset = new UsageStore({ now: () => now, changed: () => {}, file });
+
+        assert.equal(
+            afterReset.view({ id: "openai", name: "OpenAI", kind: "subscription" }).status,
+            "no-data",
+        );
+
+        // forget() clears persisted entries so signed-out accounts never reappear.
+        now = AT + 120_000;
+        restored.forget("openai");
+        const afterForget = new UsageStore({ now: () => now, changed: () => {}, file });
+
+        assert.equal(
+            afterForget.view({ id: "openai", name: "OpenAI", kind: "subscription" }).status,
+            "no-data",
+        );
+
+        // Corrupt files are ignored cleanly without throwing.
+        writeFileSync(file, "{not valid json", "utf8");
+        const fromCorrupt = new UsageStore({ now: () => now, changed: () => {}, file });
+
+        assert.equal(
+            fromCorrupt.view({ id: "openai", name: "OpenAI", kind: "subscription" }).status,
+            "no-data",
+        );
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });

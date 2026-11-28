@@ -7,6 +7,7 @@
  *
  * Only the owner sees it (`PocketApp.usageFor`): the same people who may open the Providers sheet.
  */
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { responseFacts } from "./limits.ts";
 
 /** A window is low under this many percent left. */
@@ -24,8 +25,12 @@ const USAGE_REFRESH_TIMEOUT_MS = 10_000;
 /** Maximum bytes read from an upstream usage JSON body. */
 const MAX_USAGE_BODY_BYTES = 64 * 1024;
 
-/** Subscription providers with read-only usage endpoints that can be checked on demand. */
-const REFRESHABLE_SUBSCRIPTIONS = new Set(["anthropic", "openai-codex", "openai"]);
+/**
+ * Subscription providers with read-only usage endpoints that can be checked on demand.
+ * Note: `"openai"` (Sign in with ChatGPT) issues tokens scoped strictly to `https://api.openai.com/v1`,
+ * which ChatGPT's `/backend-api/wham/usage` rejects; its usage comes from response headers and persists across restarts.
+ */
+const REFRESHABLE_SUBSCRIPTIONS = new Set(["anthropic", "openai-codex"]);
 
 /** Anthropic OAuth usage endpoint and client headers matching pi-ai's OAuth transport. */
 const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -447,6 +452,9 @@ export type UsageDeps = {
     now?: () => number;
     /** Something changed: tell the owner's tabs (throttled by the caller). */
     changed: () => void;
+    /** Optional file to keep last-known non-secret usage windows across restarts. */
+    file?: string;
+    log?: (line: string) => void;
 };
 
 /** Parse Anthropic's `GET /api/oauth/usage` JSON body into usage windows (`utilization` is 0–100%). */
@@ -882,7 +890,9 @@ export class UsageRefresher {
     }
 }
 
-/** What each provider's newest response said about its limits. In memory only: a restart starts empty. */
+const MAX_SAVED_AGE_MS = 7 * 86_400_000;
+
+/** What each provider's newest response said about its limits. Optionally persisted (non-secret windows only). */
 export class UsageStore {
     readonly #entries = new Map<string, Entry>();
     readonly #deps: UsageDeps;
@@ -891,6 +901,7 @@ export class UsageStore {
     constructor(deps: UsageDeps) {
         this.#deps = deps;
         this.#now = deps.now ?? Date.now;
+        this.#load();
     }
 
     /** A response of this provider's came. Responses that say nothing and are server errors count for nothing. */
@@ -905,12 +916,14 @@ export class UsageStore {
             }
 
             this.#entries.set(provider, { windows: [], at, silent: true });
+            this.#save();
             this.#deps.changed();
 
             return;
         }
 
         this.#entries.set(provider, { windows, at, silent: false });
+        this.#save();
 
         if (JSON.stringify(before?.windows) !== JSON.stringify(windows) || before?.silent) {
             this.#deps.changed();
@@ -924,12 +937,14 @@ export class UsageStore {
         }
 
         this.#entries.set(provider, { windows, at, silent: false });
+        this.#save();
         this.#deps.changed();
     }
 
     /** A sign-in or sign-out: the numbers were another account's. */
     forget(provider: string): void {
         if (this.#entries.delete(provider)) {
+            this.#save();
             this.#deps.changed();
         }
     }
@@ -960,5 +975,171 @@ export class UsageStore {
     /** The ids of the providers that sent a response since the server started. */
     seen(): string[] {
         return [...this.#entries.keys()];
+    }
+
+    /** Persist last-known non-secret window snapshots atomically so restarts do not blank usage. */
+    #save(): void {
+        const file = this.#deps.file;
+
+        if (file === undefined) {
+            return;
+        }
+
+        const entries: Record<string, Entry> = {};
+
+        for (const [provider, entry] of this.#entries) {
+            entries[provider] = entry;
+        }
+
+        try {
+            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+            renameSync(`${file}.tmp`, file);
+        } catch (error) {
+            this.#deps.log?.(`Provider usage not saved: ${String(error)}`);
+        }
+    }
+
+    /** Restore last-known usage snapshots from disk; a missing, stale, or damaged file is ignored cleanly. */
+    #load(): void {
+        const file = this.#deps.file;
+
+        if (file === undefined) {
+            return;
+        }
+
+        let text: string;
+
+        try {
+            text = readFileSync(file, "utf8");
+        } catch {
+            return;
+        }
+
+        try {
+            const saved = JSON.parse(text) as { version?: unknown; entries?: unknown };
+
+            if (
+                saved.version !== 1 ||
+                typeof saved.entries !== "object" ||
+                saved.entries === null ||
+                Array.isArray(saved.entries)
+            ) {
+                return;
+            }
+
+            const now = this.#now();
+
+            for (const [provider, raw] of Object.entries(
+                saved.entries as Record<string, unknown>,
+            ).slice(0, 100)) {
+                if (provider === "" || provider.length > 100) {
+                    continue;
+                }
+
+                const entry = this.#restoredEntry(raw, now);
+
+                if (entry !== undefined) {
+                    this.#entries.set(provider, entry);
+                }
+            }
+        } catch (error) {
+            this.#deps.log?.(`Provider usage file ignored: ${String(error)}`);
+        }
+    }
+
+    #restoredEntry(raw: unknown, now: number): Entry | undefined {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const obj = raw as Record<string, unknown>;
+        const at = obj.at;
+        const silent = obj.silent;
+
+        if (
+            typeof at !== "number" ||
+            !Number.isFinite(at) ||
+            at > now + 60_000 ||
+            at < now - MAX_SAVED_AGE_MS ||
+            typeof silent !== "boolean" ||
+            !Array.isArray(obj.windows)
+        ) {
+            return undefined;
+        }
+
+        if (silent) {
+            return { windows: [], at, silent: true };
+        }
+
+        const windows: UsageWindow[] = [];
+
+        for (const item of obj.windows.slice(0, 20)) {
+            const restored = this.#restoredWindow(item);
+
+            if (restored !== undefined) {
+                windows.push(restored);
+            }
+        }
+
+        if (windows.length === 0) {
+            return undefined;
+        }
+
+        // Drop entries whose windows all carried reset timestamps that already passed while down.
+        if (windows.every((window) => window.resetAt !== undefined && window.resetAt <= now)) {
+            return undefined;
+        }
+
+        return { windows, at, silent: false };
+    }
+
+    #restoredWindow(raw: unknown): UsageWindow | undefined {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const obj = raw as Record<string, unknown>;
+        const text = (value: unknown, max = 120) =>
+            typeof value === "string" && value.length <= max ? value : undefined;
+        const id = text(obj.id, 60);
+        const tag = text(obj.tag, 30);
+        const label = text(obj.label, 120);
+        const state = obj.state;
+
+        if (
+            id === undefined ||
+            id === "" ||
+            tag === undefined ||
+            label === undefined ||
+            (state !== "ok" && state !== "low" && state !== "limited")
+        ) {
+            return undefined;
+        }
+
+        const left =
+            typeof obj.left === "number" &&
+            Number.isFinite(obj.left) &&
+            obj.left >= 0 &&
+            obj.left <= 100
+                ? obj.left
+                : undefined;
+        const resetAt =
+            typeof obj.resetAt === "number" && Number.isFinite(obj.resetAt) && obj.resetAt > 0
+                ? obj.resetAt
+                : undefined;
+        const detail = text(obj.detail, 120);
+        const model = text(obj.model, 60);
+
+        return {
+            id,
+            tag,
+            label,
+            ...(left === undefined ? {} : { left }),
+            ...(obj.tiny === true ? { tiny: true as const } : {}),
+            ...(detail === undefined ? {} : { detail }),
+            ...(resetAt === undefined ? {} : { resetAt }),
+            ...(model === undefined ? {} : { model }),
+            state,
+        };
     }
 }

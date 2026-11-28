@@ -639,7 +639,11 @@ export class PocketApp {
                 };
             },
         });
-        this.usage = new UsageStore({ changed: () => this.#usageChanged() });
+        this.usage = new UsageStore({
+            changed: () => this.#usageChanged(),
+            file: join(options.dataDir, "provider-usage.json"),
+            log: (line) => this.#log(line),
+        });
         this.usageRefresher = new UsageRefresher({
             store: this.usage,
             getToken: async (providerId, signal) => {
