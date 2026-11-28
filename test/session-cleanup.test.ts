@@ -18,7 +18,7 @@ import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
+import { DeletedDoc, SessionsDoc, SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { compactSqliteDatabase } from "../src/server/sqlite-purge.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
@@ -114,7 +114,7 @@ function filesOf(id: ConversationId) {
 const archive = (id: ConversationId) =>
     app.commands.updateSession(id, owner(app), { archived: true });
 
-test("an archived session leaves the app with Pocket's own files and purges its transcript; a guest cannot", async () => {
+test("an archived session leaves the app with Pocket's own files; its SQLite rows stay until owner schedules restart purge; a guest cannot", async () => {
     const id = await worktreeSession("Old work");
     const other = await newSession(app);
     const worktree = app.sessionMeta(id)!.worktree!;
@@ -169,20 +169,12 @@ test("an archived session leaves the app with Pocket's own files and purges its 
 
     assert.deepEqual(record.folders, folders);
     assert.ok(record.done !== undefined);
-    assert.ok(record.purged !== undefined, "its SQLite rows were purged immediately");
+    assert.equal(record.purged, undefined, "SQLite rows are never deleted behind an open Harness");
     assert.ok(record.conversations.includes(Number(id)));
-
-    const sqlite = app.sqliteDatabase()!;
-    const remainingRows = (await sqlite.db.get(
-        "SELECT (SELECT COUNT(*) FROM conversations WHERE id = ?) + (SELECT COUNT(*) FROM entries WHERE conversation_id = ?) + (SELECT COUNT(*) FROM tasks WHERE conversation_id = ?) + (SELECT COUNT(*) FROM submissions WHERE conversation_id = ?) + (SELECT COUNT(*) FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?) AS n",
-        Number(id),
-        Number(id),
-        Number(id),
-        Number(id),
-        Number(id),
-    )) as { n: number };
-
-    assert.equal(remainingRows.n, 0, "all SQLite rows for the removed session are purged");
+    assert.ok(
+        (await modelTexts(app, id)).some((text) => text.includes("hello")),
+        "the transcript stays in SQLite until the owner schedules a restart purge",
+    );
 });
 
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {
@@ -617,7 +609,91 @@ test("an env file that git ignores keeps a worktree, also in an ignored folder",
     assert.ok(existsSync(env));
 });
 
-test("purging retains a removed parent's transcript while a live fork exists, then purges both once the fork leaves", async () => {
+test("R2-S1: removing a guest after removing a session with an open card never fails Harness; startup purge cleanly erases rows on restart", async () => {
+    const tempGuest = app.config.addUser("TempGuest", "guest");
+    const session = await newSession(app);
+    const other = await newSession(app);
+
+    await say(app, session, "guest card context");
+    // Write an open waiting surface card owned by tempGuest straight to SurfacesDoc (auditor R2-S1 repro).
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(SurfacesDoc, session);
+
+        doc.items["s1"] = {
+            id: "s1",
+            title: "Confirm",
+            pv: 1,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            components: [],
+            data: {},
+            waiting: {
+                taskId: 1,
+                token: "tok",
+                who: tempGuest.user.id,
+                at: Date.now(),
+            },
+        } as never;
+    }, context);
+
+    await archive(session);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [session] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+
+    // Removing the guest while the server is still running MUST NOT fail Harness!
+    await app.removeUser(owner(app), tempGuest.user.id);
+    await say(app, other, "other session stays healthy after guest removal");
+    assert.ok(
+        (await modelTexts(app, other)).some((text) =>
+            text.includes("other session stays healthy after guest removal"),
+        ),
+    );
+
+    // A plain restart WITHOUT scheduling a purge does NOT touch SQLite rows (protects 0.30 removals on upgrade).
+    await stop();
+    await start();
+    const stillThere = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(session))) as {
+        n: number;
+    };
+
+    assert.equal(stillThere.n, 1, "unscheduled restart never auto-purges SQLite rows");
+
+    // Scheduling a purge (owner-only) and restarting erases the rows BEFORE Pi Durable opens.
+    assert.equal((await call("/api/x/session-cleanup/schedule-purge", {}, guest)).status, 404);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(scheduled.data.scheduled.sessions >= 1);
+
+    await stop();
+    await start();
+    await until(
+        async () =>
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(session)]?.purged !==
+            undefined,
+        "startup purge timestamp synced to DeletedDoc",
+    );
+
+    const remaining = (await app
+        .sqliteDatabase()!
+        .db.get(
+            "SELECT (SELECT COUNT(*) FROM conversations WHERE id = ?) + (SELECT COUNT(*) FROM entries WHERE conversation_id = ?) + (SELECT COUNT(*) FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?) AS n",
+            Number(session),
+            Number(session),
+            Number(session),
+        )) as { n: number };
+
+    assert.equal(remaining.n, 0, "all SQLite rows for session were purged before Harness opened");
+    await say(app, other, "healthy after startup purge");
+    assert.ok(
+        (await modelTexts(app, other)).some((text) => text.includes("healthy after startup purge")),
+    );
+});
+
+test("startup purge retains a removed parent's transcript while a live fork exists, then purges both once the fork leaves", async () => {
     const parent = await newSession(app);
 
     await say(app, parent, "parent secret context for fork");
@@ -628,7 +704,11 @@ test("purging retains a removed parent's transcript while a live fork exists, th
     const removeParent = await call("/api/x/session-cleanup/remove", { ids: [parent] });
 
     assert.equal(removeParent.data.outcomes[0].done, true);
-    assert.ok(removeParent.data.retainedByForks >= 1);
+
+    // Even if the owner schedules a startup purge & compact now, parent stays in SQLite for the live fork.
+    await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+    await stop();
+    await start();
 
     const parentRecord = (await app.harness.snapshot(DeletedDoc, context))!.items[String(parent)]!;
 
@@ -637,10 +717,6 @@ test("purging retains a removed parent's transcript while a live fork exists, th
         undefined,
         "parent stays in SQLite while its live fork reads it",
     );
-
-    // Restart and confirm the child fork still reads the full inherited transcript from SQLite.
-    await stop();
-    await start();
     assert.ok(
         (await modelTexts(app, child)).some((text) =>
             text.includes("parent secret context for fork"),
@@ -648,29 +724,35 @@ test("purging retains a removed parent's transcript while a live fork exists, th
         "live fork still reads inherited history across restart",
     );
 
-    // Removing the child fork now purges BOTH child and parent from SQLite!
+    // Removing the child fork and scheduling a restart purge now purges BOTH child and parent!
     await archive(child);
     const removeChild = await call("/api/x/session-cleanup/remove", { ids: [child] });
 
     assert.equal(removeChild.data.outcomes[0].done, true);
-    assert.ok(removeChild.data.purgedSessions >= 2);
+    await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+    await stop();
+    await start();
+    await until(async () => {
+        const items = (await app.harness.snapshot(DeletedDoc, context))?.items ?? {};
 
-    const deletedAfter = (await app.harness.snapshot(DeletedDoc, context))!.items;
+        return (
+            items[String(parent)]?.purged !== undefined &&
+            items[String(child)]?.purged !== undefined
+        );
+    }, "both parent and child marked purged after restart");
 
-    assert.ok(deletedAfter[String(parent)]?.purged !== undefined);
-    assert.ok(deletedAfter[String(child)]?.purged !== undefined);
-
-    const sqlite = app.sqliteDatabase()!;
-    const remaining = (await sqlite.db.get(
-        "SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)",
-        Number(parent),
-        Number(child),
-    )) as { n: number };
+    const remaining = (await app
+        .sqliteDatabase()!
+        .db.get(
+            "SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)",
+            Number(parent),
+            Number(child),
+        )) as { n: number };
 
     assert.equal(remaining.n, 0, "both parent and child are gone from SQLite");
 });
 
-test("removing a large session and compacting shrinks pocket.sqlite on disk and keeps future sessions healthy", async () => {
+test("scheduling purge with compaction shrinks pocket.sqlite on restart and keeps future sessions healthy", async () => {
     const big = await newSession(app);
     const payload = "A".repeat(200_000);
 
@@ -700,30 +782,48 @@ test("removing a large session and compacting shrinks pocket.sqlite on disk and 
     const removed = await call("/api/x/session-cleanup/remove", { ids: [big] });
 
     assert.equal(removed.data.outcomes[0].done, true);
-    assert.ok(removed.data.dbFreedBytes > 500_000, "database compaction reclaims disk space");
-    assert.ok(dbSize() < sizeBefore - 500_000, "pocket.sqlite actually shrank on disk");
 
-    // Compact route also works on demand and is owner-only.
-    assert.equal((await call("/api/x/session-cleanup/compact", {}, guest)).status, 404);
-    const compacted = await call("/api/x/session-cleanup/compact", {});
+    // Schedule + cancel works cleanly.
+    const sched1 = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
 
-    assert.equal(compacted.status, 200);
-    assert.ok(compacted.data.afterBytes > 0);
+    assert.equal(sched1.status, 200);
+    const cancelled = await call("/api/x/session-cleanup/cancel-purge", {});
 
-    // Restart and verify new sessions and commits continue cleanly with no ID collisions.
+    assert.equal(cancelled.data.cancelled, true);
+
+    // Re-schedule with compaction and restart: pocket.sqlite shrinks before Pi Durable opens.
+    const sched2 = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+
+    assert.equal(sched2.status, 200);
     await stop();
     await start();
+    await until(
+        async () =>
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(big)]?.purged !==
+            undefined,
+        "big session marked purged",
+    );
+
+    assert.ok(dbSize() < sizeBefore - 500_000, "pocket.sqlite actually shrank on disk");
+
+    const statusAfter = (await call("/api/x/session-cleanup/plan", { olderThanDays: 0 })).data
+        .storage;
+
+    assert.equal(statusAfter.scheduledPurge, null);
+    assert.ok(statusAfter.lastPurge.compacted === true);
+    assert.ok(statusAfter.lastPurge.freedBytes > 500_000);
+
     const fresh = await newSession(app);
 
-    await say(app, fresh, "still healthy after purge and vacuum");
+    await say(app, fresh, "still healthy after startup purge and vacuum");
     assert.ok(
         (await modelTexts(app, fresh)).some((text) =>
-            text.includes("still healthy after purge and vacuum"),
+            text.includes("still healthy after startup purge and vacuum"),
         ),
     );
 });
 
-test("async remove and compact jobs report live progress and finish cleanly without blocking HTTP", async () => {
+test("async remove job reports live progress and finishes cleanly without blocking HTTP", async () => {
     const first = await newSession(app);
     const second = await newSession(app);
 
@@ -757,18 +857,6 @@ test("async remove and compact jobs report live progress and finish cleanly with
 
     assert.equal(finishedJob?.removedCount, 2);
     assert.equal(finishedJob?.failedCount, 0);
-    assert.ok((finishedJob?.purgedSessions ?? 0) >= 2);
-
-    const compactStart = await call("/api/x/session-cleanup/compact", { async: true });
-
-    assert.equal(compactStart.status, 200);
-    assert.equal(compactStart.data.job.kind, "compact");
-
-    await until(async () => {
-        const res = await call("/api/x/session-cleanup/job");
-
-        return res.data.job?.kind === "compact" && res.data.job?.phase === "done";
-    }, "async compact job to complete");
 });
 
 test("compactSqliteDatabase refuses safely when free disk or temp space is insufficient", async () => {

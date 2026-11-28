@@ -81,7 +81,7 @@ const SANDBOX_ID_PATTERN = /^[a-z0-9][a-z0-9-]{3,47}$/;
 const MAX_AGENTS_MD_BYTES = 32 * 1024;
 const MAX_AGENTS_MD_READ_BYTES = 1 * 1024 * 1024;
 
-export const MAX_SNAPSHOT_ARCHIVE_BYTES = 256 * 1024 * 1024;
+export const MAX_SNAPSHOT_ARCHIVE_BYTES = 512 * 1024 * 1024;
 const DEFAULT_CAPTURE_MAX_BYTES = 1 * 1024 * 1024;
 
 export function sandboxUri(id: string): string {
@@ -758,6 +758,18 @@ export class SandboxManager {
         if (unpacked.exitCode !== 0) {
             throw new Error(`Failed to restore sandbox workspace snapshot: ${unpacked.stderr}`);
         }
+
+        // Fresh guest rootfs after snapshot restore needs git identity + safe.directory configured just like initial seed.
+        await execCapture(
+            vm,
+            [
+                "/bin/sh",
+                "-c",
+                'if command -v git >/dev/null 2>&1; then git config --global user.name "Pi Sandbox" && git config --global user.email "sandbox@localhost" && git config --global safe.directory /workspace; fi',
+            ],
+            "/",
+            signal,
+        ).catch(() => undefined);
     }
 
     /**

@@ -101,7 +101,7 @@ function guestError(error: unknown): GuestError {
     return result;
 }
 
-function wrapFs(
+export function wrapFs(
     vm: any,
     runShell: (script: string, ...args: string[]) => Promise<number>,
 ): GuestFs {
@@ -151,7 +151,10 @@ function wrapFs(
                         const chunks: Uint8Array[] = [];
                         let total = 0;
 
-                        for await (const chunk of vm.fs.readFileStream(path, { signal })) {
+                        // `readFileStream` is async in Gondolin 0.14.0: it resolves to the stream.
+                        const stream = await vm.fs.readFileStream(path, { signal });
+
+                        for await (const chunk of stream) {
                             const part =
                                 chunk instanceof Uint8Array
                                     ? chunk
@@ -165,6 +168,7 @@ function wrapFs(
                                 ) as GuestError;
 
                                 error.code = "EFBIG";
+                                stream.destroy?.();
 
                                 throw error;
                             }

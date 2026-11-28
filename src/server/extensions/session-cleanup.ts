@@ -87,15 +87,21 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         return { outcomes: await cleanup.remove(request.user.id, named(request)) };
     });
 
-    web.route("POST", "compact", async (request) => {
-        if (request.body.async === true && typeof cleanup.startCompact === "function") {
-            return { job: cleanup.startCompact(request.user.id) };
+    web.route("POST", "schedule-purge", async (request) => {
+        if (typeof cleanup.schedulePurge !== "function") {
+            throw web.error(501, "Restart the server to schedule a database purge.");
         }
 
-        if (typeof cleanup.purgeAndCompact !== "function") {
-            throw web.error(501, "Restart the server to compact the database.");
+        const compact = request.body.compact === true;
+
+        return { scheduled: await cleanup.schedulePurge(request.user.id, { compact }) };
+    });
+
+    web.route("POST", "cancel-purge", async (request) => {
+        if (typeof cleanup.cancelPurge !== "function") {
+            throw web.error(501, "Restart the server to manage a scheduled database purge.");
         }
 
-        return cleanup.purgeAndCompact(request.user.id);
+        return cleanup.cancelPurge(request.user.id);
     });
 }

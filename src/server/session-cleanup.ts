@@ -1,7 +1,9 @@
 /**
- * Removing a session takes it out of the app, deletes Pocket's own files (worktree, uploads, background logs), and
- * purges the session's transcript and documents from `pocket.sqlite` once no live fork still reads them, then compacts
- * the database to reclaim disk space. `pocket.deleted` records each removal so a restart finishes anything interrupted.
+ * Removing a session takes it out of the app and deletes Pocket's own files (worktree, uploads, background logs, and
+ * artifacts) through normal Pi Durable commits — never mutating SQLite behind a live `Harness`. `pocket.deleted`
+ * records each removed session; when the owner explicitly schedules a database purge (`pending-purge.json`), the next
+ * startup runs `runStartupPurgeIfScheduled()` BEFORE Pi Durable opens `SqliteStorage`/`Harness` so purged rows can
+ * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
@@ -28,13 +30,14 @@ import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
 import { isEnvFile } from "./secrets.ts";
 import {
-    AUTO_VACUUM_MAX_BYTES,
-    checkpointPassive,
-    compactSqliteDatabase,
+    checkCompactSpace,
+    clearPendingPurge,
     databaseStats,
     estimateConversationBytesMap,
-    purgeConversationsFromSqlite,
-    sqliteDiskBytes,
+    readLastPurge,
+    readPendingPurge,
+    writeLastPurge,
+    writePendingPurge,
 } from "./sqlite-purge.ts";
 import { inWorktree, removeWorktree, type Worktree } from "./worktrees.ts";
 
@@ -86,6 +89,22 @@ function noUploads(): UploadEstimate {
 
 export type CleanupOutcome = { id: number; done: boolean; why?: string; bytes?: number };
 
+export type ScheduledPurgeSummary = {
+    sessions: number;
+    compact: boolean;
+    requestedAt: number;
+};
+
+export type LastPurgeSummary = {
+    completedAt: number;
+    purgedSessions: number;
+    keptForForks: number;
+    compacted: boolean;
+    freedBytes: number;
+    afterBytes: number;
+    error?: string;
+};
+
 export type StorageStatus = {
     fileBytes: number;
     freeBytes: number;
@@ -94,34 +113,19 @@ export type StorageStatus = {
     largeDatabase: boolean;
     pendingPurge: number;
     retainedByForks: number;
+    scheduledPurge: ScheduledPurgeSummary | null;
+    lastPurge: LastPurgeSummary | null;
 };
 
 export type RemoveResult = {
     outcomes: CleanupOutcome[];
-    purgedSessions: number;
-    retainedByForks: number;
-    dbFreedBytes: number;
-    compacted: boolean;
-    reclaimableBytes: number;
 };
 
-export type PurgeCompactResult = {
-    purgedSessions: number;
-    purgedConversations: number;
-    retainedByForks: number;
-    beforeBytes: number;
-    afterBytes: number;
-    freedBytes: number;
-    compacted: boolean;
-    reclaimableBytes: number;
-};
-
-export type CleanupJobPhase =
-    "removing" | "releasing" | "purging" | "compacting" | "done" | "failed";
+export type CleanupJobPhase = "removing" | "releasing" | "done" | "failed";
 
 export type CleanupJob = {
     id: string;
-    kind: "remove" | "compact";
+    kind: "remove";
     phase: CleanupJobPhase;
     detail: string;
     completed: number;
@@ -130,12 +134,6 @@ export type CleanupJob = {
     failedCount: number;
     firstError?: string;
     fileBytesFreed: number;
-    purgedSessions: number;
-    retainedByForks: number;
-    dbFreedBytes: number;
-    compacted: boolean;
-    reclaimableBytes: number;
-    afterBytes?: number;
     startedAt: number;
     finishedAt?: number;
     error?: string;
@@ -342,7 +340,6 @@ function uploadRetention(
 export class SessionCleanup {
     readonly #app: PocketApp;
     #resuming: Promise<void> | undefined;
-    #purgeLock: Promise<unknown> = Promise.resolve();
     #job: CleanupJob | undefined;
 
     constructor(app: PocketApp) {
@@ -787,7 +784,7 @@ export class SessionCleanup {
         return (await this.removeWithStats(userId, ids)).outcomes;
     }
 
-    /** Starts a background removal + SQLite purge + VACUUM job so large batches never hit proxy timeouts. */
+    /** Starts a background session-removal job so large batches never hit proxy timeouts. */
     startRemove(userId: string, ids: readonly unknown[]): CleanupJob {
         this.#requireOwner(userId);
 
@@ -806,22 +803,12 @@ export class SessionCleanup {
             removedCount: 0,
             failedCount: 0,
             fileBytesFreed: 0,
-            purgedSessions: 0,
-            retainedByForks: 0,
-            dbFreedBytes: 0,
-            compacted: false,
-            reclaimableBytes: 0,
             startedAt: Date.now(),
         };
 
         this.#job = job;
         void this.#runRemoveWithProgress(userId, validated, job)
-            .then((result) => {
-                job.purgedSessions = result.purgedSessions;
-                job.retainedByForks = result.retainedByForks;
-                job.dbFreedBytes = result.dbFreedBytes;
-                job.compacted = result.compacted;
-                job.reclaimableBytes = result.reclaimableBytes;
+            .then(() => {
                 job.phase = "done";
                 job.detail =
                     job.failedCount === 0
@@ -839,65 +826,7 @@ export class SessionCleanup {
         return { ...job };
     }
 
-    /** Starts a background SQLite purge + VACUUM job so compacting multi-GB databases never hits proxy timeouts. */
-    startCompact(userId: string): CleanupJob {
-        this.#requireOwner(userId);
-
-        if (this.#isJobRunning()) {
-            throw new HttpError(409, "A session cleanup job is already running.");
-        }
-
-        const job: CleanupJob = {
-            id: randomUUID(),
-            kind: "compact",
-            phase: "purging",
-            detail: "Purging removed sessions from database…",
-            completed: 0,
-            total: 0,
-            removedCount: 0,
-            failedCount: 0,
-            fileBytesFreed: 0,
-            purgedSessions: 0,
-            retainedByForks: 0,
-            dbFreedBytes: 0,
-            compacted: false,
-            reclaimableBytes: 0,
-            startedAt: Date.now(),
-        };
-
-        this.#job = job;
-        void (async () => {
-            await this.#resuming?.catch(() => undefined);
-
-            const result = await this.#purgeDeleted({
-                compact: true,
-                forceCompact: true,
-                onPhase: (phase, detail) => {
-                    job.phase = phase;
-                    job.detail = detail;
-                },
-            });
-
-            job.purgedSessions = result.purgedSessions;
-            job.retainedByForks = result.retainedByForks;
-            job.dbFreedBytes = result.freedBytes;
-            job.compacted = result.compacted;
-            job.reclaimableBytes = result.reclaimableBytes;
-            job.afterBytes = result.afterBytes;
-            job.phase = "done";
-            job.detail = "Database compacted.";
-            job.finishedAt = Date.now();
-        })().catch((error: unknown) => {
-            job.phase = "failed";
-            job.error = describe(error);
-            job.detail = job.error;
-            job.finishedAt = Date.now();
-        });
-
-        return { ...job };
-    }
-
-    /** Removes the chosen sessions, purges eligible removed sessions from SQLite, and compacts the database. */
+    /** Removes the chosen sessions and deletes Pocket's own files (SQLite purge runs only before Harness opens on restart). */
     async removeWithStats(userId: string, ids: readonly unknown[]): Promise<RemoveResult> {
         this.#requireOwner(userId);
 
@@ -921,7 +850,7 @@ export class SessionCleanup {
             return count;
         };
 
-        // Forks before the sessions they came from: a parent's uploads and transcript go only once no fork that stays reads them.
+        // Forks before the sessions they came from: a parent's uploads go only once no fork that stays reads them.
         const chosen = [...named].sort((a, b) => depth(b) - depth(a));
         const removed = new Set<number>();
         const outcomes = new Map<number, CleanupOutcome>();
@@ -968,12 +897,6 @@ export class SessionCleanup {
             }
         }
 
-        let purgedSessions = 0;
-        let retainedByForks = 0;
-        let dbFreedBytes = 0;
-        let compacted = false;
-        let reclaimableBytes = 0;
-
         if (removed.size > 0) {
             if (job !== undefined) {
                 job.phase = "releasing";
@@ -985,57 +908,17 @@ export class SessionCleanup {
             await this.#releaseUploads().catch((error: unknown) =>
                 this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
             );
-
-            const purged = await this.#purgeDeleted({
-                compact: true,
-                onPhase:
-                    job === undefined
-                        ? undefined
-                        : (phase, detail) => {
-                              job.phase = phase;
-                              job.detail = detail;
-                          },
-            }).catch((error: unknown) => {
-                this.#app.log(
-                    `Removed sessions could not be purged from SQLite: ${describe(error)}`,
-                );
-
-                return undefined;
-            });
-
-            if (purged !== undefined) {
-                purgedSessions = purged.purgedSessions;
-                retainedByForks = purged.retainedByForks;
-                dbFreedBytes = purged.freedBytes;
-                compacted = purged.compacted;
-                reclaimableBytes = purged.reclaimableBytes;
-            }
         }
 
         return {
             outcomes: named.map((id) => outcomes.get(Number(id))!),
-            purgedSessions,
-            retainedByForks,
-            dbFreedBytes,
-            compacted,
-            reclaimableBytes,
         };
     }
 
-    /** Current database disk usage and how many previously removed sessions can be purged. */
-    async storageStatus(userId: string): Promise<StorageStatus> {
-        this.#requireOwner(userId);
-        const sqlite = this.#app.sqliteDatabase();
-        const stats =
-            sqlite === undefined
-                ? {
-                      fileBytes: 0,
-                      freeBytes: 0,
-                      availableBytes: 0,
-                      estimatedCompactBytes: 0,
-                      largeDatabase: false,
-                  }
-                : await databaseStats(sqlite.db, sqlite.path);
+    async #eligibleForPurge(): Promise<{
+        eligible: Record<string, number[]>;
+        retainedByForks: number;
+    }> {
         const sessions = (await this.#app.harness.snapshot(SessionsDoc, context))?.items ?? {};
         const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
         const unpurged = Object.entries(items).filter(
@@ -1061,7 +944,37 @@ export class SessionCleanup {
             }
         }
 
-        const retainedByForks = unpurged.filter(([key]) => retained.has(key)).length;
+        const eligible: Record<string, number[]> = {};
+        let retainedByForks = 0;
+
+        for (const [key, record] of unpurged) {
+            if (retained.has(key)) {
+                retainedByForks++;
+            } else if (record.conversations.length > 0) {
+                eligible[key] = [...record.conversations];
+            }
+        }
+
+        return { eligible, retainedByForks };
+    }
+
+    /** Current database disk usage, removed sessions awaiting purge, and any scheduled startup maintenance. */
+    async storageStatus(userId: string): Promise<StorageStatus> {
+        this.#requireOwner(userId);
+        const sqlite = this.#app.sqliteDatabase();
+        const stats =
+            sqlite === undefined
+                ? {
+                      fileBytes: 0,
+                      freeBytes: 0,
+                      availableBytes: 0,
+                      estimatedCompactBytes: 0,
+                      largeDatabase: false,
+                  }
+                : await databaseStats(sqlite.db, sqlite.path);
+        const { eligible, retainedByForks } = await this.#eligibleForPurge();
+        const pending = readPendingPurge(this.#app.dataDir);
+        const last = readLastPurge(this.#app.dataDir);
 
         return {
             fileBytes: stats.fileBytes,
@@ -1069,17 +982,80 @@ export class SessionCleanup {
             availableBytes: stats.availableBytes,
             estimatedCompactBytes: stats.estimatedCompactBytes,
             largeDatabase: stats.largeDatabase,
-            pendingPurge: Math.max(0, unpurged.length - retainedByForks),
+            pendingPurge: Object.keys(eligible).length,
             retainedByForks,
+            scheduledPurge:
+                pending === undefined
+                    ? null
+                    : {
+                          sessions: Object.keys(pending.groups).length,
+                          compact: pending.compact,
+                          requestedAt: pending.requestedAt,
+                      },
+            lastPurge:
+                last === undefined
+                    ? null
+                    : {
+                          completedAt: last.completedAt,
+                          purgedSessions: last.purgedKeys.length,
+                          keptForForks: last.keptKeys.length,
+                          compacted: last.compacted,
+                          freedBytes: last.freedBytes,
+                          afterBytes: last.afterBytes,
+                          ...(last.error === undefined ? {} : { error: last.error }),
+                      },
         };
     }
 
-    /** Purges any previously removed sessions that no live fork reads and compacts `pocket.sqlite`. */
-    async purgeAndCompact(userId: string): Promise<PurgeCompactResult> {
+    /**
+     * Schedules a pre-open SQLite purge (and optional `VACUUM`) for the next server restart.
+     * Nothing is deleted from SQLite while Pi Durable's `Harness` is open.
+     */
+    async schedulePurge(
+        userId: string,
+        options: { compact?: boolean } = {},
+    ): Promise<ScheduledPurgeSummary> {
         this.#requireOwner(userId);
         await this.#resuming?.catch(() => undefined);
 
-        return this.#purgeDeleted({ compact: true, forceCompact: true });
+        const compact = options.compact === true;
+        const { eligible } = await this.#eligibleForPurge();
+        const sessions = Object.keys(eligible).length;
+
+        if (sessions === 0 && !compact) {
+            throw new HttpError(400, "There are no removed sessions waiting to be purged.");
+        }
+
+        if (compact) {
+            const sqlite = this.#app.sqliteDatabase();
+
+            if (sqlite !== undefined) {
+                try {
+                    await checkCompactSpace(sqlite.db, sqlite.path);
+                } catch (error) {
+                    throw new HttpError(409, describe(error));
+                }
+            }
+        }
+
+        const requestedAt = Date.now();
+
+        writePendingPurge(this.#app.dataDir, {
+            version: 1,
+            requestedAt,
+            requestedBy: userId,
+            compact,
+            groups: eligible,
+        });
+
+        return { sessions, compact, requestedAt };
+    }
+
+    /** Cancels a scheduled startup database purge before the server restarts. */
+    cancelPurge(userId: string): { cancelled: boolean } {
+        this.#requireOwner(userId);
+
+        return { cancelled: clearPendingPurge(this.#app.dataDir) };
     }
 
     async #removeOne(
@@ -1387,115 +1363,29 @@ export class SessionCleanup {
         }
     }
 
-    #purgeDeleted(options: {
-        compact: boolean;
-        forceCompact?: boolean;
-        onPhase?: (phase: CleanupJobPhase, detail: string) => void;
-    }): Promise<PurgeCompactResult> {
-        const run = this.#purgeLock.then(
-            () => this.#runPurgeDeleted(options),
-            () => this.#runPurgeDeleted(options),
-        );
+    /** Records `purged` timestamps in `DeletedDoc` for any rows purged before Pi Durable opened on this startup. */
+    async #syncLastStartupPurge(): Promise<void> {
+        const last = readLastPurge(this.#app.dataDir);
 
-        this.#purgeLock = run.then(
-            () => undefined,
-            () => undefined,
-        );
-
-        return run;
-    }
-
-    async #runPurgeDeleted(options: {
-        compact: boolean;
-        forceCompact?: boolean;
-        onPhase?: (phase: CleanupJobPhase, detail: string) => void;
-    }): Promise<PurgeCompactResult> {
-        const sqlite = this.#app.sqliteDatabase();
-
-        if (sqlite === undefined) {
-            return {
-                purgedSessions: 0,
-                purgedConversations: 0,
-                retainedByForks: 0,
-                beforeBytes: 0,
-                afterBytes: 0,
-                freedBytes: 0,
-                compacted: false,
-                reclaimableBytes: 0,
-            };
+        if (last === undefined || last.synced || last.purgedKeys.length === 0) {
+            return;
         }
 
-        options.onPhase?.("purging", "Deleting removed sessions from database…");
-        await yieldTurn();
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DeletedDoc);
 
-        const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
-        const groups = new Map<string, readonly number[]>();
+            for (const key of last.purgedKeys) {
+                const item = doc.items[key];
 
-        for (const [key, record] of Object.entries(items)) {
-            if (record.done !== undefined && record.purged === undefined) {
-                groups.set(key, record.conversations);
-            }
-        }
-
-        const result = await purgeConversationsFromSqlite(sqlite.db, groups);
-
-        if (result.purgedConversations.length > 0) {
-            this.#app.forgetConversations(result.purgedConversations);
-        }
-
-        if (result.purgedKeys.length > 0) {
-            const now = Date.now();
-
-            await this.#app.harness.commit(async (tx) => {
-                const doc = await tx.doc(DeletedDoc);
-
-                for (const key of result.purgedKeys) {
-                    const item = doc.items[key];
-
-                    if (item !== undefined && item.purged === undefined) {
-                        item.purged = now;
-                    }
+                if (item !== undefined && item.purged === undefined) {
+                    item.purged = last.completedAt;
                 }
-            }, context);
-        }
-
-        // Only auto-VACUUM small databases; larger ones free pages immediately for SQLite to reuse without blocking.
-        const canAutoCompact =
-            options.compact &&
-            result.rowsDeleted > 0 &&
-            sqliteDiskBytes(sqlite.path) <= AUTO_VACUUM_MAX_BYTES;
-        const shouldCompact = options.forceCompact === true || canAutoCompact;
-
-        if (shouldCompact) {
-            options.onPhase?.(
-                "compacting",
-                "Rewriting pocket.sqlite to reclaim disk space — Pi Pocket may pause briefly…",
-            );
-            await yieldTurn();
-        } else if (result.rowsDeleted > 0) {
-            await checkpointPassive(sqlite.db).catch(() => undefined);
-        }
-
-        const compacted = shouldCompact
-            ? await compactSqliteDatabase(sqlite.db, sqlite.path)
-            : { beforeBytes: 0, afterBytes: 0, freedBytes: 0 };
-        const postStats = shouldCompact
-            ? undefined
-            : await databaseStats(sqlite.db, sqlite.path).catch(() => undefined);
-
-        return {
-            purgedSessions: result.purgedKeys.length,
-            purgedConversations: result.purgedConversations.length,
-            retainedByForks: result.keptKeys.length,
-            beforeBytes: compacted.beforeBytes,
-            afterBytes: compacted.afterBytes,
-            freedBytes: compacted.freedBytes,
-            compacted: shouldCompact,
-            reclaimableBytes: postStats?.freeBytes ?? 0,
-        };
+            }
+        }, context);
+        writeLastPurge(this.#app.dataDir, { ...last, synced: true });
     }
 
-    /** Also removes uploads that no fork reads any more, and purges any unpurged removed sessions from SQLite. */
+    /** Finishes crash-interrupted removals, releases uploads no fork reads, and records any pre-open startup purge. */
     resume(): Promise<void> {
         const work = this.#runResume();
 
@@ -1509,6 +1399,9 @@ export class SessionCleanup {
     }
 
     async #runResume(): Promise<void> {
+        await this.#syncLastStartupPurge().catch((error: unknown) =>
+            this.#app.log(`Could not record startup database purge: ${describe(error)}`),
+        );
         const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
 
         for (const [key, record] of Object.entries(items)) {
@@ -1522,9 +1415,6 @@ export class SessionCleanup {
 
         await this.#releaseUploads().catch((error: unknown) =>
             this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
-        );
-        await this.#purgeDeleted({ compact: true }).catch((error: unknown) =>
-            this.#app.log(`Removed sessions could not be purged from SQLite: ${describe(error)}`),
         );
     }
 }

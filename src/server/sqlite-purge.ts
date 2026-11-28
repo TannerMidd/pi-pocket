@@ -1,33 +1,68 @@
 /**
- * True deletion of removed sessions from Pi Pocket's SQLite database (`pocket.sqlite`) and disk compaction (`VACUUM`).
+ * Startup-only deletion of removed sessions from Pi Pocket's SQLite database (`pocket.sqlite`) and optional disk
+ * compaction (`VACUUM`).
  *
- * Pi Durable does not yet expose a conversation-purge API, so `session-cleanup.ts` records removed sessions in
- * `pocket.deleted` (`DeletedDoc`). Once a removed session's work is finished and no surviving conversation forks from
- * or owns any conversation in it, this module deletes its rows from Pi Durable's SQLite tables in one atomic
- * transaction serialized on the same `NodeSqliteDatabase` queue that `SqliteStorage` uses, then reclaims disk pages
- * with `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`.
+ * Pi Durable caches conversations and document trackers while its `Harness` is open, so SQLite rows are NEVER deleted
+ * behind a running `Harness`. Instead, when the owner schedules a purge from Session cleanup, Pi Pocket writes
+ * `<dataDir>/pending-purge.json`. On the next server startup — BEFORE `SqliteStorage.open()` and `Harness.open()` are
+ * called — `runStartupPurgeIfScheduled()` deletes the eligible removed sessions in one atomic transaction, optionally
+ * runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`, and writes `<dataDir>/last-purge.json` so `SessionCleanup.resume()`
+ * can mark those entries `purged` through a normal `Harness.commit()`.
  *
  * Safety invariants:
+ * - Never touches `pocket.sqlite` for writes while `Harness` is open.
+ * - Never auto-purges sessions on upgrade without explicit owner action (`pending-purge.json`).
  * - Never touches `durable_metadata` (`next_id`, `next_seq` only ever move forward, so IDs are never reused),
  *   `durable_schema`, or `scope_kind = 'session'` documents.
  * - Never deletes any conversation with a non-terminal task or an active (`queued`/`placed`) submission.
  * - Never deletes any conversation still referenced (directly or transitively) via `parent.conversationId` or
  *   `owner_conversation_id` by any surviving conversation.
  */
-import { statfsSync, statSync } from "node:fs";
+import {
+    existsSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    statfsSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 /** Maximum IDs per `json_each(?)` batch to keep statement payloads modest even for huge sessions. */
 const CHUNK = 5_000;
 
-/**
- * Only auto-VACUUM after session removal when the database is at most this size (256 MiB).
- * Larger databases still purge rows immediately (freeing internal pages for SQLite to reuse with no pause or extra
- * disk usage) and let the owner trigger manual compaction with an explicit disk-space check and pause warning.
- */
-export const AUTO_VACUUM_MAX_BYTES = 256 * 1024 * 1024;
+/** Databases above 256 MiB show an explicit pause/space warning and confirmation before scheduling `VACUUM`. */
+export const LARGE_DATABASE_BYTES = 256 * 1024 * 1024;
+
+export const PENDING_PURGE_FILE = "pending-purge.json";
+export const LAST_PURGE_FILE = "last-purge.json";
+
+export type PendingPurgePlan = {
+    version: 1;
+    requestedAt: number;
+    requestedBy: string;
+    compact: boolean;
+    /** Map of `DeletedDoc` key -> conversation IDs authorized for pre-open SQLite purge. */
+    groups: Record<string, number[]>;
+};
+
+export type LastPurgeRecord = {
+    version: 1;
+    completedAt: number;
+    purgedKeys: string[];
+    purgedConversations: number[];
+    keptKeys: string[];
+    rowsDeleted: number;
+    compacted: boolean;
+    beforeBytes: number;
+    afterBytes: number;
+    freedBytes: number;
+    synced: boolean;
+    error?: string;
+};
 
 export type DatabaseStats = {
     fileBytes: number;
@@ -108,7 +143,7 @@ export async function databaseStats(
         freeBytes,
         availableBytes,
         estimatedCompactBytes: requiredCompactSpaceBytes(fileBytes, freeBytes),
-        largeDatabase: fileBytes > AUTO_VACUUM_MAX_BYTES,
+        largeDatabase: fileBytes > LARGE_DATABASE_BYTES,
     };
 }
 
@@ -511,9 +546,131 @@ function formatMiB(bytes: number): string {
     return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 }
 
-/** Non-blocking passive checkpoint to keep WAL tidy without pausing readers when skipping full `VACUUM`. */
-export async function checkpointPassive(db: NodeSqliteDatabase): Promise<void> {
-    await db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+function writeJsonAtomic(file: string, value: unknown): void {
+    const tmp = `${file}.${process.pid}.tmp`;
+
+    writeFileSync(tmp, `${JSON.stringify(value, null, "\t")}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+}
+
+export function readPendingPurge(dataDir: string): PendingPurgePlan | undefined {
+    const file = join(dataDir, PENDING_PURGE_FILE);
+
+    if (!existsSync(file)) {
+        return undefined;
+    }
+
+    try {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<PendingPurgePlan>;
+
+        if (
+            parsed.version !== 1 ||
+            typeof parsed.requestedAt !== "number" ||
+            typeof parsed.requestedBy !== "string" ||
+            typeof parsed.compact !== "boolean" ||
+            parsed.groups === null ||
+            typeof parsed.groups !== "object"
+        ) {
+            return undefined;
+        }
+
+        const groups: Record<string, number[]> = {};
+
+        for (const [key, list] of Object.entries(parsed.groups)) {
+            if (Array.isArray(list)) {
+                const clean = list.filter(
+                    (id): id is number =>
+                        typeof id === "number" && Number.isSafeInteger(id) && id > 0,
+                );
+
+                if (clean.length > 0) {
+                    groups[key] = clean;
+                }
+            }
+        }
+
+        return {
+            version: 1,
+            requestedAt: parsed.requestedAt,
+            requestedBy: parsed.requestedBy,
+            compact: parsed.compact,
+            groups,
+        };
+    } catch {
+        return undefined;
+    }
+}
+
+export function writePendingPurge(dataDir: string, plan: PendingPurgePlan): void {
+    writeJsonAtomic(join(dataDir, PENDING_PURGE_FILE), plan);
+}
+
+export function clearPendingPurge(dataDir: string): boolean {
+    const file = join(dataDir, PENDING_PURGE_FILE);
+
+    if (!existsSync(file)) {
+        return false;
+    }
+
+    rmSync(file, { force: true });
+
+    return true;
+}
+
+export function readLastPurge(dataDir: string): LastPurgeRecord | undefined {
+    const file = join(dataDir, LAST_PURGE_FILE);
+
+    if (!existsSync(file)) {
+        return undefined;
+    }
+
+    try {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<LastPurgeRecord>;
+
+        if (
+            parsed.version !== 1 ||
+            typeof parsed.completedAt !== "number" ||
+            !Array.isArray(parsed.purgedKeys)
+        ) {
+            return undefined;
+        }
+
+        return parsed as LastPurgeRecord;
+    } catch {
+        return undefined;
+    }
+}
+
+export function writeLastPurge(dataDir: string, record: LastPurgeRecord): void {
+    writeJsonAtomic(join(dataDir, LAST_PURGE_FILE), record);
+}
+
+/** Validates sufficient free space on both the database filesystem and `tmpdir()` before running `VACUUM`. */
+export async function checkCompactSpace(
+    db: NodeSqliteDatabase,
+    dbPath: string,
+    options: { availableBytesOverride?: number; tempAvailableBytesOverride?: number } = {},
+): Promise<DatabaseStats> {
+    const stats = await databaseStats(db, dbPath);
+    const available = options.availableBytesOverride ?? availableDiskBytes(dirname(dbPath));
+    const needed = stats.estimatedCompactBytes;
+
+    if (available !== undefined && available < needed) {
+        throw new Error(
+            `Not enough free disk space to compact database (need about ${formatMiB(needed)} free, ${formatMiB(available)} available). You can still purge removed sessions without compacting and SQLite will reuse their space automatically.`,
+        );
+    }
+
+    const tempAvail = options.tempAvailableBytesOverride ?? availableDiskBytes(tmpdir());
+    const tempNeeded = Math.max(0, stats.fileBytes - stats.freeBytes) + 32 * 1024 * 1024;
+
+    if (tempAvail !== undefined && tempAvail < tempNeeded) {
+        throw new Error(
+            `Not enough free temporary space in ${tmpdir()} to compact database (need about ${formatMiB(tempNeeded)} free, ${formatMiB(tempAvail)} available). You can still purge removed sessions without compacting and SQLite will reuse their space automatically.`,
+        );
+    }
+
+    return stats;
 }
 
 /**
@@ -525,25 +682,7 @@ export async function compactSqliteDatabase(
     dbPath: string,
     options: { availableBytesOverride?: number; tempAvailableBytesOverride?: number } = {},
 ): Promise<CompactResult> {
-    const stats = await databaseStats(db, dbPath);
-    const available = options.availableBytesOverride ?? availableDiskBytes(dirname(dbPath));
-    const needed = stats.estimatedCompactBytes;
-
-    if (available !== undefined && available < needed) {
-        throw new Error(
-            `Not enough free disk space to compact database (need about ${formatMiB(needed)} free, ${formatMiB(available)} available). Deleted sessions are already purged and SQLite will reuse their space automatically.`,
-        );
-    }
-
-    const tempAvail = options.tempAvailableBytesOverride ?? availableDiskBytes(tmpdir());
-    const tempNeeded = Math.max(0, stats.fileBytes - stats.freeBytes) + 32 * 1024 * 1024;
-
-    if (tempAvail !== undefined && tempAvail < tempNeeded) {
-        throw new Error(
-            `Not enough free temporary space in ${tmpdir()} to compact database (need about ${formatMiB(tempNeeded)} free, ${formatMiB(tempAvail)} available). Deleted sessions are already purged and SQLite will reuse their space automatically.`,
-        );
-    }
-
+    const stats = await checkCompactSpace(db, dbPath, options);
     const beforeBytes = stats.fileBytes;
 
     await db.exec("VACUUM");
@@ -555,4 +694,93 @@ export async function compactSqliteDatabase(
         afterBytes,
         freedBytes: Math.max(0, beforeBytes - afterBytes),
     };
+}
+
+/**
+ * Runs an owner-scheduled SQLite purge (and optional `VACUUM`) BEFORE Pi Durable opens `SqliteStorage`/`Harness`.
+ * Because Pi Durable has no in-memory caches or document trackers yet, purged rows can never cause `SessionFailed`.
+ */
+export async function runStartupPurgeIfScheduled(
+    db: NodeSqliteDatabase,
+    dbPath: string,
+    dataDir: string,
+    log?: (line: string) => void,
+): Promise<LastPurgeRecord | undefined> {
+    const plan = readPendingPurge(dataDir);
+
+    if (plan === undefined) {
+        return undefined;
+    }
+
+    // Clear the pending marker first so a failure during maintenance can never create a restart loop.
+    clearPendingPurge(dataDir);
+
+    // Confirm durable tables exist before touching anything (fresh database with stray file does nothing).
+    const hasConversations = (await db.get(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversations'",
+    )) as { name?: string } | undefined;
+
+    if (hasConversations === undefined) {
+        return undefined;
+    }
+
+    const groups = new Map<string, readonly number[]>(Object.entries(plan.groups));
+    const beforeBytes = sqliteDiskBytes(dbPath);
+    let purgedKeys: string[] = [];
+    let purgedConversations: number[] = [];
+    let keptKeys: string[] = [];
+    let rowsDeleted = 0;
+    let compacted = false;
+    let afterBytes = beforeBytes;
+    let freedBytes = 0;
+    let errorMessage: string | undefined;
+
+    try {
+        if (groups.size > 0) {
+            const result = await purgeConversationsFromSqlite(db, groups);
+
+            purgedKeys = result.purgedKeys;
+            purgedConversations = result.purgedConversations;
+            keptKeys = result.keptKeys;
+            rowsDeleted = result.rowsDeleted;
+        }
+
+        if (plan.compact) {
+            const compactResult = await compactSqliteDatabase(db, dbPath);
+
+            compacted = true;
+            afterBytes = compactResult.afterBytes;
+            freedBytes = compactResult.freedBytes;
+        } else if (rowsDeleted > 0) {
+            await db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            afterBytes = sqliteDiskBytes(dbPath);
+            freedBytes = Math.max(0, beforeBytes - afterBytes);
+        }
+    } catch (error) {
+        errorMessage = error instanceof Error ? error.message : String(error);
+        afterBytes = sqliteDiskBytes(dbPath);
+        log?.(`Startup database purge/compaction finished with an error: ${errorMessage}`);
+    }
+
+    const record: LastPurgeRecord = {
+        version: 1,
+        completedAt: Date.now(),
+        purgedKeys,
+        purgedConversations,
+        keptKeys,
+        rowsDeleted,
+        compacted,
+        beforeBytes,
+        afterBytes,
+        freedBytes,
+        synced: purgedKeys.length === 0,
+        ...(errorMessage === undefined ? {} : { error: errorMessage }),
+    };
+
+    writeLastPurge(dataDir, record);
+    log?.(
+        `Startup database maintenance complete: purged ${purgedKeys.length} session(s) (${rowsDeleted} rows)${compacted ? `, compacted (${formatMiB(freedBytes)} freed)` : ""}.`,
+    );
+
+    return record;
 }

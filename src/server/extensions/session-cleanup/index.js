@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Its transcript and data are permanently deleted from Pi Pocket's database unless a live fork still reads it. This cannot be undone."
-        : "Their transcripts and data are permanently deleted from Pi Pocket's database unless a live fork still reads them. This cannot be undone.";
+        ? "Its files leave right away. To permanently erase its rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone."
+        : "Their files leave right away. To permanently erase their rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -132,33 +132,12 @@ export default function setup(pocket) {
     const isRunningJob = (job) => Boolean(job && job.phase !== "done" && job.phase !== "failed");
 
     function notifyJobDone(job) {
-        if (job.kind === "compact") {
-            const parts = [];
-
-            if (job.purgedSessions > 0) {
-                parts.push(`purged ${plural(job.purgedSessions, "removed session")}`);
-            }
-
-            parts.push(
-                job.dbFreedBytes > 0
-                    ? `freed ${bytes(job.dbFreedBytes)}`
-                    : `database is now ${bytes(job.afterBytes ?? 0)}`,
-            );
-            pocket.notify("info", `Database compacted: ${parts.join(", ")}.`);
-
-            return;
-        }
-
-        const totalBytes = (job.fileBytesFreed ?? 0) + (job.dbFreedBytes ?? 0);
-        const reclaimNote =
-            !job.compacted && (job.reclaimableBytes ?? 0) > 0
-                ? ` (${bytes(job.reclaimableBytes)} freed inside the database — use Compact database to shrink the file on disk)`
-                : "";
+        const totalBytes = job.fileBytesFreed ?? 0;
 
         pocket.notify(
             job.failedCount === 0 ? "info" : "warning",
             job.failedCount === 0
-                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and freed ${bytes(totalBytes)}` : ""}${reclaimNote}.`
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and cleaned up ${bytes(totalBytes)}` : ""}. Schedule a database purge on restart to reclaim SQLite space.`
                 : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
         );
     }
@@ -219,14 +198,7 @@ export default function setup(pocket) {
 
         const determinate = job.phase === "removing" && job.total > 0;
         const pct = determinate ? Math.min(100, Math.round((job.completed / job.total) * 100)) : 0;
-        const heading =
-            job.kind === "compact"
-                ? "Compacting database…"
-                : job.phase === "compacting"
-                  ? "Compacting database…"
-                  : job.phase === "purging"
-                    ? "Deleting from database…"
-                    : "Removing archived sessions…";
+        const heading = "Removing archived sessions…";
 
         return html`<div class="cleanup-sheet">
             <div class="cleanup-progress">
@@ -257,16 +229,10 @@ export default function setup(pocket) {
                 ${
                     job.phase === "failed"
                         ? html`<div class="error-box">${job.error ?? "Cleanup failed."}</div>`
-                        : job.phase === "compacting"
-                          ? html`<p class="muted small">
-                                SQLite is rewriting pocket.sqlite — Pi Pocket may pause briefly and
-                                reconnect automatically once compacting finishes. Do not restart the
-                                server.
-                            </p>`
-                          : html`<p class="muted small">
-                                Cleanup runs on the server. You can close this window and come back
-                                anytime.
-                            </p>`
+                        : html`<p class="muted small">
+                              Cleanup runs on the server. You can close this window and come back
+                              anytime.
+                          </p>`
                 }
             </div>
             <div class="cleanup-buttons">
@@ -481,32 +447,33 @@ export default function setup(pocket) {
             storage.availableBytes < storage.estimatedCompactBytes,
         );
 
-        const compact = async () => {
+        const schedulePurge = async (compact) => {
             setConfirmCompact(false);
             setWorking(true);
             setError(null);
 
             try {
-                const result = await pocket.api("compact", { async: true });
+                const { scheduled } = await pocket.api("schedule-purge", { compact });
 
-                if (result.job) {
-                    setActiveJob(result.job);
-
-                    return;
-                }
-
-                const parts = [];
-
-                if (result.purgedSessions > 0) {
-                    parts.push(`purged ${plural(result.purgedSessions, "removed session")}`);
-                }
-
-                parts.push(
-                    result.freedBytes > 0
-                        ? `freed ${bytes(result.freedBytes)}`
-                        : `database is now ${bytes(result.afterBytes)}`,
+                pocket.notify(
+                    "info",
+                    `Scheduled database ${scheduled.compact ? "purge & compaction" : "purge"} for next restart (${plural(scheduled.sessions, "session")}). Restart the server from Menu → Restart server.`,
                 );
-                pocket.notify("info", `Database compacted: ${parts.join(", ")}.`);
+                setRound(round + 1);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setWorking(false);
+        };
+
+        const cancelPurge = async () => {
+            setWorking(true);
+            setError(null);
+
+            try {
+                await pocket.api("cancel-purge", {});
+                pocket.notify("info", "Cancelled scheduled database purge.");
                 setRound(round + 1);
             } catch (failure) {
                 setError(failure.message);
@@ -594,7 +561,7 @@ export default function setup(pocket) {
                         ${`Database size: ${bytes(storage.fileBytes)}.`}
                         ${
                             storage.pendingPurge > 0
-                                ? ` ${plural(storage.pendingPurge, "previously removed session")} can be purged.`
+                                ? ` ${plural(storage.pendingPurge, "removed session")} waiting to be purged.`
                                 : ""
                         }
                         ${
@@ -609,49 +576,84 @@ export default function setup(pocket) {
                         }
                     </p>
                     ${
-                        storage.largeDatabase &&
+                        storage.lastPurge &&
                         html`<p class="muted small">
-                            ${`Compacting a large database rewrites pocket.sqlite, temporarily needs about ${bytes(storage.estimatedCompactBytes)} of free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""}, and pauses Pi Pocket while it runs. Deleted sessions are already purged and SQLite reuses their space automatically even without compacting.`}
+                            ${
+                                storage.lastPurge.error
+                                    ? `Last startup purge reported an error: ${storage.lastPurge.error}`
+                                    : `Last startup purge: ${plural(storage.lastPurge.purgedSessions, "session")} purged${storage.lastPurge.freedBytes > 0 ? `, ${bytes(storage.lastPurge.freedBytes)} freed` : ""}.`
+                            }
                         </p>`
                     }
                     ${
-                        lowSpace &&
-                        html`<p class="muted small">
-                            Not enough free disk space right now to run a full compaction safely.
-                        </p>`
-                    }
-                    ${
-                        confirmCompact
-                            ? html`<div class="cleanup-buttons">
-                                  <button
-                                      class="button"
-                                      disabled=${working}
-                                      onClick=${() => setConfirmCompact(false)}
-                                  >
-                                      Cancel
-                                  </button>
-                                  <button
-                                      class="button danger"
-                                      disabled=${working || lowSpace}
-                                      onClick=${compact}
-                                  >
-                                      Compact now (pauses Pi Pocket)
-                                  </button>
-                              </div>`
-                            : html`<button
-                                  class="button"
-                                  disabled=${working || lowSpace}
-                                  onClick=${() =>
-                                      storage.largeDatabase ? setConfirmCompact(true) : compact()}
-                              >
-                                  ${
-                                      working
-                                          ? "Compacting…"
-                                          : storage.pendingPurge > 0
-                                            ? "Purge & compact database"
-                                            : "Compact database"
-                                  }
-                              </button>`
+                        storage.scheduledPurge
+                            ? html`<p class="muted small">
+                                      <strong>
+                                          ${`Scheduled for next restart: ${plural(storage.scheduledPurge.sessions, "session")}${storage.scheduledPurge.compact ? " + database compaction" : ""}.`}
+                                      </strong>
+                                      ${" Open Menu → Restart server to run it safely before Pi Durable opens."}
+                                  </p>
+                                  <button class="button" disabled=${working} onClick=${cancelPurge}>
+                                      Cancel scheduled purge
+                                  </button>`
+                            : html`${
+                                  storage.largeDatabase &&
+                                  html`<p class="muted small">
+                                      ${`Compacting rewrites pocket.sqlite on restart, temporarily needs about ${bytes(storage.estimatedCompactBytes)} of free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""}, and delays startup while it runs. Purging without compacting is fast and lets SQLite reuse the freed space automatically.`}
+                                  </p>`
+                              }
+                              ${
+                                  lowSpace &&
+                                  html`<p class="muted small">
+                                      Not enough free disk space right now to run a full compaction
+                                      safely.
+                                  </p>`
+                              }
+                              ${
+                                  confirmCompact
+                                      ? html`<div class="cleanup-buttons">
+                                            <button
+                                                class="button"
+                                                disabled=${working}
+                                                onClick=${() => setConfirmCompact(false)}
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                class="button danger"
+                                                disabled=${working || lowSpace}
+                                                onClick=${() => schedulePurge(true)}
+                                            >
+                                                Schedule compaction on restart
+                                            </button>
+                                        </div>`
+                                      : html`<div class="cleanup-buttons">
+                                            ${
+                                                storage.pendingPurge > 0 &&
+                                                html`<button
+                                                    class="button"
+                                                    disabled=${working}
+                                                    onClick=${() => schedulePurge(false)}
+                                                >
+                                                    Purge on next restart
+                                                </button>`
+                                            }
+                                            <button
+                                                class="button"
+                                                disabled=${working || lowSpace}
+                                                onClick=${() =>
+                                                    storage.largeDatabase
+                                                        ? setConfirmCompact(true)
+                                                        : schedulePurge(true)}
+                                            >
+                                                ${
+                                                    storage.pendingPurge > 0
+                                                        ? "Purge & compact on next restart"
+                                                        : "Compact on next restart"
+                                                }
+                                            </button>
+                                        </div>`
+                              }`
                     }
                 </section>`
             }

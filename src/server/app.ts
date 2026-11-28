@@ -181,6 +181,7 @@ import { CoreSecrets } from "./secrets.ts";
 import { BackgroundTasks } from "./background.ts";
 import { readJobSupervision } from "./job-supervision.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
@@ -1212,6 +1213,9 @@ export class PocketApp {
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
         const db = await openNodeSqliteDatabase(dbPath);
+
+        // Run any owner-scheduled SQLite purge/compaction BEFORE Pi Durable opens so Harness never holds stale caches.
+        await runStartupPurgeIfScheduled(db, dbPath, this.dataDir, (line) => this.#log(line));
         const storage = await SqliteStorage.open(db);
 
         this.#db = db;
@@ -3541,40 +3545,11 @@ export class PocketApp {
             : undefined;
     }
 
-    /** Internal SQLite handle shared with `SqliteStorage`, serialized through its queue (for `SessionCleanup`). */
+    /** Internal read-only SQLite handle shared with `SqliteStorage` (for `SessionCleanup` size & disk-space queries). */
     sqliteDatabase(): { db: NodeSqliteDatabase; path: string } | undefined {
         return this.#db !== undefined && this.#dbPath !== undefined
             ? { db: this.#db, path: this.#dbPath }
             : undefined;
-    }
-
-    /** Release in-memory caches for conversations whose SQLite rows were permanently purged. */
-    forgetConversations(ids: readonly number[]): void {
-        const convIds = ids.map((id) => id as unknown as ConversationId);
-
-        for (const id of convIds) {
-            const room = this.#rooms.get(id);
-
-            if (room !== undefined) {
-                this.#rooms.delete(id);
-                void room.then(
-                    (open) => open.close(),
-                    () => {},
-                );
-            }
-
-            this.#busy.delete(id);
-            this.#endedAt.delete(id);
-            this.#failed.delete(id);
-            this.#background.delete(id);
-            this.#agents.delete(id);
-            this.#compacting.delete(id);
-            this.#lastChat.delete(String(id));
-            this.#parents.delete(id);
-            this.#subagents.delete(id);
-        }
-
-        this.spend.forget(convIds);
     }
 
     /** The catalogue entry of a session; undefined for subagents and other conversations. */

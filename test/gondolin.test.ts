@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, openApp, root, scriptedModel } from "./helpers.ts";
+import { wrapFs } from "../src/server/extensions/gondolin/driver.ts";
 import {
     parseAllowedHosts,
     type GuestChunk,
@@ -133,7 +134,13 @@ class FakeVm implements GuestVm {
             stdout = execFileSync(rewritten[0]!, rewritten.slice(1), {
                 cwd: existsSync(hostCwd) ? hostCwd : this.rootDir,
                 encoding: "utf8",
-                env: { ...process.env, ...options.env },
+                env: {
+                    ...process.env,
+                    HOME: this.rootDir,
+                    GIT_CONFIG_GLOBAL: join(this.rootDir, ".gitconfig"),
+                    GIT_CONFIG_NOSYSTEM: "1",
+                    ...options.env,
+                },
                 stdio: ["pipe", "pipe", "pipe"],
             });
         } catch (error) {
@@ -1909,4 +1916,48 @@ test("seeding excludes secret dotfiles/keys and handles untracked folders inside
         rmSync(parentRepo, { recursive: true, force: true });
         rmSync(vm.rootDir, { recursive: true, force: true });
     }
+});
+
+test("R2-G1: wrapFs awaits async readFileStream and destroys stream when size cap is exceeded", async () => {
+    let destroyed = false;
+    const chunks = [Buffer.from("hello "), Buffer.from("world!")];
+    const fakeGondolinVm = {
+        fs: {
+            stat: async (p: string) => ({
+                isDirectory: () => false,
+                isFile: () => true,
+                size: p === "/workspace/small.txt" ? 12 : 4,
+                mtimeMs: Date.now(),
+            }),
+            readFileStream: async (p: string) => {
+                const parts =
+                    p === "/workspace/small.txt"
+                        ? chunks
+                        : [Buffer.alloc(64, 65), Buffer.alloc(64, 66)];
+                const iter = (async function* () {
+                    for (const part of parts) {
+                        yield part;
+                    }
+                })();
+
+                return Object.assign(iter, {
+                    destroy() {
+                        destroyed = true;
+                    },
+                });
+            },
+            readFile: async () => {
+                throw new Error("should use readFileStream when available");
+            },
+        },
+    };
+    const fs = wrapFs(fakeGondolinVm, async () => 1);
+    const small = await fs.readFile("/workspace/small.txt", undefined, 1024);
+
+    assert.equal(Buffer.from(small).toString("utf8"), "hello world!");
+    assert.equal(destroyed, false);
+
+    // Stream that grows past maxBytes (TOCTOU against stat) is rejected and destroyed early.
+    await assert.rejects(fs.readFile("/workspace/raced.bin", undefined, 32), /EFBIG/);
+    assert.equal(destroyed, true);
 });

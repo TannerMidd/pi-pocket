@@ -716,10 +716,10 @@ export interface PocketHost {
         | "remove"
         | "removeWithStats"
         | "storageStatus"
-        | "purgeAndCompact"
         | "jobStatus"
         | "startRemove"
-        | "startCompact"
+        | "schedulePurge"
+        | "cancelPurge"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;

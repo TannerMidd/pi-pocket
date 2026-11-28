@@ -544,15 +544,6 @@ export class Spend {
         };
     }
 
-    /** Drop in-memory cost state for conversations that were permanently purged from storage. */
-    forget(ids: readonly ConversationId[]): void {
-        for (const id of ids) {
-            this.#costs.delete(id);
-            this.#owed.delete(id);
-            this.#stopping.delete(id);
-        }
-    }
-
     close(): void {
         clearTimeout(this.#timer);
         this.#limits.clear();
