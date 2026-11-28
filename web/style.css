@@ -19763,6 +19763,13 @@ textarea.notes {
     white-space: nowrap;
 }
 
+@media (hover: hover) {
+    .pip-head .pip-model:not(:disabled):hover {
+        background: transparent;
+        color: var(--text);
+    }
+}
+
 /* A quiet model label with the original thumb-sized target; its extra area covers only the title. */
 .pip-head .pip-model::before {
     content: "";

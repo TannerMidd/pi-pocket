@@ -1135,19 +1135,19 @@ a,
         0 0 0 2px var(--focus-soft);
 }
 
-.model-chip,
+.model-chip:not(.pip-model),
 .composer-row .plan-chip {
     height: 32px;
     border-radius: var(--r-control);
     font-weight: 500;
 }
 
-.model-chip {
+.model-chip:not(.pip-model) {
     background: var(--card-2);
 }
 
 @media (hover: hover) {
-    .model-chip:hover {
+    .model-chip:not(.pip-model):hover {
         background: var(--raised);
     }
 }
