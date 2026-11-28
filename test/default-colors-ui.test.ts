@@ -342,10 +342,10 @@ test("the folded sidebar holds the whole rail, labels and badges included", real
             `),
         ) as { rail: number; sidebar: number; width: number };
 
-        return fit.width === 88 && fit.rail <= fit.sidebar;
-    }, "the folded sidebar rail to settle at 88 px");
+        return fit.width === 72 && fit.rail <= fit.sidebar;
+    }, "the folded sidebar rail to settle at 72 px");
 
-    assert.equal(fit.width, 88);
+    assert.equal(fit.width, 72);
     assert.ok(fit.rail <= fit.sidebar, JSON.stringify(fit));
     await page.evaluate(`(await import("/theme.js")).setPrefs({ sidebar: "open" }); return "true"`);
 });
