@@ -188,7 +188,7 @@ test("a message sent again reaches its fork even when the server stops before se
             ? conversation.call(app, cid)
             : new Proxy(await conversation.call(app, cid), {
                   get: (found, key) => {
-                      if (key === "submit") {
+                      if (key === "admit") {
                           return () => {
                               throw new Error("fixture: request stopped before submission");
                           };

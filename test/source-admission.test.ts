@@ -111,7 +111,7 @@ function delivery(kind: Delivery) {
         conversation: (id: ConversationId) => ({
             id,
             entries: () => ({ items: [] }),
-            submit: (transaction: unknown, draft: { content: string }) => {
+            admit: (transaction: unknown, draft: { content: string }) => {
                 assert.equal(transaction, tx);
                 assert.equal(id, target);
                 messages.push(draft.content);

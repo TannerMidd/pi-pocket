@@ -97,7 +97,7 @@ test("sending held messages checks the original requester separately from the dr
         spend: { check: noop },
         collab: { activity: noop },
         conversation: () => ({
-            submit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
         }),
         harness: {
             snapshot: () => structuredClone(doc),
@@ -119,7 +119,7 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
         report: (error: unknown) => assert.fail(String(error)),
         commit: (fn: (t: typeof tx) => unknown) => fn(tx),
         conversation: () => ({
-            submit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
         }),
     };
     const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
@@ -168,7 +168,7 @@ test("turn notes cannot admit a message after its requester loses access during 
     const conversation = {
         id,
         entries: () => ({ items: [] }),
-        submit: () => assert.fail("no annotated submission"),
+        admit: () => assert.fail("no annotated submission"),
     };
 
     notes.add("test", () => {
@@ -203,7 +203,7 @@ test("a prepared input requires current steering access at admission", async () 
         pip: { ownerOf: () => undefined },
         spend: { check: noop },
         parentOf: () => undefined,
-        conversation: () => ({ id, submit: () => assert.fail("no submission") }),
+        conversation: () => ({ id, admit: () => assert.fail("no submission") }),
         hidden: { replace: (text: string) => text },
         agentState: () => ({ model: {} }),
         models: { getModel: () => ({ input: ["text"] }) },

@@ -103,7 +103,7 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
             now: () => 1000,
             snapshot: () => ({ items }),
             conversation: () => ({
-                submit: (_tx: unknown, input: { requestId: string }) => sent.push(input.requestId),
+                admit: (_tx: unknown, input: { requestId: string }) => sent.push(input.requestId),
             }),
             commit: (run: (tx: unknown) => unknown) => {
                 allowed = who !== "revoked before commit";

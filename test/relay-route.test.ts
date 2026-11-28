@@ -521,7 +521,7 @@ for (const annotated of [false, true]) {
             conversation: async () => ({
                 id: 1,
                 entries: async () => ({ items: [] }),
-                submit: async (transaction: unknown) => {
+                admit: async (transaction: unknown) => {
                     assert.equal(transaction, tx);
                     staged.push("input");
 
