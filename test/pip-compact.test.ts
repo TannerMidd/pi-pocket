@@ -315,7 +315,7 @@ test("a summary written twice for one compaction, as after a restart, is asked f
     const once = await tokensUsed(id);
     const again = await app.pipCompaction.summarize(compaction, api, context);
 
-    assert.deepEqual(first, { summary: NOTES });
+    assert.deepEqual(first, { kind: "summary", summary: NOTES });
     assert.deepEqual(again, first);
     assert.equal(summaries.length, asked + 1, "asked for once");
     assert.ok(once > before);

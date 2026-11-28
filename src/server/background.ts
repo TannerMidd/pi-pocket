@@ -1138,7 +1138,7 @@ export class BackgroundTasks {
         if (sent.length > 0) {
             await runtime.commit(async (tx) => {
                 if (sent.every((item) => this.#askable(conversationId, item))) {
-                    await conversation.submit(tx, {
+                    await conversation.admit(tx, {
                         type: "input",
                         content: sent
                             .map((item) => this.#message(conversationId, item))

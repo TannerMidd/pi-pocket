@@ -181,11 +181,10 @@ export default function createSurfaces(host: PocketHost) {
             const read = async (): Promise<SurfacesState> =>
                 (await api.snapshot(SurfacesDoc, cid, context)) ?? { seq: 0, items: {} };
             const park = (wait: Park) => ({
-                sleep: {
-                    signals: [SurfaceActed.key(wait.key)],
-                    ...(wait.until === undefined ? {} : { until: wait.until }),
-                    checkpoint: wait,
-                },
+                kind: "sleep" as const,
+                signals: [SurfaceActed.key(wait.key)],
+                ...(wait.until === undefined ? {} : { until: wait.until }),
+                checkpoint: wait,
             });
 
             try {
@@ -215,8 +214,7 @@ export default function createSurfaces(host: PocketHost) {
                         }
 
                         if (
-                            state !== undefined &&
-                            "value" in state &&
+                            state?.kind === "value" &&
                             surface.relay !== undefined &&
                             surface.checkedSignal !== wait.key
                         ) {
@@ -234,7 +232,7 @@ export default function createSurfaces(host: PocketHost) {
                             return park(wait);
                         }
 
-                        if ("expired" in state) {
+                        if (state.kind === "expired") {
                             if (surface.status === "open" && surface.wait?.key === wait.key) {
                                 endSurface(
                                     surface,

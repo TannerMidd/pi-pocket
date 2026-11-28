@@ -1163,7 +1163,7 @@ export class Commands {
             await checkPolicy?.(tx);
             check();
 
-            const id = await conversation.submit(tx, draft);
+            const id = await conversation.admit(tx, draft);
 
             check();
 
@@ -1862,7 +1862,7 @@ export class Commands {
                 const allowed = canRequeue(id, item.requestId, this.#canSteer);
 
                 if (allowed) {
-                    await conversation.submit(tx, {
+                    await conversation.admit(tx, {
                         type: "input",
                         content: item.content as unknown as UserInput,
                         whenBusy: item.mode,
@@ -2178,7 +2178,7 @@ export class Commands {
                 check();
 
                 return {
-                    submissionId: await conversation.submit(tx, {
+                    submissionId: await conversation.admit(tx, {
                         type: "input",
                         content: input.content,
                         ...(input.entry === undefined ? {} : { entry: input.entry }),
@@ -3072,7 +3072,7 @@ export class Commands {
             const fork = (await tx.doc(SessionsDoc)).items[String(forked)];
 
             this.#requireRequester(forked, user.id);
-            const placed = await conversation.submit(tx, resendDraft(resend, images, grants, fork));
+            const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
 
             this.#requireRequester(forked, user.id);
 

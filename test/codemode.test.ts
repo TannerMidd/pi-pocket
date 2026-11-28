@@ -158,7 +158,11 @@ test("a nested call cannot park (Pi Durable 1.6): the tool's cancel runs, and th
         name: "waits",
         description: "Waits for a wake",
         parameters: obj({}, { open: true }),
-        execute: async () => ({ sleep: { checkpoint: { step: 1 }, until: Date.now() + 60_000 } }),
+        execute: async () => ({
+            kind: "sleep",
+            checkpoint: { step: 1 },
+            until: Date.now() + 60_000,
+        }),
         cancel: async (_args, api) => void cancelled.push(api.checkpoint),
     });
     const result = await run(

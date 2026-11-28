@@ -888,7 +888,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 // rather than Pi Durable's, which reads what came from outside as it is.
                 beforeCompact: (compaction, api, context) =>
                     (host as Partial<PocketHost>).pipCompaction === undefined
-                        ? { decline: true }
+                        ? { kind: "decline" }
                         : host.pipCompaction.summarize(compaction, api, context),
             }),
         ],

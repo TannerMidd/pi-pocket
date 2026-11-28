@@ -104,7 +104,7 @@ function toolHooks(extensions: readonly Extension[]): { before: BeforeTool[]; af
 }
 
 function parked(returned: ToolExecutionResult | ToolPark): returned is ToolPark {
-    return returned.sleep !== undefined || returned.wait !== undefined;
+    return returned.kind !== undefined;
 }
 
 /** A result's text as the model would read it: text parts, then its diagnostics. */
@@ -388,8 +388,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                                 callArgs,
                                 {
                                     ...toolApi,
-                                    checkpoint:
-                                        returned.sleep?.checkpoint ?? returned.wait?.checkpoint,
+                                    checkpoint: returned.checkpoint,
                                 },
                                 scope,
                             )

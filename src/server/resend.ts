@@ -140,7 +140,7 @@ export const resendTask = (
                             : undefined;
 
                     if (canSteer(runtime.conversationId, resend.by)) {
-                        await conversation?.submit(tx, resendDraft(resend, images, grants, fork));
+                        await conversation?.admit(tx, resendDraft(resend, images, grants, fork));
 
                         if (!canSteer(runtime.conversationId, resend.by)) {
                             throw new Error("The requester can no longer submit this message.");
@@ -221,7 +221,7 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                                 return;
                             }
 
-                            await conversation?.submit(tx, {
+                            await conversation?.admit(tx, {
                                 type: "input",
                                 content,
                                 requestId,
@@ -247,7 +247,7 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                     try {
                         await runtime.commit(async (tx) => {
                             if (canRequeue(id, other.requestId, canSteer)) {
-                                await conversation?.submit(tx, {
+                                await conversation?.admit(tx, {
                                     type: "input",
                                     content: other.content,
                                     whenBusy: other.mode,

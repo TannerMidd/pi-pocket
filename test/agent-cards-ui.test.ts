@@ -68,7 +68,7 @@ async function inject(text: string, id = source): Promise<void> {
 
     await app.harness.commit(
         (tx) =>
-            conversation.submit(tx, {
+            conversation.admit(tx, {
                 type: "input",
                 content: text,
                 whenBusy: "followUp",

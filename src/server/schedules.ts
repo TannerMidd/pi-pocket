@@ -353,7 +353,7 @@ export class Schedules {
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
 
-                await conversation.submit(tx, {
+                await conversation.admit(tx, {
                     type: "input",
                     content: item.content,
                     whenBusy: "followUp",
