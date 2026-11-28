@@ -711,7 +711,15 @@ export interface PocketHost {
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,
-        "plan" | "cleanUp" | "remove" | "removeWithStats" | "storageStatus" | "purgeAndCompact"
+        | "plan"
+        | "cleanUp"
+        | "remove"
+        | "removeWithStats"
+        | "storageStatus"
+        | "purgeAndCompact"
+        | "jobStatus"
+        | "startRemove"
+        | "startCompact"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;

@@ -733,7 +733,15 @@ export async function api(path, body, options = {}) {
     try {
         data = text ? JSON.parse(text) : {};
     } catch {
-        data = { error: text };
+        const looksHtml = /^\s*<(?:!doctype|html)\b/i.test(text);
+
+        data = {
+            error: looksHtml
+                ? response.status === 524 || response.status === 504
+                    ? `Request timed out (HTTP ${response.status}). The server may still be finishing in the background.`
+                    : `Proxy or server error (HTTP ${response.status}).`
+                : text,
+        };
     }
 
     if (!response.ok) {

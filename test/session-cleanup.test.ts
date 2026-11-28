@@ -721,3 +721,51 @@ test("removing a large session and compacting shrinks pocket.sqlite on disk and 
         ),
     );
 });
+
+test("async remove and compact jobs report live progress and finish cleanly without blocking HTTP", async () => {
+    const first = await newSession(app);
+    const second = await newSession(app);
+
+    await say(app, first, "async first");
+    await say(app, second, "async second");
+    await archive(first);
+    await archive(second);
+
+    const started = await call("/api/x/session-cleanup/remove", {
+        ids: [first, second],
+        async: true,
+    });
+
+    assert.equal(started.status, 200);
+    assert.equal(started.data.job.kind, "remove");
+    assert.equal(started.data.job.total, 2);
+
+    let finishedJob: Record<string, any> | undefined;
+
+    await until(async () => {
+        const res = await call("/api/x/session-cleanup/job");
+
+        if (res.data.job?.phase === "done") {
+            finishedJob = res.data.job;
+
+            return true;
+        }
+
+        return false;
+    }, "async remove job to complete");
+
+    assert.equal(finishedJob?.removedCount, 2);
+    assert.equal(finishedJob?.failedCount, 0);
+    assert.ok((finishedJob?.purgedSessions ?? 0) >= 2);
+
+    const compactStart = await call("/api/x/session-cleanup/compact", { async: true });
+
+    assert.equal(compactStart.status, 200);
+    assert.equal(compactStart.data.job.kind, "compact");
+
+    await until(async () => {
+        const res = await call("/api/x/session-cleanup/job");
+
+        return res.data.job?.kind === "compact" && res.data.job?.phase === "done";
+    }, "async compact job to complete");
+});

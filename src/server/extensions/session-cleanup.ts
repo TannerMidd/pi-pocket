@@ -57,10 +57,17 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
             .map((session) => session.id);
     };
 
+    web.route("GET", "job", async (request) => ({
+        job: typeof cleanup.jobStatus === "function" ? cleanup.jobStatus(request.user.id) : null,
+    }));
+
     web.route("POST", "plan", async (request) => ({
         sessions: await cleanup.plan(request.user.id, chosen(request)),
         ...(typeof cleanup.storageStatus === "function"
             ? { storage: await cleanup.storageStatus(request.user.id) }
+            : {}),
+        ...(typeof cleanup.jobStatus === "function"
+            ? { job: cleanup.jobStatus(request.user.id) }
             : {}),
     }));
 
@@ -69,6 +76,10 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
     }));
 
     web.route("POST", "remove", async (request) => {
+        if (request.body.async === true && typeof cleanup.startRemove === "function") {
+            return { job: cleanup.startRemove(request.user.id, named(request)) };
+        }
+
         if (typeof cleanup.removeWithStats === "function") {
             return cleanup.removeWithStats(request.user.id, named(request));
         }
@@ -77,6 +88,10 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
     });
 
     web.route("POST", "compact", async (request) => {
+        if (request.body.async === true && typeof cleanup.startCompact === "function") {
+            return { job: cleanup.startCompact(request.user.id) };
+        }
+
         if (typeof cleanup.purgeAndCompact !== "function") {
             throw web.error(501, "Restart the server to compact the database.");
         }

@@ -3,6 +3,7 @@
  * purges the session's transcript and documents from `pocket.sqlite` once no live fork still reads them, then compacts
  * the database to reclaim disk space. `pocket.deleted` records each removal so a restart finishes anything interrupted.
  */
+import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -29,7 +30,7 @@ import { isEnvFile } from "./secrets.ts";
 import {
     compactSqliteDatabase,
     databaseStats,
-    estimateConversationBytes,
+    estimateConversationBytesMap,
     purgeConversationsFromSqlite,
 } from "./sqlite-purge.ts";
 import { inWorktree, removeWorktree, type Worktree } from "./worktrees.ts";
@@ -104,6 +105,31 @@ export type PurgeCompactResult = {
     afterBytes: number;
     freedBytes: number;
 };
+
+export type CleanupJobPhase =
+    "removing" | "releasing" | "purging" | "compacting" | "done" | "failed";
+
+export type CleanupJob = {
+    id: string;
+    kind: "remove" | "compact";
+    phase: CleanupJobPhase;
+    detail: string;
+    completed: number;
+    total: number;
+    removedCount: number;
+    failedCount: number;
+    firstError?: string;
+    fileBytesFreed: number;
+    purgedSessions: number;
+    retainedByForks: number;
+    dbFreedBytes: number;
+    afterBytes?: number;
+    startedAt: number;
+    finishedAt?: number;
+    error?: string;
+};
+
+const yieldTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 /** Links not followed; 0 when it is not there. */
 async function sizeOf(path: string): Promise<number> {
@@ -305,9 +331,23 @@ export class SessionCleanup {
     readonly #app: PocketApp;
     #resuming: Promise<void> | undefined;
     #purgeLock: Promise<unknown> = Promise.resolve();
+    #job: CleanupJob | undefined;
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Current or most recent background cleanup/compaction job, for live progress polling. */
+    jobStatus(userId: string): CleanupJob | null {
+        this.#requireOwner(userId);
+
+        return this.#job === undefined ? null : { ...this.#job };
+    }
+
+    #isJobRunning(): boolean {
+        return (
+            this.#job !== undefined && this.#job.phase !== "done" && this.#job.phase !== "failed"
+        );
     }
 
     #requireOwner(userId: string): void {
@@ -507,6 +547,7 @@ export class SessionCleanup {
             links: { conversation?: number }[];
             lessons: { project?: string }[];
         },
+        options: { fast?: boolean; dbBytesByConversation?: ReadonlyMap<number, number> } = {},
     ): Promise<SessionPlan | undefined> {
         const app = this.#app;
         const meta = app.sessionMeta(id);
@@ -521,17 +562,19 @@ export class SessionCleanup {
         let background = 0;
         let logs = 0;
 
-        for (const each of tree) {
-            schedules += (await app.schedules.list(each)).length;
-            background += (await app.background.list(each)).filter(
-                (task) => task.status === "running" || task.status === "starting",
-            ).length;
+        if (options.fast !== true) {
+            for (const each of tree) {
+                schedules += (await app.schedules.list(each)).length;
+                background += (await app.background.list(each)).filter(
+                    (task) => task.status === "running" || task.status === "starting",
+                ).length;
 
-            try {
-                logs += (await this.#flatFiles("background", Number(each), undefined))
-                    .removableBytes;
-            } catch {
-                // An unverified folder contributes no removable bytes.
+                try {
+                    logs += (await this.#flatFiles("background", Number(each), undefined))
+                        .removableBytes;
+                } catch {
+                    // An unverified folder contributes no removable bytes.
+                }
             }
         }
 
@@ -561,11 +604,13 @@ export class SessionCleanup {
                         ? ENV_STAYS
                         : unverified;
 
-        const sqlite = app.sqliteDatabase();
-        const dbBytes =
-            sqlite === undefined
-                ? 0
-                : await estimateConversationBytes(sqlite.db, [...numbers]).catch(() => 0);
+        let dbBytes = 0;
+
+        if (options.dbBytesByConversation !== undefined) {
+            for (const convId of numbers) {
+                dbBytes += options.dbBytesByConversation.get(convId) ?? 0;
+            }
+        }
 
         return {
             id: Number(id),
@@ -581,14 +626,30 @@ export class SessionCleanup {
                 schedules,
                 background,
                 prWatch: watch?.status === "watching",
-                hooks: docs.hooks.filter((hook) => numbers.has(hook.target)).length,
-                repoWatches: docs.watches.filter((watch) => numbers.has(watch.target)).length,
-                shares: docs.shares.filter((share) => numbers.has(Number(share.conversation)))
-                    .length,
-                links: docs.links.filter(
-                    (link) => link.conversation !== undefined && numbers.has(link.conversation),
-                ).length,
-                lessons: docs.lessons.filter((lesson) => lesson.project === sessionKey(id)).length,
+                hooks:
+                    options.fast === true
+                        ? 0
+                        : docs.hooks.filter((hook) => numbers.has(hook.target)).length,
+                repoWatches:
+                    options.fast === true
+                        ? 0
+                        : docs.watches.filter((watch) => numbers.has(watch.target)).length,
+                shares:
+                    options.fast === true
+                        ? 0
+                        : docs.shares.filter((share) => numbers.has(Number(share.conversation)))
+                              .length,
+                links:
+                    options.fast === true
+                        ? 0
+                        : docs.links.filter(
+                              (link) =>
+                                  link.conversation !== undefined && numbers.has(link.conversation),
+                          ).length,
+                lessons:
+                    options.fast === true
+                        ? 0
+                        : docs.lessons.filter((lesson) => lesson.project === sessionKey(id)).length,
             },
         };
     }
@@ -610,10 +671,27 @@ export class SessionCleanup {
         this.#requireOwner(userId);
         const chosen = this.#ids(ids);
         const docs = await this.#docs();
+        const sqlite = this.#app.sqliteDatabase();
+        const allConvIds: number[] = [];
+
+        for (const id of chosen) {
+            const meta = this.#app.sessionMeta(id);
+
+            if (meta !== undefined && meta.pip === undefined) {
+                for (const each of this.#app.conversationsOf(id)) {
+                    allConvIds.push(Number(each));
+                }
+            }
+        }
+
+        const dbBytesByConversation =
+            sqlite === undefined
+                ? undefined
+                : await estimateConversationBytesMap(sqlite.db, allConvIds).catch(() => undefined);
         const plans: SessionPlan[] = [];
 
         for (const id of chosen) {
-            const plan = await this.#plan(id, docs);
+            const plan = await this.#plan(id, docs, { dbBytesByConversation });
 
             if (plan !== undefined) {
                 plans.push(plan);
@@ -697,9 +775,120 @@ export class SessionCleanup {
         return (await this.removeWithStats(userId, ids)).outcomes;
     }
 
+    /** Starts a background removal + SQLite purge + VACUUM job so large batches never hit proxy timeouts. */
+    startRemove(userId: string, ids: readonly unknown[]): CleanupJob {
+        this.#requireOwner(userId);
+
+        if (this.#isJobRunning()) {
+            throw new HttpError(409, "A session cleanup job is already running.");
+        }
+
+        const validated = this.#ids(ids);
+        const job: CleanupJob = {
+            id: randomUUID(),
+            kind: "remove",
+            phase: "removing",
+            detail: `Removing 0 of ${validated.length} ${validated.length === 1 ? "session" : "sessions"}…`,
+            completed: 0,
+            total: validated.length,
+            removedCount: 0,
+            failedCount: 0,
+            fileBytesFreed: 0,
+            purgedSessions: 0,
+            retainedByForks: 0,
+            dbFreedBytes: 0,
+            startedAt: Date.now(),
+        };
+
+        this.#job = job;
+        void this.#runRemoveWithProgress(userId, validated, job)
+            .then((result) => {
+                job.purgedSessions = result.purgedSessions;
+                job.retainedByForks = result.retainedByForks;
+                job.dbFreedBytes = result.dbFreedBytes;
+                job.phase = "done";
+                job.detail =
+                    job.failedCount === 0
+                        ? `Removed ${job.removedCount} ${job.removedCount === 1 ? "session" : "sessions"}.`
+                        : `Removed ${job.removedCount} ${job.removedCount === 1 ? "session" : "sessions"}; ${job.failedCount} stayed.`;
+                job.finishedAt = Date.now();
+            })
+            .catch((error: unknown) => {
+                job.phase = "failed";
+                job.error = describe(error);
+                job.detail = job.error;
+                job.finishedAt = Date.now();
+            });
+
+        return { ...job };
+    }
+
+    /** Starts a background SQLite purge + VACUUM job so compacting multi-GB databases never hits proxy timeouts. */
+    startCompact(userId: string): CleanupJob {
+        this.#requireOwner(userId);
+
+        if (this.#isJobRunning()) {
+            throw new HttpError(409, "A session cleanup job is already running.");
+        }
+
+        const job: CleanupJob = {
+            id: randomUUID(),
+            kind: "compact",
+            phase: "purging",
+            detail: "Purging removed sessions from database…",
+            completed: 0,
+            total: 0,
+            removedCount: 0,
+            failedCount: 0,
+            fileBytesFreed: 0,
+            purgedSessions: 0,
+            retainedByForks: 0,
+            dbFreedBytes: 0,
+            startedAt: Date.now(),
+        };
+
+        this.#job = job;
+        void (async () => {
+            await this.#resuming?.catch(() => undefined);
+
+            const result = await this.#purgeDeleted({
+                compact: true,
+                forceCompact: true,
+                onPhase: (phase, detail) => {
+                    job.phase = phase;
+                    job.detail = detail;
+                },
+            });
+
+            job.purgedSessions = result.purgedSessions;
+            job.retainedByForks = result.retainedByForks;
+            job.dbFreedBytes = result.freedBytes;
+            job.afterBytes = result.afterBytes;
+            job.phase = "done";
+            job.detail = "Database compacted.";
+            job.finishedAt = Date.now();
+        })().catch((error: unknown) => {
+            job.phase = "failed";
+            job.error = describe(error);
+            job.detail = job.error;
+            job.finishedAt = Date.now();
+        });
+
+        return { ...job };
+    }
+
     /** Removes the chosen sessions, purges eligible removed sessions from SQLite, and compacts the database. */
     async removeWithStats(userId: string, ids: readonly unknown[]): Promise<RemoveResult> {
         this.#requireOwner(userId);
+
+        return this.#runRemoveWithProgress(userId, this.#ids(ids));
+    }
+
+    async #runRemoveWithProgress(
+        userId: string,
+        named: readonly ConversationId[],
+        job?: CleanupJob,
+    ): Promise<RemoveResult> {
         await this.#resuming?.catch(() => undefined);
 
         const depth = (id: ConversationId) => {
@@ -713,16 +902,22 @@ export class SessionCleanup {
         };
 
         // Forks before the sessions they came from: a parent's uploads and transcript go only once no fork that stays reads them.
-        const named = this.#ids(ids);
         const chosen = [...named].sort((a, b) => depth(b) - depth(a));
         const removed = new Set<number>();
         const outcomes = new Map<number, CleanupOutcome>();
+        const emptyDocs = { hooks: [], watches: [], shares: [], links: [], lessons: [] };
 
-        for (const id of chosen) {
+        for (let index = 0; index < chosen.length; index++) {
+            const id = chosen[index]!;
             let outcome: CleanupOutcome;
 
             try {
-                outcome = await this.#removeOne(userId, id, new Set([...removed, Number(id)]));
+                outcome = await this.#removeOne(
+                    userId,
+                    id,
+                    new Set([...removed, Number(id)]),
+                    emptyDocs,
+                );
             } catch (error) {
                 outcome = { id: Number(id), done: false, why: describe(error) };
             }
@@ -732,6 +927,25 @@ export class SessionCleanup {
             }
 
             outcomes.set(Number(id), outcome);
+
+            if (job !== undefined) {
+                job.completed = index + 1;
+
+                if (outcome.done) {
+                    job.removedCount++;
+                    job.fileBytesFreed += outcome.bytes ?? 0;
+                } else {
+                    job.failedCount++;
+                    job.firstError ??= outcome.why;
+                }
+
+                job.detail = `Removing ${job.completed} of ${job.total} ${job.total === 1 ? "session" : "sessions"}…`;
+
+                // Yield periodically so job-status polls and WebSocket heartbeats stay responsive on big batches.
+                if ((index + 1) % 5 === 0) {
+                    await yieldTurn();
+                }
+            }
         }
 
         let purgedSessions = 0;
@@ -739,12 +953,27 @@ export class SessionCleanup {
         let dbFreedBytes = 0;
 
         if (removed.size > 0) {
+            if (job !== undefined) {
+                job.phase = "releasing";
+                job.detail = "Cleaning up retained uploads and artifact assets…";
+                await yieldTurn();
+            }
+
             startAssetSweep(this.#app);
             await this.#releaseUploads().catch((error: unknown) =>
                 this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
             );
 
-            const purged = await this.#purgeDeleted({ compact: true }).catch((error: unknown) => {
+            const purged = await this.#purgeDeleted({
+                compact: true,
+                onPhase:
+                    job === undefined
+                        ? undefined
+                        : (phase, detail) => {
+                              job.phase = phase;
+                              job.detail = detail;
+                          },
+            }).catch((error: unknown) => {
                 this.#app.log(
                     `Removed sessions could not be purged from SQLite: ${describe(error)}`,
                 );
@@ -822,9 +1051,16 @@ export class SessionCleanup {
         userId: string,
         id: ConversationId,
         leaving: ReadonlySet<number>,
+        emptyDocs: {
+            hooks: { target: number }[];
+            watches: { target: number }[];
+            shares: { conversation: string }[];
+            links: { conversation?: number }[];
+            lessons: { project?: string }[];
+        },
     ): Promise<CleanupOutcome> {
         const app = this.#app;
-        const plan = await this.#plan(id, await this.#docs());
+        const plan = await this.#plan(id, emptyDocs, { fast: true });
 
         if (plan === undefined) {
             return { id: Number(id), done: false, why: "There is no such session." };
@@ -1119,6 +1355,7 @@ export class SessionCleanup {
     #purgeDeleted(options: {
         compact: boolean;
         forceCompact?: boolean;
+        onPhase?: (phase: CleanupJobPhase, detail: string) => void;
     }): Promise<PurgeCompactResult> {
         const run = this.#purgeLock.then(
             () => this.#runPurgeDeleted(options),
@@ -1136,6 +1373,7 @@ export class SessionCleanup {
     async #runPurgeDeleted(options: {
         compact: boolean;
         forceCompact?: boolean;
+        onPhase?: (phase: CleanupJobPhase, detail: string) => void;
     }): Promise<PurgeCompactResult> {
         const sqlite = this.#app.sqliteDatabase();
 
@@ -1149,6 +1387,9 @@ export class SessionCleanup {
                 freedBytes: 0,
             };
         }
+
+        options.onPhase?.("purging", "Deleting removed sessions from database…");
+        await yieldTurn();
 
         const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
         const groups = new Map<string, readonly number[]>();
@@ -1183,6 +1424,12 @@ export class SessionCleanup {
 
         const shouldCompact =
             options.forceCompact === true || (options.compact && result.rowsDeleted > 0);
+
+        if (shouldCompact) {
+            options.onPhase?.("compacting", "Compacting database to reclaim disk space…");
+            await yieldTurn();
+        }
+
         const compacted = shouldCompact
             ? await compactSqliteDatabase(sqlite.db, sqlite.path)
             : { beforeBytes: 0, afterBytes: 0, freedBytes: 0 };

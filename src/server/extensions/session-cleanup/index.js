@@ -91,7 +91,12 @@ export default function setup(pocket) {
                 .api("plan", body)
                 .then(
                     (answer) =>
-                        live && setState({ plans: answer.sessions, storage: answer.storage }),
+                        live &&
+                        setState({
+                            plans: answer.sessions,
+                            storage: answer.storage,
+                            job: answer.job ?? null,
+                        }),
                 )
                 .catch((failure) => live && setState({ error: failure.message }));
 
@@ -124,23 +129,182 @@ export default function setup(pocket) {
         </details>`;
     }
 
+    const isRunningJob = (job) => Boolean(job && job.phase !== "done" && job.phase !== "failed");
+
+    function notifyJobDone(job) {
+        if (job.kind === "compact") {
+            const parts = [];
+
+            if (job.purgedSessions > 0) {
+                parts.push(`purged ${plural(job.purgedSessions, "removed session")}`);
+            }
+
+            parts.push(
+                job.dbFreedBytes > 0
+                    ? `freed ${bytes(job.dbFreedBytes)}`
+                    : `database is now ${bytes(job.afterBytes ?? 0)}`,
+            );
+            pocket.notify("info", `Database compacted: ${parts.join(", ")}.`);
+
+            return;
+        }
+
+        const totalBytes = (job.fileBytesFreed ?? 0) + (job.dbFreedBytes ?? 0);
+
+        pocket.notify(
+            job.failedCount === 0 ? "info" : "warning",
+            job.failedCount === 0
+                ? `Removed ${plural(job.removedCount, "session")} and freed ${bytes(totalBytes)}.`
+                : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
+        );
+    }
+
+    function JobProgress({ initialJob, close, onFinish }) {
+        const [job, setJob] = useState(initialJob);
+
+        useEffect(() => {
+            if (!isRunningJob(job)) {
+                return;
+            }
+
+            let live = true;
+            let timer;
+
+            const poll = async () => {
+                try {
+                    const { job: next } = await pocket.api("job");
+
+                    if (!live) {
+                        return;
+                    }
+
+                    if (!next) {
+                        onFinish?.();
+
+                        return;
+                    }
+
+                    setJob(next);
+
+                    if (next.phase === "done") {
+                        notifyJobDone(next);
+                        onFinish?.();
+
+                        return;
+                    }
+
+                    if (next.phase === "failed") {
+                        return;
+                    }
+                } catch {
+                    // Tolerate transient proxy/timeout hiccups while VACUUM runs; keep polling.
+                }
+
+                if (live) {
+                    timer = setTimeout(poll, 600);
+                }
+            };
+
+            timer = setTimeout(poll, 400);
+
+            return () => {
+                live = false;
+                clearTimeout(timer);
+            };
+        }, [job?.id, job?.phase]);
+
+        const determinate = job.phase === "removing" && job.total > 0;
+        const pct = determinate ? Math.min(100, Math.round((job.completed / job.total) * 100)) : 0;
+        const heading =
+            job.kind === "compact"
+                ? "Compacting database…"
+                : job.phase === "compacting"
+                  ? "Compacting database…"
+                  : job.phase === "purging"
+                    ? "Deleting from database…"
+                    : "Removing archived sessions…";
+
+        return html`<div class="cleanup-sheet">
+            <div class="cleanup-progress">
+                <strong>${job.phase === "failed" ? "Cleanup failed" : heading}</strong>
+                <p class="muted small">${job.detail}</p>
+                ${
+                    job.phase !== "failed" &&
+                    html`<div
+                        class=${`cleanup-bar${determinate ? "" : " indeterminate"}`}
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow=${determinate ? pct : undefined}
+                    >
+                        <div
+                            class="cleanup-bar-fill"
+                            style=${determinate ? `width: ${pct}%` : undefined}
+                        ></div>
+                    </div>`
+                }
+                ${
+                    job.kind === "remove" &&
+                    job.total > 0 &&
+                    html`<p class="muted small">
+                        ${`${job.completed} / ${job.total} sessions${job.fileBytesFreed > 0 ? ` · ${bytes(job.fileBytesFreed)} files freed` : ""}`}
+                    </p>`
+                }
+                ${
+                    job.phase === "failed"
+                        ? html`<div class="error-box">${job.error ?? "Cleanup failed."}</div>`
+                        : html`<p class="muted small">
+                              Cleanup runs on the server. You can close this window and come back
+                              anytime.
+                          </p>`
+                }
+            </div>
+            <div class="cleanup-buttons">
+                <button class="button" onClick=${job.phase === "failed" ? onFinish : close}>
+                    ${job.phase === "failed" ? "Back" : "Close"}
+                </button>
+            </div>
+        </div>`;
+    }
+
     function RemoveConfirm({ plans, close, onDone }) {
         const going = plans.filter((plan) => plan.blocked === undefined);
         const staying = plans.filter((plan) => plan.blocked !== undefined);
         const [working, setWorking] = useState(false);
+        const [job, setJob] = useState(null);
         const [error, setError] = useState(null);
         const size = going.reduce((total, plan) => total + freed(plan), 0);
         const ends = endsLine(going);
         const kept = going.filter((plan) => plan.uploads.kept).length;
+
+        if (job !== null) {
+            return html`<${JobProgress}
+                initialJob=${job}
+                close=${close}
+                onFinish=${() => {
+                    onDone?.();
+                    close();
+                }}
+            />`;
+        }
 
         const remove = async () => {
             setWorking(true);
             setError(null);
 
             try {
-                const { outcomes, dbFreedBytes = 0 } = await pocket.api("remove", {
+                const answer = await pocket.api("remove", {
                     ids: going.map((plan) => plan.id),
+                    async: true,
                 });
+
+                if (answer.job) {
+                    setJob(answer.job);
+
+                    return;
+                }
+
+                const { outcomes = [], dbFreedBytes = 0 } = answer;
                 const done = outcomes.filter((outcome) => outcome.done);
                 const failed = outcomes.filter((outcome) => !outcome.done);
                 const totalBytes =
@@ -225,6 +389,14 @@ export default function setup(pocket) {
             </div>`;
         }
 
+        if (isRunningJob(state.job)) {
+            return html`<${JobProgress}
+                initialJob=${state.job}
+                close=${close}
+                onFinish=${close}
+            />`;
+        }
+
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
@@ -234,7 +406,22 @@ export default function setup(pocket) {
         const [round, setRound] = useState(0);
         const state = usePlan({ olderThanDays: days }, round);
         const [working, setWorking] = useState(false);
+        const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
+
+        const runningJob = activeJob ?? (isRunningJob(state.job) ? state.job : null);
+
+        if (runningJob !== null) {
+            return html`<${JobProgress}
+                initialJob=${runningJob}
+                close=${close}
+                onFinish=${() => {
+                    setActiveJob(null);
+                    setWorking(false);
+                    setRound(round + 1);
+                }}
+            />`;
+        }
 
         if (confirming && state.plans !== undefined) {
             return html`<${RemoveConfirm}
@@ -282,7 +469,14 @@ export default function setup(pocket) {
             setError(null);
 
             try {
-                const result = await pocket.api("compact", {});
+                const result = await pocket.api("compact", { async: true });
+
+                if (result.job) {
+                    setActiveJob(result.job);
+
+                    return;
+                }
+
                 const parts = [];
 
                 if (result.purgedSessions > 0) {

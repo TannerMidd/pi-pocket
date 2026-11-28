@@ -73,43 +73,98 @@ export async function databaseStats(
     };
 }
 
+/**
+ * Estimates stored payload bytes in SQLite for each conversation ID in one batched pass (indexed GROUP BY queries),
+ * instead of issuing per-session scans when planning cleanup of hundreds of sessions.
+ */
+export async function estimateConversationBytesMap(
+    db: NodeSqliteDatabase,
+    conversationIds: readonly number[],
+): Promise<Map<number, number>> {
+    const unique = [...new Set(conversationIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    const totals = new Map<number, number>();
+
+    if (unique.length === 0) {
+        return totals;
+    }
+
+    const add = (rows: unknown[]) => {
+        for (const row of rows as { id: number; bytes: number | null }[]) {
+            const id = Number(row.id);
+            const bytes = Number(row.bytes ?? 0);
+
+            if (bytes > 0) {
+                totals.set(id, (totals.get(id) ?? 0) + bytes);
+            }
+        }
+    };
+
+    for (let offset = 0; offset < unique.length; offset += CHUNK) {
+        const json = JSON.stringify(unique.slice(offset, offset + CHUNK));
+
+        add(
+            await db.all(
+                `SELECT id, LENGTH(record) AS bytes FROM conversations WHERE id IN (SELECT value FROM json_each(?))`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT conversation_id AS id, SUM(LENGTH(record)) AS bytes FROM entries WHERE conversation_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT conversation_id AS id, SUM(LENGTH(record)) AS bytes FROM tasks WHERE conversation_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT conversation_id AS id, SUM(LENGTH(record)) AS bytes FROM submissions WHERE conversation_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT owner_id AS id, SUM(LENGTH(record)) AS bytes FROM documents WHERE scope_kind = 'conversation' AND owner_id IN (SELECT value FROM json_each(?)) GROUP BY owner_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT d.owner_id AS id, SUM(LENGTH(r.content)) AS bytes FROM documents d JOIN document_revisions r ON r.document_id = d.id WHERE d.scope_kind = 'conversation' AND d.owner_id IN (SELECT value FROM json_each(?)) GROUP BY d.owner_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT t.conversation_id AS id, SUM(LENGTH(d.record)) AS bytes FROM tasks t JOIN documents d ON d.scope_kind = 'task' AND d.owner_id = t.id WHERE t.conversation_id IN (SELECT value FROM json_each(?)) GROUP BY t.conversation_id`,
+                json,
+            ),
+        );
+        add(
+            await db.all(
+                `SELECT t.conversation_id AS id, SUM(LENGTH(r.content)) AS bytes FROM tasks t JOIN documents d ON d.scope_kind = 'task' AND d.owner_id = t.id JOIN document_revisions r ON r.document_id = d.id WHERE t.conversation_id IN (SELECT value FROM json_each(?)) GROUP BY t.conversation_id`,
+                json,
+            ),
+        );
+    }
+
+    return totals;
+}
+
 /** Estimates stored payload bytes in SQLite for a set of conversation IDs (their entries, tasks, submissions, and docs). */
 export async function estimateConversationBytes(
     db: NodeSqliteDatabase,
     conversationIds: readonly number[],
 ): Promise<number> {
-    const unique = [...new Set(conversationIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
-
-    if (unique.length === 0) {
-        return 0;
-    }
-
+    const map = await estimateConversationBytesMap(db, conversationIds);
     let total = 0;
 
-    for (let offset = 0; offset < unique.length; offset += CHUNK) {
-        const json = JSON.stringify(unique.slice(offset, offset + CHUNK));
-        const row = (await db.get(
-            `SELECT
-                COALESCE((SELECT SUM(LENGTH(record)) FROM conversations WHERE id IN (SELECT value FROM json_each(?))), 0)
-                + COALESCE((SELECT SUM(LENGTH(record)) FROM entries WHERE conversation_id IN (SELECT value FROM json_each(?))), 0)
-                + COALESCE((SELECT SUM(LENGTH(record)) FROM tasks WHERE conversation_id IN (SELECT value FROM json_each(?))), 0)
-                + COALESCE((SELECT SUM(LENGTH(record)) FROM submissions WHERE conversation_id IN (SELECT value FROM json_each(?))), 0)
-                + COALESCE((SELECT SUM(LENGTH(record)) FROM documents WHERE (scope_kind = 'conversation' AND owner_id IN (SELECT value FROM json_each(?))) OR (scope_kind = 'task' AND owner_id IN (SELECT id FROM tasks WHERE conversation_id IN (SELECT value FROM json_each(?))))), 0)
-                + COALESCE((SELECT SUM(LENGTH(content)) FROM document_revisions WHERE document_id IN (
-                    SELECT id FROM documents WHERE (scope_kind = 'conversation' AND owner_id IN (SELECT value FROM json_each(?)))
-                       OR (scope_kind = 'task' AND owner_id IN (SELECT id FROM tasks WHERE conversation_id IN (SELECT value FROM json_each(?))))
-                )), 0) AS bytes`,
-            json,
-            json,
-            json,
-            json,
-            json,
-            json,
-            json,
-            json,
-        )) as { bytes?: number } | undefined;
-
-        total += Number(row?.bytes ?? 0);
+    for (const bytes of map.values()) {
+        total += bytes;
     }
 
     return total;
