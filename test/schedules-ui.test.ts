@@ -250,6 +250,7 @@ test(
             "its editor",
         );
         await page.click({ label: "Delete" });
+        await page.click({ label: "Confirm delete" });
         await until(async () => (await app.schedules.list(id)).length === 1, "it to be deleted");
     },
 );

@@ -63,9 +63,27 @@
 }
 
 .gondolin-primary {
-    background: var(--accent, #2563eb);
-    color: #fff;
+    background: var(--accent-fill, var(--accent, #2563eb));
+    color: var(--accent-ink, #fff);
     border-color: transparent;
+}
+
+.gondolin-btn:disabled,
+.gondolin-chip:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+@media (hover: hover) {
+    .gondolin-btn:not(:disabled):hover,
+    .gondolin-chip:not(:disabled):hover {
+        background: var(--hover, color-mix(in srgb, var(--text, currentColor) 8%, transparent));
+    }
+
+    .gondolin-primary:not(:disabled):hover,
+    .gondolin-btn-danger:not(:disabled):hover {
+        filter: brightness(1.06);
+    }
 }
 
 .gondolin-btn-danger {
@@ -165,4 +183,11 @@
 .gondolin-chip.active {
     background: color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
     border-color: var(--accent, #2563eb);
+}
+
+@media (pointer: coarse) {
+    .gondolin-chip,
+    .gondolin-btn {
+        min-height: 40px;
+    }
 }

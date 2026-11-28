@@ -342,12 +342,16 @@ function ChatTab({ highlight, focus }) {
     const [sending, setSending] = useState(false);
     const [selected, setSelected] = useState(highlight ?? null);
     const [mention, setMention] = useState(null);
+    const [mentionPick, setMentionPick] = useState(0);
+    const [hasNew, setHasNew] = useState(false);
     const log = useRef(null);
     const box = useRef(null);
     const pinned = new Set((view.pins ?? []).map((pin) => pin.chatId).filter(Boolean));
 
     // The newest message, not the count: the chat keeps its last 500, so the count stops changing.
     const newest = chat.at(-1)?.id;
+    const seenNewest = useRef(newest);
+    const highlighted = useRef(false);
 
     useEffect(() => markChatRead(), [newest]);
     useEffect(() => chatLogShown(), []);
@@ -370,15 +374,22 @@ function ChatTab({ highlight, focus }) {
             return;
         }
 
-        const target = highlight && element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
+        const target =
+            highlight &&
+            !highlighted.current &&
+            element.querySelector(`[data-chat="${CSS.escape(highlight)}"]`);
 
         if (target) {
+            highlighted.current = true;
             follow.current.on = false;
             target.scrollIntoView({ block: "center" });
-        } else {
-            follow.current.on = true;
+        } else if (follow.current.on) {
             stick();
+        } else if (newest !== undefined && newest !== seenNewest.current) {
+            setHasNew(true);
         }
+
+        seenNewest.current = newest;
     }, [newest]);
     // Following, it stays at the bottom while things settle: the panel opening, a pin showing above it, the box under it
     // growing, a message taking its room.
@@ -395,8 +406,13 @@ function ChatTab({ highlight, focus }) {
                 return;
             }
 
-            follow.current.on =
-                element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+            const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+
+            follow.current.on = atBottom;
+
+            if (atBottom) {
+                setHasNew(false);
+            }
         };
 
         const sizes = new ResizeObserver(stick);
@@ -445,6 +461,7 @@ function ChatTab({ highlight, focus }) {
         drafts.set(draftKey, value);
         typing(value.trim() === "" ? null : "chat");
         setMention(collab() ? mentionQuery(value, caret) : null);
+        setMentionPick(0);
     };
 
     const candidates = mention
@@ -456,6 +473,8 @@ function ChatTab({ highlight, focus }) {
               )
               .slice(0, 5)
         : [];
+    const activeMention =
+        candidates.length > 0 ? Math.max(0, Math.min(mentionPick, candidates.length - 1)) : 0;
 
     const pick = (user) => {
         const element = box.current;
@@ -483,6 +502,8 @@ function ChatTab({ highlight, focus }) {
         setSending(false);
 
         if (ok) {
+            follow.current.on = true;
+            setHasNew(false);
             update("");
             store.set({ chatQuote: null });
 
@@ -519,6 +540,20 @@ function ChatTab({ highlight, focus }) {
             />`;
         })}
     </div>
+    ${
+        hasNew &&
+        html`<button
+            type="button"
+            class="chat-jump button small"
+            onClick=${() => {
+                follow.current.on = true;
+                setHasNew(false);
+                stick();
+            }}
+        >
+            New messages ↓
+        </button>`
+    }
     <${TypingLine} where="chat" />
     ${
         chatQuote &&
@@ -535,11 +570,16 @@ function ChatTab({ highlight, focus }) {
     }
     ${
         candidates.length > 0 &&
-        html`<div class="mention-list">
+        html`<div class="mention-list" role="listbox" aria-label="Mention someone">
             ${candidates.map(
-                (user) =>
+                (user, index) =>
                     html`<button
-                        class="list-item"
+                        key=${user.id}
+                        type="button"
+                        role="option"
+                        aria-selected=${index === activeMention}
+                        class=${`list-item ${index === activeMention ? "on" : ""}`}
+                        onMouseMove=${() => index !== activeMention && setMentionPick(index)}
                         onMouseDown=${(event) => event.preventDefault()}
                         onClick=${() => pick(user)}
                     >
@@ -560,14 +600,24 @@ function ChatTab({ highlight, focus }) {
             placeholder=${collab() ? "Message… @ to mention" : "Message the people here…"}
             onInput=${(event) => update(event.currentTarget.value, event.currentTarget.selectionStart)}
             onKeyDown=${(event) => {
-                if (
-                    candidates.length > 0 &&
-                    (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))
-                ) {
-                    event.preventDefault();
-                    pick(candidates[0]);
+                if (candidates.length > 0 && !event.isComposing) {
+                    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
-                    return;
+                    if (move !== undefined) {
+                        event.preventDefault();
+                        setMentionPick(
+                            (activeMention + move + candidates.length) % candidates.length,
+                        );
+
+                        return;
+                    }
+
+                    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                        event.preventDefault();
+                        pick(candidates[activeMention]);
+
+                        return;
+                    }
                 }
 
                 if (event.key === "Escape" && mention) {

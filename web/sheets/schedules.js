@@ -303,6 +303,7 @@ function ScheduleEditor({ schedule, onDone }) {
     const [version] = useState(schedule?.version);
     const [saving, setSaving] = useState(false);
     const [pausing, setPausing] = useState(false);
+    const [confirmDelete, setConfirmDelete] = useState(false);
     const changed = schedule !== undefined && version !== schedule.version;
     const now = useServerSecond(true);
     const set = (change) => setDraft((old) => ({ ...old, ...change }));
@@ -543,6 +544,13 @@ function ScheduleEditor({ schedule, onDone }) {
             </p>`
         }
         ${
+            schedule?.held &&
+            html`<p class="sched-changed sched-held-banner" role="status" data-part="schedule-held">
+                <${Icon} name="shield" size=${13} />
+                <span>Held: ${schedule.held}. At its time it is cancelled, unless that changes first.</span>
+            </p>`
+        }
+        ${
             otherZone &&
             html`<p class="muted small">
                 Set in ${schedule.zone}. A new time of day uses this device's time zone, ${deviceZone()}.
@@ -558,28 +566,38 @@ function ScheduleEditor({ schedule, onDone }) {
         <div class="sched-actions">
             ${
                 schedule !== undefined &&
-                html`<button class="button ghost danger" onClick=${remove}>Delete</button>
-                    <button
-                        class="button ghost"
-                        data-part="schedule-editor-pause"
-                        disabled=${pausing}
-                        onClick=${() =>
-                            attempt(async () => {
-                                setPausing(true);
+                (confirmDelete
+                    ? html`<button class="button danger" onClick=${remove}>Confirm delete</button>
+                          <button class="button ghost" onClick=${() => setConfirmDelete(false)}>
+                              Keep
+                          </button>`
+                    : html`<button
+                              class="button ghost danger"
+                              onClick=${() => setConfirmDelete(true)}
+                          >
+                              Delete
+                          </button>
+                          <button
+                              class="button ghost"
+                              data-part="schedule-editor-pause"
+                              disabled=${pausing}
+                              onClick=${() =>
+                                  attempt(async () => {
+                                      setPausing(true);
 
-                                // It stays open, with what was typed: a pause changes nothing in the draft.
-                                try {
-                                    await actions.pauseSchedule(
-                                        schedule.id,
-                                        schedule.paused === undefined,
-                                    );
-                                } finally {
-                                    setPausing(false);
-                                }
-                            })}
-                    >
-                        ${schedule.paused === undefined ? "Pause" : "Resume"}
-                    </button>`
+                                      // It stays open, with what was typed: a pause changes nothing in the draft.
+                                      try {
+                                          await actions.pauseSchedule(
+                                              schedule.id,
+                                              schedule.paused === undefined,
+                                          );
+                                      } finally {
+                                          setPausing(false);
+                                      }
+                                  })}
+                          >
+                              ${schedule.paused === undefined ? "Pause" : "Resume"}
+                          </button>`)
             }
             <span class="grow"></span>
             <button class="button ghost" onClick=${onDone}>Cancel</button>
@@ -616,17 +634,21 @@ const togglePause = (schedule) => {
 function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
     const repeat = schedule.repeat !== undefined;
     const paused = schedule.paused !== undefined;
+    const held = !paused && Boolean(schedule.held);
     const due = schedule.next <= now;
 
-    return html`<div class=${`sched-item ${paused ? "paused" : ""}`} data-part="schedule">
+    return html`<div
+        class=${`sched-item ${paused ? "paused" : ""} ${held ? "held" : ""}`}
+        data-part="schedule"
+    >
         <button
             class="sched-card"
             disabled=${!steer}
             onClick=${onEdit}
-            aria-label=${`${schedule.text}, ${paused ? "paused" : repeat ? schedule.repeat : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
+            aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? schedule.repeat : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
         >
-            <span class=${`sched-mark ${repeat ? "repeat" : ""}`} aria-hidden="true">
-                <${Icon} name=${paused ? "pause" : repeat ? "reload" : "clock"} size=${14} />
+            <span class=${`sched-mark ${repeat ? "repeat" : ""} ${held ? "held" : ""}`} aria-hidden="true">
+                <${Icon} name=${paused ? "pause" : held ? "shield" : repeat ? "reload" : "clock"} size=${14} />
             </span>
             <span class="sched-main">
                 <span class="sched-text">${schedule.text}</span>
@@ -644,6 +666,12 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
                     ${archived ? " · session archived" : ""}
                 </span>
                 ${
+                    held &&
+                    html`<span class="sched-held" data-part="schedule-held">
+                        Held: ${schedule.held}. At its time it is cancelled, unless that changes first.
+                    </span>`
+                }
+                ${
                     schedule.skipped > 0 &&
                     html`<span class="sched-meta" data-part="schedule-skipped">
                         Skipped ${schedule.skipped === 1 ? "once" : `${schedule.skipped} times`}, last ${formatWhen(schedule.skippedAt)}: its last message still waits in the queue
@@ -651,8 +679,8 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
                 }
             </span>
             <span class="sched-side">
-                <span class="sched-countdown">
-                    ${paused ? "paused" : due ? "due now" : `in ${countdown(schedule.next, now)}`}
+                <span class=${`sched-countdown ${held ? "held" : ""}`}>
+                    ${paused ? "paused" : held ? "held" : due ? "due now" : `in ${countdown(schedule.next, now)}`}
                 </span>
                 ${steer && html`<span class="sched-edit">Edit</span>`}
             </span>
@@ -749,6 +777,16 @@ export function SchedulesSheet() {
                     onKeyDown=${(event) =>
                         event.key === "Enter" && quickText.trim() !== "" && add()}
                 />
+                ${
+                    quickText.trim() !== "" &&
+                    html`<button
+                        type="button"
+                        class="button primary sched-quick-add"
+                        onClick=${add}
+                    >
+                        Add
+                    </button>`
+                }
             </div>`
         }
         ${

@@ -15,7 +15,7 @@ import {
     setFilesOpen,
     toggleFiles,
 } from "./files-panel.js";
-import { ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
+import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
 import { Launcher } from "./launcher.js";
@@ -62,6 +62,7 @@ import {
     filesShown,
     holdNotice,
     navigate,
+    navigateUp,
     notify,
     openId,
     openSheet,
@@ -126,18 +127,25 @@ defineItem("topbar", {
     label: "Subagents working",
     order: 100,
     render() {
-        const busy = (store.state.view.subagents ?? []).filter((agent) => agent.busy).length;
+        const subagents = store.state.view.subagents ?? [];
+        const waiting = subagents.filter((agent) => agent.waiting).length;
+        const busy = subagents.filter((agent) => agent.busy || agent.waiting).length;
 
         return (
             busy > 0 &&
             html`<button
-                class="icon-button"
-                aria-label=${`Subagents: ${busy} working`}
-                title="Subagents working"
+                class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
+                aria-label=${
+                    waiting > 0
+                        ? `Subagents: ${waiting} needs approval, ${busy} active`
+                        : `Subagents: ${busy} working`
+                }
+                title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
                 onClick=${openSubagents}
             >
-                <span class="pulse"></span>
+                <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
                 <span class="count">${busy}</span>
+                ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
             </button>`
         );
     },
@@ -203,7 +211,7 @@ defineItem("topbar", {
             aria-expanded=${store.state.sheet?.type === "menu" && !store.state.sheet.section}
             onClick=${() => toggleNavigation({ type: "menu" })}
         >
-            <${Icon} name="sidebar" size=${16} /><span>Menu</span>
+            <${Icon} name="more" size=${16} /><span>Menu</span>
         </button>`,
 });
 
@@ -229,10 +237,13 @@ function Topbar() {
     const { view, server } = store.state;
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
-    const folder = String(cwd ?? "")
-        .replace(/\/+$/, "")
-        .split("/")
-        .pop();
+    const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
+    const folder = sandboxMatch
+        ? `sandbox · ${sandboxMatch[1]}`
+        : String(cwd ?? "")
+              .replace(/\/+$/, "")
+              .split("/")
+              .pop();
     const branch = headLabel(view.branch) || conversation?.worktree?.branch;
     const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
@@ -259,7 +270,7 @@ function Topbar() {
             onClick=${store.state.fromIndex ? goBack : toSessions}
         >
             <${Icon} name="back" size=${22} />
-            ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
+            ${!store.state.fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
         </button>
         <div class="title">
             <button
@@ -281,9 +292,19 @@ function Topbar() {
                 }
                 ${
                     conversation?.kind === "subagent"
-                        ? html`<span class="title-folder title-parent">
-                              subagent of ${conversation.parent?.title ?? "?"}
-                          </span>
+                        ? html`${
+                              conversation.parent?.id
+                                  ? html`<button
+                                        class="title-folder title-parent"
+                                        title=${`Back to ${conversation.parent.title ?? "parent session"}`}
+                                        onClick=${() => navigateUp(conversation.parent.id)}
+                                    >
+                                        subagent of ${conversation.parent.title ?? "?"}
+                                    </button>`
+                                  : html`<span class="title-folder title-parent">
+                                        subagent of ${conversation.parent?.title ?? "?"}
+                                    </span>`
+                          }
                           <button
                               class="title-model"
                               aria-label=${`Model: ${modelLabel(view.agent)}: change it`}
@@ -313,7 +334,13 @@ function Topbar() {
                           }
                           ${
                               conversation?.worktree &&
-                              html`<span class="title-worktree" aria-hidden="true">worktree</span>`
+                              html`<button
+                                  class="title-worktree"
+                                  title="Inspect or remove this git worktree"
+                                  onClick=${() => openSheet({ type: "worktree" })}
+                              >
+                                  worktree
+                              </button>`
                           }`
                 }
             </span>
@@ -844,7 +871,7 @@ addEventListener("keydown", (event) => {
     if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
-        store.state.pipOpen &&
+        (store.state.pipOpen || pipBoard()) &&
         !store.state.sheet &&
         !store.state.launcher
     ) {
@@ -854,8 +881,8 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Esc closes the Files tile or the Browser panel where it covers the conversation, as back does. What is inside
-    // takes it first: a file open over the tree, the page in the panel, a field.
+    // Esc closes the Files tile, Browser panel, or Extension panel where it covers the conversation, as back does.
+    // What is inside takes it first: a file open over the tree, the page in the panel, a field.
     const cover =
         event.key === "Escape" &&
         !event.defaultPrevented &&
@@ -863,7 +890,7 @@ addEventListener("keydown", (event) => {
         !store.state.launcher &&
         !store.state.drawer &&
         document.querySelector(
-            '.layout > [aria-modal="true"]:is(.files-tile, .browser):not(.leaving)',
+            '.layout > [aria-modal="true"]:is(.files-tile, .browser, .ext-panel):not(.leaving)',
         );
 
     if (cover) {
@@ -871,8 +898,10 @@ addEventListener("keydown", (event) => {
 
         if (cover.classList.contains("files-tile")) {
             setFilesOpen(false);
-        } else {
+        } else if (cover.classList.contains("browser")) {
             setBrowserOpen(false);
+        } else {
+            closeExtPanel();
         }
 
         return;

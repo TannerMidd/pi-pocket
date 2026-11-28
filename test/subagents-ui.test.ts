@@ -487,6 +487,7 @@ test(
         );
         await settled();
         await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
+        await page.click({ selector: "[data-part='running-schedule'] .button.danger" });
         await see(
             `return JSON.stringify(document.querySelector(".rb-sched") === null)`,
             "the schedule gone",

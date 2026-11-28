@@ -626,7 +626,6 @@ function commands() {
 
     return [
         menuGroup("Organize", [
-            ...quickRows(),
             session &&
                 item(
                     "Mark unread",
@@ -664,7 +663,7 @@ function settings() {
     return [
         menuGroup("Preferences", [
             item("Appearance", () => openSheet({ type: "appearance" }), lookLabel()),
-            !touch && item("Keyboard shortcuts", () => openSheet({ type: "shortcuts" }), "?"),
+            item("Keyboard shortcuts", () => openSheet({ type: "shortcuts" }), "?"),
             owner &&
                 defaultsKept() &&
                 item(

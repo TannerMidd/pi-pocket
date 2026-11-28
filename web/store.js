@@ -404,6 +404,9 @@ export const store = {
 
         return () => this.listeners.delete(listener);
     },
+    reconnectNow() {
+        reconnectNow();
+    },
 };
 
 // ─── Marked-unread sessions (this browser) ──────────────────────────────────────
@@ -679,6 +682,17 @@ class ApiError extends Error {
     }
 }
 
+const NETWORK_ERROR_MESSAGE = "Cannot reach the server — check your connection and try again.";
+
+/** Whether a thrown error is a raw browser network failure rather than an API or abort error. */
+function isNetworkError(error) {
+    if (error?.name === "AbortError") {
+        return false;
+    }
+
+    return /^(Failed to fetch|Load failed|NetworkError)/i.test(error?.message ?? "");
+}
+
 /** Call the server's API: a GET without `body`, a POST with one, or `options.method`; `options.signal` stops it. */
 export async function api(path, body, options = {}) {
     if (changingAccount) {
@@ -701,7 +715,18 @@ export async function api(path, body, options = {}) {
         }
     }
 
-    const response = await fetch(`/api/${path}`, init);
+    let response;
+
+    try {
+        response = await fetch(`/api/${path}`, init);
+    } catch (error) {
+        if (isNetworkError(error)) {
+            throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+        }
+
+        throw error;
+    }
+
     const text = await response.text();
     let data;
 
@@ -772,7 +797,10 @@ export async function attempt(action) {
     try {
         return await action();
     } catch (error) {
-        notify("error", error.message ?? String(error));
+        notify(
+            "error",
+            isNetworkError(error) ? NETWORK_ERROR_MESSAGE : (error.message ?? String(error)),
+        );
 
         return undefined;
     }
@@ -1233,9 +1261,14 @@ store.subscribe((state) => {
 document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
         saveShown();
-    } else if (source?.silent?.(1.5)) {
-        // Back from the background: a stream that missed its ping died there, though it never said so.
-        connect();
+    } else if (store.state.connection === "closed" || source?.silent?.(1.5)) {
+        // Back from the background: reconnect right away if closed or if a missed ping shows a dead stream.
+        reconnectNow();
+    }
+});
+window.addEventListener("online", () => {
+    if (store.state.connection === "closed") {
+        reconnectNow();
     }
 });
 
@@ -2026,6 +2059,23 @@ export function connect() {
     switchSeq++;
     store.set({ connection: "connecting" });
     source = pollHere() && !local ? pollEvents() : streamEvents(eventsQuery(true));
+}
+
+/** Reset reconnect backoff and open a fresh server connection right away. */
+export function reconnectNow() {
+    if (changingAccount) {
+        return;
+    }
+
+    if (accountCover !== null) {
+        void restoreAccount();
+
+        return;
+    }
+
+    streamRetries = 0;
+    quietStreams = 0;
+    connect();
 }
 
 /**

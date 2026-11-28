@@ -21,6 +21,8 @@ const REPLY_WIDTH = 84;
 const PIP_WIDTH = 41;
 const HEIGHT = 32;
 
+const QUOTE_ROOT = ".reply, .step-body, .shell-card, .prompt-body";
+
 function selected() {
     const selection = getSelection();
 
@@ -29,7 +31,7 @@ function selected() {
     }
 
     const range = selection.getRangeAt(0);
-    const within = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest(".reply");
+    const within = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest(QUOTE_ROOT);
     // A triple-click can end the range at the start of the next block: that end does not count.
     const end =
         range.endOffset === 0 && range.endContainer !== range.startContainer
@@ -63,6 +65,13 @@ function selected() {
         top: 0,
         bottom: visualViewport?.height ?? innerHeight,
     };
+    const selectionTop = Math.min(...rects.map((rect) => rect.top));
+    const selectionBottom = Math.max(...rects.map((rect) => rect.bottom));
+
+    if (selectionBottom <= view.top || selectionTop >= view.bottom) {
+        return null;
+    }
+
     const above = first.top - HEIGHT - 8;
     // On a touch screen the system's selection handle hangs under the last line: sit below it.
     const under = last.bottom + (coarse ? 26 : 8);
@@ -75,7 +84,14 @@ function selected() {
     }
 
     if (top < view.top || top + HEIGHT > view.bottom) {
-        return null;
+        const minTop = view.top + 8;
+        const maxTop = view.bottom - HEIGHT - 8;
+
+        if (maxTop < minTop) {
+            return null;
+        }
+
+        top = Math.max(minTop, Math.min(top, maxTop));
     }
 
     const anchor = below ? last.right : first.left;

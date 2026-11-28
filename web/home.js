@@ -103,6 +103,7 @@ export function Splash() {
         "--o-fg",
     ];
     const canStart = canSteer() && !scoped();
+    const needsProvider = models.length === 0 && me?.role === "owner";
     let line = 0;
 
     return html`<div class="splash" data-part="home" ref=${splash}>
@@ -142,9 +143,18 @@ export function Splash() {
         </div>
         <div class="splash-actions" data-part="home-actions">
             ${
-                canStart &&
+                needsProvider &&
                 html`<button
                     class="button primary"
+                    onClick=${() => openSheet({ type: "providers" })}
+                >
+                    <${Icon} name="key" size=${16} /> Sign in to a provider
+                </button>`
+            }
+            ${
+                canStart &&
+                html`<button
+                    class=${`button ${needsProvider ? "" : "primary"}`}
                     onClick=${() => openSheet({ type: "cwd", mode: "new" })}
                 >
                     <${Icon} name="plus" size=${16} /> New session <${Keys} keys="Alt N" />

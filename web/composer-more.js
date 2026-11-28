@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { slotItems, slotMore } from "./slots.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { html, Icon, Sheet } from "./ui.js";
+import { voiceAvailable } from "./voice.js";
 
 /** The widest box (its content, as the stylesheet's container query sees it) whose row folds. */
 export const NARROW = 480;
@@ -12,7 +13,14 @@ export const NARROW = 480;
 const NAME_MIN = 52;
 
 /** What the row last decided, for the sheet: how far it folds (0 none, 1 Plan and extensions, 2 Attach too), and its file picker. */
-const shared = { fold: 0, picker: null };
+const shared = {
+    fold: 0,
+    narrow: false,
+    picker: null,
+    dictation: null,
+    busy: false,
+    filled: false,
+};
 
 /** The items that fold at `fold`, with what the sheet and ⋯ say of each: `{ id, name, icon, iconPath, toggle, on, badge, run }`. */
 function foldedEntries(fold, picker) {
@@ -21,6 +29,24 @@ function foldedEntries(fold, picker) {
         : slotMore("composer", { picker, view: store.state.view }).filter(
               (entry) => entry.fold <= fold,
           );
+}
+
+/** Folded slot items plus Dictate when the narrow+busy+filled layout hides the inline mic. */
+function sheetEntries({ fold, narrow, picker, dictation, busy, filled }) {
+    const entries = foldedEntries(fold, picker);
+    const offerDictate =
+        voiceAvailable() && dictation && !dictation.listening && narrow && busy && filled;
+
+    if (offerDictate) {
+        entries.push({
+            id: "core:dictate",
+            name: "Dictate",
+            icon: "mic",
+            run: () => dictation.toggle(),
+        });
+    }
+
+    return entries;
 }
 
 /** ⋯'s name for a screen reader: "More actions, Plan on, Ask someone 2". */
@@ -69,8 +95,16 @@ export function ComposerRow({ context, fits, children }) {
     const narrow = width > 0 && width <= NARROW;
     const first = narrow ? foldedEntries(1, context.picker) : [];
     const fold = first.length > 0 ? (grown ? 2 : 1) : 0;
-    const entries = fold === 2 ? foldedEntries(2, context.picker) : first;
-    const gone = new Set(entries.map((entry) => entry.id));
+    const folded = fold === 2 ? foldedEntries(2, context.picker) : first;
+    const entries = sheetEntries({
+        fold,
+        narrow,
+        picker: context.picker,
+        dictation: context.dictation,
+        busy: Boolean(context.busy),
+        filled: Boolean(context.filled),
+    });
+    const gone = new Set(folded.map((entry) => entry.id));
     const key = `${narrow}|${width}|${fits}|${fonts}|${first.map((entry) => entry.id)}`;
 
     useLayoutEffect(() => {
@@ -99,18 +133,24 @@ export function ComposerRow({ context, fits, children }) {
         }
     }, [key, fold]);
 
-    // The sheet shows what the row folds now; a row that folds nothing closes it.
+    // The sheet shows what the row folds now; a row with nothing in More closes it.
     shared.fold = fold;
+    shared.narrow = narrow;
     shared.picker = context.picker;
+    shared.dictation = context.dictation ?? null;
+    shared.busy = Boolean(context.busy);
+    shared.filled = Boolean(context.filled);
 
     useLayoutEffect(() => {
-        if (fold === 0 && store.state.sheet?.type === "composer-more") {
+        if (entries.length === 0 && store.state.sheet?.type === "composer-more") {
             closeSheet();
         }
-    }, [fold]);
+    }, [entries.length === 0]);
     useLayoutEffect(
         () => () => {
             shared.fold = 0;
+            shared.narrow = false;
+            shared.dictation = null;
 
             if (store.state.sheet?.type === "composer-more") {
                 closeSheet();
@@ -165,7 +205,7 @@ function State({ entry }) {
 
 /** The sheet ⋯ opens: each folded item by its icon and name, in the row's order, with its state. */
 export function ComposerMoreSheet() {
-    const entries = foldedEntries(shared.fold, shared.picker);
+    const entries = sheetEntries(shared);
 
     const close = () => {
         closeSheet();

@@ -155,7 +155,7 @@ export default function setup(pocket) {
         statusHandle = null;
     });
 
-    function DiffReview({ sandboxId, onBack }) {
+    function DiffReview({ sandboxId, onBack, onManage }) {
         const [loading, setLoading] = useState(true);
         const [data, setData] = useState(null);
         const [error, setError] = useState("");
@@ -249,6 +249,12 @@ export default function setup(pocket) {
                     >
                         Refresh
                     </button>
+                    ${
+                        onManage &&
+                        html`<button type="button" class="gondolin-btn" onClick=${onManage}>
+                            Manage sandboxes
+                        </button>`
+                    }
                     ${
                         onBack &&
                         html`<button type="button" class="gondolin-btn" onClick=${onBack}>
@@ -393,6 +399,8 @@ export default function setup(pocket) {
         const [repoUrl, setRepoUrl] = useState("");
         const [networkMode, setNetworkMode] = useState(data?.settings?.networkMode ?? "allowlist");
         const [busy, setBusy] = useState(false);
+        const [settingUp, setSettingUp] = useState(false);
+        const [rowBusy, setRowBusy] = useState(null);
         const [error, setError] = useState("");
         const [confirming, setConfirming] = useState(null);
 
@@ -417,7 +425,18 @@ export default function setup(pocket) {
             return html`<${DiffReview} sandboxId=${reviewId} onBack=${() => setReviewId(null)} />`;
         }
 
+        if (data === null) {
+            return html`<div class="gondolin-sheet">
+                <${pocket.Loader} label="Checking sandboxes" />
+            </div>`;
+        }
+
         async function runSetup() {
+            if (settingUp || data?.setup?.running === true) {
+                return;
+            }
+
+            setSettingUp(true);
             setError("");
 
             try {
@@ -425,6 +444,8 @@ export default function setup(pocket) {
                 await refresh();
             } catch (err) {
                 setError(err.message);
+            } finally {
+                setSettingUp(false);
             }
         }
 
@@ -456,9 +477,13 @@ export default function setup(pocket) {
             }
         }
 
-        async function action(id, path, method = "POST") {
+        async function action(id, path, method = "POST", kind = "stop") {
+            if (rowBusy?.id === id) {
+                return;
+            }
+
+            setRowBusy({ id, kind });
             setError("");
-            setConfirming(null);
 
             try {
                 await pocket.api(
@@ -467,12 +492,16 @@ export default function setup(pocket) {
                     { method },
                 );
                 await refresh();
+                setConfirming((was) => (was?.id === id ? null : was));
             } catch (err) {
                 setError(err.message);
+            } finally {
+                setRowBusy((was) => (was?.id === id ? null : was));
             }
         }
 
         const ready = data?.check?.ok === true;
+        const setupBusy = settingUp || data?.setup?.running === true;
         const sandboxes = data?.sandboxes ?? [];
         const quickFolders = [
             ...(currentCwd ? [currentCwd] : []),
@@ -492,10 +521,10 @@ export default function setup(pocket) {
                     <button
                         type="button"
                         class="gondolin-btn"
-                        disabled=${data?.setup?.running === true}
+                        disabled=${setupBusy}
                         onClick=${runSetup}
                     >
-                        ${data?.setup?.running ? "Setting up…" : ready ? "Re-check / Update" : "Set up Gondolin"}
+                        ${setupBusy ? "Setting up…" : ready ? "Re-check / Update" : "Set up Gondolin"}
                     </button>
                 </div>
                 ${
@@ -628,9 +657,20 @@ export default function setup(pocket) {
                             <option value="open">Open internet (no localhost/LAN)</option>
                         </select>
                     </label>
-                    <button type="submit" class="gondolin-btn gondolin-primary" disabled=${busy}>
+                    <button
+                        type="submit"
+                        class="gondolin-btn gondolin-primary"
+                        disabled=${busy || !ready}
+                    >
                         ${busy ? "Creating…" : "Create sandboxed session"}
                     </button>
+                    ${
+                        !ready &&
+                        html`<p class="muted">
+                            Finish setup in Host readiness above before creating a sandboxed
+                            session.
+                        </p>`
+                    }
                 </form>
             </section>
 
@@ -640,125 +680,143 @@ export default function setup(pocket) {
                     sandboxes.length === 0
                         ? html`<p class="muted">No sandboxes created yet.</p>`
                         : html`<ul class="gondolin-list">
-                              ${sandboxes.map(
-                                  (sb) =>
-                                      html`<li class="gondolin-item">
-                                          <div class="gondolin-row-between">
-                                              <div>
-                                                  <strong>${sb.name}</strong>
-                                                  <div class="muted">
-                                                      <code>${sb.id}</code> · ${sb.state} · net:
-                                                      ${sb.networkMode}
-                                                  </div>
-                                              </div>
-                                              <div class="gondolin-actions">
-                                                  ${
-                                                      confirming?.id === sb.id
-                                                          ? html`<span
-                                                                    class="gondolin-confirm-note"
-                                                                >
-                                                                    ${
-                                                                        confirming.kind === "reset"
-                                                                            ? "Erase /workspace and re-seed?"
-                                                                            : "Delete sandbox and archive its session?"
-                                                                    }
-                                                                </span>
-                                                                <button
-                                                                    type="button"
-                                                                    class="gondolin-btn gondolin-btn-danger"
-                                                                    onClick=${() =>
-                                                                        confirming.kind === "reset"
-                                                                            ? action(
-                                                                                  sb.id,
-                                                                                  "/reset",
-                                                                              )
-                                                                            : action(
-                                                                                  sb.id,
-                                                                                  "",
-                                                                                  "DELETE",
-                                                                              )}
-                                                                >
-                                                                    ${
-                                                                        confirming.kind === "reset"
-                                                                            ? "Confirm reset"
-                                                                            : "Confirm delete"
-                                                                    }
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="gondolin-btn"
-                                                                    onClick=${() =>
-                                                                        setConfirming(null)}
-                                                                >
-                                                                    Cancel
-                                                                </button>`
-                                                          : html`${
-                                                                    data?.conversationBySandbox?.[
-                                                                        sb.id
-                                                                    ] &&
-                                                                    typeof pocket.openConversation ===
-                                                                        "function" &&
-                                                                    html`<button
-                                                                        type="button"
-                                                                        class="gondolin-btn"
-                                                                        onClick=${() => {
-                                                                            close();
-                                                                            pocket.openConversation(
-                                                                                data
-                                                                                    .conversationBySandbox[
-                                                                                    sb.id
-                                                                                ].id,
-                                                                            );
-                                                                        }}
-                                                                    >
-                                                                        Open
-                                                                    </button>`
-                                                                }<button
-                                                                    type="button"
-                                                                    class="gondolin-btn"
-                                                                    onClick=${() =>
-                                                                        setReviewId(sb.id)}
-                                                                >
-                                                                    Diff
-                                                                </button>
-                                                                ${
-                                                                    sb.state !== "stopped" &&
-                                                                    html`<button
-                                                                        type="button"
-                                                                        class="gondolin-btn"
-                                                                        onClick=${() =>
-                                                                            action(sb.id, "/stop")}
-                                                                    >
-                                                                        Stop
-                                                                    </button>`
-                                                                }
-                                                                <button
-                                                                    type="button"
-                                                                    class="gondolin-btn"
-                                                                    onClick=${() =>
-                                                                        setConfirming({
-                                                                            id: sb.id,
-                                                                            kind: "reset",
-                                                                        })}
-                                                                >
-                                                                    Reset
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="gondolin-btn"
-                                                                    onClick=${() =>
-                                                                        setConfirming({
-                                                                            id: sb.id,
-                                                                            kind: "delete",
-                                                                        })}
-                                                                >
-                                                                    Delete
-                                                                </button>`
-                                                  }
+                              ${sandboxes.map((sb) => {
+                                  const isRowBusy = rowBusy?.id === sb.id;
+                                  const busyKind = isRowBusy ? rowBusy.kind : null;
+
+                                  return html`<li class="gondolin-item">
+                                      <div class="gondolin-row-between">
+                                          <div>
+                                              <strong>${sb.name}</strong>
+                                              <div class="muted">
+                                                  <code>${sb.id}</code> · ${sb.state} · net:
+                                                  ${sb.networkMode}
                                               </div>
                                           </div>
-                                      </li>`,
-                              )}
+                                          <div class="gondolin-actions">
+                                              ${
+                                                  confirming?.id === sb.id
+                                                      ? html`<span class="gondolin-confirm-note">
+                                                                ${
+                                                                    confirming.kind === "reset"
+                                                                        ? "Erase /workspace and re-seed?"
+                                                                        : "Delete sandbox and archive its session?"
+                                                                }
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                class="gondolin-btn gondolin-btn-danger"
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() =>
+                                                                    confirming.kind === "reset"
+                                                                        ? action(
+                                                                              sb.id,
+                                                                              "/reset",
+                                                                              "POST",
+                                                                              "reset",
+                                                                          )
+                                                                        : action(
+                                                                              sb.id,
+                                                                              "",
+                                                                              "DELETE",
+                                                                              "delete",
+                                                                          )}
+                                                            >
+                                                                ${
+                                                                    busyKind === "reset"
+                                                                        ? "Resetting…"
+                                                                        : busyKind === "delete"
+                                                                          ? "Deleting…"
+                                                                          : confirming.kind ===
+                                                                              "reset"
+                                                                            ? "Confirm reset"
+                                                                            : "Confirm delete"
+                                                                }
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                class="gondolin-btn"
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() => setConfirming(null)}
+                                                            >
+                                                                Cancel
+                                                            </button>`
+                                                      : html`${
+                                                                data?.conversationBySandbox?.[
+                                                                    sb.id
+                                                                ] &&
+                                                                typeof pocket.openConversation ===
+                                                                    "function" &&
+                                                                html`<button
+                                                                    type="button"
+                                                                    class="gondolin-btn"
+                                                                    disabled=${isRowBusy}
+                                                                    onClick=${() => {
+                                                                        close();
+                                                                        pocket.openConversation(
+                                                                            data
+                                                                                .conversationBySandbox[
+                                                                                sb.id
+                                                                            ].id,
+                                                                        );
+                                                                    }}
+                                                                >
+                                                                    Open
+                                                                </button>`
+                                                            }<button
+                                                                type="button"
+                                                                class="gondolin-btn"
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() => setReviewId(sb.id)}
+                                                            >
+                                                                Diff
+                                                            </button>
+                                                            ${
+                                                                sb.state !== "stopped" &&
+                                                                html`<button
+                                                                    type="button"
+                                                                    class="gondolin-btn"
+                                                                    disabled=${isRowBusy}
+                                                                    onClick=${() =>
+                                                                        action(
+                                                                            sb.id,
+                                                                            "/stop",
+                                                                            "POST",
+                                                                            "stop",
+                                                                        )}
+                                                                >
+                                                                    ${busyKind === "stop" ? "Stopping…" : "Stop"}
+                                                                </button>`
+                                                            }
+                                                            <button
+                                                                type="button"
+                                                                class="gondolin-btn"
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() =>
+                                                                    setConfirming({
+                                                                        id: sb.id,
+                                                                        kind: "reset",
+                                                                    })}
+                                                            >
+                                                                Reset
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                class="gondolin-btn"
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() =>
+                                                                    setConfirming({
+                                                                        id: sb.id,
+                                                                        kind: "delete",
+                                                                    })}
+                                                            >
+                                                                Delete
+                                                            </button>`
+                                              }
+                                          </div>
+                                      </div>
+                                  </li>`;
+                              })}
                           </ul>`
                 }
             </section>
@@ -766,13 +824,24 @@ export default function setup(pocket) {
     }
 
     function DiffSheet() {
+        const manage =
+            typeof pocket.openSheet === "function" ? () => pocket.openSheet("main") : null;
+
         if (currentSandboxId === null) {
-            return html`<p class="muted">
-                Open a Gondolin sandbox session to review its changes.
-            </p>`;
+            return html`<div class="gondolin-sheet">
+                <p class="muted">Open a Gondolin sandbox session to review its changes.</p>
+                ${
+                    manage &&
+                    html`<div class="gondolin-actions">
+                        <button type="button" class="gondolin-btn" onClick=${manage}>
+                            Manage sandboxes
+                        </button>
+                    </div>`
+                }
+            </div>`;
         }
 
-        return html`<${DiffReview} sandboxId=${currentSandboxId} />`;
+        return html`<${DiffReview} sandboxId=${currentSandboxId} onManage=${manage} />`;
     }
 
     pocket.sheet({

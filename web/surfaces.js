@@ -545,7 +545,7 @@ function Why({ why }) {
 
 function ButtonView({ id, component, ctx }) {
     const main = useRef(null);
-    const yes = useRef(null);
+    const cancel = useRef(null);
     const moved = useRef(false);
     const label = textOf(component.label);
     const style = ["primary", "danger"].includes(component.style) ? component.style : "default";
@@ -555,10 +555,10 @@ function ButtonView({ id, component, ctx }) {
     const { disabled, confirm } = ctx.button(id) ?? { disabled: true };
     const showAsk = ctx.asking === id && !disabled && confirm !== undefined;
 
-    // The question takes the focus (on "Yes"), and closing it gives the focus back to the button.
+    // The question takes the focus (on "Cancel"), and closing it gives the focus back to the button.
     useEffect(() => {
         if (showAsk) {
-            yes.current?.focus();
+            cancel.current?.focus();
             moved.current = true;
         } else if (moved.current) {
             moved.current = false;
@@ -601,7 +601,6 @@ function ButtonView({ id, component, ctx }) {
                 <button
                     type="button"
                     class=${classes}
-                    ref=${yes}
                     onClick=${() => {
                         close();
                         ctx.press(id, ctx.asked);
@@ -609,7 +608,9 @@ function ButtonView({ id, component, ctx }) {
                 >
                     Yes
                 </button>
-                <button type="button" class="surf-btn" onClick=${close}>Cancel</button>
+                <button type="button" class="surf-btn" ref=${cancel} onClick=${close}>
+                    Cancel
+                </button>
             </span>
         </div>`;
     }

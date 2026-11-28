@@ -50,8 +50,8 @@ export async function login(
             page(
                 "Pi Pocket",
                 once === null
-                    ? `<h1>Link expired</h1><p>That login link is not valid. Use the link Pi Pocket prints when it starts, or ask someone signed in for a new invite.</p>`
-                    : `<h1>Link expired</h1><p>This one-time sign-in link was used already, or it is more than a minute old. Open Pi Pocket again from its icon in the menu bar or the notification area.</p>`,
+                    ? `<h1>Link expired</h1><p>That login link is not valid. Use the link Pi Pocket prints when it starts, or ask someone signed in for a new invite.</p><p><a href="/">Back to sign in</a></p>`
+                    : `<h1>Link expired</h1><p>This one-time sign-in link was used already, or it is more than a minute old. Open Pi Pocket again from its icon in the menu bar or the notification area.</p><p><a href="/">Back to sign in</a></p>`,
             ),
             "text/html; charset=utf-8",
         );
@@ -105,7 +105,10 @@ export async function join(
             return send(
                 response,
                 410,
-                page("Pi Pocket", "<h1>Invite expired</h1><p>Ask for a new one.</p>"),
+                page(
+                    "Pi Pocket",
+                    '<h1>Invite expired</h1><p>Ask for a new one.</p><p><a href="/">Back to sign in</a></p>',
+                ),
                 "text/html; charset=utf-8",
             );
         }
@@ -132,7 +135,7 @@ export async function join(
             410,
             page(
                 "Pi Pocket",
-                "<h1>Invite expired</h1><p>Each invite works once, and only until it expires. Ask for a new one.</p>",
+                '<h1>Invite expired</h1><p>Each invite works once, and only until it expires. Ask for a new one.</p><p><a href="/">Back to sign in</a></p>',
             ),
             "text/html; charset=utf-8",
         );

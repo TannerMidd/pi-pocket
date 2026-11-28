@@ -660,13 +660,13 @@ test(
             SLOW,
         );
 
-        // An extension's act of a button asks the same question: it focuses "Yes", and Escape gives the focus back.
+        // An extension's act of a button asks the same question: it focuses "Cancel", and Escape gives the focus back.
         await run(page, `document.querySelector(".act-gone").click(); return null;`);
         await waitFor(page, ".surf-confirm", /Really\?/, "the question");
         await until(
             async () =>
-                (await run(page, `return document.activeElement.textContent.trim()`)) === "Yes",
-            "the focus on Yes",
+                (await run(page, `return document.activeElement.textContent.trim()`)) === "Cancel",
+            "the focus on Cancel",
             SLOW,
         );
         await run(

@@ -1248,6 +1248,16 @@ export class PocketApp {
                 (room) => room.schedule(),
                 () => {},
             );
+            const parent = this.parentOf(id);
+
+            // A subagent's waiting state shows in its parent's subagents bar too.
+            if (parent !== undefined) {
+                void this.#rooms.get(parent)?.then(
+                    (room) => room.schedule(),
+                    () => {},
+                );
+            }
+
             const root = this.rootOf(id);
 
             // A subagent's call waits on its session's peek tile too.

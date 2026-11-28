@@ -57,6 +57,9 @@ function SpendLimit({ budget, editable, save, label }) {
             if (event.key === "Escape") {
                 event.stopPropagation();
                 setDraft(null);
+            } else if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
+                event.preventDefault();
+                done(Number(draft));
             }
         }} />
         <button
@@ -159,18 +162,22 @@ function SessionSpend({ data, owner, save }) {
         (single.length > 0 || teams.length === 0) &&
         html`<div class="group">
             <div class="group-title">${teams.length ? "Other sessions" : "Sessions"}</div>
-            <div class="sheet-list">
-                ${single.map(
-                    (session) => html`<${SessionRow}
-                        key=${session.id}
-                        session=${session}
-                        max=${max}
-                        budget=${session.budget}
-                        owner=${owner}
-                        save=${save}
-                    />`,
-                )}
-            </div>
+            ${
+                single.length === 0
+                    ? html`<p class="muted small">No sessions yet.</p>`
+                    : html`<div class="sheet-list">
+                          ${single.map(
+                              (session) => html`<${SessionRow}
+                                  key=${session.id}
+                                  session=${session}
+                                  max=${max}
+                                  budget=${session.budget}
+                                  owner=${owner}
+                                  save=${save}
+                              />`,
+                          )}
+                      </div>`
+            }
         </div>`
     }`;
 }
@@ -179,15 +186,32 @@ function SessionSpend({ data, owner, save }) {
 export function SpendSheet() {
     const owner = store.state.me?.role === "owner";
     const [data, setData] = useState(null);
+    const [error, setError] = useState(null);
+
+    const load = async () => {
+        setError(null);
+
+        try {
+            setData(await api("spend"));
+        } catch (failure) {
+            setError(failure.message ?? "Could not load spend.");
+        }
+    };
 
     useEffect(() => {
-        attempt(async () => setData(await api("spend")));
+        load();
     }, []);
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
     return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true}>
-        ${data === null && html`<${Loader} label="Adding it up" />`}
+        ${
+            error &&
+            html`<div class="error-box small">
+                ${error} <button type="button" class="link" onClick=${load}>Retry</button>
+            </div>`
+        }
+        ${data === null && !error && html`<${Loader} label="Adding it up" />`}
         ${
             data?.total !== undefined &&
             html`<p class="spend-total">
@@ -211,6 +235,7 @@ export function SpendSheet() {
                                 budget=${person.budget}
                                 editable=${owner && person.id !== store.state.me?.id}
                                 save=${save({ person: person.id })}
+                                label=${`Change limit for ${person.name}`}
                             />
                         </div>`,
                     )}

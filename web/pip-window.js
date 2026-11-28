@@ -55,7 +55,7 @@ export function usePipResize(ref, account) {
         const down = (event) => {
             const edge = event.target.closest("[data-pip-resize]")?.dataset.pipResize;
 
-            if (!edge || event.button !== 0 || innerWidth < 768 || drag) {
+            if (!edge || event.button !== 0 || innerWidth < 700 || drag) {
                 return;
             }
 

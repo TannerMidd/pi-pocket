@@ -291,7 +291,7 @@ export function ExtensionsContent({
                         aria-label="Search installed extensions and themes"
                         onInput=${(event) => changeList(event.currentTarget.value, filter)}
                     />
-                    <kbd aria-hidden="true">/</kbd>
+                    ${query === "" && html`<kbd aria-hidden="true">/</kbd>`}
                 </label>
                 <div class="library-filters" role="group" aria-label="Extension state">
                     ${["All", "On", "Off"].map(
@@ -360,9 +360,19 @@ export function ExtensionsContent({
         >
             ${
                 selected &&
-                html`<button class="library-back" onClick=${onBack}>
-                <${Icon} name="back" size=${16} /> Back to Installed
-            </button>`
+                html`<div class="library-detail-head">
+                    <button class="library-back" onClick=${onBack}>
+                        <${Icon} name="back" size=${16} /> Back to Installed
+                    </button>
+                    <button
+                        type="button"
+                        class="icon-button library-close"
+                        aria-label="Close"
+                        onClick=${closeSheet}
+                    >
+                        <${Icon} name="close" />
+                    </button>
+                </div>`
             }
             ${row || item ? html`<div class="library-crumb">Installed <span>/</span> ${row?.group ?? "Themes"}</div>` : null}
             ${

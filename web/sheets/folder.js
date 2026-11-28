@@ -346,8 +346,7 @@ export function CwdSheet({ mode, fromList = false }) {
         }
     };
 
-    const toggleAlwaysDefault = (event) => {
-        event.stopPropagation();
+    const toggleAlwaysDefault = () => {
         const next = !alwaysDefault;
 
         localStorage.setItem(ALWAYS_DEFAULT_KEY, next ? "1" : "0");
@@ -439,31 +438,38 @@ export function CwdSheet({ mode, fromList = false }) {
         { path: "/", name: "Computer", icon: "monitor" },
     ];
 
-    const place = (path, name, icon, key = null, pin = false) => html`<button
-        key=${path}
-        type="button"
-        class=${`fp-place ${path === folder ? "on" : ""}`}
-        title=${shortPath(path, home)}
-        aria-current=${path === folder ? "location" : undefined}
-        onClick=${() => load(path)}
-    >
-        <${Icon} name=${icon} size=${15} />
-        <span>${name}</span>
-        ${
-            pin &&
-            html`<span
-                role="button"
-                tabindex="-1"
+    const place = (path, name, icon, key = null, pin = false) => {
+        const button = html`<button
+            key=${pin ? undefined : path}
+            type="button"
+            class=${`fp-place ${path === folder ? "on" : ""}`}
+            title=${shortPath(path, home)}
+            aria-current=${path === folder ? "location" : undefined}
+            onClick=${() => load(path)}
+        >
+            <${Icon} name=${icon} size=${15} />
+            <span>${name}</span>
+            ${key && html`<span class="fp-key">${key}</span>`}
+        </button>`;
+
+        if (!pin) {
+            return button;
+        }
+
+        return html`<div key=${path} class="fp-place-row">
+            ${button}
+            <button
+                type="button"
                 class=${`fp-pin ${alwaysDefault ? "on" : ""}`}
+                aria-pressed=${alwaysDefault ? "true" : "false"}
                 title=${alwaysDefault ? "Always open new sessions here" : "Open new sessions here by default"}
                 aria-label=${alwaysDefault ? "Always open new sessions here" : "Open new sessions here by default"}
                 onClick=${toggleAlwaysDefault}
             >
                 <${Icon} name="pin" size=${13} />
-            </span>`
-        }
-        ${key && html`<span class="fp-key">${key}</span>`}
-    </button>`;
+            </button>
+        </div>`;
+    };
 
     return html`<${Sheet}
         title=${changing ? "Move this session: pick a folder" : "New session: pick a folder"}

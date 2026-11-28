@@ -2000,6 +2000,160 @@ export function browserModuleState(module) {
     return { status: record.status, error: record.error };
 }
 
+/**
+ * Primary UI entry points registered by a loaded browser module, for the Extensions inspector:
+ * `{ kind, label, where, open }`, where `open` opens it when possible now (null when only descriptive
+ * or when a panel needs an open session first).
+ */
+export function moduleEntryPoints(moduleName) {
+    const record = modules.get(moduleName);
+
+    if (!liveRecord(record)) {
+        return [];
+    }
+
+    const points = [];
+    const seen = new Set();
+    const targetKey = (spec, fallback) =>
+        spec.sheet !== undefined
+            ? `sheet:${spec.sheet}`
+            : spec.page !== undefined
+              ? `page:${spec.page}`
+              : spec.panel !== undefined
+                ? `panel:${spec.panel}`
+                : fallback;
+
+    const openerFor = (spec) => {
+        if (spec.panel !== undefined && !canShowPanel(store.state)) {
+            return null;
+        }
+
+        return () => {
+            if (spec.sheet === undefined) {
+                closeSheet();
+            }
+
+            activate(record, spec);
+        };
+    };
+
+    for (const spec of record.adds.menu.values()) {
+        const key = targetKey(spec, `menu:${spec.id}`);
+
+        if (seen.has(key)) {
+            continue;
+        }
+
+        seen.add(key);
+        points.push({
+            kind: "menu",
+            label: spec.label,
+            where: `${spec.group === "session" ? "Session menu" : "Menu"} → ${spec.label}`,
+            open: openerFor(spec),
+        });
+    }
+
+    for (const spec of record.adds.rail.values()) {
+        const key = targetKey(spec, `rail:${spec.id}`);
+
+        if (seen.has(key)) {
+            continue;
+        }
+
+        seen.add(key);
+        points.push({
+            kind: "rail",
+            label: spec.title,
+            where: `Tools → ${spec.title}`,
+            open: openerFor(spec),
+        });
+    }
+
+    for (const spec of record.adds.panel.values()) {
+        const key = `panel:${spec.id}`;
+
+        if (seen.has(key)) {
+            continue;
+        }
+
+        seen.add(key);
+        points.push({
+            kind: "panel",
+            label: spec.title,
+            where: `Session panels → ${spec.title}`,
+            open: canShowPanel(store.state) ? () => openExtPanel(record.module, spec.id) : null,
+        });
+    }
+
+    for (const spec of record.adds.page.values()) {
+        const key = `page:${spec.id}`;
+
+        if (seen.has(key)) {
+            continue;
+        }
+
+        seen.add(key);
+        points.push({
+            kind: "page",
+            label: spec.title,
+            where: `${spec.title} page`,
+            open: () => openPage(record.module, spec.id),
+        });
+    }
+
+    if (points.length === 0) {
+        for (const spec of record.adds.launcher.values()) {
+            const key = targetKey(spec, `launcher:${spec.id}`);
+
+            if (seen.has(key)) {
+                continue;
+            }
+
+            seen.add(key);
+            points.push({
+                kind: "launcher",
+                label: spec.label,
+                where: `Launcher → ${spec.label}`,
+                open: openerFor(spec),
+            });
+        }
+    }
+
+    if (points.length === 0) {
+        for (const spec of record.adds.sheet.values()) {
+            points.push({
+                kind: "sheet",
+                label: spec.title,
+                where: spec.title,
+                open: () => openExtensionSheet(record.module, spec.id),
+            });
+            break;
+        }
+    }
+
+    if (points.length === 0) {
+        const places = [
+            ["topbar", "Top bar"],
+            ["composerButton", "Message box"],
+            ["replyAction", "Reply actions"],
+            ["sessionFilter", "Session list"],
+            ["sessionAction", "Session menu"],
+            ["sessionChips", "Session list"],
+            ["status", "Status bar"],
+            ["composerKey", "Keyboard shortcuts"],
+        ];
+
+        for (const [kind, where] of places) {
+            if (record.adds[kind].size > 0 && !seen.has(where)) {
+                seen.add(where);
+                points.push({ kind, label: where, where, open: null });
+            }
+        }
+    }
+
+    return points;
+}
+
 // ─── Where they show ─────────────────────────────────────────────────────────
 
 /**

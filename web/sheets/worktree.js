@@ -8,8 +8,16 @@ export function WorktreeSheet() {
     const { view, server } = store.state;
     const worktree = view.conversation?.worktree;
     const [dirty, setDirty] = useState(false);
-    const remove = (force) =>
-        attempt(async () => {
+    const [busy, setBusy] = useState(false);
+
+    const remove = (force) => {
+        if (busy) {
+            return;
+        }
+
+        setBusy(true);
+
+        return attempt(async () => {
             try {
                 await actions.removeWorktree(force);
                 closeSheet();
@@ -20,8 +28,11 @@ export function WorktreeSheet() {
                 }
 
                 setDirty(true);
+            } finally {
+                setBusy(false);
             }
         });
+    };
 
     if (!worktree) {
         return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
@@ -41,9 +52,26 @@ export function WorktreeSheet() {
                 ? html`<div class="error-box small">
                     The worktree has uncommitted changes. Removing it anyway loses them.
                 </div>
-                <button class="button wide" onClick=${() => remove(true)}>Remove anyway</button>`
-                : html`<button class="button wide" onClick=${() => remove(false)}>
-                    Remove the worktree
+                <div class="sheet-actions">
+                    <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
+                        Cancel
+                    </button>
+                    <button
+                        type="button"
+                        class="button danger"
+                        disabled=${busy}
+                        onClick=${() => remove(true)}
+                    >
+                        ${busy ? "Removing…" : "Remove anyway"}
+                    </button>
+                </div>`
+                : html`<button
+                    type="button"
+                    class="button wide"
+                    disabled=${busy}
+                    onClick=${() => remove(false)}
+                >
+                    ${busy ? "Removing…" : "Remove the worktree"}
                 </button>`
         }
     <//>`;

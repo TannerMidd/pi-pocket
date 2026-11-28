@@ -17,7 +17,8 @@ import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openPip, pipAvailable } from "./pip.js";
-import { setArchived, toggleBoard } from "./sessions.js";
+import { finishedUnseen } from "./seen.js";
+import { markRead, setArchived, toggleBoard } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -30,10 +31,12 @@ import {
     canSteer,
     canToggleTurns,
     collab,
+    isUnread,
     navigate,
     notify,
     openSheet,
     scoped,
+    sessionUnread,
     setUnread,
     signOut,
     openId,
@@ -133,6 +136,15 @@ function actionItems() {
     // While take turns is on, the session's settings are the driver's (as in the menu).
     const driving = !view.turns?.on || view.turns.driver === me?.id;
     const canStart = steer && !scoped();
+    const sessionEntry = session
+        ? store.state.sessions.find((each) => each.id === conversation.id)
+        : null;
+    const hasUnread =
+        Boolean(sessionEntry) &&
+        !sessionEntry.archived &&
+        (isUnread(conversation.id) ||
+            finishedUnseen(sessionEntry) ||
+            (collab() && sessionUnread(sessionEntry)));
     // The folder a session starts in "here": the one the open session works in. Issue #96, reported by @poncardasm.
     const here = view.agent?.cwd ?? conversation?.cwd ?? null;
     // As the folder picker names them: folders of one name get their parent's too.
@@ -297,6 +309,19 @@ function actionItems() {
                 run: () => openSheet({ type: "rename" }),
             },
         session &&
+            canStart && {
+                label: "Fork session",
+                detail: "up to the last reply",
+                icon: "fork",
+                run: () =>
+                    attempt(async () => {
+                        const created = await actions.forkSession(conversation.id);
+
+                        navigate(created.id);
+                        notify("info", "Opened the fork. The original is unchanged.");
+                    }),
+            },
+        session &&
             steer &&
             planAvailable() && {
                 label: view.plan?.on ? "Turn plan mode off" : "Turn plan mode on",
@@ -310,15 +335,22 @@ function actionItems() {
             icon: "pin",
             run: () => togglePin(conversation.id),
         },
-        session && {
-            label: "Mark unread",
-            detail: "this browser; opening it again clears it",
-            icon: "chat",
-            run: () => {
-                setUnread(conversation.id, true);
-                navigate(null);
-            },
-        },
+        hasUnread
+            ? {
+                  label: "Mark read",
+                  detail: "this browser",
+                  icon: "check",
+                  run: () => markRead([sessionEntry]),
+              }
+            : session && {
+                  label: "Mark unread",
+                  detail: "this browser; opening it again clears it",
+                  icon: "chat",
+                  run: () => {
+                      setUnread(conversation.id, true);
+                      navigate(null);
+                  },
+              },
         conversation?.worktree && steer
             ? {
                   label: "Worktree",
@@ -408,6 +440,17 @@ function actionItems() {
             label: "Copy link to this session",
             icon: "external",
             run: () => copyText(location.href).then(() => notify("info", "Link copied.")),
+        },
+        here !== null && {
+            label: "Copy folder path",
+            detail: shortPath(here, server?.home),
+            keywords: "cwd directory",
+            icon: "copy",
+            run: () =>
+                copyText(here).then(
+                    () => notify("info", "Copied the folder path."),
+                    () => notify("error", "Could not copy the folder path."),
+                ),
         },
         conversation && {
             label: "Session menu",
@@ -685,7 +728,7 @@ export function Launcher({ leaving, returnTo }) {
         const all = [
             ...(prefix === undefined || prefix === "session" ? sessionItems() : []),
             ...(prefix === undefined || prefix === "action" ? actionItems() : []),
-            ...(prefix === undefined || prefix === "theme" ? themeItems() : []),
+            ...((prefix === undefined && needle !== "") || prefix === "theme" ? themeItems() : []),
         ];
         const scored = [];
 
@@ -736,7 +779,7 @@ export function Launcher({ leaving, returnTo }) {
             }
 
             const limit =
-                needle === "" && prefix === undefined ? (kind === "session" ? 6 : 99) : 40;
+                needle === "" && prefix === undefined ? (kind === "session" ? 6 : 10) : 40;
 
             return {
                 kind,
@@ -762,6 +805,10 @@ export function Launcher({ leaving, returnTo }) {
         view.branch,
         conversationId,
         store.state.pinned,
+        store.state.unread,
+        store.state.peekSeen,
+        store.state.chatRead,
+        store.state.chatReads,
         store.state.browserOpen,
         store.state.filesOpen,
         store.state.filesTab,
@@ -1024,18 +1071,10 @@ export function Launcher({ leaving, returnTo }) {
             return;
         }
 
-        if (
-            key === "ArrowDown" ||
-            (event.ctrlKey && (key === "n" || key === "j")) ||
-            (key === "Tab" && !event.shiftKey)
-        ) {
+        if (key === "ArrowDown" || (event.ctrlKey && (key === "n" || key === "j"))) {
             event.preventDefault();
             move(1);
-        } else if (
-            key === "ArrowUp" ||
-            (event.ctrlKey && key === "p") ||
-            (key === "Tab" && event.shiftKey)
-        ) {
+        } else if (key === "ArrowUp" || (event.ctrlKey && key === "p")) {
             event.preventDefault();
             move(-1);
         } else if (key === "PageDown") {

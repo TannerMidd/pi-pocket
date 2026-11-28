@@ -266,6 +266,7 @@ export function InviteSheet({ session = null }) {
                         <input
                             class="mono"
                             readonly
+                            aria-label="Invite link"
                             value=${invite.url}
                             onFocus=${(event) => event.currentTarget.select()}
                         />
@@ -293,7 +294,13 @@ export function InviteSheet({ session = null }) {
                   ? html`<p class="muted small">No invite yet. Tap New invite to try again.</p>`
                   : html`<${Loader} label="Making an invite" />`
         }
-        <button class="button wide" onClick=${create}>New invite</button>
+        <button
+            class="button wide"
+            disabled=${!invite && !failed}
+            onClick=${() => create()}
+        >
+            New invite
+        </button>
         ${!collab() && html`<${PeopleList} />`}
     <//>`;
 }

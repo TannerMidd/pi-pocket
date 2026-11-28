@@ -204,10 +204,21 @@ function SubagentModels({ names }) {
 function ClassifierModel({ providers }) {
     const chosen = store.state.server?.classifierModel;
     const [models, setModels] = useState(null);
+    const [error, setError] = useState(null);
     const [asked, setAsked] = useState(null);
 
+    const load = async () => {
+        setError(null);
+
+        try {
+            setModels(await api("classifier-models"));
+        } catch (failure) {
+            setError(failure.message ?? "Could not load classifier models.");
+        }
+    };
+
     useEffect(() => {
-        attempt(async () => setModels(await api("classifier-models")));
+        load();
     }, [providers]);
 
     // A server that does not keep the choice sends none.
@@ -232,6 +243,12 @@ function ClassifierModel({ providers }) {
             Pi Pocket chooses none for you: the text those features read goes to this model's provider.
             Empty: they do nothing.
         </p>
+        ${
+            error &&
+            html`<div class="error-box small">
+                ${error} <button type="button" class="link" onClick=${load}>Retry</button>
+            </div>`
+        }
         <select
             id="classifier-model"
             value=${value}
@@ -391,9 +408,19 @@ const ADDING = ":add";
 export function ProvidersSheet() {
     const { me, auth } = store.state;
     const [providers, setProviders] = useState(null);
+    const [loadError, setLoadError] = useState(null);
     const [query, setQuery] = useState("");
     const loginButton = useRef(null);
-    const load = () => attempt(async () => setProviders(await api("providers")));
+
+    const load = async () => {
+        setLoadError(null);
+
+        try {
+            setProviders(await api("providers"));
+        } catch (failure) {
+            setLoadError(failure.message ?? "Could not load providers.");
+        }
+    };
 
     useEffect(() => {
         load();
@@ -617,12 +644,20 @@ export function ProvidersSheet() {
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input
+                        type="search"
+                        aria-label="Search providers"
                         placeholder="Search providers"
                         value=${query}
                         onInput=${(event) => setQuery(event.currentTarget.value)}
                     />
                 </label>
-                ${providers === null && html`<${Loader} label="Loading providers" />`}
+                ${
+                    loadError &&
+                    html`<div class="error-box small">
+                        ${loadError} <button type="button" class="link" onClick=${load}>Retry</button>
+                    </div>`
+                }
+                ${providers === null && !loadError && html`<${Loader} label="Loading providers" />`}
                 ${
                     providers !== null &&
                     list.length === 0 &&

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { browserModuleState, leaveSafeMode, safeMode } from "../extension-ui.js";
+import { browserModuleState, leaveSafeMode, moduleEntryPoints, safeMode } from "../extension-ui.js";
 import { useBack } from "../back.js";
 import { api, attempt, openSheet, store } from "../store.js";
 import { html, Icon, Loader, shortPath, Switch } from "../ui.js";
@@ -134,6 +134,13 @@ function ModuleSettings({ module, onChanged }) {
 
     const set = (name, next) => setDraft({ ...draft, [name]: next });
 
+    const undo = (name) => {
+        const next = { ...draft };
+
+        delete next[name];
+        setDraft(next);
+    };
+
     const save = async () => {
         setError(null);
 
@@ -180,15 +187,17 @@ function ModuleSettings({ module, onChanged }) {
     return html`<div class="ext-settings">
         ${shown.fields.map((field) => {
             const secret = field.type === "text" && field.secret;
+            const cleared = secret && draft[field.name] === null;
             const id = `ext-setting-${module}-${field.name}`;
             const range =
                 field.type === "number" && (field.min !== undefined || field.max !== undefined)
                     ? `From ${field.min ?? "any"} to ${field.max ?? "any"}`
                     : undefined;
-            const hint =
-                secret && shown.set.includes(field.name)
-                    ? "Set: type to replace"
-                    : (field.placeholder ?? "");
+            const hint = cleared
+                ? "Clears on save"
+                : secret && shown.set.includes(field.name)
+                  ? "Set: type to replace"
+                  : (field.placeholder ?? "");
 
             return html`<div class="setting wrap" key=${field.name}>
                 <div class="grow">
@@ -233,14 +242,23 @@ function ModuleSettings({ module, onChanged }) {
                 }
                 ${
                     shown.set.includes(field.name) &&
-                    html`<button
-                        class="button small"
-                        title="Put its default back"
-                        disabled=${busy}
-                        onClick=${() => set(field.name, null)}
-                    >
-                        ${secret ? "Clear" : "Default"}
-                    </button>`
+                    (cleared
+                        ? html`<button
+                              class="button small"
+                              title="Keep the saved value"
+                              disabled=${busy}
+                              onClick=${() => undo(field.name)}
+                          >
+                              Undo
+                          </button>`
+                        : html`<button
+                              class="button small"
+                              title="Put its default back"
+                              disabled=${busy}
+                              onClick=${() => set(field.name, null)}
+                          >
+                              ${secret ? "Clear" : "Default"}
+                          </button>`)
                 }
             </div>`;
         })}
@@ -420,6 +438,16 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
     };
 
     const icon = iconOf(module);
+    const entryPoints = module.enabled ? moduleEntryPoints(slug) : [];
+    const openable = entryPoints.filter((each) => typeof each.open === "function");
+    const commands =
+        module.enabled && module.web?.commands?.length > 0
+            ? module.web.commands.map((name) => (name.startsWith("/") ? name : `/${name}`))
+            : [];
+    const foundIn = [
+        ...entryPoints.map((each) => each.where),
+        ...(commands.length > 0 ? [`Slash commands: ${commands.join(", ")}`] : []),
+    ];
 
     return html`<div class="ext-inspector">
         ${
@@ -470,6 +498,26 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             />`
             }
         </div>`
+        }
+        ${
+            module.enabled &&
+            (openable.length > 0 || foundIn.length > 0) &&
+            html`<div class="ext-inspector-open">
+                ${openable.map(
+                    (point) => html`<button
+                        type="button"
+                        class="button small"
+                        key=${`${point.kind}:${point.label}`}
+                        onClick=${point.open}
+                    >
+                        Open ${point.label}
+                    </button>`,
+                )}
+                ${
+                    foundIn.length > 0 &&
+                    html`<span class="small muted">Found in ${foundIn.join(" · ")}</span>`
+                }
+            </div>`
         }
         ${
             unknown &&
@@ -542,8 +590,8 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
         ${
             settings &&
-            html`<details class="ext-inspector-details">
-            <summary><${Icon} name="command" size=${15} /> Settings</summary>
+            html`<details class="ext-inspector-details" open>
+            <summary><${Icon} name="sliders" size=${15} /> Settings</summary>
             ${guard && html`<${ApprovalRule} owner=${owner} onChanged=${onChanged} />`}
             ${pip && html`<${PipCompactAt} owner=${owner} onChanged=${onChanged} />`}
             ${

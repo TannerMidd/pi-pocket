@@ -86,19 +86,25 @@ function ToolGroups({ changes = null }) {
                     : html`<div key=${id} class="tool-place-row">${node}</div>`;
             });
 
+    const touch = matchMedia("(pointer: coarse)").matches;
+
     return [
+        conversation && menuGroup("Session results", [rows((id) => id === "core:changes")]),
         conversation &&
-            menuGroup("Session results", [
-                rows((id) => id === "core:changes"),
-                sheetRow("Background", "terminal", "background", "Job status and command output"),
-            ]),
-        conversation &&
-            menuGroup("Session places", [
+            menuGroup("Session panels", [
                 rows((id) => quick.has(id) || id.startsWith("ext:")),
                 menuSection("All places", "grid", "all"),
             ]),
         menuGroup("Application", [
-            menuSection("App settings", "sliders", "settings"),
+            touch &&
+                menuRow(
+                    "Launcher",
+                    () => {
+                        closeSheet();
+                        store.set({ launcher: true });
+                    },
+                    { icon: "command", hint: "Sessions, actions, themes" },
+                ),
             sheetRow("Extensions", "grid", "extensions"),
         ]),
         menuGroup("Across sessions", [

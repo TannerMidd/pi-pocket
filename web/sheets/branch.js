@@ -11,6 +11,7 @@ import {
     popAnchor,
     scrimPress,
     shortPath,
+    Spinner,
     timeAgo,
 } from "../ui.js";
 
@@ -265,17 +266,22 @@ export function BranchPicker() {
         }
     };
 
-    const row = (each, index, body) => html`<button
-        key=${each.key}
-        class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""}`}
-        role="option"
-        aria-selected=${each.kind === "local" && each.branch.current}
-        disabled=${switching}
-        onMouseMove=${() => index !== active && setPicked(index)}
-        onClick=${() => pick(each)}
-    >
-        ${body}
-    </button>`;
+    const row = (each, index, body) => {
+        const isCurrent = each.kind === "local" && each.branch.current;
+        const rowDisabled = switching || (Boolean(blocked) && !isCurrent);
+
+        return html`<button
+            key=${each.key}
+            class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${Boolean(blocked) && !isCurrent ? "blocked" : ""}`}
+            role="option"
+            aria-selected=${isCurrent}
+            disabled=${rowDisabled}
+            onMouseMove=${() => index !== active && setPicked(index)}
+            onClick=${() => pick(each)}
+        >
+            ${body}
+        </button>`;
+    };
 
     return html`<div
         class="overlay pop-overlay"
@@ -293,7 +299,15 @@ export function BranchPicker() {
         >
             <div class="grip" aria-hidden="true"></div>
             <header class="pop-menu-head">
-                <span>Branch</span>
+                <span>
+                    Branch
+                    ${
+                        switching &&
+                        html` <span class="branch-switching muted small" role="status">
+                            <${Spinner} /> Switching…
+                        </span>`
+                    }
+                </span>
                 <span class="branch-head mono" title=${view.branch?.detached ? "No branch: a commit" : "Checked out"}>
                     <${Icon} name="fork" size=${12} /> ${headLabel(view.branch) || "none"}
                 </span>
@@ -304,6 +318,7 @@ export function BranchPicker() {
                     ref=${search}
                     placeholder="Switch to or make a branch"
                     value=${query}
+                    disabled=${switching}
                     autocapitalize="off"
                     autocomplete="off"
                     spellcheck="false"
@@ -313,7 +328,16 @@ export function BranchPicker() {
                     }}
                 />
             </label>
-            <div class="pop-menu-list" ref=${list} role="listbox" aria-label="Branches">
+            ${
+                blocked &&
+                html`<div class="branch-blocked warn small" role="status">${blocked}</div>`
+            }
+            <div
+                class=${`pop-menu-list ${blocked ? "blocked" : ""}`}
+                ref=${list}
+                role="listbox"
+                aria-label="Branches"
+            >
                 ${error && html`<p class="muted pop-menu-note">${error}</p>`}
                 ${!branches && !error && html`<p class="muted pop-menu-note">Asking git…</p>`}
                 ${
@@ -330,9 +354,8 @@ export function BranchPicker() {
             </div>
             ${
                 branches &&
-                (blocked || branches.changed > 0 || branches.more > 0) &&
+                ((!blocked && branches.changed > 0) || branches.more > 0) &&
                 html`<div class="pop-menu-foot small">
-                    ${blocked && html`<p class="warn">${blocked}</p>`}
                     ${
                         !blocked &&
                         branches.changed > 0 &&

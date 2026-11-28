@@ -168,7 +168,6 @@ test(
             "privacy note before changing the classifier",
         );
         await hub.settle();
-        await page.click({ selector: ".ext-inspector-details summary" });
         const field = "#ext-setting-relay-triage-confidenceThreshold";
 
         await see(`document.querySelector('${field}') !== null`, "declared confidence setting");
@@ -578,7 +577,6 @@ test(
             `document.querySelector('#ext-setting-hub-clock-caption') !== null`,
             "installed module settings",
         );
-        await page.click({ selector: ".ext-inspector-details summary" });
         await page.type({ selector: "#ext-setting-hub-clock-caption" }, "Local time");
         await click("Save settings");
         await until(

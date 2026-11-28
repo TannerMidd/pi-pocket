@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, openSheet, serverClockOffset, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";
-import { BOTTOM_SHEETS, formatWhen, html, Icon, scrimPress, useMinute } from "../ui.js";
+import { BOTTOM_SHEETS, formatWhen, html, Icon, scrimPress, useMinute, useSecond } from "../ui.js";
 import {
     agoWords,
     inWords,
@@ -171,7 +171,7 @@ function Current({ view, now, refreshing = false }) {
 }
 
 /** Another provider on one line; opened (one at a time), its windows in full. */
-function Row({ view, now, open, onToggle }) {
+function Row({ view, now, open, onToggle, refreshing = false }) {
     const { provider, window } = view;
     const none = view.state === "no-data" || view.state === "not-reported";
     const age =
@@ -237,7 +237,7 @@ function Row({ view, now, open, onToggle }) {
                         <span>as of ${agoWords(now - provider.asOf)}</span>
                     </div>`
                 }
-                <${Windows} view=${view} now=${now} />
+                <${Windows} view=${view} now=${now} refreshing=${refreshing} />
             </div>`
         }
     </div>`;
@@ -283,11 +283,15 @@ function Panel({ onClose }) {
     const [filter, setFilter] = useState("");
     const [refreshing, setRefreshing] = useState(false);
     const [refreshNote, setRefreshNote] = useState("");
+    const [cooldownUntil, setCooldownUntil] = useState(0);
+    const cooling = cooldownUntil > Date.now();
+    const tickNow = useSecond(cooling);
+    const cooldownLeft = Math.max(0, cooldownUntil - tickNow);
     const alive = useRef(true);
     const canRefresh = (usage?.providers ?? []).some((provider) => provider.refreshable === true);
 
     const doRefresh = async (explicit) => {
-        if (!canRefresh) {
+        if (!canRefresh || cooldownLeft > 0) {
             return;
         }
 
@@ -301,14 +305,34 @@ function Panel({ onClose }) {
                 return;
             }
 
+            const providers = Array.isArray(result?.providers)
+                ? result.providers
+                : (usage?.providers ?? []);
+
             if (Array.isArray(result?.providers)) {
                 store.set({ usage: { at: result.at, providers: result.providers } });
             }
 
-            if (explicit && result.refreshed.length === 0 && result.cooldownMs > 0) {
-                setRefreshNote(`Checked recently · try again in ${inWords(result.cooldownMs)}`);
-            } else if (result.failed.length > 0 && result.refreshed.length === 0) {
-                setRefreshNote("Couldn’t check right now · showing last known usage");
+            const failed = Array.isArray(result?.failed) ? result.failed : [];
+            const refreshed = Array.isArray(result?.refreshed) ? result.refreshed : [];
+            const cooldownMs = result?.cooldownMs ?? 0;
+
+            if (cooldownMs > 0) {
+                setCooldownUntil(Date.now() + cooldownMs);
+            }
+
+            if (failed.length > 0) {
+                const names = failed.map(
+                    (failedId) => providers.find((each) => each.id === failedId)?.name ?? failedId,
+                );
+
+                setRefreshNote(
+                    refreshed.length > 0
+                        ? `Couldn’t refresh ${names.join(", ")} · showing last known usage`
+                        : `Couldn’t check ${names.join(", ")} · showing last known usage`,
+                );
+            } else if (explicit && refreshed.length === 0 && cooldownMs > 0) {
+                setRefreshNote("cooldown");
             }
         } catch {
             if (alive.current) {
@@ -351,13 +375,19 @@ function Panel({ onClose }) {
         .sort((a, b) => a.provider.name.localeCompare(b.provider.name));
     const groupOpen = query !== "" ? none.length > 0 : grouped;
     const toggle = (providerId) => setExpanded((open) => (open === providerId ? null : providerId));
+    const cooldownText =
+        cooldownLeft > 0 ? `Checked recently · try again in ${inWords(cooldownLeft)}` : "";
     const subtitle = refreshing
         ? "Checking latest usage…"
-        : refreshNote !== ""
-          ? refreshNote
-          : canRefresh
-            ? "From each provider’s last response, or checked on demand."
-            : "From each provider’s last response. Sends nothing.";
+        : refreshNote === "cooldown"
+          ? cooldownText || "From each provider’s last response, or checked on demand."
+          : refreshNote !== ""
+            ? refreshNote
+            : canRefresh
+              ? "From each provider’s last response, or checked on demand."
+              : "From each provider’s last response. Sends nothing.";
+    const refreshTitle =
+        cooldownLeft > 0 ? `Refresh usage (ready in ${inWords(cooldownLeft)})` : "Refresh usage";
 
     return html`<header class="usage-head">
             <div class="grip" aria-hidden="true"></div>
@@ -370,10 +400,10 @@ function Panel({ onClose }) {
                     canRefresh &&
                     html`<button
                         class=${`icon-button usage-refresh ${refreshing ? "spinning" : ""}`}
-                        disabled=${refreshing}
+                        disabled=${refreshing || cooldownLeft > 0}
                         onClick=${() => void doRefresh(true)}
-                        aria-label="Refresh usage"
-                        title="Refresh usage"
+                        aria-label=${refreshTitle}
+                        title=${refreshTitle}
                     >
                         <${Icon} path=${USAGE_ICONS.refresh} size=${16} />
                     </button>`
@@ -419,6 +449,7 @@ function Panel({ onClose }) {
                                 now=${now}
                                 open=${expanded === view.provider.id}
                                 onToggle=${() => toggle(view.provider.id)}
+                                refreshing=${refreshing}
                             />`,
                         )}
                         ${
@@ -450,6 +481,7 @@ function Panel({ onClose }) {
                                                 now=${now}
                                                 open=${expanded === view.provider.id}
                                                 onToggle=${() => toggle(view.provider.id)}
+                                                refreshing=${refreshing}
                                             />`,
                                         )}
                                     </div>`

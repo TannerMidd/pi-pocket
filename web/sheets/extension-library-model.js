@@ -19,6 +19,7 @@ const GROUPS = {
     },
     Workspace: {
         guard: ["shield", "Check risky tool calls before they run."],
+        gondolin: ["shield", "Run isolated sessions in local micro-VMs."],
         plan: ["eye", "Explore a plan without changing files."],
         memory: ["pin", "Keep lessons across sessions."],
         browser: ["globe", "Open and inspect pages with Pi."],

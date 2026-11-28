@@ -12,6 +12,7 @@ import {
     presentationDraw,
     presentationLine,
     presentationMode,
+    resendable,
     wasRevealed,
 } from "./entry-presentation.js";
 import { avatarSrc, initials, personColor } from "./avatar.js";
@@ -75,6 +76,7 @@ import {
     Spinner,
     splitAttachments,
     Thumb,
+    writtenText,
 } from "./ui.js";
 import { FoldedLessons, LessonCall, memoryAvailable } from "./sheets/memory.js";
 
@@ -758,6 +760,9 @@ function stepWords(call) {
     }
 }
 
+/** A long edit's diff reaches the browser cut short, as its start and end (`projection.ts`), with no other sign. */
+const DIFF_CLIPPED = /\n\n… \d+ characters not shown …\n\n/;
+
 /**
  * What a call came to, on the right of its line: `{ text, tone }`, or null while it runs or when there is nothing to
  * say.
@@ -789,6 +794,10 @@ function outcome({ call, result, details, status }) {
 
     switch (call.name) {
         case "edit": {
+            if (typeof details?.diff === "string" && DIFF_CLIPPED.test(details.diff)) {
+                return { text: "large diff", tone: "" };
+            }
+
             const counts = diffCounts(details?.diff);
 
             return counts && { text: `+${counts.added} −${counts.removed}`, tone: "ok", counts };
@@ -1015,6 +1024,8 @@ function ToolStep({
     const [open, setOpen] = useState(false);
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
+    const outputRef = useRef(null);
+    const followOutput = useRef(true);
     const view = store.state.view;
     const decision = decisionOf(view.decisions, call, result);
     const status = callStatus({ result, slot, approval, decision, streaming, canRun, busy });
@@ -1039,10 +1050,34 @@ function ToolStep({
     const details = full?.result?.details ?? result?.details ?? slot?.details;
     const args = (full?.call ?? call).args ?? {};
     const resultText = full?.result?.text ?? result?.text;
-    // A long edit's diff reaches the browser cut short, as its start and end (`projection.ts`), with no other sign.
-    const diffClipped =
-        typeof details?.diff === "string" &&
-        /\n\n… \d+ characters not shown …\n\n/.test(details.diff);
+    const diffClipped = typeof details?.diff === "string" && DIFF_CLIPPED.test(details.diff);
+    // The harness's own errors come wrapped in its tags, after the output if any: what it says is inside them.
+    const output = (resultText ?? slot?.output)
+        ?.replace(
+            /(^|\n)<harness>([\s\S]*?)<\/harness>\s*$/,
+            (_, before, note) => before + note.trim(),
+        )
+        .replace(/^<harness>\s*/, "");
+
+    // Live output follows its bottom while the tool runs, unless the reader scrolled up inside it.
+    useLayoutEffect(() => {
+        const element = outputRef.current;
+
+        if (open && status === "running" && followOutput.current && element) {
+            element.scrollTop = element.scrollHeight;
+        }
+    }, [open, status, output]);
+
+    const onOutputScroll = () => {
+        const element = outputRef.current;
+
+        if (!element) {
+            return;
+        }
+
+        followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight < 12;
+    };
+
     const loadFull = () =>
         attempt(async () => {
             const assistant = await actions.fullEntry(entryId);
@@ -1057,6 +1092,12 @@ function ToolStep({
             setFull({ call: fullCall ?? call, result: fullResult });
         });
 
+    const copyBlock = (value, label) =>
+        copyText(value).then(
+            () => notify("info", `Copied ${label}.`),
+            () => notify("error", "Could not copy."),
+        );
+
     // An image a read returned is already on screen elsewhere: it shows only when the call is opened.
     const imagesInside = call.name === "read";
     let body = null;
@@ -1064,6 +1105,7 @@ function ToolStep({
     if (open) {
         const clipped = (call.clipped || result?.clipped || diffClipped) && !full;
         const parts = [];
+        const toolbar = [];
 
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
@@ -1072,7 +1114,7 @@ function ToolStep({
         ) {
             const at = call.name === "read" && args.offset ? `:${args.offset}` : "";
 
-            parts.push(
+            toolbar.push(
                 html`<button
                     class="link small tool-open"
                     onClick=${() => openFile(`${args.path}${at}`)}
@@ -1080,6 +1122,53 @@ function ToolStep({
                     Open ${args.path.split("/").pop()} →
                 </button>`,
             );
+        }
+
+        const commandCopy =
+            call.name === "bash" && typeof args.command === "string" && args.command !== ""
+                ? { text: args.command, label: "command" }
+                : call.name === "codemode" && typeof args.code === "string" && args.code !== ""
+                  ? { text: args.code, label: "code" }
+                  : call.name === "browser" && typeof args.script === "string" && args.script !== ""
+                    ? { text: args.script, label: "script" }
+                    : null;
+        const showOutput = Boolean(
+            output && !(call.name === "edit" && details?.diff && !result?.isError),
+        );
+        const outputCopy = showOutput
+            ? { text: output, label: "output" }
+            : call.name === "edit" && typeof details?.diff === "string" && details.diff !== ""
+              ? { text: details.diff, label: "diff" }
+              : call.name === "write" && typeof args.content === "string" && args.content !== ""
+                ? { text: args.content, label: "content" }
+                : null;
+
+        if (commandCopy) {
+            toolbar.push(
+                html`<button
+                    type="button"
+                    class="link small step-copy"
+                    onClick=${() => void copyBlock(commandCopy.text, commandCopy.label)}
+                >
+                    Copy ${commandCopy.label}
+                </button>`,
+            );
+        }
+
+        if (outputCopy) {
+            toolbar.push(
+                html`<button
+                    type="button"
+                    class="link small step-copy"
+                    onClick=${() => void copyBlock(outputCopy.text, outputCopy.label)}
+                >
+                    Copy ${outputCopy.label}
+                </button>`,
+            );
+        }
+
+        if (toolbar.length > 0) {
+            parts.push(html`<div class="step-toolbar">${toolbar}</div>`);
         }
 
         if (imagesInside && result?.images > 0) {
@@ -1184,17 +1273,13 @@ function ToolStep({
             parts.push(html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`);
         }
 
-        // The harness's own errors come wrapped in its tags, after the output if any: what it says is inside them.
-        const output = (resultText ?? slot?.output)
-            ?.replace(
-                /(^|\n)<harness>([\s\S]*?)<\/harness>\s*$/,
-                (_, before, note) => before + note.trim(),
-            )
-            .replace(/^<harness>\s*/, "");
-
-        if (output && !(call.name === "edit" && details?.diff && !result?.isError)) {
+        if (showOutput) {
             parts.push(
-                html`<pre class=${`output ${result?.isError ? "error" : ""}`}>${output}</pre>`,
+                html`<pre
+                    ref=${outputRef}
+                    onScroll=${onOutputScroll}
+                    class=${`output ${result?.isError ? "error" : ""}`}
+                >${output}</pre>`,
             );
         }
 
@@ -1257,6 +1342,10 @@ function ToolStep({
                 data-part="step-head"
                 aria-expanded=${open}
                 onClick=${() => {
+                    if (!open && status === "running") {
+                        followOutput.current = true;
+                    }
+
                     unrolled.current = open ? -Infinity : performance.now();
                     setOpen(!open);
                 }}
@@ -1482,9 +1571,10 @@ function ActivityGroup({
         // Appearance's Keep activity folded.
         fold: prefs().foldActivity === true,
     });
+
     // Calls that failed, said on the line too: folded, "edited 1" alone would read as done. A call someone denied did
     // not fail, nor a script stopped by a denial: its line says who denied it.
-    const failed = all.filter((step) => {
+    const isFailedStep = (step) => {
         const result = step.block.type === "toolCall" ? results.get(step.block.id) : undefined;
 
         return (
@@ -1492,7 +1582,9 @@ function ActivityGroup({
             !STOPPED.test(result.text ?? "") &&
             decisionOf(store.state.view.decisions, step.block, result)?.allow !== false
         );
-    }).length;
+    };
+
+    const failed = all.filter(isFailedStep).length;
     // The lessons Pi saved, changed, or forgot in the steps it draws, by step: folded, those that still wait show on or
     // under its line, as opened they show at their steps. `item.before`'s are in rows not shown, as opened.
     const lessonAt =
@@ -1581,8 +1673,12 @@ function ActivityGroup({
                 unrolled.current = open ? -Infinity : performance.now();
                 keep(openedGroups, id, !open);
 
-                // A lesson that waits shows at its step, also when that step is among the earlier ones not drawn.
-                if (lessonAt.some((each) => each.index < hidden)) {
+                // A waiting lesson or a failed step shows right away, even when hidden above the fold.
+                if (
+                    !open &&
+                    (lessonAt.some((each) => each.index < hidden) ||
+                        item.steps.some((step, index) => index < hidden && isFailedStep(step)))
+                ) {
                     keep(wholeGroups, id, true);
                 }
 
@@ -2304,21 +2400,137 @@ function AnswerActions({ entry }) {
     </div>`;
 }
 
+const CONTEXT_ERROR =
+    /context|token limit|too long|maximum context|max_tokens|prompt is too long|exceeds.*limit/i;
+const AUTH_ERROR =
+    /auth|api[_ ]?key|unauthoriz|forbidden|\b401\b|\b403\b|sign[- ]?in|credential|invalid.*key/i;
+
+/** The last resendable user message text in the active context, for Retry on a failed turn. */
+function lastPromptText() {
+    const { view } = store.state;
+
+    for (let index = view.order.length - 1; index >= 0; index--) {
+        const entry = view.entries.get(view.order[index]);
+
+        if (entry?.kind === "user" && resendable(entry)) {
+            const text = writtenText(entry).trim();
+
+            if (text !== "") {
+                return text;
+            }
+        }
+    }
+
+    return null;
+}
+
+/** Compact inline recovery buttons on the latest stopped or failed turn. */
+function TurnRecovery({ kind, errorText = "" }) {
+    const { view, me } = store.state;
+    const [working, setWorking] = useState(false);
+    const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
+
+    if (!canSteer() || view.live?.busy || blocked) {
+        return null;
+    }
+
+    const run = async (action) => {
+        if (working) {
+            return;
+        }
+
+        setWorking(true);
+        await attempt(action);
+        setWorking(false);
+    };
+
+    if (kind === "stopped") {
+        return html`<div class="turn-recovery" data-part="turn-recovery">
+            <button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.submit("Continue", [], "followUp"))}
+            >
+                Continue
+            </button>
+        </div>`;
+    }
+
+    const retryText = lastPromptText();
+    const wantsCompact = CONTEXT_ERROR.test(errorText);
+    const wantsProviders = AUTH_ERROR.test(errorText);
+
+    return html`<div class="turn-recovery" data-part="turn-recovery">
+        ${
+            retryText !== null &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.submit(retryText, [], "followUp"))}
+            >
+                Retry
+            </button>`
+        }
+        <button
+            type="button"
+            class="button small"
+            disabled=${working}
+            onClick=${() => openSheet({ type: "model" })}
+        >
+            Switch model
+        </button>
+        ${
+            wantsCompact &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.compact())}
+            >
+                Compact
+            </button>`
+        }
+        ${
+            wantsProviders &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => openSheet({ type: "providers" })}
+            >
+                Providers
+            </button>`
+        }
+    </div>`;
+}
+
 /** How one of Pi's answers ended, under its last words: a failed request, a stop, or the answer's actions. */
-function AnswerEnd({ entry }) {
+function AnswerEnd({ entry, latest = false, busy = false }) {
     // A final answer (not a step between tool calls) with something to say gets reactions and the discuss row.
     const answer = collab() && entry.stopReason !== "toolUse" && entry.blocks.some(says);
+    const errorText = entry.error ?? "The model request failed.";
 
     return html`${
         entry.stopReason === "error" &&
-        html`<div class="error-box">${entry.error ?? "The model request failed."}</div>`
+        html`<div class="error-box">
+            <div>${errorText}</div>
+            ${latest && !busy && html`<${TurnRecovery} kind="error" errorText=${errorText} />`}
+        </div>`
     }
-    ${entry.stopReason === "aborted" && html`<div class="muted small">Stopped.</div>`}
+    ${
+        entry.stopReason === "aborted" &&
+        html`<div class="stopped-end">
+            <span class="muted small">Stopped.</span>
+            ${latest && !busy && html`<${TurnRecovery} kind="stopped" />`}
+        </div>`
+    }
     ${answer && html`<${AnswerActions} entry=${entry} />`}`;
 }
 
 /** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
-function Reply({ item, conversationId }) {
+function Reply({ item, conversationId, latest = false, busy = false }) {
     const [fresh] = useState(() => settledFor !== null && settledFor === conversationId);
     const { entry, blocks } = item;
 
@@ -2336,7 +2548,7 @@ function Reply({ item, conversationId }) {
                 cache=${!growing}
             />`;
         })}
-        ${item.end && html`<${AnswerEnd} entry=${entry} />`}
+        ${item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
     </div>`;
 }
 
@@ -2525,6 +2737,7 @@ function ShellEntry({ entry }) {
         meta=${`${entry.name}${end ? ` · ${end}` : ""}${entry.context ? "" : " · not shown to Pi"}`}
         failed=${Boolean(end)}
         longCommand=${longCommand}
+        copy=${true}
     />`;
 }
 
@@ -2752,7 +2965,7 @@ function callDeps(block, results, slots, approvals) {
  * What a run of Pi's words shows besides its text: the answer's reactions and pin, who is looking, and the actions under
  * it (`actions`, the reply slot's `slotKey`, the same for every answer of a draw).
  */
-function replyDeps(item, actions) {
+function replyDeps(item, actions, latest, busy) {
     const { view, users, me, server } = store.state;
     const { entry } = item;
     const reactions = view.reactions?.[entry.id];
@@ -2762,6 +2975,10 @@ function replyDeps(item, actions) {
         item.blocks.length,
         item.end,
         item.anchor,
+        latest,
+        busy,
+        view.turns?.on,
+        view.turns?.driver,
         users,
         me,
         server,
@@ -2864,8 +3081,10 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         }
 
         if (item.type === "reply") {
-            return html`<${Memo} key=${item.key} deps=${replyDeps(item, actions)}>
-                <${Reply} item=${item} conversationId=${conversationId} />
+            const latest = !past && index === items.length - 1;
+
+            return html`<${Memo} key=${item.key} deps=${replyDeps(item, actions, latest, busy)}>
+                <${Reply} item=${item} conversationId=${conversationId} latest=${latest} busy=${busy} />
             <//>`;
         }
 
@@ -2938,7 +3157,10 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         return [
             group,
             html`<div key=${`${item.key}:stopped`} class="reply" data-part="reply">
-                <div class="muted small">Stopped.</div>
+                <div class="stopped-end">
+                    <span class="muted small">Stopped.</span>
+                    <${TurnRecovery} kind="stopped" />
+                </div>
             </div>`,
         ];
     });
@@ -3148,6 +3370,7 @@ function LiveThought({ generation, entries, id }) {
  */
 function LiveLine({ live, approvals, start, entries, conversationId }) {
     const [, tick] = useState(0);
+    const [whyOpen, setWhyOpen] = useState(false);
     const line = useRef(null);
     /** Where the line was on screen as the thought above it opened or closed, to keep it there. */
     const was = useRef(null);
@@ -3157,6 +3380,12 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
 
         return () => clearInterval(timer);
     }, []);
+
+    const whyText = live.limit?.reason ?? live.generation?.retry?.error ?? "";
+
+    useEffect(() => {
+        setWhyOpen(false);
+    }, [whyText]);
 
     const thinking = prefs().showThinking === true;
     const open = thinking && !thinkingFolded.has(conversationId);
@@ -3244,7 +3473,7 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         }
         <span class="live-dot" data-part="live-mark" aria-hidden="true"></span>
         <span class="live-state" role="status">
-            ${state}${retry && !waiting && seconds > 0 && html`<span aria-hidden="true"> in ${seconds}s</span>`}
+            ${state}${retry && !waiting && seconds > 0 && html`<span aria-hidden="true"> in ${seconds}s</span>`}${retry && !waiting && html`<span class="muted"> (attempt ${(live.generation?.attempt ?? 0) + 1})</span>`}
         </span>
         ${
             limit &&
@@ -3259,9 +3488,15 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         ${
             limit &&
             !waiting &&
-            html`<span class="live-why" title=${limit.reason}>
+            html`<button
+                type="button"
+                class=${`live-why ${whyOpen ? "open" : ""}`}
+                aria-expanded=${whyOpen}
+                title=${limit.reason}
+                onClick=${() => setWhyOpen((openNow) => !openNow)}
+            >
                 ${limit.reason}
-            </span>`
+            </button>`
         }
         ${
             limit &&
@@ -3286,6 +3521,16 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             !waiting &&
             canSteer() &&
             html`<button
+                class="live-retry"
+                data-part="live-switch-model"
+                onClick=${() => openSheet({ type: "model" })}
+            >Switch model</button>`
+        }
+        ${
+            limit &&
+            !waiting &&
+            canSteer() &&
+            html`<button
                 class="live-retry live-stop"
                 data-part="live-stop"
                 onClick=${() => attempt(actions.abort)}
@@ -3294,18 +3539,21 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
         ${
             retry &&
             !waiting &&
-            html`<span
-                class="live-why"
-                title=${`Attempt ${live.generation.attempt + 1}, after: ${retry.error}`}
+            html`<button
+                type="button"
+                class=${`live-why ${whyOpen ? "open" : ""}`}
+                aria-expanded=${whyOpen}
+                title=${`Attempt ${(live.generation?.attempt ?? 0) + 1}, after: ${retry.error}`}
+                onClick=${() => setWhyOpen((openNow) => !openNow)}
             >
                 ${retry.error}
-            </span>`
+            </button>`
         }
         ${
             live.busy &&
             canSteer() &&
             !COARSE.matches &&
-            html`<span class="live-esc" title="Press Esc twice">Esc stops</span>`
+            html`<span class="live-esc" title="Press Esc twice">Esc ×2 stops</span>`
         }
     </div>`;
 }
@@ -3448,6 +3696,7 @@ export function Transcript() {
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
     const counted = useRef(0);
     const [showJump, setShowJump] = useState(() => store.state.transcriptPlace !== null);
+    const [newWhileAway, setNewWhileAway] = useState(false);
     // A session read from the device after the loading screen drew: where the reader was comes with its first view.
     const placed = useRef(view.conversation != null);
 
@@ -3889,6 +4138,27 @@ export function Transcript() {
 
     // A `!` command whose entry arrived is no longer pending.
     const shells = useMemo(() => rows.filter((row) => row.kind === "shell").length, [rows]);
+    const lastRowId = rows.at(-1)?.id;
+    const seenRowId = useRef(lastRowId);
+    const seenConversation = useRef(view.conversation?.id);
+
+    useEffect(() => {
+        if (seenConversation.current !== view.conversation?.id) {
+            seenConversation.current = view.conversation?.id;
+            seenRowId.current = lastRowId;
+            setNewWhileAway(false);
+
+            return;
+        }
+
+        if (lastRowId !== undefined && lastRowId !== seenRowId.current) {
+            seenRowId.current = lastRowId;
+
+            if (showJump && !stick.current) {
+                setNewWhileAway(true);
+            }
+        }
+    }, [lastRowId, view.conversation?.id, showJump]);
 
     useEffect(() => {
         const pending = store.state.pendingShells;
@@ -3912,6 +4182,10 @@ export function Transcript() {
 
         stick.current = atBottom && !jumping.current;
         place(element);
+
+        if (atBottom && newWhileAway) {
+            setNewWhileAway(false);
+        }
 
         if (showJump === atBottom) {
             setShowJump(!atBottom);
@@ -4069,7 +4343,8 @@ export function Transcript() {
             ${
                 failure &&
                 html`<div class="error-box run-failure" data-part="run-failure" role="alert">
-                    Run failed: ${failure}
+                    <div>Run failed: ${failure}</div>
+                    <${TurnRecovery} kind="error" errorText=${failure} />
                 </div>`
             }
             ${
@@ -4086,15 +4361,32 @@ export function Transcript() {
         ${
             showJump &&
             html`<button
-                class="jump"
-                aria-label="To the bottom"
+                class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
+                aria-label=${
+                    approvals.length > 0
+                        ? "Approval needed, jump to bottom"
+                        : newWhileAway
+                          ? "New messages, jump to bottom"
+                          : "To the bottom"
+                }
                 onClick=${() => {
                     stick.current = true;
                     toBottom(scroller.current);
                     setShowJump(false);
+                    setNewWhileAway(false);
                 }}
             >
-                <${Icon} name="down" />
+                ${
+                    approvals.length > 0
+                        ? html`<span>Approval needed ↓</span>`
+                        : html`<${Icon} name="down" />${
+                              (busy || newWhileAway) &&
+                              html`<span
+                                  class=${`jump-dot ${busy ? "pulse" : ""}`}
+                                  aria-hidden="true"
+                              ></span>`
+                          }`
+                }
             </button>`
         }
     </main>`;

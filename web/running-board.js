@@ -50,6 +50,31 @@ const STOPPABLE = {
     "pocket.extension-command": "extension-commands",
 };
 
+/** Internal plumbing tasks hidden from the board unless held or errored. */
+const INTERNAL_TASKS = new Set([
+    "pocket.subagent-stall-watch",
+    "pocket.linked-stall-watch",
+    "pocket.subagent-reporter",
+    "pocket.subagent-courier",
+]);
+
+/** Whether a task shows in a session's Now list and counts in the active total. */
+function visibleTask(task) {
+    if (task.kind === "pocket.schedule") {
+        return false;
+    }
+
+    if (!INTERNAL_TASKS.has(task.kind)) {
+        return true;
+    }
+
+    return (
+        task.status === "error" ||
+        task.status === "failed" ||
+        task.label.startsWith("holding subagents' reports:")
+    );
+}
+
 const pad = (n) => String(n).padStart(2, "0");
 
 /**
@@ -380,8 +405,8 @@ export function RunningBoard() {
         };
 
         for (const run of board.sessions) {
-            // A scheduled message's task only sleeps until its time: the Schedule column shows it.
-            const tasks = run.tasks.filter((task) => task.kind !== "pocket.schedule");
+            // Scheduled messages live in the Schedule column, and healthy internal watchers stay out of the way.
+            const tasks = run.tasks.filter(visibleTask);
 
             if (tasks.length > 0 || run.busy || run.approvals > 0) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -454,7 +479,7 @@ export function RunningBoard() {
                 {},
             );
             setSelected(null);
-            notify("info", "Schedule cancelled.");
+            notify("info", "Schedule deleted.");
             await reload();
         });
 
@@ -487,7 +512,9 @@ export function RunningBoard() {
         });
 
     const active = (board?.sessions ?? []).reduce(
-        (sum, each) => sum + each.tasks.filter((task) => task.status === "running").length,
+        (sum, each) =>
+            sum +
+            each.tasks.filter((task) => visibleTask(task) && task.status === "running").length,
         0,
     );
     const next = schedules.find((each) => !each.held && each.paused === undefined);
@@ -497,7 +524,10 @@ export function RunningBoard() {
             .map((each) => ({
                 key: `a${each.id}`,
                 session: each.id,
-                title: each.title,
+                approvalConversationId: each.approval?.approvalConversationId,
+                title: each.approval?.subagent
+                    ? `${each.title} · ${each.approval.subagent}`
+                    : each.title,
                 what: each.approval
                     ? `${each.approval.tool}: ${each.approval.subject}`
                     : `${each.approvals} waiting for approval`,
@@ -1085,7 +1115,8 @@ function Row({
                           const stoppable =
                               steer &&
                               (STOPPABLE[task.kind] !== undefined ||
-                                  (task.subagent !== undefined && task.kind === "pi.generation"));
+                                  (task.subagent !== undefined &&
+                                      (task.kind === "pi.generation" || task.kind === "pi.tool")));
 
                           return html`<div class="rb-task" key=${task.id} title=${task.label}>
                               ${
@@ -1181,7 +1212,10 @@ function Row({
 }
 
 function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPause }) {
+    const [confirming, setConfirming] = useState(false);
     const zone = zoneName(schedule.zone, schedule.next);
+
+    useEffect(() => setConfirming(false), [schedule.session, schedule.id]);
 
     return html`<div class="rb-detail">
         <div class="rb-detail-head">
@@ -1253,12 +1287,25 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
             <button class="button" onClick=${() => onOpen(schedule.session)}>Open session</button>
             ${
                 steer &&
-                html`<button class="button" onClick=${() => onPause(schedule)}>
-                        ${schedule.paused === undefined ? "Pause" : "Resume"}
-                    </button>
-                    <button class="button danger" onClick=${() => onCancel(schedule)}>
-                        Cancel
-                    </button>`
+                (confirming
+                    ? html`<button
+                              class="button danger"
+                              onClick=${() => {
+                                  setConfirming(false);
+                                  onCancel(schedule);
+                              }}
+                          >
+                              Confirm delete
+                          </button>
+                          <button class="button" onClick=${() => setConfirming(false)}>
+                              Keep
+                          </button>`
+                    : html`<button class="button" onClick=${() => onPause(schedule)}>
+                              ${schedule.paused === undefined ? "Pause" : "Resume"}
+                          </button>
+                          <button class="button danger" onClick=${() => setConfirming(true)}>
+                              Delete
+                          </button>`)
             }
         </div>
     </div>`;
@@ -1275,7 +1322,10 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
             (each) => html`<button
                 key=${each.key}
                 class="board-need waiting"
-                onClick=${() => (each.schedule ? onPick(each.schedule) : onOpen(each.session))}
+                onClick=${() =>
+                    each.schedule
+                        ? onPick(each.schedule)
+                        : onOpen(each.approvalConversationId ?? each.session)}
             >
                 <span class="folder-mark" style=${`--folder:${colorOf(each.session)}`}></span>
                 <span class="board-need-main">

@@ -886,10 +886,14 @@ function teamOf(sessions) {
     return teamFor.team;
 }
 
-/** A parent's count on its row's one line: ⑂ and how many linked sessions, with a mark when some need attention. */
+/** Chain-link icon for linked sessions so they stay distinct from subagents' fork icon. */
+const LINK_ICON =
+    "m9.7 14.3 4.6-4.6 M9.2 10.1l-2.1 2.1a3.8 3.8 0 0 0 5.4 5.4l2.1-2.1 M14.8 13.9l2.1-2.1a3.8 3.8 0 0 0-5.4-5.4L9.4 8.5";
+
+/** A parent's count on its row's one line: link icon and how many linked sessions, with a mark when some need attention. */
 function familyCount(kids, trouble) {
     return html`
-        <${Icon} name="fork" size=${11} />
+        <${Icon} path=${LINK_ICON} size=${11} />
         <span class="fold-count">${kids.toLocaleString()}</span>
         ${trouble > 0 && html`<span class="fold-alert"></span>`}
     `;
@@ -1180,7 +1184,16 @@ function SessionRow({
                         <${Icon} name="clock" size=${10} />${limit}
                     </span>`
                 }
-                ${slot !== "needs" && !limit && html`<span class="session-time">${ago}</span>`}
+                ${
+                    slot !== "needs" &&
+                    !limit &&
+                    html`<span
+                        class="session-time"
+                        title=${new Date(session.updatedAt).toLocaleString()}
+                    >
+                        ${ago}
+                    </span>`
+                }
                 ${
                     number !== undefined &&
                     number < 9 &&
@@ -1775,9 +1788,19 @@ function AllSessions({ compact = false, explorer = null }) {
     const found = useMemo(() => (searching ? listFor(needle) : null), [...from, needle]);
     const { shown, kept, groups, at = 0, last = 0 } = found ?? base;
 
-    // Folded groups: a group's key is in `closed`; Quiet starts folded, and `!key` there says it was opened.
+    const onlyQuiet =
+        !explorer &&
+        tab === "priority" &&
+        base?.groups.length === 1 &&
+        base.groups[0].slot === "quiet";
+
+    // Folded groups: a group's key is in `closed`; Quiet starts folded unless it is the only Priority group, and `!key` there says it was opened.
     const isClosed = (key) =>
-        key !== "flat" && (closed.has(key) || (FOLDED_AT_FIRST.has(key) && !closed.has(`!${key}`)));
+        key !== "flat" &&
+        (closed.has(key) ||
+            (FOLDED_AT_FIRST.has(key) &&
+                !(key === "priority:quiet" && onlyQuiet) &&
+                !closed.has(`!${key}`)));
 
     const total = groups.reduce(
         (sum, group) => sum + groupView(group, asking, allNeeds).rows.length,
@@ -1839,7 +1862,7 @@ function AllSessions({ compact = false, explorer = null }) {
                     ? []
                     : groupView(group, asking, allNeeds).rows.map(({ session }) => session.id),
             ),
-        [groups, closed, asking, allNeeds],
+        [groups, closed, asking, allNeeds, onlyQuiet],
     );
     const chosen = useMemo(() => {
         if (selected.size === 0) {
@@ -2228,6 +2251,22 @@ function AllSessions({ compact = false, explorer = null }) {
         clearSelection();
     };
 
+    const unreadChosen = chosen
+        .map((id) => tree.nodes.get(id)?.session)
+        .filter(
+            (session) =>
+                session &&
+                !session.archived &&
+                (isUnread(session.id) ||
+                    finishedUnseen(session) ||
+                    (collab() && sessionUnread(session))),
+        );
+
+    const markReadChosen = () => {
+        clearSelection();
+        markRead(unreadChosen);
+    };
+
     // Esc lets go of the selection, unless something else takes it: a sheet, the launcher, a text field, or a menu.
     const selecting = selected.size > 0;
 
@@ -2486,7 +2525,7 @@ function AllSessions({ compact = false, explorer = null }) {
             trouble=${trouble}
             index=${index}
             number=${place.number}
-            ago=${explorer ? new Date(session.updatedAt).toLocaleDateString() : timeAgo(session.updatedAt)}
+            ago=${timeAgo(session.updatedAt)}
             hit=${place.hit}
             needle=${place.needle}
             selected=${selected.has(session.id)}
@@ -2697,7 +2736,7 @@ function AllSessions({ compact = false, explorer = null }) {
               ? "Pinned & working"
               : explorer?.scope === "attention"
                 ? "Needs attention"
-                : (tree.nodes.get(Number(explorer?.scope))?.session.title ?? "Family index");
+                : (tree.nodes.get(Number(explorer?.scope))?.session.title ?? "Linked sessions");
 
     const turnPage = (next) => {
         explorer.page = next;
@@ -2731,7 +2770,7 @@ function AllSessions({ compact = false, explorer = null }) {
             >
                 <${Icon} name="back" size=${16} /> Back
             </button>
-            <p>${Number(explorer.scope) ? "Family index" : "Session index"}</p>
+            <p>${Number(explorer.scope) ? "Linked sessions" : "Session index"}</p>
             <h1 class="family-heading" tabindex="-1">${scopeTitle}</h1>
         </header>`
                 : html`<div class="sessions-head">
@@ -2759,13 +2798,31 @@ function AllSessions({ compact = false, explorer = null }) {
                 value=${query}
                 onInput=${(event) => setQuery(event.currentTarget.value)}
                 onKeyDown=${(event) => {
-                    if (event.key === "Enter" || (explorer && event.key === "ArrowDown")) {
+                    if (event.key === "ArrowDown") {
+                        const first = list.current?.querySelector(
+                            ".session-group:not(.kept) .session-row[data-id] > .session",
+                        );
+
+                        if (first) {
+                            event.preventDefault();
+                            first.focus();
+                        }
+
+                        return;
+                    }
+
+                    if (event.key === "Enter") {
                         event.preventDefault();
+                        const first = list.current?.querySelector(
+                            ".session-group:not(.kept) .session-row[data-id] > .session",
+                        );
 
                         if (explorer) {
-                            list.current.querySelector(".session-row[data-id] > .session")?.focus();
+                            first?.focus();
+                        } else if (searching && first) {
+                            first.click();
                         } else {
-                            openFamily("all", query);
+                            first?.focus();
                         }
 
                         return;
@@ -2943,7 +3000,35 @@ function AllSessions({ compact = false, explorer = null }) {
                 sessionsLoaded &&
                 shown.length === 0 &&
                 html`<div class="sessions-empty">
-                    ${explorer ? "No sessions match this view." : kept !== null && !needle ? "No sessions match the filters." : archived ? "No archived sessions." : needle ? "No matches." : "No sessions yet. Start one with New."}
+                    <p>
+                        ${
+                            explorer
+                                ? "No sessions match this view."
+                                : kept !== null && !needle
+                                  ? "No sessions match the filters."
+                                  : archived
+                                    ? "No archived sessions."
+                                    : needle
+                                      ? "No matches."
+                                      : canStart
+                                        ? "No sessions yet. Start one with New."
+                                        : "No sessions yet."
+                        }
+                    </p>
+                    ${
+                        !explorer &&
+                        kept === null &&
+                        !archived &&
+                        !needle &&
+                        canStart &&
+                        html`<button
+                            type="button"
+                            class="button primary"
+                            onClick=${() => openSheet({ type: "cwd", mode: "new", fromList: true })}
+                        >
+                            <${Icon} name="plus" size=${15} /> New session
+                        </button>`
+                    }
                 </div>`
             }
             ${
@@ -3001,6 +3086,10 @@ function AllSessions({ compact = false, explorer = null }) {
                     html`<button class="button" onClick=${pinChosen}>
                         ${allPinned ? "Unpin" : "Pin"}
                     </button>`
+                }
+                ${
+                    unreadChosen.length > 0 &&
+                    html`<button class="button" onClick=${markReadChosen}>Mark read</button>`
                 }
                 ${extActions.map(
                     (action) => html`<button
@@ -3262,7 +3351,7 @@ function Rail({ folded = false, mobile = false }) {
         }
         ${folded && html`<${RailTiles} />`}
         ${place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
-            count: busy || live,
+            count: busy + live,
             alert: failing(agents) > 0 || agents.waiting > 0,
             description: [
                 "Activity",

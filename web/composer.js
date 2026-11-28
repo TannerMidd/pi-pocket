@@ -36,6 +36,7 @@ import {
     canSteer,
     collab,
     drafts,
+    insertIntoComposer,
     navigateUp,
     dropQuote,
     notify,
@@ -60,6 +61,7 @@ import { fingerprint } from "./text-hash.js";
 import { says } from "./turns.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
+    anchorStyle,
     APPLE,
     contextLevel,
     countdown,
@@ -71,6 +73,7 @@ import {
     Icon,
     Marked,
     modelLabel,
+    popAnchor,
     shortModelName,
     Spinner,
     useMinute,
@@ -520,7 +523,10 @@ function ModePick({ mode, onPick }) {
                             close();
                         }}
                     >
-                        <span>${name}</span>
+                        <span class="mode-menu-text">
+                            <span class="mode-menu-name">${name}</span>
+                            <span class="mode-menu-tip">${tip}</span>
+                        </span>
                         ${mode === value && html`<${Icon} name="check" size=${14} />`}
                     </button>`,
                 )}
@@ -1349,10 +1355,12 @@ export function Composer() {
         });
     };
 
-    /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once. */
-    const choose = (command) => {
-        if (command.args || command.template) {
-            edit(`/${command.name} `);
+    /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
+    const choose = (command, { completeOnly = false } = {}) => {
+        if (completeOnly || command.args || command.template) {
+            const space = command.args || command.template ? " " : "";
+
+            edit(`/${command.name}${space}`);
             focusEnd();
         } else if (strips.length > 0 || quoted.length > 0) {
             notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
@@ -1399,6 +1407,13 @@ export function Composer() {
 
         if (command === "") {
             return notify("info", "Say which command to run, such as !git status.");
+        }
+
+        if (store.state.connection === "closed") {
+            store.reconnectNow?.();
+            notify("error", "You appear to be offline — reconnecting. Try again in a moment.");
+
+            return;
         }
 
         const record = beginSend(conversationId, { text, files: [] }, ["shell", full]);
@@ -1461,6 +1476,13 @@ export function Composer() {
 
         if (shell) {
             return runShell(full);
+        }
+
+        if (store.state.connection === "closed") {
+            store.reconnectNow?.();
+            notify("error", "You appear to be offline — reconnecting. Try again in a moment.");
+
+            return;
         }
 
         const attachments = files
@@ -1545,6 +1567,21 @@ export function Composer() {
         }
     };
 
+    // Withdraw a queued message; for the user's own text message, offer a one-tap restore into the box.
+    const withdrawQueued = async (item) => {
+        const ownText =
+            item.by === me?.id && !queuedReports(item)
+                ? (item.text ?? "").replace(FROM, "").trim()
+                : "";
+        const ok = await attempt(() => actions.withdraw(item.id));
+
+        if (ok && ownText !== "") {
+            notify("info", "Withdrew queued message. Tap to put it back in the box.", () =>
+                insertIntoComposer(ownText),
+            );
+        }
+    };
+
     /** Put a message sent before into the box, to send again or change. */
     const recall = (value, at = value.length) => {
         edit(value, at);
@@ -1552,9 +1589,9 @@ export function Composer() {
     };
 
     /**
-     * ↑ in an empty box, or with the caret at its very start, goes back through what was sent; once going back, ↑ on
-     * the first line goes further and ↓ on the last line comes forward, then to the draft. A draft is never replaced by
-     * moving the caret up through it.
+     * ↑ in an empty box, or a deliberate (non-repeat) press at caret 0, goes back through what was sent; once going
+     * back, ↑ on the first line goes further and ↓ on the last line comes forward, then to the draft. Holding ↑ to
+     * walk up a multi-line draft stops at caret 0 without wiping the draft.
      */
     const browseHistory = (event) => {
         const element = event.currentTarget;
@@ -1568,7 +1605,7 @@ export function Composer() {
         if (event.key === "ArrowUp") {
             const starts =
                 text === "" ||
-                element.selectionStart === 0 ||
+                (element.selectionStart === 0 && !event.repeat) ||
                 (browsing !== null && !text.slice(0, element.selectionStart).includes("\n"));
 
             if (!starts) {
@@ -1733,13 +1770,17 @@ export function Composer() {
                 return;
             }
 
-            // Tab completes; Enter completes too, unless the name is typed out already, which runs it.
+            // Tab always completes into the box without executing; Enter executes unless still completing.
+            if (event.key === "Tab") {
+                event.preventDefault();
+                choose(chosen, { completeOnly: true });
+
+                return;
+            }
+
             const typedOut = parsed && text.trim() === `/${chosen.name}`;
 
-            if (
-                event.key === "Tab" ||
-                (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut)
-            ) {
+            if (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut) {
                 event.preventDefault();
                 choose(chosen);
 
@@ -2081,6 +2122,23 @@ export function Composer() {
         agent?.thinkingLevel && agent.thinkingLevel !== "off" && agent.reasoning
             ? agent.thinkingLevel
             : null;
+    const mod = APPLE ? "⌘" : "Ctrl+";
+    const sendLabel = busy && sendMode === "interrupt" ? "Interrupt and send" : "Send";
+    const sendTitle = !busy
+        ? coarse
+            ? "Send"
+            : "Send (Enter)"
+        : sendMode === "interrupt"
+          ? coarse
+              ? "Interrupt & send"
+              : "Interrupt & send (Enter)"
+          : sendMode === "followUp"
+            ? coarse
+                ? "Queue"
+                : `Queue (Enter · ${mod}Enter to steer)`
+            : coarse
+              ? "Steer"
+              : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
@@ -2096,8 +2154,15 @@ export function Composer() {
             ${
                 inbox.length > 0 &&
                 html`<div class="inbox">
-                    ${inbox.map(
-                        (item) => html`<div class="queued">
+                    ${inbox.map((item) => {
+                        const mine =
+                            item.by !== undefined &&
+                            item.by === me?.id &&
+                            canSteer() &&
+                            !blocked &&
+                            (item.mode === "steer" || item.mode === "followUp");
+
+                        return html`<div class="queued" key=${item.id}>
                             <span class="queued-mode">
                                 ${queuedMode(item)}
                                 <span class="muted">${queuedBy(item)}</span>
@@ -2108,7 +2173,26 @@ export function Composer() {
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
                                 ${queuedText(item)}
+                                ${
+                                    mine &&
+                                    html`<${Icon}
+                                        name="chevron"
+                                        size=${12}
+                                        class=${`queued-chev ${reading === item.id ? "open" : ""}`}
+                                    />`
+                                }
                             </button>
+                            ${
+                                mine &&
+                                reading !== item.id &&
+                                html`<button
+                                    class="link small queued-edit"
+                                    title="Take it back into the message box to change it"
+                                    onClick=${() => editQueued(item)}
+                                >
+                                    Edit
+                                </button>`
+                            }
                             ${
                                 canSteer() &&
                                 (!blocked || item.by === me?.id) &&
@@ -2116,7 +2200,7 @@ export function Composer() {
                                     class="icon-button small queued-remove"
                                     aria-label=${queuedReports(item) ? "Discard these reports" : "Withdraw"}
                                     title=${queuedReports(item) ? "Discard these reports: Pi will not get them" : "Withdraw"}
-                                    onClick=${() => attempt(() => actions.withdraw(item.id))}
+                                    onClick=${() => void withdrawQueued(item)}
                                 >
                                     <${Icon} name="close" size=${13} />
                                 </button>`
@@ -2124,11 +2208,7 @@ export function Composer() {
                             ${
                                 // Tapped open, one's own message: move it, or send it now. Only its sender can.
                                 reading === item.id &&
-                                item.by !== undefined &&
-                                item.by === me?.id &&
-                                canSteer() &&
-                                !blocked &&
-                                (item.mode === "steer" || item.mode === "followUp") &&
+                                mine &&
                                 html`<div class="queued-actions">
                                     <button
                                         class="button small"
@@ -2173,8 +2253,8 @@ export function Composer() {
                                     </button>
                                 </div>`
                             }
-                        </div>`,
-                    )}
+                        </div>`;
+                    })}
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
@@ -2229,6 +2309,28 @@ export function Composer() {
                           }
                       </div>`
                   }
+                ${
+                    browsing !== null &&
+                    !searching &&
+                    html`<div class="command-hint history-hint" data-part="history-hint">
+                        <span class="muted">History · ↓ back to draft</span>
+                        ${" "}
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { draft, pieces: saved } = browsing;
+
+                                setBrowsing(null);
+                                recall(draft);
+                                keepPieces(saved);
+                            }}
+                        >
+                            Back to draft
+                        </button>
+                    </div>`
+                }
                 ${
                     shell &&
                     html`<div class="command-hint">
@@ -2505,8 +2607,8 @@ export function Composer() {
                         enterkeyhint=${coarse ? "enter" : "send"}
                     ></textarea>
                     <${ComposerRow}
-                        context=${{ picker, agent, level, view }}
-                        fits=${`${busy}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
+                        context=${{ picker, agent, level, view, dictation, busy, filled }}
+                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
                     >
                         <input
                             ref=${picker}
@@ -2569,11 +2671,11 @@ export function Composer() {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
-                            aria-label="Send"
-                            title=${coarse ? "Send" : "Send (Enter)"}
+                            aria-label=${sendLabel}
+                            title=${sendTitle}
                             disabled=${!canSend}
                             onClick=${send}
                         >
@@ -2882,12 +2984,21 @@ defineItem("status", {
     render() {
         const { connection } = store.state;
 
-        return (
-            connection !== "open" &&
-            html`<span class="warn">
-                ${connection === "connecting" ? "connecting…" : "reconnecting…"}
-            </span>`
-        );
+        if (connection === "open") {
+            return null;
+        }
+
+        const closed = connection === "closed";
+
+        return html`<button
+            type="button"
+            class="warn status-reconnect"
+            data-part="status-connection"
+            title="Try reconnecting now"
+            onClick=${() => store.reconnectNow?.()}
+        >
+            ${closed ? "Offline · Reconnect" : "Reconnecting…"}
+        </button>`;
     },
 });
 defineItem("status", {
@@ -2938,24 +3049,126 @@ function contextFill() {
 const contextTitle = ({ used, window, about }) =>
     `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context`;
 
+/** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
+function ContextItem() {
+    const fill = contextFill();
+    const { view, me } = store.state;
+    const [open, setOpen] = useState(false);
+    const [anchor, setAnchor] = useState(null);
+    const wrap = useRef(null);
+
+    const close = () => setOpen(false);
+
+    useBack(open, close);
+    useLayoutEffect(() => {
+        if (!open) {
+            return;
+        }
+
+        const place = () => setAnchor(popAnchor(".status-line .context"));
+
+        place();
+
+        const outside = (event) => !wrap.current?.contains(event.target) && close();
+
+        const onKey = (event) => {
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            }
+        };
+
+        addEventListener("pointerdown", outside, true);
+        addEventListener("keydown", onKey, true);
+        addEventListener("resize", place);
+
+        return () => {
+            removeEventListener("pointerdown", outside, true);
+            removeEventListener("keydown", onKey, true);
+            removeEventListener("resize", place);
+        };
+    }, [open]);
+
+    if (!fill) {
+        return null;
+    }
+
+    const busy = view.live?.busy === true;
+    const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
+    const canAct = canSteer() && !busy && !blocked;
+
+    return html`<span class="context-wrap" ref=${wrap}>
+        <button
+            type="button"
+            class="context"
+            data-part="status-context"
+            aria-haspopup="dialog"
+            aria-expanded=${open ? "true" : "false"}
+            title=${contextTitle(fill)}
+            onClick=${() => setOpen(!open)}
+        >
+            <span class="word">context</span>
+            <span class=${`meter ${contextLevel(fill.percent)}`} aria-hidden="true">
+                <span style=${`width:${fill.percent}%`}></span>
+            </span>
+            <span class="num">${fill.about}${fill.percent}%</span>
+        </button>
+        ${
+            open &&
+            html`<div
+                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
+                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 280) })}
+                role="dialog"
+                aria-label="Context usage"
+            >
+                <div class="context-pop-body">
+                    <div class="context-pop-head">
+                        <span class="small">Context</span>
+                        <span class="num small">${fill.about}${fill.percent}%</span>
+                    </div>
+                    <span class=${`meter big ${contextLevel(fill.percent)}`} aria-hidden="true">
+                        <span style=${`width:${fill.percent}%`}></span>
+                    </span>
+                    <div class="muted small num">
+                        ${fill.about}${fill.used.toLocaleString()} / ${fill.window.toLocaleString()} tokens
+                    </div>
+                    ${
+                        canAct &&
+                        html`<div class="context-pop-actions">
+                            <button
+                                type="button"
+                                class="button small"
+                                onClick=${() => {
+                                    close();
+                                    void attempt(() => actions.compact());
+                                }}
+                            >
+                                Compact context
+                            </button>
+                            <button
+                                type="button"
+                                class="button small"
+                                onClick=${() => {
+                                    close();
+                                    void attempt(() => actions.reset());
+                                }}
+                            >
+                                New context
+                            </button>
+                        </div>`
+                    }
+                </div>
+            </div>`
+        }
+    </span>`;
+}
+
 defineItem("status", {
     id: "core:context",
     label: "Context",
     order: 300,
-    render() {
-        const fill = contextFill();
-
-        return (
-            fill &&
-            html`<span class="context" title=${contextTitle(fill)}>
-                <span class="word">context</span>
-                <span class=${`meter ${contextLevel(fill.percent)}`} aria-hidden="true">
-                    <span style=${`width:${fill.percent}%`}></span>
-                </span>
-                <span class="num">${fill.about}${fill.percent}%</span>
-            </span>`
-        );
-    },
+    render: () => (contextFill() ? html`<${ContextItem} />` : null),
     detail() {
         const fill = contextFill();
 
@@ -3129,7 +3342,7 @@ function backgroundNow() {
 }
 
 const backgroundTitle = (count) =>
-    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch ${count === 1 ? "it" : "them"}, or Running now to stop one`;
+    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch or stop ${count === 1 ? "it" : "them"}`;
 
 defineItem("status", {
     id: "core:background",

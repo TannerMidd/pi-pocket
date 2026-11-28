@@ -859,16 +859,26 @@ export class Room {
                 })),
             })),
             artifactsEnded: this.artifactsEnded,
-            subagents: Object.entries(this.subagents).map(([name, record]) =>
-                subagentView(
-                    name,
-                    record,
-                    this.#app.isBusy(record.conversationId),
-                    this.#reporting.has(name),
-                    this.#app.limits.waitFor(Number(record.conversationId))?.until,
-                    this.#app.subagentModel(record.conversationId),
-                ),
-            ),
+            subagents: Object.entries(this.subagents).map(([name, record]) => {
+                const ask = this.#app.approvals.forConversation(record.conversationId)[0];
+
+                return {
+                    ...subagentView(
+                        name,
+                        record,
+                        this.#app.isBusy(record.conversationId),
+                        this.#reporting.has(name),
+                        this.#app.limits.waitFor(Number(record.conversationId))?.until,
+                        this.#app.subagentModel(record.conversationId),
+                    ),
+                    ...(ask === undefined
+                        ? {}
+                        : {
+                              waiting: true,
+                              approval: { tool: ask.tool, subject: ask.subject.slice(0, 200) },
+                          }),
+                };
+            }),
             // Reports on their way that a spend limit holds back, and why: the subagents bar says so.
             subagentsHeld: this.#reporting.size > 0 ? (this.#held ?? null) : null,
             authors: this.authors,
@@ -887,8 +897,8 @@ export class Room {
                 .sort((a, b) => a.next - b.next)
                 // `every` and `zone` as data too, for the Schedules sheet's editor, and `version`, which each edit
                 // changes (a pause does not), so a save made from an older copy is refused instead of undoing that edit.
-                .map(
-                    ({
+                .map((schedule) => {
+                    const {
                         id,
                         text,
                         next,
@@ -902,7 +912,13 @@ export class Room {
                         skipped,
                         skippedAt,
                         compactBefore,
-                    }) => ({
+                    } = schedule;
+                    const held =
+                        paused === undefined
+                            ? this.#app.schedules.held(this.id, schedule)
+                            : undefined;
+
+                    return {
                         id,
                         version: String(revision ?? 0),
                         text,
@@ -914,9 +930,10 @@ export class Room {
                         ...(skipped === undefined ? {} : { skipped, skippedAt }),
                         createdAt,
                         ...(paused === undefined ? {} : { paused: paused.at, pausedBy: paused.by }),
+                        ...(held === undefined ? {} : { held }),
                         ...(compactBefore === true ? { compactBefore } : {}),
-                    }),
-                ),
+                    };
+                }),
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
             held: this.held.map((item) => ({
                 key: item.key,

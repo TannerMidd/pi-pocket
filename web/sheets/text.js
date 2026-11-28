@@ -1,5 +1,5 @@
 // One text field and a button: renaming, resetting, instructions, compacting, and your name.
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { attempt, closeSheet } from "../store.js";
 import { html, Sheet } from "../ui.js";
 
@@ -11,16 +11,46 @@ export function TextSheet({
     placeholder = "",
     submit,
     multiline = false,
+    required = !multiline,
     button = "Save",
     header = null,
     footer = null,
 }) {
     const [value, setValue] = useState(initial);
-    const save = () =>
-        attempt(async () => {
-            await submit(value);
-            closeSheet();
+    const [busy, setBusy] = useState(false);
+    const field = useRef(null);
+    const emptyBlocked = required && value.trim() === "";
+
+    useEffect(() => {
+        const element = field.current;
+
+        if (!element) {
+            return;
+        }
+
+        element.focus();
+
+        if (!multiline && typeof element.select === "function") {
+            element.select();
+        }
+    }, []);
+
+    const save = () => {
+        if (busy || emptyBlocked) {
+            return;
+        }
+
+        setBusy(true);
+
+        return attempt(async () => {
+            try {
+                await submit(value);
+                closeSheet();
+            } finally {
+                setBusy(false);
+            }
         });
+    };
 
     return html`<${Sheet} title=${title} onClose=${closeSheet}>
         ${header}
@@ -30,6 +60,7 @@ export function TextSheet({
             ${
                 multiline
                     ? html`<textarea
+                        ref=${field}
                         rows="4"
                         aria-label=${label}
                         value=${value}
@@ -37,7 +68,7 @@ export function TextSheet({
                         onInput=${(event) => setValue(event.currentTarget.value)}
                     ></textarea>`
                     : html`<input
-                        autofocus
+                        ref=${field}
                         aria-label=${label}
                         value=${value}
                         placeholder=${placeholder}
@@ -47,8 +78,17 @@ export function TextSheet({
             }
         </div>
         <div class="sheet-actions">
-            <button class="button" onClick=${closeSheet}>Cancel</button>
-            <button class="button primary" onClick=${save}>${button}</button>
+            <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
+                Cancel
+            </button>
+            <button
+                type="button"
+                class="button primary"
+                disabled=${busy || emptyBlocked}
+                onClick=${save}
+            >
+                ${busy && button === "Save" ? "Saving…" : button}
+            </button>
         </div>
         ${footer}
     <//>`;

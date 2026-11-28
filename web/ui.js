@@ -295,6 +295,9 @@ function richKind(name, source) {
     return undefined;
 }
 
+/** Count lines in a code block, ignoring one trailing newline. */
+const lineCount = (text) => text.replace(/\n$/, "").split("\n").length;
+
 /**
  * A code block as the app draws it: a bar with its language (or "text") and a copy button above it, its code colored,
  * and a long one folded. A block that shows something besides its code is marked with its kind for `markdownParts`.
@@ -336,12 +339,19 @@ function codeBlock(pre, fold) {
     head.append(label, copy);
     wrap.append(head, pre);
 
-    const lines = source.split("\n").length;
+    const lines = lineCount(source);
 
     if (fold && lines > LONG_CODE) {
+        const foldTop = document.createElement("button");
         const more = document.createElement("button");
 
         wrap.classList.add("long");
+        foldTop.className = "code-fold";
+        foldTop.type = "button";
+        foldTop.dataset.more = "";
+        foldTop.textContent = "Fold";
+        foldTop.hidden = true;
+        head.append(foldTop);
         more.className = "code-more";
         more.type = "button";
         more.dataset.more = "";
@@ -944,10 +954,17 @@ document.addEventListener("click", (event) => {
     }
 
     const open = block.classList.toggle("open");
+    const lines = lineCount(block.querySelector("pre")?.textContent ?? "");
+    const more = block.querySelector(".code-more");
+    const fold = block.querySelector(".code-fold");
 
-    button.textContent = open
-        ? "Fold"
-        : `Show all ${block.querySelector("pre")?.textContent.split("\n").length ?? ""} lines`;
+    if (more) {
+        more.textContent = open ? "Fold" : `Show all ${lines} lines`;
+    }
+
+    if (fold) {
+        fold.hidden = !open;
+    }
 });
 
 /** Copy text, with a fallback for plain-http addresses, where the clipboard API does not exist. */
@@ -1200,10 +1217,18 @@ export function replyText(entry) {
     return entry.blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
-/** `~/x` for paths under home. */
+/** `~/x` for paths under home, and friendly labels for Gondolin sandbox URIs. */
 export function shortPath(path, home) {
     if (!path) {
         return "";
+    }
+
+    const sandbox = String(path).match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
+
+    if (sandbox) {
+        const sub = sandbox[2] && sandbox[2] !== "workspace" ? `/${sandbox[2]}` : "";
+
+        return `sandbox:${sandbox[1]}${sub}`;
     }
 
     if (home && (path === home || path.startsWith(`${home}/`))) {
@@ -1277,6 +1302,10 @@ const ICONS = {
     fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     // Compact: two rules, and what is between them pressed toward the middle.
     compact: "M4 3h16M4 21h16M12 6v5M9 8l3 3 3-3M12 18v-5M9 16l3-3 3 3",
+    // Fold all folders: two chevrons pointing toward the middle.
+    collapse: "M7 20l5-5 5 5M7 4l5 5 5-5",
+    // Settings: three horizontal sliders.
+    sliders: "M4 6h5M13 6h7M9 4v4M4 12h11M19 12h1M15 10v4M4 18h3M11 18h9M7 16v4",
     // Taking turns: a steering wheel.
     wheel: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9",
 };
@@ -1960,6 +1989,7 @@ export function Sheet({
     const info = useContext(SheetInfo);
 
     const beside = info?.navigation === "beside";
+    const hosted = info !== null;
 
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
 
@@ -1970,27 +2000,22 @@ export function Sheet({
                 event.key !== "Escape" ||
                 event.isComposing ||
                 event.keyCode === 229 ||
-                (info?.navigationTrail &&
-                    (event.defaultPrevented ||
-                        store.state.launcher ||
-                        store.state.auth ||
-                        info.closing))
+                event.defaultPrevented ||
+                store.state.launcher ||
+                (store.state.auth && hosted) ||
+                info?.closing
             ) {
                 return;
             }
 
-            if (info?.navigationTrail) {
-                event.preventDefault();
-                (onBack ?? onClose)();
-            } else {
-                onClose();
-            }
+            event.preventDefault();
+            (info?.navigationTrail ? (onBack ?? onClose) : onClose)();
         };
 
         addEventListener("keydown", onKey);
 
         return () => removeEventListener("keydown", onKey);
-    }, [onClose, onBack, info?.navigationTrail, info?.closing]);
+    }, [onClose, onBack, hosted, info?.closing]);
     // Keys go to the sheet, not the message box behind it, unless something inside already took focus. Its field marked
     // autofocus takes them where a keyboard is at hand (the browser skips the attribute, the page already having focus);
     // on touch screens the sheet does, so no keyboard pops up over it.

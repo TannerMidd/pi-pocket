@@ -13,6 +13,23 @@ const AT_END = 24;
 
 const isLive = (task) => task?.status === "running" || task?.status === "starting";
 
+/** Visual tone for a finished background task tab: ok, warn, or err. */
+function taskTone(task) {
+    if (isLive(task)) {
+        return "";
+    }
+
+    if (task.status === "exited") {
+        return task.code === 0 ? "ok" : "err";
+    }
+
+    if (task.status === "stopped") {
+        return "warn";
+    }
+
+    return "err";
+}
+
 /** How long a task ran, in words: while it runs, so far. */
 function took(task) {
     const seconds = Math.max(0, Math.round(((task.endedAt ?? Date.now()) - task.startedAt) / 1000));
@@ -295,24 +312,33 @@ export function BackgroundSheet({ task: opened }) {
         ${
             (tasks?.length ?? 0) > 0 &&
             html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
-                ${tasks.map(
-                    (each) => html`<button
+                ${tasks.map((each) => {
+                    const tone = taskTone(each);
+                    const exitLabel = isLive(each)
+                        ? ""
+                        : each.status === "exited" && each.code !== null
+                          ? `exit ${each.code}`
+                          : each.status;
+
+                    return html`<button
                         type="button"
                         role="tab"
                         key=${each.id}
-                        class=${`background-task ${each.id === selected ? "on" : ""}`}
+                        class=${`background-task ${each.id === selected ? "on" : ""} ${tone}`}
                         aria-selected=${each.id === selected}
+                        title=${`${each.command} — ${each.outcome}`}
                         onClick=${() => setSelected(each.id)}
                     >
                         ${
                             isLive(each)
                                 ? html`<${Spinner} hidden=${true} />`
-                                : html`<span class="mark" aria-hidden="true"></span>`
+                                : html`<span class=${`mark ${tone}`} aria-hidden="true"></span>`
                         }
                         <span class="mono">${each.id}</span>
                         <span class="what">${each.command}</span>
-                    </button>`,
-                )}
+                        ${exitLabel && html`<span class=${`background-code ${tone}`}>${exitLabel}</span>`}
+                    </button>`;
+                })}
             </div>`
         }
         ${

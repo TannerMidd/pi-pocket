@@ -1233,6 +1233,18 @@ export function PipBoardBox({ children }) {
     </footer>`;
 }
 
+/** Open PiP's full conversation over the current route, so closing it returns to the session behind it. */
+function openFullView(id) {
+    if (id === undefined) {
+        return;
+    }
+
+    const from = store.state.conversationId;
+
+    closePip();
+    navigate(id, { over: from !== null ? { id: from } : undefined });
+}
+
 function PipPanel({ leaving, scrim }) {
     const { pip, pipView: view, me } = store.state;
     const ref = useRef(null);
@@ -1366,6 +1378,15 @@ function PipPanel({ leaving, scrim }) {
             >
                 <${Icon} name="reload" size=${18} />
             </button>
+            <button
+                class="icon-button"
+                aria-label="Open full view"
+                title="Open full view: read older messages and use the full menu"
+                disabled=${!ready}
+                onClick=${() => openFullView(id)}
+            >
+                <${Icon} name="fit" size=${18} />
+            </button>
             <button class="icon-button" aria-label="Close PiP" title="Close (Esc)" onClick=${closePip}>
                 <${Icon} name="close" size=${18} />
             </button>
@@ -1420,10 +1441,7 @@ function PipPanel({ leaving, scrim }) {
                 <button
                     type="button"
                     class="button small"
-                    onClick=${() => {
-                        closePip();
-                        navigate(id);
-                    }}
+                    onClick=${() => openFullView(id)}
                 >
                     Review
                 </button>
