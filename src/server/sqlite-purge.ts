@@ -47,7 +47,25 @@ export type PendingPurgePlan = {
     compact: boolean;
     /** Map of `DeletedDoc` key -> conversation IDs authorized for pre-open SQLite purge. */
     groups: Record<string, number[]>;
+    /** Pi Durable's `next_seq` when the plan was made: a database behind it is not the one the plan was made for. */
+    nextSeq: number;
 };
+
+/** Pi Durable's commit counter: it only moves forward, so it tells a restored older database from the planned one. */
+export async function durableNextSeq(db: NodeSqliteDatabase): Promise<number> {
+    const hasMetadata = (await db.get(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'durable_metadata'",
+    )) as { name?: string } | undefined;
+
+    if (hasMetadata === undefined) {
+        return 0;
+    }
+
+    const row = (await db.get("SELECT next_seq AS seq FROM durable_metadata")) as
+        { seq?: number | bigint } | undefined;
+
+    return Number(row?.seq ?? 0);
+}
 
 export type LastPurgeRecord = {
     version: 1;
@@ -568,6 +586,8 @@ export function readPendingPurge(dataDir: string): PendingPurgePlan | undefined 
             typeof parsed.requestedAt !== "number" ||
             typeof parsed.requestedBy !== "string" ||
             typeof parsed.compact !== "boolean" ||
+            typeof parsed.nextSeq !== "number" ||
+            !Number.isFinite(parsed.nextSeq) ||
             parsed.groups === null ||
             typeof parsed.groups !== "object"
         ) {
@@ -595,6 +615,7 @@ export function readPendingPurge(dataDir: string): PendingPurgePlan | undefined 
             requestedBy: parsed.requestedBy,
             compact: parsed.compact,
             groups,
+            nextSeq: parsed.nextSeq,
         };
     } catch {
         return undefined;
@@ -705,10 +726,21 @@ export async function runStartupPurgeIfScheduled(
     dbPath: string,
     dataDir: string,
     log?: (line: string) => void,
+    options?: { defer?: boolean },
 ): Promise<LastPurgeRecord | undefined> {
     const plan = readPendingPurge(dataDir);
 
     if (plan === undefined) {
+        return undefined;
+    }
+
+    // Do not run purge/VACUUM during an app update restart (where the launcher enforces a startup timeout):
+    // keep the scheduled plan intact so it runs on the next normal restart.
+    if (options?.defer === true) {
+        log?.(
+            "Deferred the scheduled database purge: an app update is starting. It stays scheduled for the next normal restart.",
+        );
+
         return undefined;
     }
 
@@ -721,6 +753,15 @@ export async function runStartupPurgeIfScheduled(
     )) as { name?: string } | undefined;
 
     if (hasConversations === undefined) {
+        return undefined;
+    }
+
+    // A database behind the plan (a restored backup) may hold these sessions live: never purge it from this plan.
+    if ((await durableNextSeq(db)) < plan.nextSeq) {
+        log?.(
+            "Skipped the scheduled database purge: pocket.sqlite is older than the plan (restored from a backup?). Schedule it again.",
+        );
+
         return undefined;
     }
 

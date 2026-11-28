@@ -113,6 +113,7 @@ import { Memory } from "./memory.ts";
 import { classifyThrough } from "./classify.ts";
 import type { RunOutcomes } from "./extensions/run-outcomes.ts";
 import { isThinkingLevel, modelInfo, modelList, resolveModel, THINKING_LEVELS } from "./models.ts";
+import { readPending as readPendingUpdate } from "./update-state.ts";
 import { Updates } from "./updates.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { serverBuild } from "./build.ts";
@@ -584,19 +585,21 @@ export class PocketApp {
      * Pi's runtime, and removing it puts back the one before.
      */
     readonly #modelProviders = new Map<string, { token: symbol; config: ProviderConfig }[]>();
+    readonly #appRoot: string;
     readonly #home: string;
     /** The clock durable work runs by. */
     readonly now: () => number;
 
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
+        this.#appRoot = options.appRoot ?? APP_ROOT;
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
         this.updates = new Updates({
-            appRoot: options.appRoot ?? APP_ROOT,
+            appRoot: this.#appRoot,
             version: pocketVersion(),
             supervised: options.supervised && options.restart !== undefined,
             // The launcher says so when it goes back to the version before a new one that does not start.
@@ -1215,7 +1218,10 @@ export class PocketApp {
         const db = await openNodeSqliteDatabase(dbPath);
 
         // Run any owner-scheduled SQLite purge/compaction BEFORE Pi Durable opens so Harness never holds stale caches.
-        await runStartupPurgeIfScheduled(db, dbPath, this.dataDir, (line) => this.#log(line));
+        // Defer when an app update is starting so VACUUM cannot trip the launcher's startup rollback timeout.
+        await runStartupPurgeIfScheduled(db, dbPath, this.dataDir, (line) => this.#log(line), {
+            defer: readPendingUpdate(this.#appRoot) !== undefined,
+        });
         const storage = await SqliteStorage.open(db);
 
         this.#db = db;

@@ -33,6 +33,7 @@ import {
     checkCompactSpace,
     clearPendingPurge,
     databaseStats,
+    durableNextSeq,
     estimateConversationBytesMap,
     readLastPurge,
     readPendingPurge,
@@ -1026,19 +1027,22 @@ export class SessionCleanup {
             throw new HttpError(400, "There are no removed sessions waiting to be purged.");
         }
 
-        if (compact) {
-            const sqlite = this.#app.sqliteDatabase();
+        const sqlite = this.#app.sqliteDatabase();
 
-            if (sqlite !== undefined) {
-                try {
-                    await checkCompactSpace(sqlite.db, sqlite.path);
-                } catch (error) {
-                    throw new HttpError(409, describe(error));
-                }
+        if (sqlite === undefined) {
+            throw new HttpError(409, "The database is not open.");
+        }
+
+        if (compact) {
+            try {
+                await checkCompactSpace(sqlite.db, sqlite.path);
+            } catch (error) {
+                throw new HttpError(409, describe(error));
             }
         }
 
         const requestedAt = Date.now();
+        const nextSeq = await durableNextSeq(sqlite.db);
 
         writePendingPurge(this.#app.dataDir, {
             version: 1,
@@ -1046,6 +1050,7 @@ export class SessionCleanup {
             requestedBy: userId,
             compact,
             groups: eligible,
+            nextSeq,
         });
 
         return { sessions, compact, requestedAt };

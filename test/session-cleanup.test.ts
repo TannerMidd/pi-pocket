@@ -1,6 +1,7 @@
 import {
     cleanUp,
     context,
+    home,
     modelTexts,
     newSession,
     openApp,
@@ -9,18 +10,21 @@ import {
     say,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { PocketApp } from "../src/server/app.ts";
 import { DeletedDoc, SessionsDoc, SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
-import { compactSqliteDatabase } from "../src/server/sqlite-purge.ts";
+import { compactSqliteDatabase, readPendingPurge } from "../src/server/sqlite-purge.ts";
+import { clearPending, writePending } from "../src/server/update-state.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
 
 const dataDir = join(root, "data");
@@ -615,25 +619,33 @@ test("R2-S1: removing a guest after removing a session with an open card never f
     const other = await newSession(app);
 
     await say(app, session, "guest card context");
-    // Write an open waiting surface card owned by tempGuest straight to SurfacesDoc (auditor R2-S1 repro).
+    // Write a real open waiting Surface card owned by tempGuest straight to SurfacesDoc (auditor R2-S1 repro).
     await app.harness.commit(async (tx) => {
         const doc = await tx.doc(SurfacesDoc, session);
 
         doc.items["s1"] = {
+            v: 1,
             id: "s1",
             title: "Confirm",
-            pv: 1,
+            status: "open",
+            who: "requester",
+            by: tempGuest.user.id,
+            taskId: "t1",
+            callId: "c1",
             createdAt: Date.now(),
             updatedAt: Date.now(),
-            components: [],
+            rev: 1,
+            pv: 1,
+            root: "r1",
+            components: { r1: { type: "text", text: "Confirm" } },
             data: {},
-            waiting: {
-                taskId: 1,
-                token: "tok",
-                who: tempGuest.user.id,
-                at: Date.now(),
+            wait: {
+                taskId: "t1",
+                key: "s1.1",
+                gen: 1,
+                by: tempGuest.user.id,
             },
-        } as never;
+        };
     }, context);
 
     await archive(session);
@@ -641,8 +653,15 @@ test("R2-S1: removing a guest after removing a session with an open card never f
 
     assert.equal(removed.data.outcomes[0].done, true);
 
-    // Removing the guest while the server is still running MUST NOT fail Harness!
+    // Removing the guest triggers PendingActions.cancelRevoked against session's SurfacesDoc and MUST NOT fail Harness!
     await app.removeUser(owner(app), tempGuest.user.id);
+    const closedCard = (await app.harness.snapshot(SurfacesDoc, session, context))?.items["s1"];
+
+    assert.equal(
+        closedCard?.status,
+        "cancelled",
+        "PendingActions.cancelRevoked actually wrote to the removed session's SurfacesDoc",
+    );
     await say(app, other, "other session stays healthy after guest removal");
     assert.ok(
         (await modelTexts(app, other)).some((text) =>
@@ -870,4 +889,117 @@ test("compactSqliteDatabase refuses safely when free disk or temp space is insuf
         compactSqliteDatabase(sqlite.db, sqlite.path, { tempAvailableBytesOverride: 1024 }),
         /Not enough free temporary space/i,
     );
+});
+
+test("R3-S1: restoring an older pocket.sqlite backup skips a scheduled purge so restored sessions survive", async () => {
+    const restored = await newSession(app);
+
+    await say(app, restored, "survives backup restore");
+    await app.sqliteDatabase()!.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+
+    // Take a clean backup while the session is still live.
+    const dbPath = join(dataDir, "pocket.sqlite");
+    const backupPath = join(root, "pocket-backup.sqlite");
+
+    copyFileSync(dbPath, backupPath);
+
+    // Remove the session and schedule a startup purge.
+    await archive(restored);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [restored] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(readPendingPurge(dataDir) !== undefined);
+
+    // Stop, restore the older backup, and restart: the stale plan MUST NOT delete the live session.
+    await stop();
+    copyFileSync(backupPath, dbPath);
+    rmSync(`${dbPath}-wal`, { force: true });
+    rmSync(`${dbPath}-shm`, { force: true });
+    await start();
+
+    assert.equal(readPendingPurge(dataDir), undefined, "stale purge plan was cleared on startup");
+    const liveRow = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(restored))) as {
+        n: number;
+    };
+
+    assert.equal(liveRow.n, 1, "restored session row survived startup");
+    assert.ok(
+        (await modelTexts(app, restored)).some((text) => text.includes("survives backup restore")),
+        "restored session transcript survived startup",
+    );
+});
+
+test("R3-S2: startup defers a scheduled purge while an app update is pending and runs it on the next normal restart", async () => {
+    const deferred = await newSession(app);
+
+    await say(app, deferred, "wait for update to finish before purging");
+    await archive(deferred);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [deferred] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(readPendingPurge(dataDir) !== undefined);
+
+    // Simulate an app update restart by creating a pending update record in an isolated appRoot.
+    const fakeAppRoot = join(root, "fake-update-root");
+
+    mkdirSync(fakeAppRoot, { recursive: true });
+    writePending(fakeAppRoot, {
+        v: 1,
+        tag: "v0.31.0",
+        fromVersion: "0.30.1",
+        toVersion: "0.31.0",
+        from: "0".repeat(40),
+        to: "1".repeat(40),
+        branch: null,
+        modules: false,
+        oneWay: false,
+        phase: "switching",
+        at: Date.now(),
+    });
+
+    await stop();
+    const updateApp = await PocketApp.open({
+        dataDir,
+        defaultCwd: work,
+        appRoot: fakeAppRoot,
+        supervised: false,
+        log: () => {},
+        configureModels: (models) => models.registerNativeProvider(scriptedModel().provider),
+        home,
+    });
+
+    try {
+        const stillQueued = readPendingPurge(dataDir);
+
+        assert.ok(stillQueued !== undefined, "pending purge stays queued across update startup");
+        const rowDuringUpdate = (await updateApp
+            .sqliteDatabase()!
+            .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(deferred))) as {
+            n: number;
+        };
+
+        assert.equal(rowDuringUpdate.n, 1, "purge/VACUUM did not run during update startup");
+    } finally {
+        await updateApp.close();
+        clearPending(fakeAppRoot);
+    }
+
+    // Next normal restart (with no pending update) runs the queued purge cleanly.
+    await start();
+    assert.equal(readPendingPurge(dataDir), undefined, "queued purge ran on next normal restart");
+    const rowAfterRestart = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(deferred))) as {
+        n: number;
+    };
+
+    assert.equal(rowAfterRestart.n, 0, "deferred session was purged on the next normal restart");
 });
