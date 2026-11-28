@@ -14,15 +14,27 @@
  * - Never deletes any conversation still referenced (directly or transitively) via `parent.conversationId` or
  *   `owner_conversation_id` by any surviving conversation.
  */
-import { statSync } from "node:fs";
+import { statfsSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import type { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 /** Maximum IDs per `json_each(?)` batch to keep statement payloads modest even for huge sessions. */
 const CHUNK = 5_000;
 
+/**
+ * Only auto-VACUUM after session removal when the database is at most this size (256 MiB).
+ * Larger databases still purge rows immediately (freeing internal pages for SQLite to reuse with no pause or extra
+ * disk usage) and let the owner trigger manual compaction with an explicit disk-space check and pause warning.
+ */
+export const AUTO_VACUUM_MAX_BYTES = 256 * 1024 * 1024;
+
 export type DatabaseStats = {
     fileBytes: number;
     freeBytes: number;
+    availableBytes: number;
+    estimatedCompactBytes: number;
+    largeDatabase: boolean;
 };
 
 export type PurgeResult = {
@@ -56,7 +68,28 @@ export function sqliteDiskBytes(dbPath: string): number {
     );
 }
 
-/** Current database size on disk and unused freelist bytes inside `pocket.sqlite`. */
+/** Free bytes available to non-root users on the filesystem containing `path`, or `undefined` if unavailable. */
+export function availableDiskBytes(path: string): number | undefined {
+    try {
+        const stats = statfsSync(path);
+
+        return Number(stats.bavail) * Number(stats.bsize);
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Conservative estimate of free disk space required on the database filesystem for `VACUUM` in WAL mode:
+ * SQLite writes the compacted database into the WAL (plus temporary journal/scratch space) before truncating.
+ */
+export function requiredCompactSpaceBytes(fileBytes: number, freeBytes: number): number {
+    const compactedEstimate = Math.max(0, fileBytes - freeBytes);
+
+    return Math.ceil(compactedEstimate * 1.35) + 32 * 1024 * 1024;
+}
+
+/** Current database size on disk, unused freelist bytes, and available disk space. */
 export async function databaseStats(
     db: NodeSqliteDatabase,
     dbPath: string,
@@ -66,10 +99,16 @@ export async function databaseStats(
         { freelist_count?: number } | undefined;
     const pageSize = Number(pageSizeRow?.page_size ?? 0);
     const freelistCount = Number(freelistRow?.freelist_count ?? 0);
+    const fileBytes = sqliteDiskBytes(dbPath);
+    const freeBytes = pageSize * freelistCount;
+    const availableBytes = availableDiskBytes(dirname(dbPath)) ?? 0;
 
     return {
-        fileBytes: sqliteDiskBytes(dbPath),
-        freeBytes: pageSize * freelistCount,
+        fileBytes,
+        freeBytes,
+        availableBytes,
+        estimatedCompactBytes: requiredCompactSpaceBytes(fileBytes, freeBytes),
+        largeDatabase: fileBytes > AUTO_VACUUM_MAX_BYTES,
     };
 }
 
@@ -464,12 +503,48 @@ export async function purgeConversationsFromSqlite(
     });
 }
 
-/** Rewrites `pocket.sqlite` to release free pages back to the OS and truncates the WAL file. */
+function formatMiB(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) {
+        return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    }
+
+    return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+}
+
+/** Non-blocking passive checkpoint to keep WAL tidy without pausing readers when skipping full `VACUUM`. */
+export async function checkpointPassive(db: NodeSqliteDatabase): Promise<void> {
+    await db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+}
+
+/**
+ * Rewrites `pocket.sqlite` to release free pages back to the OS and truncates the WAL file.
+ * Verifies sufficient free disk space first so compacting a large database can never fill the user's drive.
+ */
 export async function compactSqliteDatabase(
     db: NodeSqliteDatabase,
     dbPath: string,
+    options: { availableBytesOverride?: number; tempAvailableBytesOverride?: number } = {},
 ): Promise<CompactResult> {
-    const beforeBytes = sqliteDiskBytes(dbPath);
+    const stats = await databaseStats(db, dbPath);
+    const available = options.availableBytesOverride ?? availableDiskBytes(dirname(dbPath));
+    const needed = stats.estimatedCompactBytes;
+
+    if (available !== undefined && available < needed) {
+        throw new Error(
+            `Not enough free disk space to compact database (need about ${formatMiB(needed)} free, ${formatMiB(available)} available). Deleted sessions are already purged and SQLite will reuse their space automatically.`,
+        );
+    }
+
+    const tempAvail = options.tempAvailableBytesOverride ?? availableDiskBytes(tmpdir());
+    const tempNeeded = Math.max(0, stats.fileBytes - stats.freeBytes) + 32 * 1024 * 1024;
+
+    if (tempAvail !== undefined && tempAvail < tempNeeded) {
+        throw new Error(
+            `Not enough free temporary space in ${tmpdir()} to compact database (need about ${formatMiB(tempNeeded)} free, ${formatMiB(tempAvail)} available). Deleted sessions are already purged and SQLite will reuse their space automatically.`,
+        );
+    }
+
+    const beforeBytes = stats.fileBytes;
 
     await db.exec("VACUUM");
     await db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

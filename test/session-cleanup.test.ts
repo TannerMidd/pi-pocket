@@ -20,6 +20,7 @@ import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
+import { compactSqliteDatabase } from "../src/server/sqlite-purge.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
 
 const dataDir = join(root, "data");
@@ -768,4 +769,17 @@ test("async remove and compact jobs report live progress and finish cleanly with
 
         return res.data.job?.kind === "compact" && res.data.job?.phase === "done";
     }, "async compact job to complete");
+});
+
+test("compactSqliteDatabase refuses safely when free disk or temp space is insufficient", async () => {
+    const sqlite = app.sqliteDatabase()!;
+
+    await assert.rejects(
+        compactSqliteDatabase(sqlite.db, sqlite.path, { availableBytesOverride: 1024 }),
+        /Not enough free disk space to compact database/i,
+    );
+    await assert.rejects(
+        compactSqliteDatabase(sqlite.db, sqlite.path, { tempAvailableBytesOverride: 1024 }),
+        /Not enough free temporary space/i,
+    );
 });

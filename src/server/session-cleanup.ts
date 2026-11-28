@@ -28,10 +28,13 @@ import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
 import { isEnvFile } from "./secrets.ts";
 import {
+    AUTO_VACUUM_MAX_BYTES,
+    checkpointPassive,
     compactSqliteDatabase,
     databaseStats,
     estimateConversationBytesMap,
     purgeConversationsFromSqlite,
+    sqliteDiskBytes,
 } from "./sqlite-purge.ts";
 import { inWorktree, removeWorktree, type Worktree } from "./worktrees.ts";
 
@@ -86,6 +89,9 @@ export type CleanupOutcome = { id: number; done: boolean; why?: string; bytes?: 
 export type StorageStatus = {
     fileBytes: number;
     freeBytes: number;
+    availableBytes: number;
+    estimatedCompactBytes: number;
+    largeDatabase: boolean;
     pendingPurge: number;
     retainedByForks: number;
 };
@@ -95,6 +101,8 @@ export type RemoveResult = {
     purgedSessions: number;
     retainedByForks: number;
     dbFreedBytes: number;
+    compacted: boolean;
+    reclaimableBytes: number;
 };
 
 export type PurgeCompactResult = {
@@ -104,6 +112,8 @@ export type PurgeCompactResult = {
     beforeBytes: number;
     afterBytes: number;
     freedBytes: number;
+    compacted: boolean;
+    reclaimableBytes: number;
 };
 
 export type CleanupJobPhase =
@@ -123,6 +133,8 @@ export type CleanupJob = {
     purgedSessions: number;
     retainedByForks: number;
     dbFreedBytes: number;
+    compacted: boolean;
+    reclaimableBytes: number;
     afterBytes?: number;
     startedAt: number;
     finishedAt?: number;
@@ -797,6 +809,8 @@ export class SessionCleanup {
             purgedSessions: 0,
             retainedByForks: 0,
             dbFreedBytes: 0,
+            compacted: false,
+            reclaimableBytes: 0,
             startedAt: Date.now(),
         };
 
@@ -806,6 +820,8 @@ export class SessionCleanup {
                 job.purgedSessions = result.purgedSessions;
                 job.retainedByForks = result.retainedByForks;
                 job.dbFreedBytes = result.dbFreedBytes;
+                job.compacted = result.compacted;
+                job.reclaimableBytes = result.reclaimableBytes;
                 job.phase = "done";
                 job.detail =
                     job.failedCount === 0
@@ -844,6 +860,8 @@ export class SessionCleanup {
             purgedSessions: 0,
             retainedByForks: 0,
             dbFreedBytes: 0,
+            compacted: false,
+            reclaimableBytes: 0,
             startedAt: Date.now(),
         };
 
@@ -863,6 +881,8 @@ export class SessionCleanup {
             job.purgedSessions = result.purgedSessions;
             job.retainedByForks = result.retainedByForks;
             job.dbFreedBytes = result.freedBytes;
+            job.compacted = result.compacted;
+            job.reclaimableBytes = result.reclaimableBytes;
             job.afterBytes = result.afterBytes;
             job.phase = "done";
             job.detail = "Database compacted.";
@@ -951,6 +971,8 @@ export class SessionCleanup {
         let purgedSessions = 0;
         let retainedByForks = 0;
         let dbFreedBytes = 0;
+        let compacted = false;
+        let reclaimableBytes = 0;
 
         if (removed.size > 0) {
             if (job !== undefined) {
@@ -985,6 +1007,8 @@ export class SessionCleanup {
                 purgedSessions = purged.purgedSessions;
                 retainedByForks = purged.retainedByForks;
                 dbFreedBytes = purged.freedBytes;
+                compacted = purged.compacted;
+                reclaimableBytes = purged.reclaimableBytes;
             }
         }
 
@@ -993,6 +1017,8 @@ export class SessionCleanup {
             purgedSessions,
             retainedByForks,
             dbFreedBytes,
+            compacted,
+            reclaimableBytes,
         };
     }
 
@@ -1002,7 +1028,13 @@ export class SessionCleanup {
         const sqlite = this.#app.sqliteDatabase();
         const stats =
             sqlite === undefined
-                ? { fileBytes: 0, freeBytes: 0 }
+                ? {
+                      fileBytes: 0,
+                      freeBytes: 0,
+                      availableBytes: 0,
+                      estimatedCompactBytes: 0,
+                      largeDatabase: false,
+                  }
                 : await databaseStats(sqlite.db, sqlite.path);
         const sessions = (await this.#app.harness.snapshot(SessionsDoc, context))?.items ?? {};
         const items = (await this.#app.harness.snapshot(DeletedDoc, context))?.items ?? {};
@@ -1034,6 +1066,9 @@ export class SessionCleanup {
         return {
             fileBytes: stats.fileBytes,
             freeBytes: stats.freeBytes,
+            availableBytes: stats.availableBytes,
+            estimatedCompactBytes: stats.estimatedCompactBytes,
+            largeDatabase: stats.largeDatabase,
             pendingPurge: Math.max(0, unpurged.length - retainedByForks),
             retainedByForks,
         };
@@ -1385,6 +1420,8 @@ export class SessionCleanup {
                 beforeBytes: 0,
                 afterBytes: 0,
                 freedBytes: 0,
+                compacted: false,
+                reclaimableBytes: 0,
             };
         }
 
@@ -1422,17 +1459,29 @@ export class SessionCleanup {
             }, context);
         }
 
-        const shouldCompact =
-            options.forceCompact === true || (options.compact && result.rowsDeleted > 0);
+        // Only auto-VACUUM small databases; larger ones free pages immediately for SQLite to reuse without blocking.
+        const canAutoCompact =
+            options.compact &&
+            result.rowsDeleted > 0 &&
+            sqliteDiskBytes(sqlite.path) <= AUTO_VACUUM_MAX_BYTES;
+        const shouldCompact = options.forceCompact === true || canAutoCompact;
 
         if (shouldCompact) {
-            options.onPhase?.("compacting", "Compacting database to reclaim disk space…");
+            options.onPhase?.(
+                "compacting",
+                "Rewriting pocket.sqlite to reclaim disk space — Pi Pocket may pause briefly…",
+            );
             await yieldTurn();
+        } else if (result.rowsDeleted > 0) {
+            await checkpointPassive(sqlite.db).catch(() => undefined);
         }
 
         const compacted = shouldCompact
             ? await compactSqliteDatabase(sqlite.db, sqlite.path)
             : { beforeBytes: 0, afterBytes: 0, freedBytes: 0 };
+        const postStats = shouldCompact
+            ? undefined
+            : await databaseStats(sqlite.db, sqlite.path).catch(() => undefined);
 
         return {
             purgedSessions: result.purgedKeys.length,
@@ -1441,6 +1490,8 @@ export class SessionCleanup {
             beforeBytes: compacted.beforeBytes,
             afterBytes: compacted.afterBytes,
             freedBytes: compacted.freedBytes,
+            compacted: shouldCompact,
+            reclaimableBytes: postStats?.freeBytes ?? 0,
         };
     }
 

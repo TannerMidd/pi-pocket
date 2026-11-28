@@ -150,11 +150,15 @@ export default function setup(pocket) {
         }
 
         const totalBytes = (job.fileBytesFreed ?? 0) + (job.dbFreedBytes ?? 0);
+        const reclaimNote =
+            !job.compacted && (job.reclaimableBytes ?? 0) > 0
+                ? ` (${bytes(job.reclaimableBytes)} freed inside the database — use Compact database to shrink the file on disk)`
+                : "";
 
         pocket.notify(
             job.failedCount === 0 ? "info" : "warning",
             job.failedCount === 0
-                ? `Removed ${plural(job.removedCount, "session")} and freed ${bytes(totalBytes)}.`
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and freed ${bytes(totalBytes)}` : ""}${reclaimNote}.`
                 : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
         );
     }
@@ -253,10 +257,16 @@ export default function setup(pocket) {
                 ${
                     job.phase === "failed"
                         ? html`<div class="error-box">${job.error ?? "Cleanup failed."}</div>`
-                        : html`<p class="muted small">
-                              Cleanup runs on the server. You can close this window and come back
-                              anytime.
-                          </p>`
+                        : job.phase === "compacting"
+                          ? html`<p class="muted small">
+                                SQLite is rewriting pocket.sqlite — Pi Pocket may pause briefly and
+                                reconnect automatically once compacting finishes. Do not restart the
+                                server.
+                            </p>`
+                          : html`<p class="muted small">
+                                Cleanup runs on the server. You can close this window and come back
+                                anytime.
+                            </p>`
                 }
             </div>
             <div class="cleanup-buttons">
@@ -406,6 +416,7 @@ export default function setup(pocket) {
         const [round, setRound] = useState(0);
         const state = usePlan({ olderThanDays: days }, round);
         const [working, setWorking] = useState(false);
+        const [confirmCompact, setConfirmCompact] = useState(false);
         const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
 
@@ -463,8 +474,15 @@ export default function setup(pocket) {
         };
 
         const storage = state.storage;
+        const lowSpace = Boolean(
+            storage &&
+            storage.availableBytes > 0 &&
+            storage.estimatedCompactBytes > 0 &&
+            storage.availableBytes < storage.estimatedCompactBytes,
+        );
 
         const compact = async () => {
+            setConfirmCompact(false);
             setWorking(true);
             setError(null);
 
@@ -590,15 +608,51 @@ export default function setup(pocket) {
                                 : ""
                         }
                     </p>
-                    <button class="button" disabled=${working} onClick=${compact}>
-                        ${
-                            working
-                                ? "Compacting…"
-                                : storage.pendingPurge > 0
-                                  ? "Purge & compact database"
-                                  : "Compact database"
-                        }
-                    </button>
+                    ${
+                        storage.largeDatabase &&
+                        html`<p class="muted small">
+                            ${`Compacting a large database rewrites pocket.sqlite, temporarily needs about ${bytes(storage.estimatedCompactBytes)} of free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""}, and pauses Pi Pocket while it runs. Deleted sessions are already purged and SQLite reuses their space automatically even without compacting.`}
+                        </p>`
+                    }
+                    ${
+                        lowSpace &&
+                        html`<p class="muted small">
+                            Not enough free disk space right now to run a full compaction safely.
+                        </p>`
+                    }
+                    ${
+                        confirmCompact
+                            ? html`<div class="cleanup-buttons">
+                                  <button
+                                      class="button"
+                                      disabled=${working}
+                                      onClick=${() => setConfirmCompact(false)}
+                                  >
+                                      Cancel
+                                  </button>
+                                  <button
+                                      class="button danger"
+                                      disabled=${working || lowSpace}
+                                      onClick=${compact}
+                                  >
+                                      Compact now (pauses Pi Pocket)
+                                  </button>
+                              </div>`
+                            : html`<button
+                                  class="button"
+                                  disabled=${working || lowSpace}
+                                  onClick=${() =>
+                                      storage.largeDatabase ? setConfirmCompact(true) : compact()}
+                              >
+                                  ${
+                                      working
+                                          ? "Compacting…"
+                                          : storage.pendingPurge > 0
+                                            ? "Purge & compact database"
+                                            : "Compact database"
+                                  }
+                              </button>`
+                    }
                 </section>`
             }
             ${error && html`<div class="error-box">${error}</div>`}
