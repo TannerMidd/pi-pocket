@@ -251,7 +251,7 @@
 
 /* The rail is the darkest plane, the list one step up, the conversation the lightest. */
 .places-rail {
-    --place-rail-width: 88px;
+    --place-rail-width: 72px;
     background: var(--desk);
     border-right: 0;
 }
@@ -259,23 +259,23 @@
 /* Only the side rail is spaced and sized here. The bar along the bottom of a phone keeps the app's own padding, which
    clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
-    gap: 14px;
-    padding-inline: 12px;
+    gap: 8px;
+    padding-inline: 8px;
 }
 
-/* The folded sidebar holds the whole rail, which is wider here than the app's 64 px: nothing of a label or a badge is
-   cut off, and a saved narrower width still gives the list the room beside it. */
+/* The folded sidebar holds the whole rail, which is slightly wider here than the app's 64 px: nothing of a label or a
+   badge is cut off, and a saved narrower width still gives the list the room beside it. */
 @media (min-width: 960px) {
     .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - 88px - 2 * var(--border)));
+        min-width: min(204px, calc(var(--sidebar-w, 432px) - 72px - 2 * var(--border)));
     }
 
     :root[data-rail="on"] .sidebar {
-        width: calc(89px + env(safe-area-inset-left));
+        width: calc(73px + env(safe-area-inset-left));
     }
 
     :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(88px + 2 * var(--border));
+        width: calc(72px + 2 * var(--border));
     }
 }
 
@@ -291,11 +291,11 @@
 }
 
 .places-rail.desktop-rail .rail-place {
-    min-height: 60px;
+    min-height: 52px;
 }
 
 .places-rail .rail-place {
-    gap: 4px;
+    gap: 3px;
     border-radius: var(--r-card);
     font-size: var(--text-xs, 0.68rem);
     font-weight: 500;
@@ -319,9 +319,9 @@
 }
 
 .places-rail .rail-place.on::before {
-    left: -12px;
-    top: 12px;
-    bottom: 12px;
+    left: -8px;
+    top: 10px;
+    bottom: 10px;
     height: auto;
     width: var(--edge-w);
     border-radius: 0 var(--r-mark) var(--r-mark) 0;
@@ -330,8 +330,8 @@
 
 /* How many: a small square, amber for what needs you. */
 .rail-count {
-    top: 6px;
-    right: 8px;
+    top: 4px;
+    right: 6px;
     min-width: 16px;
     height: 16px;
     border-radius: var(--r-tag);

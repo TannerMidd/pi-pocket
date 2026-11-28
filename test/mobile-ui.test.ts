@@ -509,7 +509,7 @@ test(
 );
 
 test(
-    "Places navigation: Pocket's own look has an 88 px side rail of 60 px buttons, and 44 px buttons on a phone",
+    "Places navigation: Pocket's own look has a 72 px side rail of 52 px buttons, and 44 px buttons on a phone",
     real,
     async () => {
         await fresh();
@@ -533,8 +533,8 @@ test(
             });
         `);
 
-        assert.equal(side.rail, 88);
-        assert.equal(side.button, 60);
+        assert.equal(side.rail, 72);
+        assert.equal(side.button, 52);
         assert.ok(side.brand >= 32);
 
         for (const [width, height] of [
