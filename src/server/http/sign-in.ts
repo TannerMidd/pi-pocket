@@ -50,8 +50,8 @@ export async function login(
             page(
                 "Pi Pocket",
                 once === null
-                    ? `<h1>Link expired</h1><p>That login link is not valid. Use the link Pi Pocket prints when it starts, or ask someone signed in for a new invite.</p>`
-                    : `<h1>Link expired</h1><p>This one-time sign-in link was used already, or it is more than a minute old. Open Pi Pocket again from its icon in the menu bar or the notification area.</p>`,
+                    ? `<h1>Link expired</h1><p>That login link is not valid. Use the link Pi Pocket prints when it starts, or ask someone signed in for a new invite.</p><p><a href="/">Back to sign in</a></p>`
+                    : `<h1>Link expired</h1><p>This one-time sign-in link was used already, or it is more than a minute old. Open Pi Pocket again from its icon in the menu bar or the notification area.</p><p><a href="/">Back to sign in</a></p>`,
             ),
             "text/html; charset=utf-8",
         );
@@ -75,7 +75,9 @@ export async function login(
         );
     }
 
-    setAuthCookie(request, response, token);
+    const switched = auth.switchBrowser(request, signingIn);
+
+    setAuthCookie(request, response, token, { clearPush: switched });
     response.writeHead(303, { location: next });
     response.end();
 
@@ -96,13 +98,17 @@ export async function join(
         }
 
         const form = new URLSearchParams((await readBody(request, 10_000)).toString("utf8"));
+        const switched = auth.switchBrowserForInvite(request, code);
         const redeemed = auth.redeem(code, form.get("name") ?? "");
 
         if (redeemed === undefined) {
             return send(
                 response,
                 410,
-                page("Pi Pocket", "<h1>Invite expired</h1><p>Ask for a new one.</p>"),
+                page(
+                    "Pi Pocket",
+                    '<h1>Invite expired</h1><p>Ask for a new one.</p><p><a href="/">Back to sign in</a></p>',
+                ),
                 "text/html; charset=utf-8",
             );
         }
@@ -114,7 +120,7 @@ export async function join(
             app.config.updateUser(redeemed.user.id, { tunnel });
         }
 
-        setAuthCookie(request, response, redeemed.token);
+        setAuthCookie(request, response, redeemed.token, { clearPush: switched });
         response.writeHead(303, { location: "/" });
         response.end();
 
@@ -129,7 +135,7 @@ export async function join(
             410,
             page(
                 "Pi Pocket",
-                "<h1>Invite expired</h1><p>Each invite works once, and only until it expires. Ask for a new one.</p>",
+                '<h1>Invite expired</h1><p>Each invite works once, and only until it expires. Ask for a new one.</p><p><a href="/">Back to sign in</a></p>',
             ),
             "text/html; charset=utf-8",
         );

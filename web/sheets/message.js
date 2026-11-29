@@ -15,10 +15,10 @@ import {
     copyText,
     html,
     Icon,
-    item,
     modelLabel,
     replyText,
     Sheet,
+    Spinner,
     Switch,
     writtenText,
 } from "../ui.js";
@@ -30,6 +30,7 @@ import {
     promptBefore,
     resendable,
 } from "../entry-presentation.js";
+import { parseAgentMessage } from "../agent-messages.js";
 import { memoryAvailable } from "./memory.js";
 
 /** What each mode is called where a person chooses it. */
@@ -82,25 +83,13 @@ function lessonFrom(text) {
     return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
 }
 
-/** A fork or a send again on its way: a second tap waits for it. */
-let branching = false;
-
-/** Make a new session from this one and open it. A second tap while the first is on its way does nothing. */
-const openBranch = (run) => {
-    if (branching) {
-        return;
-    }
-
-    branching = true;
-    attempt(async () => {
-        const created = await run();
-
-        navigate(created.id);
-        notify("info", "Opened the new session. The original is unchanged.");
-    }).finally(() => {
-        branching = false;
-    });
-};
+/** A fork or send-again row that disables while a branch request is in flight. */
+function actionItem(label, run, hint, disabled = false) {
+    return html`<button class="list-item" disabled=${disabled} onClick=${run}>
+        <span>${label}</span>
+        ${hint && html`<span class="muted small">${hint}</span>`}
+    </button>`;
+}
 
 /**
  * A field that shows in a sheet already open takes the keys, where a keyboard is at hand: the sheet focused its field
@@ -115,7 +104,7 @@ function useFocus(ref, shown) {
 }
 
 /** Send a message to Pi again in a fork: with this session's model, or another one. */
-function SendAgain({ prompt, worktree }) {
+function SendAgain({ prompt, worktree, branching, onBranch }) {
     const { models, view } = store.state;
     const [choosing, setChoosing] = useState(false);
     const [query, setQuery] = useState("");
@@ -132,7 +121,7 @@ function SendAgain({ prompt, worktree }) {
     );
 
     return html`<div class="group-title">Send again in a new session</div>
-    ${item(`With ${modelLabel(view.agent)}`, () => openBranch(() => actions.resend(prompt.id, { worktree })), "same model")}
+    ${actionItem(`With ${modelLabel(view.agent)}`, () => onBranch(() => actions.resend(prompt.id, { worktree })), "same model", branching)}
     ${
         choosing
             ? html`<div class="message-model-search">
@@ -142,24 +131,26 @@ function SendAgain({ prompt, worktree }) {
                         ref=${search}
                         placeholder="Search models"
                         value=${query}
+                        disabled=${branching}
                         onInput=${(event) => setQuery(event.currentTarget.value)}
                     />
                 </label>
             </div>
             ${others.map((model) =>
-                item(
+                actionItem(
                     model.name,
                     () =>
-                        openBranch(() =>
+                        onBranch(() =>
                             actions.resend(prompt.id, {
                                 model: { provider: model.provider, modelId: model.id },
                                 worktree,
                             }),
                         ),
                     html`<span class="mono">${model.provider}</span>`,
+                    branching,
                 ),
             )}`
-            : item("With another model…", () => setChoosing(true))
+            : actionItem("With another model…", () => setChoosing(true), undefined, branching)
     }`;
 }
 
@@ -170,12 +161,62 @@ export function MessageSheet({ entryId }) {
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
     const [draft, setDraft] = useState(null);
     const [worktree, setWorktree] = useState(false);
+    const [branching, setBranching] = useState(false);
     // A presented input the view clipped: its whole text, for Copy and Remember.
     const [whole, setWhole] = useState(undefined);
     const field = useRef(null);
+    const alive = useRef(true);
     const clipped = entry?.kind === "user" && entry.presentation?.clipped !== undefined;
 
+    useEffect(() => {
+        alive.current = true;
+
+        return () => {
+            alive.current = false;
+        };
+    }, []);
     useFocus(field, draft !== null);
+    useEffect(() => {
+        if (draft === null) {
+            return;
+        }
+
+        const onKey = (event) => {
+            if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) {
+                return;
+            }
+
+            event.preventDefault();
+            event.stopImmediatePropagation();
+
+            if (!branching) {
+                setDraft(null);
+            }
+        };
+
+        addEventListener("keydown", onKey, true);
+
+        return () => removeEventListener("keydown", onKey, true);
+    }, [draft !== null, branching]);
+
+    const openBranch = (run) => {
+        if (branching) {
+            return;
+        }
+
+        setBranching(true);
+        void attempt(async () => {
+            const created = await run();
+
+            navigate(created.id);
+            notify("info", "Opened the new session. The original is unchanged.");
+        }).finally(() => {
+            if (alive.current) {
+                setBranching(false);
+            }
+        });
+    };
+
     useEffect(() => {
         if (!clipped) {
             return;
@@ -186,7 +227,7 @@ export function MessageSheet({ entryId }) {
         actions.fullEntry(entryId).then(
             (full) => {
                 if (!gone && full?.kind === "user") {
-                    setWhole(writtenText(full));
+                    setWhole({ written: writtenText(full), raw: full.text });
                 }
             },
             () => {},
@@ -209,7 +250,21 @@ export function MessageSheet({ entryId }) {
     const toPi = entry.kind === "user";
     // An input a module stored as its own kind is shown, copied, and remembered, never sent again.
     const again = !toPi || resendable(entry);
-    const text = toPi ? (whole ?? writtenText(entry)) : replyText(entry);
+    // What an agent or the app sent shows as a card; here is the exact text Pi received.
+    const fromAgent =
+        toPi &&
+        parseAgentMessage({
+            text: entry.text,
+            written: writtenText(entry),
+            named: entry.from !== undefined,
+            authored: view.authors?.[entry.id] !== undefined,
+        }) !== null;
+    // The exact text for a card's Show raw: nothing cut, not even after a heading that looks like an attachment list.
+    const text = !toPi
+        ? replyText(entry)
+        : fromAgent
+          ? (whole?.raw ?? entry.text)
+          : (whole?.written ?? writtenText(entry));
     // Until its whole text is here, a clipped input has nothing to copy or remember.
     const waiting = clipped && whole === undefined;
     // A message of files alone has no words: its preview says so, and there is nothing to copy or remember.
@@ -225,6 +280,16 @@ export function MessageSheet({ entryId }) {
     };
 
     if (draft !== null) {
+        const canSubmit = draft.trim() !== "" && !branching;
+
+        const submit = () => {
+            if (!canSubmit) {
+                return;
+            }
+
+            openBranch(() => actions.resend(entry.id, { text: draft, worktree }));
+        };
+
         return html`<${Sheet} title="Edit and send again" onClose=${closeSheet}>
             <p class="muted small">
                 Pi gets the edited message in a new session that forks just before the original. The original stays as it is.
@@ -233,23 +298,40 @@ export function MessageSheet({ entryId }) {
                 ref=${field}
                 rows="6"
                 value=${draft}
+                disabled=${branching}
                 onInput=${(event) => setDraft(event.currentTarget.value)}
+                onKeyDown=${(event) => {
+                    if (
+                        (event.metaKey || event.ctrlKey) &&
+                        event.key === "Enter" &&
+                        !event.isComposing
+                    ) {
+                        event.preventDefault();
+                        submit();
+                    }
+                }}
             ></textarea>
             <div class="row">
-                <button class="button" onClick=${() => setDraft(null)}>Back</button>
-                <button
-                    class="button primary grow"
-                    onClick=${() => openBranch(() => actions.resend(entry.id, { text: draft, worktree }))}
-                >
-                    Send in a new session
+                <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
+                    Back
+                </button>
+                <button class="button primary grow" disabled=${!canSubmit} onClick=${submit}>
+                    ${branching ? html`<${Spinner} /> Opening new session…` : "Send in a new session"}
                 </button>
             </div>
         <//>`;
     }
 
-    return html`<${Sheet} title=${toPi ? "Message" : "Reply"} onClose=${closeSheet}>
+    return html`<${Sheet}
+        title=${fromAgent ? "As Pi received it" : toPi ? "Message" : "Reply"}
+        onClose=${closeSheet}
+    >
         <div class="message-preview">${filesAlone ? "(attachments)" : text}</div>
-        ${toPi && entry.presentation && html`<${PresentationChoice} presentation=${entry.presentation} />`}
+        ${
+            toPi &&
+            entry.presentation &&
+            html`<${PresentationChoice} presentation=${entry.presentation} />`
+        }
         ${
             canBranch &&
             view.conversation.inRepository &&
@@ -258,28 +340,36 @@ export function MessageSheet({ entryId }) {
                     <div class="extension-main">New sessions get a git worktree of their own</div>
                     <${Switch}
                         on=${worktree}
+                        disabled=${branching}
                         label="New sessions get a git worktree of their own"
                         onChange=${() => setWorktree(!worktree)}
                     />
                 </div>
             </div>`
         }
+        ${
+            branching &&
+            html`<p class="muted small message-branching" role="status">
+                <${Spinner} /> Opening new session…
+            </p>`
+        }
         <div class="sheet-list message-actions">
-            ${canBranch && !toPi && item("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "everything up to this reply")}
-            ${canBranch && toPi && again && !waiting && item("Edit and send again…", () => setDraft(text))}
-            ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} />`}
+            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "everything up to this reply", branching)}
+            ${canBranch && toPi && again && !waiting && actionItem("Edit and send again…", () => setDraft(text), undefined, branching)}
+            ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
             ${
                 memoryAvailable() &&
                 canSteer() &&
                 !filesAlone &&
                 !waiting &&
-                item(
+                actionItem(
                     "Remember…",
                     () => openSheet({ type: "memory", draft: lessonFrom(text) }),
                     "keep it as a lesson for Pi",
+                    branching,
                 )
             }
-            ${!filesAlone && !waiting && item("Copy text", copy)}
+            ${!filesAlone && !waiting && actionItem("Copy text", copy, undefined, branching)}
         </div>
     <//>`;
 }

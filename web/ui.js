@@ -295,6 +295,9 @@ function richKind(name, source) {
     return undefined;
 }
 
+/** Count lines in a code block, ignoring one trailing newline. */
+const lineCount = (text) => text.replace(/\n$/, "").split("\n").length;
+
 /**
  * A code block as the app draws it: a bar with its language (or "text") and a copy button above it, its code colored,
  * and a long one folded. A block that shows something besides its code is marked with its kind for `markdownParts`.
@@ -336,12 +339,19 @@ function codeBlock(pre, fold) {
     head.append(label, copy);
     wrap.append(head, pre);
 
-    const lines = source.split("\n").length;
+    const lines = lineCount(source);
 
     if (fold && lines > LONG_CODE) {
+        const foldTop = document.createElement("button");
         const more = document.createElement("button");
 
         wrap.classList.add("long");
+        foldTop.className = "code-fold";
+        foldTop.type = "button";
+        foldTop.dataset.more = "";
+        foldTop.textContent = "Fold";
+        foldTop.hidden = true;
+        head.append(foldTop);
         more.className = "code-more";
         more.type = "button";
         more.dataset.more = "";
@@ -944,10 +954,17 @@ document.addEventListener("click", (event) => {
     }
 
     const open = block.classList.toggle("open");
+    const lines = lineCount(block.querySelector("pre")?.textContent ?? "");
+    const more = block.querySelector(".code-more");
+    const fold = block.querySelector(".code-fold");
 
-    button.textContent = open
-        ? "Fold"
-        : `Show all ${block.querySelector("pre")?.textContent.split("\n").length ?? ""} lines`;
+    if (more) {
+        more.textContent = open ? "Fold" : `Show all ${lines} lines`;
+    }
+
+    if (fold) {
+        fold.hidden = !open;
+    }
 });
 
 /** Copy text, with a fallback for plain-http addresses, where the clipboard API does not exist. */
@@ -1180,9 +1197,14 @@ export const ATTACHMENTS_HEADING = "\n\nAttached files (saved on the server):\n"
  * before 0.14.0, has the heading without the blank line before it.
  */
 export function splitAttachments(text) {
-    return (text.startsWith(ATTACHMENTS_HEADING.trimStart()) ? `\n\n${text}` : text).split(
-        ATTACHMENTS_HEADING,
-    );
+    const whole = text.startsWith(ATTACHMENTS_HEADING.trimStart()) ? `\n\n${text}` : text;
+    // The server puts the list last, so only the last heading counts, and never one inside a linked session's fenced
+    // message: an answer that quotes the heading keeps all its words.
+    const at = whole.lastIndexOf(ATTACHMENTS_HEADING);
+
+    return at === -1 || at < whole.lastIndexOf("\n</linked-session-message>")
+        ? [whole]
+        : [whole.slice(0, at), whole.slice(at + ATTACHMENTS_HEADING.length)];
 }
 
 /** What a person wrote in a message to Pi, without the list of attached files. */
@@ -1195,10 +1217,18 @@ export function replyText(entry) {
     return entry.blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
-/** `~/x` for paths under home. */
+/** `~/x` for paths under home, and friendly labels for Gondolin sandbox URIs. */
 export function shortPath(path, home) {
     if (!path) {
         return "";
+    }
+
+    const sandbox = String(path).match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
+
+    if (sandbox) {
+        const sub = sandbox[2] && sandbox[2] !== "workspace" ? `/${sandbox[2]}` : "";
+
+        return `sandbox:${sandbox[1]}${sub}`;
     }
 
     if (home && (path === home || path.startsWith(`${home}/`))) {
@@ -1213,6 +1243,8 @@ const ICONS = {
     // PiP: a small orb with a glint.
     pip: "M12 20a8 8 0 100-16 8 8 0 000 16zM8.5 11a3.5 3.5 0 013.5-3.5",
     more: "M5 12h.01M12 12h.01M19 12h.01",
+    // A page with lines of text: Plan, in the message box's ⋯ menu.
+    plan: "M6 3h9l4 4v14H6zM9 12h7M9 16h5",
     close: "M6 6l12 12M18 6L6 18",
     reply: "M9 14L4 9l5-5M4 9h10a6 6 0 016 6v4",
     send: "M12 19V5M5 12l7-7 7 7",
@@ -1270,6 +1302,10 @@ const ICONS = {
     fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     // Compact: two rules, and what is between them pressed toward the middle.
     compact: "M4 3h16M4 21h16M12 6v5M9 8l3 3 3-3M12 18v-5M9 16l3-3 3 3",
+    // Fold all folders: two chevrons pointing toward the middle.
+    collapse: "M7 20l5-5 5 5M7 4l5 5 5-5",
+    // Settings: three horizontal sliders.
+    sliders: "M4 6h5M13 6h7M9 4v4M4 12h11M19 12h1M15 10v4M4 18h3M11 18h9M7 16v4",
     // Taking turns: a steering wheel.
     wheel: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9",
 };
@@ -1909,12 +1945,12 @@ export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
  */
 export const WIDE = matchMedia("(min-width: 960px)");
 
-/** No pointer that hovers (a touch screen): what only hovering shows, such as a row's buttons, is not drawn. */
-export const NO_HOVER = matchMedia("(hover: none)");
+/** A session list, a working pane, and a navigation drawer fit side by side. */
+export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NO_HOVER, BOTTOM_SHEETS]) {
+for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 
@@ -1939,22 +1975,47 @@ export const scrimPress = (close) => (event) =>
     close();
 
 /** A bottom sheet on phones, a centered dialog on wide screens. */
-export function Sheet({ title, onClose, children, wide = false, actions = null, className = "" }) {
+export function Sheet({
+    title,
+    onClose,
+    children,
+    wide = false,
+    actions = null,
+    className = "",
+    eyebrow = null,
+}) {
     const ref = useRef(null);
     const onBack = useContext(SheetBack);
     const info = useContext(SheetInfo);
+
+    const beside = info?.navigation === "beside";
+    const hosted = info !== null;
 
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
 
     // Not the Esc that ends an input method's composing, which belongs to the field.
     useEffect(() => {
-        const onKey = (event) =>
-            event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && onClose();
+        const onKey = (event) => {
+            if (
+                event.key !== "Escape" ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                event.defaultPrevented ||
+                store.state.launcher ||
+                (store.state.auth && hosted) ||
+                info?.closing
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+            (info?.navigationTrail ? (onBack ?? onClose) : onClose)();
+        };
 
         addEventListener("keydown", onKey);
 
         return () => removeEventListener("keydown", onKey);
-    }, [onClose]);
+    }, [onClose, onBack, hosted, info?.closing]);
     // Keys go to the sheet, not the message box behind it, unless something inside already took focus. Its field marked
     // autofocus takes them where a keyboard is at hand (the browser skips the attribute, the page already having focus);
     // on touch screens the sheet does, so no keyboard pops up over it.
@@ -1968,7 +2029,7 @@ export function Sheet({ title, onClose, children, wide = false, actions = null, 
 
             (field ?? sheet).focus({ preventScroll: true });
         }
-    }, []);
+    }, [beside]);
 
     return html`<div
         class="overlay"
@@ -1983,8 +2044,8 @@ export function Sheet({ title, onClose, children, wide = false, actions = null, 
             data-size=${wide ? "wide" : undefined}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
-            role="dialog"
-            aria-modal="true"
+            role=${beside ? "region" : "dialog"}
+            aria-modal=${beside ? undefined : "true"}
             aria-label=${title}
             tabindex="-1"
             onKeyDown=${scrollFromKeys}
@@ -1997,6 +2058,7 @@ export function Sheet({ title, onClose, children, wide = false, actions = null, 
                         <${Icon} name="back" size=${18} />
                     </button>`
                 }
+                ${eyebrow && html`<div class="sheet-eyebrow"><${Icon} name="grid" size=${13} /> ${eyebrow}</div>`}
                 <h2>${title}</h2>
                 ${actions}
                 <button class="icon-button" onClick=${onClose} aria-label="Close">
@@ -2004,6 +2066,13 @@ export function Sheet({ title, onClose, children, wide = false, actions = null, 
                 </button>
             </header>
             <div class="sheet-body" data-part="sheet-body">${children}</div>
+            ${
+                info?.navigation &&
+                !BOTTOM_SHEETS.matches &&
+                html`<footer class="navigation-keys">
+                    <kbd>Esc</kbd> ${onBack ? "Go back" : "Close menu"}
+                </footer>`
+            }
         </section>
     </div>`;
 }

@@ -3,7 +3,15 @@
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { sessionMark } from "./sessions.js";
-import { canSteer, navigate, openSheet, scoped, store, workspaceOrder } from "./store.js";
+import {
+    canSteer,
+    navigate,
+    openSheet,
+    scoped,
+    store,
+    toggleNavigation,
+    workspaceOrder,
+} from "./store.js";
 import { lookLabel, prefs } from "./theme.js";
 import { html, Icon, Keys, shortPath, timeAgo } from "./ui.js";
 
@@ -95,19 +103,19 @@ export function Splash() {
         "--o-fg",
     ];
     const canStart = canSteer() && !scoped();
+    const needsProvider = models.length === 0 && me?.role === "owner";
     let line = 0;
 
     return html`<div class="splash" data-part="home" ref=${splash}>
         <button
-            class="icon-button splash-menu"
+            class="icon-button splash-menu navigation-trigger"
             data-part="home-menu"
             aria-label="Menu"
             title="Menu"
-            aria-haspopup="dialog"
-            aria-expanded=${store.state.sheet?.type === "menu"}
-            onClick=${() => openSheet({ type: "menu" })}
+            aria-expanded=${store.state.sheet?.type === "menu" && !store.state.sheet.section}
+            onClick=${() => toggleNavigation({ type: "menu" })}
         >
-            <${Icon} name="more" />
+            <${Icon} name="sidebar" size=${16} /><span>Menu</span>
         </button>
         <div class="fetch" data-part="home-facts">
             <pre class="fetch-logo" data-part="home-logo" aria-hidden="true">${LOGO}</pre>
@@ -135,9 +143,18 @@ export function Splash() {
         </div>
         <div class="splash-actions" data-part="home-actions">
             ${
-                canStart &&
+                needsProvider &&
                 html`<button
                     class="button primary"
+                    onClick=${() => openSheet({ type: "providers" })}
+                >
+                    <${Icon} name="key" size=${16} /> Sign in to a provider
+                </button>`
+            }
+            ${
+                canStart &&
+                html`<button
+                    class=${`button ${needsProvider ? "" : "primary"}`}
                     onClick=${() => openSheet({ type: "cwd", mode: "new" })}
                 >
                     <${Icon} name="plus" size=${16} /> New session <${Keys} keys="Alt N" />

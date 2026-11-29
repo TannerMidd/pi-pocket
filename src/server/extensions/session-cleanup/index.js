@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Its transcript stays in Pi Pocket's database until Pi Durable can remove it. This cannot be undone."
-        : "Their transcripts stay in Pi Pocket's database until Pi Durable can remove them. This cannot be undone.";
+        ? "Its files leave right away. To permanently erase its rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone."
+        : "Their files leave right away. To permanently erase their rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -34,12 +34,13 @@ function bytes(count) {
 
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** What a removal frees: the clean worktree, the uploads no fork reads, the logs. */
+/** What a removal frees: the clean worktree, the uploads no fork reads, the logs, and its database rows. */
 function freed(plan) {
     return (
         (plan.worktree?.state === "clean" ? plan.worktree.bytes : 0) +
-        (plan.uploads.kept ? 0 : plan.uploads.bytes) +
-        plan.logs
+        (plan.uploads.removableBytes ?? (plan.uploads.kept ? 0 : plan.uploads.bytes)) +
+        plan.logs +
+        (plan.dbBytes ?? 0)
     );
 }
 
@@ -88,7 +89,15 @@ export default function setup(pocket) {
             setState({ loading: true });
             pocket
                 .api("plan", body)
-                .then((answer) => live && setState({ plans: answer.sessions }))
+                .then(
+                    (answer) =>
+                        live &&
+                        setState({
+                            plans: answer.sessions,
+                            storage: answer.storage,
+                            job: answer.job ?? null,
+                        }),
+                )
                 .catch((failure) => live && setState({ error: failure.message }));
 
             return () => {
@@ -120,32 +129,167 @@ export default function setup(pocket) {
         </details>`;
     }
 
+    const isRunningJob = (job) => Boolean(job && job.phase !== "done" && job.phase !== "failed");
+
+    function notifyJobDone(job) {
+        const totalBytes = job.fileBytesFreed ?? 0;
+
+        pocket.notify(
+            job.failedCount === 0 ? "info" : "warning",
+            job.failedCount === 0
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and cleaned up ${bytes(totalBytes)}` : ""}. Schedule a database purge on restart to reclaim SQLite space.`
+                : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
+        );
+    }
+
+    function JobProgress({ initialJob, close, onFinish }) {
+        const [job, setJob] = useState(initialJob);
+
+        useEffect(() => {
+            if (!isRunningJob(job)) {
+                return;
+            }
+
+            let live = true;
+            let timer;
+
+            const poll = async () => {
+                try {
+                    const { job: next } = await pocket.api("job");
+
+                    if (!live) {
+                        return;
+                    }
+
+                    if (!next) {
+                        onFinish?.();
+
+                        return;
+                    }
+
+                    setJob(next);
+
+                    if (next.phase === "done") {
+                        notifyJobDone(next);
+                        onFinish?.();
+
+                        return;
+                    }
+
+                    if (next.phase === "failed") {
+                        return;
+                    }
+                } catch {
+                    // Tolerate transient proxy/timeout hiccups while VACUUM runs; keep polling.
+                }
+
+                if (live) {
+                    timer = setTimeout(poll, 600);
+                }
+            };
+
+            timer = setTimeout(poll, 400);
+
+            return () => {
+                live = false;
+                clearTimeout(timer);
+            };
+        }, [job?.id, job?.phase]);
+
+        const determinate = job.phase === "removing" && job.total > 0;
+        const pct = determinate ? Math.min(100, Math.round((job.completed / job.total) * 100)) : 0;
+        const heading = "Removing archived sessions…";
+
+        return html`<div class="cleanup-sheet">
+            <div class="cleanup-progress">
+                <strong>${job.phase === "failed" ? "Cleanup failed" : heading}</strong>
+                <p class="muted small">${job.detail}</p>
+                ${
+                    job.phase !== "failed" &&
+                    html`<div
+                        class=${`cleanup-bar${determinate ? "" : " indeterminate"}`}
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow=${determinate ? pct : undefined}
+                    >
+                        <div
+                            class="cleanup-bar-fill"
+                            style=${determinate ? `width: ${pct}%` : undefined}
+                        ></div>
+                    </div>`
+                }
+                ${
+                    job.kind === "remove" &&
+                    job.total > 0 &&
+                    html`<p class="muted small">
+                        ${`${job.completed} / ${job.total} sessions${job.fileBytesFreed > 0 ? ` · ${bytes(job.fileBytesFreed)} files freed` : ""}`}
+                    </p>`
+                }
+                ${
+                    job.phase === "failed"
+                        ? html`<div class="error-box">${job.error ?? "Cleanup failed."}</div>`
+                        : html`<p class="muted small">
+                              Cleanup runs on the server. You can close this window and come back
+                              anytime.
+                          </p>`
+                }
+            </div>
+            <div class="cleanup-buttons">
+                <button class="button" onClick=${job.phase === "failed" ? onFinish : close}>
+                    ${job.phase === "failed" ? "Back" : "Close"}
+                </button>
+            </div>
+        </div>`;
+    }
+
     function RemoveConfirm({ plans, close, onDone }) {
         const going = plans.filter((plan) => plan.blocked === undefined);
         const staying = plans.filter((plan) => plan.blocked !== undefined);
         const [working, setWorking] = useState(false);
+        const [job, setJob] = useState(null);
         const [error, setError] = useState(null);
         const size = going.reduce((total, plan) => total + freed(plan), 0);
         const ends = endsLine(going);
         const kept = going.filter((plan) => plan.uploads.kept).length;
+
+        if (job !== null) {
+            return html`<${JobProgress}
+                initialJob=${job}
+                close=${close}
+                onFinish=${() => {
+                    onDone?.();
+                    close();
+                }}
+            />`;
+        }
 
         const remove = async () => {
             setWorking(true);
             setError(null);
 
             try {
-                const { outcomes } = await pocket.api("remove", {
+                const answer = await pocket.api("remove", {
                     ids: going.map((plan) => plan.id),
+                    async: true,
                 });
+
+                if (answer.job) {
+                    setJob(answer.job);
+
+                    return;
+                }
+
+                const { outcomes = [], dbFreedBytes = 0 } = answer;
                 const done = outcomes.filter((outcome) => outcome.done);
                 const failed = outcomes.filter((outcome) => !outcome.done);
+                const totalBytes =
+                    done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0) + dbFreedBytes;
 
                 pocket.notify(
                     failed.length === 0 ? "info" : "warning",
                     failed.length === 0
-                        ? `Removed ${plural(done.length, "session")} and cleaned up ${bytes(
-                              done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0),
-                          )}.`
+                        ? `Removed ${plural(done.length, "session")} and freed ${bytes(totalBytes)}.`
                         : `Removed ${plural(done.length, "session")}. ${plural(failed.length, "session")} stayed: ${failed[0].why}`,
                 );
                 onDone?.();
@@ -164,17 +308,16 @@ export default function setup(pocket) {
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
                               </strong>
-                              ${` the app. Pi Pocket removes its own files of ${going.length === 1 ? "it" : "them"}: `}
+                              ${` the app. Pi Pocket deletes its data and files: `}
                               <strong>${bytes(size)}</strong>
-                              ${" (worktrees, uploads, and background logs)."}
+                              ${" (database, worktrees, uploads, and background logs). All artifact versions in the removed sessions are deleted too."}
                           </p>
                           <p class="muted">${stays(going.length)}</p>
                           ${ends && html`<p class="muted small">${ends}</p>`}
                           ${
                               kept > 0 &&
                               html`<p class="muted small">
-                                  The uploads of ${plural(kept, "session")} stay: a fork of
-                                  ${kept === 1 ? "it" : "them"} still shows them.
+                                  ${`Some uploads from ${plural(kept, "session")} may still be needed by a fork. Those files stay on disk and are not counted as space freed.`}
                               </p>`
                           }`
             }
@@ -222,6 +365,14 @@ export default function setup(pocket) {
             </div>`;
         }
 
+        if (isRunningJob(state.job)) {
+            return html`<${JobProgress}
+                initialJob=${state.job}
+                close=${close}
+                onFinish=${close}
+            />`;
+        }
+
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
@@ -231,7 +382,23 @@ export default function setup(pocket) {
         const [round, setRound] = useState(0);
         const state = usePlan({ olderThanDays: days }, round);
         const [working, setWorking] = useState(false);
+        const [confirmCompact, setConfirmCompact] = useState(false);
+        const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
+
+        const runningJob = activeJob ?? (isRunningJob(state.job) ? state.job : null);
+
+        if (runningJob !== null) {
+            return html`<${JobProgress}
+                initialJob=${runningJob}
+                close=${close}
+                onFinish=${() => {
+                    setActiveJob(null);
+                    setWorking(false);
+                    setRound(round + 1);
+                }}
+            />`;
+        }
 
         if (confirming && state.plans !== undefined) {
             return html`<${RemoveConfirm}
@@ -264,6 +431,49 @@ export default function setup(pocket) {
                         done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0),
                     )}.${done.length < outcomes.length ? ` ${plural(outcomes.length - done.length, "worktree")} stayed.` : ""}`,
                 );
+                setRound(round + 1);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setWorking(false);
+        };
+
+        const storage = state.storage;
+        const lowSpace = Boolean(
+            storage &&
+            storage.availableBytes > 0 &&
+            storage.estimatedCompactBytes > 0 &&
+            storage.availableBytes < storage.estimatedCompactBytes,
+        );
+
+        const schedulePurge = async (compact) => {
+            setConfirmCompact(false);
+            setWorking(true);
+            setError(null);
+
+            try {
+                const { scheduled } = await pocket.api("schedule-purge", { compact });
+
+                pocket.notify(
+                    "info",
+                    `Scheduled database ${scheduled.compact ? "purge & compaction" : "purge"} for next restart (${plural(scheduled.sessions, "session")}). Restart the server from Menu → Restart server.`,
+                );
+                setRound(round + 1);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setWorking(false);
+        };
+
+        const cancelPurge = async () => {
+            setWorking(true);
+            setError(null);
+
+            try {
+                await pocket.api("cancel-purge", {});
+                pocket.notify("info", "Cancelled scheduled database purge.");
                 setRound(round + 1);
             } catch (failure) {
                 setError(failure.message);
@@ -330,7 +540,7 @@ export default function setup(pocket) {
                             ${
                                 going.length === 0
                                     ? "No session of these can be removed now."
-                                    : `The sessions leave the app, and Pi Pocket removes its own files of them: ${bytes(going.reduce((total, plan) => total + freed(plan), 0))}. ${stays(going.length)}`
+                                    : `The sessions leave the app, and Pi Pocket deletes their database rows and files: ${bytes(going.reduce((total, plan) => total + freed(plan), 0))}. ${stays(going.length)}`
                             }
                         </p>
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
@@ -342,6 +552,110 @@ export default function setup(pocket) {
                             ${`Remove ${plural(going.length, "session")}…`}
                         </button>
                     </section>`
+            }
+            ${
+                storage !== undefined &&
+                html`<section class="cleanup-part">
+                    <h3>Database</h3>
+                    <p class="muted small">
+                        ${`Database size: ${bytes(storage.fileBytes)}.`}
+                        ${
+                            storage.pendingPurge > 0
+                                ? ` ${plural(storage.pendingPurge, "removed session")} waiting to be purged.`
+                                : ""
+                        }
+                        ${
+                            storage.retainedByForks > 0
+                                ? ` ${plural(storage.retainedByForks, "removed session")} kept for live forks.`
+                                : ""
+                        }
+                        ${
+                            storage.freeBytes > 0
+                                ? ` ${bytes(storage.freeBytes)} of free space can be reclaimed.`
+                                : ""
+                        }
+                    </p>
+                    ${
+                        storage.lastPurge &&
+                        html`<p class="muted small">
+                            ${
+                                storage.lastPurge.error
+                                    ? `Last startup purge reported an error: ${storage.lastPurge.error}`
+                                    : `Last startup purge: ${plural(storage.lastPurge.purgedSessions, "session")} purged${storage.lastPurge.freedBytes > 0 ? `, ${bytes(storage.lastPurge.freedBytes)} freed` : ""}.`
+                            }
+                        </p>`
+                    }
+                    ${
+                        storage.scheduledPurge
+                            ? html`<p class="muted small">
+                                      <strong>
+                                          ${`Scheduled for next restart: ${plural(storage.scheduledPurge.sessions, "session")}${storage.scheduledPurge.compact ? " + database compaction" : ""}.`}
+                                      </strong>
+                                      ${" Open Menu → Restart server to run it safely before Pi Durable opens."}
+                                  </p>
+                                  <button class="button" disabled=${working} onClick=${cancelPurge}>
+                                      Cancel scheduled purge
+                                  </button>`
+                            : html`${
+                                  storage.largeDatabase &&
+                                  html`<p class="muted small">
+                                      ${`Compacting rewrites pocket.sqlite on restart, temporarily needs about ${bytes(storage.estimatedCompactBytes)} of free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""}, and delays startup while it runs. Purging without compacting is fast and lets SQLite reuse the freed space automatically.`}
+                                  </p>`
+                              }
+                              ${
+                                  lowSpace &&
+                                  html`<p class="muted small">
+                                      Not enough free disk space right now to run a full compaction
+                                      safely.
+                                  </p>`
+                              }
+                              ${
+                                  confirmCompact
+                                      ? html`<div class="cleanup-buttons">
+                                            <button
+                                                class="button"
+                                                disabled=${working}
+                                                onClick=${() => setConfirmCompact(false)}
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                class="button danger"
+                                                disabled=${working || lowSpace}
+                                                onClick=${() => schedulePurge(true)}
+                                            >
+                                                Schedule compaction on restart
+                                            </button>
+                                        </div>`
+                                      : html`<div class="cleanup-buttons">
+                                            ${
+                                                storage.pendingPurge > 0 &&
+                                                html`<button
+                                                    class="button"
+                                                    disabled=${working}
+                                                    onClick=${() => schedulePurge(false)}
+                                                >
+                                                    Purge on next restart
+                                                </button>`
+                                            }
+                                            <button
+                                                class="button"
+                                                disabled=${working || lowSpace}
+                                                onClick=${() =>
+                                                    storage.largeDatabase
+                                                        ? setConfirmCompact(true)
+                                                        : schedulePurge(true)}
+                                            >
+                                                ${
+                                                    storage.pendingPurge > 0
+                                                        ? "Purge & compact on next restart"
+                                                        : "Compact on next restart"
+                                                }
+                                            </button>
+                                        </div>`
+                              }`
+                    }
+                </section>`
             }
             ${error && html`<div class="error-box">${error}</div>`}
             <div class="cleanup-buttons">

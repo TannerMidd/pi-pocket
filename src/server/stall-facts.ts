@@ -3,9 +3,91 @@
  * changes while a conversation at work makes progress, what it waits on, and times in words. No model calls, no I/O.
  */
 import type { LiveState } from "@earendil-works/pi-durable";
+import type { ClassifyRequest } from "./classify.ts";
 
 /** How often the stall watches look at what is at work; tests make it quick. Here, as extension modules reload. */
 export const STALL_LOOK = { ms: 60_000 };
+
+/** Active loop detection tuning: check busy workers every 5 minutes once they have >= 4 recent calls. */
+export const LOOP_CHECK = { ms: 5 * 60_000, minCalls: 4, confidence: 0.85, streak: 2 };
+
+export type StallVerdict = "progressing" | "looping" | "stuck";
+
+export interface StallVerdictResult {
+    verdict: StallVerdict;
+    confidence: number;
+}
+
+export interface LoopWatchState {
+    /** Timestamp of the last active-loop check for this worker. */
+    checkedAt: number;
+    /** Consecutive high-confidence `looping` verdicts. */
+    streak: number;
+    /** Reset key (`askedAt` or `sentAt`): a new message from the parent resets the watch. */
+    epoch: number;
+    /** True once the parent/lead has been warned about looping during this epoch. */
+    warned?: true;
+}
+
+/** Shared `host.classify` question schema for both soft-stall verdicts and active loop detection. */
+export const STALL_VERDICT_QUESTIONS: ClassifyRequest["questions"] = {
+    verdict: {
+        type: "choice",
+        instructions:
+            "A helper session of a team has made no progress for the quiet time in state, so the stall rule fired once. Judge from its recent activity in state whether it is still progressing, looping, or stuck.",
+        criteria: {
+            progressing:
+                "Its work looks healthy: a long call that can still run or is still writing, and the quiet time is within what that work can take. Likely slow, not stuck.",
+            looping:
+                "It repeats the same work: turns or calls that cycle back to the same state, with nothing new. Likely looping.",
+            stuck: "It waits on one call or its model with no change, and nothing suggests the work will move again. Likely stuck.",
+        },
+    },
+};
+
+/**
+ * Advance one worker's active-loop hysteresis state after a classifier verdict.
+ * Requires `LOOP_CHECK.streak` consecutive `looping` verdicts at `>= LOOP_CHECK.confidence` before
+ * warning once per epoch; any non-looping, low-confidence, or failed check resets the streak.
+ */
+export function advanceLoopWatch(
+    prev: LoopWatchState | undefined,
+    result: StallVerdictResult | undefined,
+    at: number,
+    epoch: number,
+): { next: LoopWatchState; warn: boolean } {
+    const base = prev !== undefined && prev.epoch === epoch ? prev : undefined;
+    const isLoop =
+        result !== undefined &&
+        result.verdict === "looping" &&
+        Number.isFinite(result.confidence) &&
+        result.confidence >= LOOP_CHECK.confidence;
+
+    if (!isLoop) {
+        return {
+            next: {
+                checkedAt: at,
+                streak: 0,
+                epoch,
+                ...(base?.warned === true ? { warned: true } : {}),
+            },
+            warn: false,
+        };
+    }
+
+    const streak = (base?.streak ?? 0) + 1;
+    const shouldWarn = streak >= LOOP_CHECK.streak && base?.warned !== true;
+
+    return {
+        next: {
+            checkedAt: at,
+            streak,
+            epoch,
+            ...(shouldWarn || base?.warned === true ? { warned: true } : {}),
+        },
+        warn: shouldWarn,
+    };
+}
 
 /** What changes while a conversation makes progress: its run, its answer as it streams, its calls and their output. */
 export function progressOf(live: LiveState): string {
@@ -32,6 +114,91 @@ export function progressOf(live: LiveState): string {
         calls(live.nestedTools ?? []),
         (live.compactions ?? []).length,
     ]);
+}
+
+/** The most tool calls, and characters of each one's arguments and of the last output, a stall verdict reads. */
+const RECENT_CALLS = 5;
+const RECENT_ARGUMENTS = 300;
+const RECENT_OUTPUT = 800;
+
+/** What a classifier reads of a session's recent work: its last calls with trimmed arguments, and the output's tail. */
+export type RecentWork = {
+    calls: { tool: string; arguments: string }[];
+    /** The tail of the running call's output so far, else of the last call's result. */
+    output?: string;
+};
+
+const tail = (text: string, max: number) => (text.length > max ? `…${text.slice(-max)}` : text);
+const head = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** A call's arguments in one trimmed line: each value cut, the whole capped. */
+function trimmedArguments(args: unknown, hide: (text: string) => string): string {
+    if (typeof args !== "object" || args === null) {
+        return "";
+    }
+
+    const parts = Object.entries(args).map(([key, value]) => {
+        const text = hide(typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+
+        return `${key}: ${head(text.replace(/\s+/g, " "), 120)}`;
+    });
+
+    return head(parts.join("; "), RECENT_ARGUMENTS);
+}
+
+/**
+ * What a stall verdict reads: from the newest `messages` (newest first), the last few tool calls with their arguments
+ * trimmed, and a trimmed tail of the output so far, which is the running call's, or else the last result's. Capped in
+ * size; `live` is the session's live state, `hide` takes out values the owner hid.
+ */
+export function recentWork(
+    messages: readonly unknown[],
+    live: LiveState,
+    hide: (text: string) => string = (text) => text,
+): RecentWork {
+    const calls: RecentWork["calls"] = [];
+    let output: string | undefined;
+
+    for (const message of messages as {
+        role?: string;
+        content?: unknown;
+    }[]) {
+        const parts = Array.isArray(message.content)
+            ? (message.content as {
+                  type?: string;
+                  name?: string;
+                  arguments?: unknown;
+                  text?: string;
+              }[])
+            : [];
+
+        if (message.role === "toolResult" && output === undefined) {
+            const text = parts.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []));
+
+            output = text.join("\n");
+        }
+
+        if (message.role === "assistant") {
+            for (const part of [...parts].reverse()) {
+                if (part.type === "toolCall" && calls.length < RECENT_CALLS) {
+                    calls.unshift({
+                        tool: String(part.name ?? ""),
+                        arguments: trimmedArguments(part.arguments, hide),
+                    });
+                }
+            }
+        }
+    }
+
+    const running = (live.tools ?? []).find((tool) => tool.status === "running");
+    const latest = running?.output ?? output;
+
+    return {
+        calls,
+        ...(latest === undefined || latest.trim() === ""
+            ? {}
+            : { output: tail(hide(latest).trim(), RECENT_OUTPUT) }),
+    };
 }
 
 /** What a conversation at work waits on: its running call, a retry of its model request, or its model. */

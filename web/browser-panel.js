@@ -16,15 +16,22 @@ import {
 } from "./browser.js";
 import { api, attempt, canSteer, notify, panelsBeside, store } from "./store.js";
 import { APPLE, dragWidth, html, Icon, Spinner } from "./ui.js";
+import { VIEWPORT_SIZES } from "./viewport-sizes.js";
 
 const WIDTH_KEY = "pocket.browserWidth";
+
+function sizePreset(id, icon, name) {
+    const { width, height } = VIEWPORT_SIZES[id];
+
+    return { id, icon, label: `${name} ${width}×${height}` };
+}
 
 /** Sizes the size button steps through. Fit makes the page the panel's size, as a browser window is. */
 const PRESETS = [
     { id: "fit", icon: "fit", label: "Fit the panel" },
-    { id: "desktop", icon: "monitor", label: "Desktop 1280×800" },
-    { id: "mobile", icon: "phone", label: "Phone 390×844" },
-    { id: "tablet", icon: "tablet", label: "Tablet 820×1180" },
+    sizePreset("desktop", "monitor", "Desktop"),
+    sizePreset("mobile", "phone", "Phone"),
+    sizePreset("tablet", "tablet", "Tablet"),
 ];
 
 /** The panel's own size as a viewport, pixel for pixel. */
@@ -491,6 +498,7 @@ function TypeBar({ send, onClose, input, shown }) {
         <input
             ref=${input}
             tabindex=${shown ? "0" : "-1"}
+            aria-label="Type into the page"
             placeholder="Type into the page…"
             autocapitalize="off"
             autocomplete="off"
@@ -502,6 +510,7 @@ function TypeBar({ send, onClose, input, shown }) {
         <button
             type="button"
             class="key"
+            aria-label="Enter"
             title="Enter"
             onClick=${() => send({ type: "key", key: "Enter" })}
         >
@@ -510,6 +519,7 @@ function TypeBar({ send, onClose, input, shown }) {
         <button
             type="button"
             class="key"
+            aria-label="Backspace"
             title="Backspace"
             onClick=${() => send({ type: "key", key: "Backspace" })}
         >
@@ -518,6 +528,7 @@ function TypeBar({ send, onClose, input, shown }) {
         <button
             type="button"
             class="key"
+            aria-label="Tab"
             title="Tab"
             onClick=${() => send({ type: "key", key: "Tab" })}
         >
@@ -695,7 +706,7 @@ function ResizeEdge() {
         class="resize-handle browser-resize"
         role="separator"
         aria-orientation="vertical"
-        title="Drag to resize"
+        title="Drag to resize · double-click to reset"
         onPointerDown=${start}
         onDblClick=${reset}
     ></div>`;
@@ -790,6 +801,10 @@ export function BrowserPanel({ leaving = false }) {
     // A size that is no preset is a fitted (or Pi's own) one.
     const preset = PRESETS.find((each) => each.id === (state?.preset ?? "fit"));
     const nextPreset = PRESETS[(PRESETS.indexOf(preset) + 1) % PRESETS.length];
+    const sizeLabel =
+        preset.id === "fit" && state?.viewport?.width && state?.viewport?.height
+            ? `${state.viewport.width}×${state.viewport.height}`
+            : preset.label;
 
     const resize = () => {
         const viewport =
@@ -959,6 +974,7 @@ export function BrowserPanel({ leaving = false }) {
             <form class="browser-address" onSubmit=${go}>
                 ${open && !blank && html`<span class="browser-live" aria-hidden="true"></span>`}
                 <input
+                    aria-label="Address"
                     value=${address ?? displayUrl(state?.url)}
                     placeholder=${steer ? "Address, such as localhost:5173" : ""}
                     title=${state?.title || state?.url || ""}
@@ -985,8 +1001,8 @@ export function BrowserPanel({ leaving = false }) {
             </form>
             <button
                 class="icon-button"
-                aria-label=${`Size: ${preset.id === "fit" ? `${state?.viewport?.width ?? ""}×${state?.viewport?.height ?? ""}` : preset.label}. Switch to ${nextPreset.label}`}
-                title=${`${preset.id === "fit" ? `${state?.viewport?.width}×${state?.viewport?.height}` : preset.label} · next: ${nextPreset.label}`}
+                aria-label=${`Size: ${sizeLabel}. Switch to ${nextPreset.label}`}
+                title=${`${sizeLabel} · next: ${nextPreset.label}`}
                 disabled=${!steer || !open}
                 onClick=${resize}
             >

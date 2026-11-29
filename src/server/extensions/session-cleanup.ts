@@ -57,15 +57,51 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
             .map((session) => session.id);
     };
 
+    web.route("GET", "job", async (request) => ({
+        job: typeof cleanup.jobStatus === "function" ? cleanup.jobStatus(request.user.id) : null,
+    }));
+
     web.route("POST", "plan", async (request) => ({
         sessions: await cleanup.plan(request.user.id, chosen(request)),
+        ...(typeof cleanup.storageStatus === "function"
+            ? { storage: await cleanup.storageStatus(request.user.id) }
+            : {}),
+        ...(typeof cleanup.jobStatus === "function"
+            ? { job: cleanup.jobStatus(request.user.id) }
+            : {}),
     }));
 
     web.route("POST", "clean-up", async (request) => ({
         outcomes: await cleanup.cleanUp(request.user.id, named(request)),
     }));
 
-    web.route("POST", "remove", async (request) => ({
-        outcomes: await cleanup.remove(request.user.id, named(request)),
-    }));
+    web.route("POST", "remove", async (request) => {
+        if (request.body.async === true && typeof cleanup.startRemove === "function") {
+            return { job: cleanup.startRemove(request.user.id, named(request)) };
+        }
+
+        if (typeof cleanup.removeWithStats === "function") {
+            return cleanup.removeWithStats(request.user.id, named(request));
+        }
+
+        return { outcomes: await cleanup.remove(request.user.id, named(request)) };
+    });
+
+    web.route("POST", "schedule-purge", async (request) => {
+        if (typeof cleanup.schedulePurge !== "function") {
+            throw web.error(501, "Restart the server to schedule a database purge.");
+        }
+
+        const compact = request.body.compact === true;
+
+        return { scheduled: await cleanup.schedulePurge(request.user.id, { compact }) };
+    });
+
+    web.route("POST", "cancel-purge", async (request) => {
+        if (typeof cleanup.cancelPurge !== "function") {
+            throw web.error(501, "Restart the server to manage a scheduled database purge.");
+        }
+
+        return cleanup.cancelPurge(request.user.id);
+    });
 }

@@ -9,7 +9,8 @@ const SHORTCUTS = [
         "Sessions",
         [
             ["Mod K", "Launcher: sessions, actions, themes"],
-            ["Alt 1 … Alt 9", "Jump to a session, like a workspace"],
+            ["Alt 1 … Alt 9", "Jump to a session (pinned & recent order)"],
+            ["1 … 5", "On the home screen: jump to a recent session"],
             ["Alt ↑ or Alt ↓", "Previous or next session"],
             ["Alt N", "New session"],
             ["Mod 1 … Mod 9", "In New session: start in a favorite folder"],
@@ -17,6 +18,15 @@ const SHORTCUTS = [
             ["Mod B", "Fold or unfold the sidebar"],
             ["Mod Click", "In the sidebar: select a session; drag to select every one you pass"],
             ["Shift Click", "In the sidebar: select a run of sessions"],
+        ],
+    ],
+    [
+        "Folder picker",
+        [
+            ["Mod L", "Type a folder path"],
+            ["/ or ~", "Start typing a path from root or home"],
+            ["Backspace", "Up one folder"],
+            ["Mod Enter", "Confirm the selected or current folder"],
         ],
     ],
     [

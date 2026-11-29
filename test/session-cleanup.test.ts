@@ -1,6 +1,7 @@
 import {
     cleanUp,
     context,
+    home,
     modelTexts,
     newSession,
     openApp,
@@ -9,16 +10,22 @@ import {
     say,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
+import { PocketApp } from "../src/server/app.ts";
+import { DeletedDoc, SessionsDoc, SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
+import { compactSqliteDatabase, readPendingPurge } from "../src/server/sqlite-purge.ts";
+import { clearPending, writePending } from "../src/server/update-state.ts";
+import { issueUpload } from "../src/server/upload-references.ts";
 
 const dataDir = join(root, "data");
 const repo = join(root, "repo");
@@ -91,31 +98,41 @@ async function worktreeSession(title: string): Promise<ConversationId> {
     return id;
 }
 
-function filesOf(id: ConversationId): { uploads: string; logs: string } {
-    const uploads = join(dataDir, "uploads", String(id));
-    const logs = join(dataDir, "background", String(id));
+function filesOf(id: ConversationId) {
+    const uploads = app.managedStorage.uploadFolder(Number(id), true)!;
+    const logs = app.managedStorage.folder("background", String(id), true)!;
 
-    mkdirSync(uploads, { recursive: true });
-    mkdirSync(logs, { recursive: true });
     writeFileSync(join(uploads, "photo.png"), "x".repeat(2048));
     writeFileSync(join(logs, "abc.log.aaaaaa"), "output\n");
 
-    return { uploads, logs };
+    const attachment = {
+        path: join(uploads, "photo.png"),
+        name: "photo.png",
+        mime: "application/octet-stream",
+        size: 2048,
+    };
+
+    return { uploads, logs, attachment };
 }
 
 const archive = (id: ConversationId) =>
     app.commands.updateSession(id, owner(app), { archived: true });
 
-test("an archived session leaves the app with Pocket's own files; its transcript stays; a guest cannot", async () => {
+test("an archived session leaves the app with Pocket's own files; its SQLite rows stay until owner schedules restart purge; a guest cannot", async () => {
     const id = await worktreeSession("Old work");
     const other = await newSession(app);
     const worktree = app.sessionMeta(id)!.worktree!;
     const files = filesOf(id);
+    const folders = {
+        uploads: { [String(id)]: app.managedStorage.capture("uploads", String(id)) },
+        background: { [String(id)]: app.managedStorage.capture("background", String(id)) },
+        worktree: app.managedStorage.capture("worktrees", basename(worktree.path)),
+    };
     const removed: number[] = [];
 
     app.events.on("session.removed", (event) => removed.push(event.conversationId));
     await say(app, id, "hello");
-    await app.schedules.add(id, { when: "in 30m", text: "later" });
+    await app.schedules.add(id, { requestedBy: owner(app).id, when: "in 30m", text: "later" });
 
     const early = await call("/api/x/session-cleanup/remove", { ids: [id] });
 
@@ -154,11 +171,13 @@ test("an archived session leaves the app with Pocket's own files; its transcript
 
     const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!;
 
+    assert.deepEqual(record.folders, folders);
     assert.ok(record.done !== undefined);
+    assert.equal(record.purged, undefined, "SQLite rows are never deleted behind an open Harness");
     assert.ok(record.conversations.includes(Number(id)));
     assert.ok(
         (await modelTexts(app, id)).some((text) => text.includes("hello")),
-        "the transcript stays in storage for a later purge",
+        "the transcript stays in SQLite until the owner schedules a restart purge",
     );
 });
 
@@ -178,7 +197,10 @@ test("uncommitted changes in its worktree keep a session; a live fork keeps the 
     // still reads through the removed parent.
     const grand = await newSession(app);
 
-    await say(app, grand, "hello");
+    const grandFiles = filesOf(grand);
+
+    await issueUpload(app, grand, grandFiles.attachment);
+    await say(app, grand, "hello", [grandFiles.attachment]);
     const forkOf = async (id: ConversationId) =>
         (
             await app.commands.fork(id, owner(app), {
@@ -186,24 +208,53 @@ test("uncommitted changes in its worktree keep a session; a live fork keeps the 
             })
         ).id;
     const parent = await forkOf(grand);
-    const child = await forkOf(parent);
-    const grandFiles = filesOf(grand);
     const parentFiles = filesOf(parent);
+
+    await issueUpload(app, parent, parentFiles.attachment);
+    await say(app, parent, "attached in the fork", [parentFiles.attachment]);
+    const child = await forkOf(parent);
+
+    for (const { uploads } of [grandFiles, parentFiles]) {
+        writeFileSync(join(uploads, "draft.txt"), "unattached");
+    }
 
     await archive(grand);
     await archive(parent);
-    const outcomes = (await call("/api/x/session-cleanup/remove", { ids: [grand, parent] })).data
-        .outcomes;
+    // The child is selected but cannot leave. Its inherited attachments stay in both sources.
+    const ids = [grand, parent, child];
+    const plans = await app.sessionCleanup.plan(owner(app).id, ids);
+
+    for (const plan of plans.slice(0, 2)) {
+        assert.deepEqual(plan.uploads, {
+            bytes: 2058,
+            removableBytes: 10,
+            retainedBytes: 2048,
+            kept: true,
+        });
+    }
+
+    assert.match(plans[2]!.blocked!, /Archive it first/);
+    const outcomes = (await call("/api/x/session-cleanup/remove", { ids })).data.outcomes;
+
+    assert.deepEqual(
+        outcomes.map((item: { bytes?: number }) => item.bytes),
+        [17, 17, undefined],
+    );
 
     assert.deepEqual(
         outcomes.map((outcome: { id: number; done: boolean }) => [outcome.id, outcome.done]),
         [
             [grand, true],
             [parent, true],
+            [child, false],
         ],
     );
-    assert.equal(existsSync(grandFiles.uploads), true, "the fork still shows them");
-    assert.equal(existsSync(parentFiles.uploads), true);
+
+    for (const { uploads, attachment } of [grandFiles, parentFiles]) {
+        assert.equal(existsSync(attachment.path), true, "the fork still reads its attachment");
+        assert.equal(existsSync(join(uploads, "draft.txt")), false);
+    }
+
     assert.equal(existsSync(grandFiles.logs), false);
     assert.ok(app.sessionMeta(child) !== undefined);
 
@@ -215,9 +266,10 @@ test("uncommitted changes in its worktree keep a session; a live fork keeps the 
 
 test("a fork made while the removal checks the session keeps the uploads it reads", async () => {
     const id = await newSession(app);
-
-    await say(app, id, "hello");
     const files = filesOf(id);
+
+    await issueUpload(app, id, files.attachment);
+    await say(app, id, "hello", [files.attachment]);
     const entryId = (await app.transcripts.allEntries(id, false)).at(-1)!.id;
     const get = app.watches.get.bind(app.watches);
     let fork: ConversationId | undefined;
@@ -262,37 +314,284 @@ test("a fork that a removal overtakes is refused, so it never reads uploads that
     assert.equal(existsSync(files.uploads), false);
 });
 
-test("a removal that a restart cut short goes on at the next start", async () => {
-    const id = await newSession(app);
-    const files = filesOf(id);
+test("surviving forks retain the union of their exact files until their last reference goes", async () => {
+    const source = await newSession(app);
+    const { uploads } = filesOf(source);
+    const first = await newSession(app);
+    const last = await newSession(app);
 
-    await archive(id);
-    assert.equal((await call(`/api/c/${id}/trust`)).status, 200);
-    // The removal's commit, as a crash right after it left it: the files are still there.
+    for (const name of ["first.txt", "both.txt", "last.txt"]) {
+        writeFileSync(join(uploads, name), name);
+    }
+
     await app.harness.commit(async (tx) => {
         const sessions = await tx.doc(SessionsDoc);
-        const meta = sessions.items[String(id)]!;
 
-        delete sessions.items[String(id)];
-        (await tx.doc(DeletedDoc)).items[String(id)] = {
-            cwd: meta.cwd,
-            conversations: [Number(id)],
-            by: owner(app).id,
-            at: Date.now(),
-        };
+        for (const [id, names] of [
+            [first, ["first.txt", "both.txt"]],
+            [last, ["last.txt", "both.txt"]],
+        ] as const) {
+            const reader = sessions.items[String(id)]!;
+
+            reader.forkedFrom = { id: Number(source) };
+            reader.inheritedUploads = names.map((name) => `${source}/${name}`);
+        }
     }, context);
+
+    for (const [id, names] of [
+        [source, ["both.txt", "first.txt", "last.txt"]],
+        [first, ["both.txt", "last.txt"]],
+        [last, []],
+    ] as const) {
+        await archive(id);
+        const [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+        assert.equal(outcome?.done, true);
+        assert.deepEqual(existsSync(uploads) ? (await fs.readdir(uploads)).sort() : [], names);
+
+        if (id === source) {
+            await stop();
+            await start();
+        }
+    }
+});
+
+test("an old or uncertain fork retains its source folder, but a known empty list does not", async () => {
+    for (const refs of [undefined, ["unrecognized reference"], []]) {
+        const source = await newSession(app);
+        const files = filesOf(source);
+        const reader = await newSession(app);
+
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(reader)]!;
+
+            meta.forkedFrom = { id: Number(source) };
+
+            if (refs !== undefined) {
+                meta.inheritedUploads = refs;
+            }
+        }, context);
+        await archive(source);
+        const [outcome] = await app.sessionCleanup.remove(owner(app).id, [source]);
+
+        assert.equal(outcome?.done, true);
+        assert.equal(existsSync(files.attachment.path), refs?.length !== 0);
+        await archive(reader);
+        await app.sessionCleanup.remove(owner(app).id, [reader]);
+        assert.equal(existsSync(files.uploads), false);
+    }
+});
+
+test("a folder rejected at removal stays rejected after restart", async () => {
+    const source = await newSession(app);
+    const files = filesOf(source);
+    const previous = files.uploads + ".previous";
+    const sentinel = join(files.uploads, "sentinel.txt");
+
+    await archive(source);
+    await fs.rename(files.uploads, previous);
+    await fs.mkdir(files.uploads);
+    await fs.writeFile(sentinel, "unrelated fixture");
+
+    const [plan] = await app.sessionCleanup.plan(owner(app).id, [source]);
+
+    assert.equal(plan?.uploads.removableBytes, 0);
+    const [outcome] = await app.sessionCleanup.remove(owner(app).id, [source]);
+
+    assert.equal(outcome?.bytes, 7, "only the log was removed");
+    const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(source)]!;
+
+    assert.equal(record.folders?.uploads[String(source)]?.state, "changed");
+    assert.deepEqual(record.keepUploads, [Number(source)]);
     await stop();
     await start();
+    await app.sessionCleanup.resume();
+    assert.equal(await fs.readFile(sentinel, "utf8"), "unrelated fixture");
+    assert.ok(existsSync(join(previous, "photo.png")));
+});
 
+async function waitForCleanup(id: ConversationId): Promise<void> {
     await until(
         async () =>
             (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)]?.done !==
             undefined,
         "the removal to finish",
     );
-    assert.equal(existsSync(files.uploads), false);
-    assert.equal(existsSync(files.logs), false);
-    assert.equal((await call(`/api/c/${id}/trust`)).status, 404, "still out of the app");
+}
+
+for (const verified of [true, false]) {
+    test(`restart cancels schedules and ${verified ? "removes verified" : "keeps legacy"} folders`, async () => {
+        const id = await worktreeSession("Pending removal");
+        const files = filesOf(id);
+        const tree = app.sessionMeta(id)!.worktree!;
+
+        await archive(id);
+        await app.schedules.add(id, { requestedBy: owner(app).id, when: "in 30m", text: "later" });
+        assert.equal((await call(`/api/c/${id}/trust`)).status, 200);
+        // The commit succeeded, but the app stopped before it touched the files or schedules.
+        await app.harness.commit(async (tx) => {
+            const sessions = await tx.doc(SessionsDoc);
+            const meta = sessions.items[String(id)]!;
+            const key = String(id);
+            const folders = verified
+                ? {
+                      uploads: { [key]: app.managedStorage.capture("uploads", key) },
+                      background: { [key]: app.managedStorage.capture("background", key) },
+                      worktree: app.managedStorage.capture("worktrees", basename(tree.path)),
+                  }
+                : undefined;
+
+            delete sessions.items[key];
+            (await tx.doc(DeletedDoc)).items[key] = {
+                cwd: meta.cwd,
+                conversations: [Number(id)],
+                worktree: tree,
+                ...(folders === undefined ? {} : { folders }),
+                by: owner(app).id,
+                at: Date.now(),
+            };
+        }, context);
+        await stop();
+        await start();
+        await waitForCleanup(id);
+
+        assert.deepEqual(await app.schedules.list(id), []);
+        assert.equal((await call(`/api/c/${id}/trust`)).status, 404);
+
+        if (verified) {
+            for (const folder of [files.uploads, files.logs, tree.path]) {
+                assert.equal(existsSync(folder), false);
+            }
+        } else {
+            assert.equal(await fs.readFile(files.attachment.path, "utf8"), "x".repeat(2048));
+            assert.equal(await fs.readFile(join(files.logs, "abc.log.aaaaaa"), "utf8"), "output\n");
+            assert.equal(
+                await fs.readFile(join(tree.path, "main.ts"), "utf8"),
+                "export const answer = 1;\n",
+            );
+        }
+    });
+}
+
+test("retry keeps new uploads, logs, and a clean worktree, including folders absent at removal", async () => {
+    const id = await worktreeSession("Recorded checkout");
+    const absent = await newSession(app);
+    const tree = app.sessionMeta(id)!.worktree!;
+    const files = filesOf(id);
+    const replacement = join(root, "replacement-checkout");
+    const replacements: string[] = [];
+
+    gitIn(repo, "worktree", "add", "--detach", replacement, "HEAD");
+
+    for (const each of [id, absent]) {
+        for (const store of ["uploads", "background"] as const) {
+            const folder = join(dataDir, store, String(each));
+            const staged = `${folder}.staged`;
+
+            assert.equal(existsSync(folder), each === id);
+            await fs.mkdir(staged);
+            await fs.writeFile(join(staged, "sentinel"), "replacement");
+            replacements.push(folder);
+        }
+
+        await archive(each);
+    }
+
+    const outcomes = await app.sessionCleanup.remove(owner(app).id, [id, absent]);
+
+    assert.deepEqual(
+        outcomes.map((row) => row.done),
+        [true, true],
+    );
+
+    for (const folder of [tree.path, files.logs, files.uploads]) {
+        assert.equal(existsSync(folder), false);
+    }
+
+    // Replay the exact authorizations from ordinary removal, as if completion was not recorded.
+    await app.harness.commit(async (tx) => {
+        const { items } = await tx.doc(DeletedDoc);
+
+        const folders = items[String(absent)]!.folders;
+
+        assert.equal(folders?.uploads[String(absent)]?.state, "absent");
+        assert.equal(folders?.background[String(absent)]?.state, "absent");
+
+        for (const each of [id, absent]) {
+            delete items[String(each)]!.done;
+        }
+    }, context);
+    await stop();
+
+    for (const folder of replacements) {
+        await fs.rename(`${folder}.staged`, folder);
+    }
+
+    gitIn(replacement, "checkout", "-q", tree.branch);
+    gitIn(repo, "worktree", "move", replacement, tree.path);
+    await start();
+    await waitForCleanup(id);
+    await waitForCleanup(absent);
+
+    for (const folder of replacements) {
+        assert.equal(await fs.readFile(join(folder, "sentinel"), "utf8"), "replacement");
+    }
+
+    assert.equal(
+        await fs.readFile(join(tree.path, "main.ts"), "utf8"),
+        "export const answer = 1;\n",
+    );
+});
+
+test("release after restart does not apply a removed source's partial grant to another folder", async () => {
+    const source = await newSession(app);
+    const reader = await newSession(app);
+    const { uploads } = filesOf(source);
+
+    await fs.writeFile(join(uploads, "draft.txt"), "unattached");
+    await app.harness.commit(async (tx) => {
+        const meta = (await tx.doc(SessionsDoc)).items[String(reader)]!;
+
+        meta.forkedFrom = { id: Number(source) };
+        meta.inheritedUploads = [`${source}/photo.png`];
+    }, context);
+    await archive(source);
+    const [outcome] = await app.sessionCleanup.remove(owner(app).id, [source]);
+
+    assert.equal(outcome?.done, true);
+    assert.deepEqual(await fs.readdir(uploads), ["photo.png"]);
+    const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(source)]!;
+
+    assert.deepEqual(record.keepUploads, [Number(source)]);
+    await stop();
+    await fs.rename(uploads, join(root, "retained-original"));
+    await fs.mkdir(uploads);
+    await fs.writeFile(join(uploads, "photo.png"), "different photo");
+    await fs.writeFile(join(uploads, "draft.txt"), "different draft");
+    await start();
+    await archive(reader);
+    const [released] = await app.sessionCleanup.remove(owner(app).id, [reader]);
+
+    assert.equal(released?.done, true);
+    assert.equal(await fs.readFile(join(uploads, "photo.png"), "utf8"), "different photo");
+    assert.equal(await fs.readFile(join(uploads, "draft.txt"), "utf8"), "different draft");
+
+    // The original is still authorized. The last reader has already left.
+    await fs.rename(uploads, join(root, "retained-replacement"));
+    await fs.rename(join(root, "retained-original"), uploads);
+    await stop();
+    await start();
+    await until(
+        async () =>
+            (await app.harness.snapshot(DeletedDoc, context))!.items[String(source)]!
+                .keepUploads === undefined,
+        "completion of the retained upload sweep",
+    );
+    assert.equal(existsSync(uploads), false);
+    assert.equal(
+        await fs.readFile(join(root, "retained-replacement", "draft.txt"), "utf8"),
+        "different draft",
+    );
 });
 
 test("an env file that git ignores keeps a worktree, also in an ignored folder", async () => {
@@ -312,4 +611,395 @@ test("an env file that git ignores keeps a worktree, also in an ignored folder",
     assert.match(kept.why, /env file that git ignores/);
     assert.equal(stays.done, false);
     assert.ok(existsSync(env));
+});
+
+test("R2-S1: removing a guest after removing a session with an open card never fails Harness; startup purge cleanly erases rows on restart", async () => {
+    const tempGuest = app.config.addUser("TempGuest", "guest");
+    const session = await newSession(app);
+    const other = await newSession(app);
+
+    await say(app, session, "guest card context");
+    // Write a real open waiting Surface card owned by tempGuest straight to SurfacesDoc (auditor R2-S1 repro).
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(SurfacesDoc, session);
+
+        doc.items["s1"] = {
+            v: 1,
+            id: "s1",
+            title: "Confirm",
+            status: "open",
+            who: "requester",
+            by: tempGuest.user.id,
+            taskId: "t1",
+            callId: "c1",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            rev: 1,
+            pv: 1,
+            root: "r1",
+            components: { r1: { type: "text", text: "Confirm" } },
+            data: {},
+            wait: {
+                taskId: "t1",
+                key: "s1.1",
+                gen: 1,
+                by: tempGuest.user.id,
+            },
+        };
+    }, context);
+
+    await archive(session);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [session] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+
+    // Removing the guest triggers PendingActions.cancelRevoked against session's SurfacesDoc and MUST NOT fail Harness!
+    await app.removeUser(owner(app), tempGuest.user.id);
+    const closedCard = (await app.harness.snapshot(SurfacesDoc, session, context))?.items["s1"];
+
+    assert.equal(
+        closedCard?.status,
+        "cancelled",
+        "PendingActions.cancelRevoked actually wrote to the removed session's SurfacesDoc",
+    );
+    await say(app, other, "other session stays healthy after guest removal");
+    assert.ok(
+        (await modelTexts(app, other)).some((text) =>
+            text.includes("other session stays healthy after guest removal"),
+        ),
+    );
+
+    // A plain restart WITHOUT scheduling a purge does NOT touch SQLite rows (protects 0.30 removals on upgrade).
+    await stop();
+    await start();
+    const stillThere = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(session))) as {
+        n: number;
+    };
+
+    assert.equal(stillThere.n, 1, "unscheduled restart never auto-purges SQLite rows");
+
+    // Scheduling a purge (owner-only) and restarting erases the rows BEFORE Pi Durable opens.
+    assert.equal((await call("/api/x/session-cleanup/schedule-purge", {}, guest)).status, 404);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(scheduled.data.scheduled.sessions >= 1);
+
+    await stop();
+    await start();
+    await until(
+        async () =>
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(session)]?.purged !==
+            undefined,
+        "startup purge timestamp synced to DeletedDoc",
+    );
+
+    const remaining = (await app
+        .sqliteDatabase()!
+        .db.get(
+            "SELECT (SELECT COUNT(*) FROM conversations WHERE id = ?) + (SELECT COUNT(*) FROM entries WHERE conversation_id = ?) + (SELECT COUNT(*) FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?) AS n",
+            Number(session),
+            Number(session),
+            Number(session),
+        )) as { n: number };
+
+    assert.equal(remaining.n, 0, "all SQLite rows for session were purged before Harness opened");
+    await say(app, other, "healthy after startup purge");
+    assert.ok(
+        (await modelTexts(app, other)).some((text) => text.includes("healthy after startup purge")),
+    );
+});
+
+test("startup purge retains a removed parent's transcript while a live fork exists, then purges both once the fork leaves", async () => {
+    const parent = await newSession(app);
+
+    await say(app, parent, "parent secret context for fork");
+    const entryId = (await app.transcripts.allEntries(parent, false)).at(-1)!.id;
+    const child = (await app.commands.fork(parent, owner(app), { entryId })).id;
+
+    await archive(parent);
+    const removeParent = await call("/api/x/session-cleanup/remove", { ids: [parent] });
+
+    assert.equal(removeParent.data.outcomes[0].done, true);
+
+    // Even if the owner schedules a startup purge & compact now, parent stays in SQLite for the live fork.
+    await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+    await stop();
+    await start();
+
+    const parentRecord = (await app.harness.snapshot(DeletedDoc, context))!.items[String(parent)]!;
+
+    assert.equal(
+        parentRecord.purged,
+        undefined,
+        "parent stays in SQLite while its live fork reads it",
+    );
+    assert.ok(
+        (await modelTexts(app, child)).some((text) =>
+            text.includes("parent secret context for fork"),
+        ),
+        "live fork still reads inherited history across restart",
+    );
+
+    // Removing the child fork and scheduling a restart purge now purges BOTH child and parent!
+    await archive(child);
+    const removeChild = await call("/api/x/session-cleanup/remove", { ids: [child] });
+
+    assert.equal(removeChild.data.outcomes[0].done, true);
+    await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+    await stop();
+    await start();
+    await until(async () => {
+        const items = (await app.harness.snapshot(DeletedDoc, context))?.items ?? {};
+
+        return (
+            items[String(parent)]?.purged !== undefined &&
+            items[String(child)]?.purged !== undefined
+        );
+    }, "both parent and child marked purged after restart");
+
+    const remaining = (await app
+        .sqliteDatabase()!
+        .db.get(
+            "SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)",
+            Number(parent),
+            Number(child),
+        )) as { n: number };
+
+    assert.equal(remaining.n, 0, "both parent and child are gone from SQLite");
+});
+
+test("scheduling purge with compaction shrinks pocket.sqlite on restart and keeps future sessions healthy", async () => {
+    const big = await newSession(app);
+    const payload = "A".repeat(200_000);
+
+    await say(app, big, "start");
+    await app.harness.commit(async (tx) => {
+        for (let i = 0; i < 6; i++) {
+            await tx.appendEntry(big, {
+                kind: "pocket.activity",
+                data: { kind: "activity", text: `chunk-${i}-${payload}`, at: Date.now() },
+            });
+        }
+    }, context);
+
+    const dbPath = join(dataDir, "pocket.sqlite");
+    const dbSize = () =>
+        statSync(dbPath).size + (existsSync(`${dbPath}-wal`) ? statSync(`${dbPath}-wal`).size : 0);
+
+    await app.sqliteDatabase()!.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const sizeBefore = dbSize();
+
+    await archive(big);
+    const planRes = await call("/api/x/session-cleanup/plan", { ids: [big] });
+
+    assert.ok(planRes.data.sessions[0].dbBytes > 1_000_000, "plan reports SQLite size");
+    assert.ok(planRes.data.storage.fileBytes > 0, "plan reports database storage stats");
+
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [big] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+
+    // Schedule + cancel works cleanly.
+    const sched1 = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+
+    assert.equal(sched1.status, 200);
+    const cancelled = await call("/api/x/session-cleanup/cancel-purge", {});
+
+    assert.equal(cancelled.data.cancelled, true);
+
+    // Re-schedule with compaction and restart: pocket.sqlite shrinks before Pi Durable opens.
+    const sched2 = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+
+    assert.equal(sched2.status, 200);
+    await stop();
+    await start();
+    await until(
+        async () =>
+            (await app.harness.snapshot(DeletedDoc, context))?.items[String(big)]?.purged !==
+            undefined,
+        "big session marked purged",
+    );
+
+    assert.ok(dbSize() < sizeBefore - 500_000, "pocket.sqlite actually shrank on disk");
+
+    const statusAfter = (await call("/api/x/session-cleanup/plan", { olderThanDays: 0 })).data
+        .storage;
+
+    assert.equal(statusAfter.scheduledPurge, null);
+    assert.ok(statusAfter.lastPurge.compacted === true);
+    assert.ok(statusAfter.lastPurge.freedBytes > 500_000);
+
+    const fresh = await newSession(app);
+
+    await say(app, fresh, "still healthy after startup purge and vacuum");
+    assert.ok(
+        (await modelTexts(app, fresh)).some((text) =>
+            text.includes("still healthy after startup purge and vacuum"),
+        ),
+    );
+});
+
+test("async remove job reports live progress and finishes cleanly without blocking HTTP", async () => {
+    const first = await newSession(app);
+    const second = await newSession(app);
+
+    await say(app, first, "async first");
+    await say(app, second, "async second");
+    await archive(first);
+    await archive(second);
+
+    const started = await call("/api/x/session-cleanup/remove", {
+        ids: [first, second],
+        async: true,
+    });
+
+    assert.equal(started.status, 200);
+    assert.equal(started.data.job.kind, "remove");
+    assert.equal(started.data.job.total, 2);
+
+    let finishedJob: Record<string, any> | undefined;
+
+    await until(async () => {
+        const res = await call("/api/x/session-cleanup/job");
+
+        if (res.data.job?.phase === "done") {
+            finishedJob = res.data.job;
+
+            return true;
+        }
+
+        return false;
+    }, "async remove job to complete");
+
+    assert.equal(finishedJob?.removedCount, 2);
+    assert.equal(finishedJob?.failedCount, 0);
+});
+
+test("compactSqliteDatabase refuses safely when free disk or temp space is insufficient", async () => {
+    const sqlite = app.sqliteDatabase()!;
+
+    await assert.rejects(
+        compactSqliteDatabase(sqlite.db, sqlite.path, { availableBytesOverride: 1024 }),
+        /Not enough free disk space to compact database/i,
+    );
+    await assert.rejects(
+        compactSqliteDatabase(sqlite.db, sqlite.path, { tempAvailableBytesOverride: 1024 }),
+        /Not enough free temporary space/i,
+    );
+});
+
+test("R3-S1: restoring an older pocket.sqlite backup skips a scheduled purge so restored sessions survive", async () => {
+    const restored = await newSession(app);
+
+    await say(app, restored, "survives backup restore");
+    await app.sqliteDatabase()!.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+
+    // Take a clean backup while the session is still live.
+    const dbPath = join(dataDir, "pocket.sqlite");
+    const backupPath = join(root, "pocket-backup.sqlite");
+
+    copyFileSync(dbPath, backupPath);
+
+    // Remove the session and schedule a startup purge.
+    await archive(restored);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [restored] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: false });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(readPendingPurge(dataDir) !== undefined);
+
+    // Stop, restore the older backup, and restart: the stale plan MUST NOT delete the live session.
+    await stop();
+    copyFileSync(backupPath, dbPath);
+    rmSync(`${dbPath}-wal`, { force: true });
+    rmSync(`${dbPath}-shm`, { force: true });
+    await start();
+
+    assert.equal(readPendingPurge(dataDir), undefined, "stale purge plan was cleared on startup");
+    const liveRow = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(restored))) as {
+        n: number;
+    };
+
+    assert.equal(liveRow.n, 1, "restored session row survived startup");
+    assert.ok(
+        (await modelTexts(app, restored)).some((text) => text.includes("survives backup restore")),
+        "restored session transcript survived startup",
+    );
+});
+
+test("R3-S2: startup defers a scheduled purge while an app update is pending and runs it on the next normal restart", async () => {
+    const deferred = await newSession(app);
+
+    await say(app, deferred, "wait for update to finish before purging");
+    await archive(deferred);
+    const removed = await call("/api/x/session-cleanup/remove", { ids: [deferred] });
+
+    assert.equal(removed.data.outcomes[0].done, true);
+    const scheduled = await call("/api/x/session-cleanup/schedule-purge", { compact: true });
+
+    assert.equal(scheduled.status, 200);
+    assert.ok(readPendingPurge(dataDir) !== undefined);
+
+    // Simulate an app update restart by creating a pending update record in an isolated appRoot.
+    const fakeAppRoot = join(root, "fake-update-root");
+
+    mkdirSync(fakeAppRoot, { recursive: true });
+    writePending(fakeAppRoot, {
+        v: 1,
+        tag: "v0.31.0",
+        fromVersion: "0.30.1",
+        toVersion: "0.31.0",
+        from: "0".repeat(40),
+        to: "1".repeat(40),
+        branch: null,
+        modules: false,
+        oneWay: false,
+        phase: "switching",
+        at: Date.now(),
+    });
+
+    await stop();
+    const updateApp = await PocketApp.open({
+        dataDir,
+        defaultCwd: work,
+        appRoot: fakeAppRoot,
+        supervised: false,
+        log: () => {},
+        configureModels: (models) => models.registerNativeProvider(scriptedModel().provider),
+        home,
+    });
+
+    try {
+        const stillQueued = readPendingPurge(dataDir);
+
+        assert.ok(stillQueued !== undefined, "pending purge stays queued across update startup");
+        const rowDuringUpdate = (await updateApp
+            .sqliteDatabase()!
+            .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(deferred))) as {
+            n: number;
+        };
+
+        assert.equal(rowDuringUpdate.n, 1, "purge/VACUUM did not run during update startup");
+    } finally {
+        await updateApp.close();
+        clearPending(fakeAppRoot);
+    }
+
+    // Next normal restart (with no pending update) runs the queued purge cleanly.
+    await start();
+    assert.equal(readPendingPurge(dataDir), undefined, "queued purge ran on next normal restart");
+    const rowAfterRestart = (await app
+        .sqliteDatabase()!
+        .db.get("SELECT COUNT(*) AS n FROM conversations WHERE id = ?", Number(deferred))) as {
+        n: number;
+    };
+
+    assert.equal(rowAfterRestart.n, 0, "deferred session was purged on the next normal restart");
 });

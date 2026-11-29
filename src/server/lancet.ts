@@ -1,18 +1,194 @@
 /**
- * Lancet Guard, borrowed from the user's Pi install.
+ * Lancet Guard for Pi Pocket's tools.
  *
  * Pi Pocket runs its tools outside Pi, so Pi's extensions do not see them. This module loads the gate, rules, and
- * classifier of the installed `specpi-lancet-guard` package and exposes one `judge()` call. The guard's own settings
- * file (`~/.pi/lancet-guard.json`) decides whether it is on, exactly as it does inside Pi.
+ * classifier of `specpi-lancet-guard` — installed on demand into `<dataDir>/models/lancet-guard/` from Menu →
+ * Extensions (never a root dependency, so core installs stay pure JavaScript) or borrowed from the user's Pi install —
+ * and exposes one `judge()` call. The guard's settings file (`~/.pi/lancet-guard.json`) decides whether it is on,
+ * shared with Pi.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 import { describe } from "./errors.ts";
+import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
+
+/** Pinned `specpi-lancet-guard` npm version installed on demand by Menu → Extensions → LANCET Guard. */
+export const LANCET_GUARD_VERSION = "0.7.0";
+
+const INSTALL_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary for
+ * `specpi-lancet-guard`, or `undefined` when one-click setup is supported here.
+ */
+export function lancetPlatformUnsupportedReason(
+    platform: NodeJS.Platform = process.platform,
+    arch: string = process.arch,
+): string | undefined {
+    if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
+        return undefined;
+    }
+
+    if (platform === "darwin" && arch === "arm64") {
+        return undefined;
+    }
+
+    if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
+        return undefined;
+    }
+
+    return `LANCET Guard's local ONNX runtime has prebuilt CPU binaries for Linux (x64/arm64), macOS Apple Silicon (arm64), and Windows (x64/arm64), not ${platform}/${arch}.`;
+}
+
+/**
+ * Install the pinned `specpi-lancet-guard` package on demand into a private staging directory with
+ * `--ignore-scripts`, verify its entry points exist, and atomically swap it into place.
+ */
+async function installLancetPackage(installDir: string, signal: AbortSignal): Promise<void> {
+    const parent = dirname(installDir);
+
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+
+    if (lstatSync(parent).isSymbolicLink()) {
+        throw new Error(
+            "The LANCET Guard models directory is a symbolic link; refusing to install into it.",
+        );
+    }
+
+    const staging = `${installDir}.staging-${process.pid}-${Date.now()}`;
+    let retired: string | undefined;
+
+    try {
+        mkdirSync(staging, { recursive: true, mode: 0o700 });
+        writeFileSync(
+            join(staging, "package.json"),
+            JSON.stringify({ name: "pocket-lancet-guard", private: true }),
+            { flag: "wx", mode: 0o600 },
+        );
+
+        const bin = dirname(process.execPath);
+        const bundledNpmCli =
+            process.platform === "win32"
+                ? join(bin, "node_modules", "npm", "bin", "npm-cli.js")
+                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+        const installArgs = [
+            "install",
+            `specpi-lancet-guard@${LANCET_GUARD_VERSION}`,
+            "--save-exact",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+        ];
+        const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            ONNXRUNTIME_NODE_INSTALL: "skip",
+            NPM_CONFIG_UPDATE_NOTIFIER: "false",
+            NPM_CONFIG_FUND: "false",
+            NPM_CONFIG_AUDIT: "false",
+        };
+        const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+
+        env[pathKey] = `${bin}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
+
+        const useBundled = existsSync(bundledNpmCli);
+        const command = useBundled
+            ? process.execPath
+            : process.platform === "win32"
+              ? "npm.cmd"
+              : "npm";
+        const args = useBundled ? [bundledNpmCli, ...installArgs] : installArgs;
+        const combined = AbortSignal.any([signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)]);
+
+        await new Promise<void>((resolveInstall, rejectInstall) => {
+            const child = spawn(command, args, {
+                cwd: staging,
+                env,
+                shell: !useBundled && process.platform === "win32",
+                stdio: ["ignore", "pipe", "pipe"],
+                signal: combined,
+            });
+            let tail = "";
+
+            const collect = (chunk: Buffer) => {
+                tail = (tail + chunk.toString("utf8")).slice(-2000);
+            };
+
+            child.stdout.on("data", collect);
+            child.stderr.on("data", collect);
+            child.once("error", rejectInstall);
+            child.once("close", (code) => {
+                if (code === 0) {
+                    resolveInstall();
+                } else {
+                    rejectInstall(
+                        new Error(
+                            `Installing specpi-lancet-guard@${LANCET_GUARD_VERSION} failed (exit ${code ?? "unknown"})${tail.trim() ? `: ${tail.trim()}` : ""}`,
+                        ),
+                    );
+                }
+            });
+        });
+
+        const pkgDir = join(staging, "node_modules", "specpi-lancet-guard");
+
+        if (
+            !existsSync(join(pkgDir, "src", "gate.ts")) ||
+            !existsSync(join(pkgDir, "src", "model-store.mjs"))
+        ) {
+            throw new Error(
+                `Installed specpi-lancet-guard@${LANCET_GUARD_VERSION} is missing src/gate.ts or src/model-store.mjs.`,
+            );
+        }
+
+        if (existsSync(installDir)) {
+            if (lstatSync(installDir).isSymbolicLink()) {
+                throw new Error(
+                    "The LANCET Guard install path is a symbolic link; refusing to replace it.",
+                );
+            }
+
+            retired = `${installDir}.replaced-${process.pid}-${Date.now()}`;
+            renameSync(installDir, retired);
+        }
+
+        renameSync(staging, installDir);
+    } catch (error) {
+        rmSync(staging, { recursive: true, force: true });
+
+        if (retired !== undefined && !existsSync(installDir)) {
+            try {
+                renameSync(retired, installDir);
+            } catch {
+                // Best-effort rollback.
+            }
+        }
+
+        throw error;
+    } finally {
+        if (retired !== undefined && existsSync(retired) && existsSync(installDir)) {
+            try {
+                rmSync(retired, { recursive: true, force: true });
+            } catch {
+                // Best-effort cleanup after successful swap.
+            }
+        }
+    }
+}
 
 export type GateDecision =
     | { action: "allow"; source: string; reason: string; audited: boolean; score?: number }
@@ -46,9 +222,9 @@ type Scorer = (
     windows?: number;
 }>;
 
-/** Where the LANCET model stands on disk: the classifier's weights are a one-time download, not part of the package. */
+/** Where the LANCET guard package + model stand on disk: installed on demand, not bundled with Pi Pocket. */
 export interface ModelStatus {
-    state: "ready" | "missing" | "downloading" | "failed";
+    state: "ready" | "missing" | "downloading" | "failed" | "unavailable";
     detail: string;
 }
 
@@ -88,8 +264,11 @@ function subjectOf(tool: string, args: Record<string, unknown>): string {
 }
 
 export class LancetGuard {
-    readonly directory: string | undefined;
-    readonly settingsFile = join(homedir(), ".pi", "lancet-guard.json");
+    readonly installDir: string | undefined;
+    readonly settingsFile: string;
+    readonly #installPackage: (installDir: string, signal: AbortSignal) => Promise<void>;
+    readonly #platform: NodeJS.Platform;
+    readonly #arch: string;
     #modules: Promise<LancetModules> | undefined;
     #loadError: string | undefined;
     #store: Promise<ModelStore> | undefined;
@@ -111,9 +290,35 @@ export class LancetGuard {
     /** True when PI_POCKET_GUARD=off turned the guard off for this process. */
     readonly disabled = process.env.PI_POCKET_GUARD === "off";
 
-    constructor() {
+    constructor(
+        dataDir?: string,
+        options: {
+            installDir?: string;
+            settingsFile?: string;
+            installPackage?: (installDir: string, signal: AbortSignal) => Promise<void>;
+            platform?: NodeJS.Platform;
+            arch?: string;
+        } = {},
+    ) {
+        this.installDir =
+            options.installDir !== undefined
+                ? resolve(options.installDir)
+                : dataDir !== undefined
+                  ? join(dataDir, "models", "lancet-guard")
+                  : undefined;
+        this.settingsFile = options.settingsFile ?? join(homedir(), ".pi", "lancet-guard.json");
+        this.#installPackage = options.installPackage ?? installLancetPackage;
+        this.#platform = options.platform ?? process.platform;
+        this.#arch = options.arch ?? process.arch;
+    }
+
+    /** Resolved `specpi-lancet-guard` package directory (env override, Pi Pocket on-demand install, or Pi CLI install). */
+    get directory(): string | undefined {
         const candidates = [
             process.env.PI_POCKET_LANCET_DIR,
+            this.installDir !== undefined
+                ? join(this.installDir, "node_modules", "specpi-lancet-guard")
+                : undefined,
             join(getAgentDir(), "npm", "node_modules", "specpi-lancet-guard"),
             join(
                 getAgentDir(),
@@ -126,18 +331,18 @@ export class LancetGuard {
             ),
         ].filter((candidate): candidate is string => candidate !== undefined && candidate !== "");
 
-        this.directory = candidates.find((candidate) =>
-            existsSync(join(candidate, "src", "gate.ts")),
-        );
+        return candidates.find((candidate) => existsSync(join(candidate, "src", "gate.ts")));
     }
 
     #load(): Promise<LancetModules> {
-        if (this.directory === undefined) {
-            return Promise.reject(new Error("specpi-lancet-guard is not installed in Pi"));
+        const dir = this.directory;
+
+        if (dir === undefined) {
+            return Promise.reject(new Error("specpi-lancet-guard is not installed"));
         }
 
         this.#modules ??= (async () => {
-            const src = join(this.directory!, "src");
+            const src = join(dir, "src");
             // The package ships TypeScript inside node_modules, which Node will not strip; jiti can.
             const jiti = createJiti(import.meta.url, { moduleCache: true });
             const gate = (await jiti.import(join(src, "gate.ts"))) as Pick<
@@ -154,7 +359,7 @@ export class LancetGuard {
             };
             const onnx = createRequire(join(src, "index.ts")).resolve("onnxruntime-node");
 
-            runtime.useRuntimeImporter(() => import(pathToFileURL(onnx).href));
+            runtime.useRuntimeImporter(() => loadSharedOnnxRuntime(onnx));
 
             return {
                 judgeCommand: gate.judgeCommand,
@@ -172,13 +377,15 @@ export class LancetGuard {
     }
 
     #modelStore(): Promise<ModelStore> {
-        if (this.directory === undefined) {
-            return Promise.reject(new Error("specpi-lancet-guard is not installed in Pi"));
+        const dir = this.directory;
+
+        if (dir === undefined) {
+            return Promise.reject(new Error("specpi-lancet-guard is not installed"));
         }
 
-        this.#store ??= import(
-            pathToFileURL(join(this.directory, "src", "model-store.mjs")).href
-        ).then((store) => store as ModelStore);
+        this.#store ??= import(pathToFileURL(join(dir, "src", "model-store.mjs")).href).then(
+            (store) => store as ModelStore,
+        );
         this.#store.catch(() => {
             this.#store = undefined;
         });
@@ -186,16 +393,37 @@ export class LancetGuard {
         return this.#store;
     }
 
-    /** Whether the LANCET model is on disk, being downloaded, or failed to download. Undefined without a guard package. */
+    /** Whether the LANCET package + model are on disk, being set up, failed, or unavailable on this platform. */
     async model(): Promise<ModelStatus | undefined> {
         if (this.#download !== undefined) {
             return {
                 state: "downloading",
                 detail:
-                    this.#step === "verify"
-                        ? "Checking the LANCET model against its checksums."
-                        : "Downloading the LANCET model (about 109 MB).",
+                    this.#step === "install"
+                        ? `Installing specpi-lancet-guard@${LANCET_GUARD_VERSION}…`
+                        : this.#step === "verify"
+                          ? "Checking the LANCET model against its checksums."
+                          : "Downloading the LANCET model (about 113 MB).",
             };
+        }
+
+        if (this.directory === undefined) {
+            if (this.installDir === undefined) {
+                return undefined;
+            }
+
+            const unsupported = lancetPlatformUnsupportedReason(this.#platform, this.#arch);
+
+            if (unsupported !== undefined) {
+                return { state: "unavailable", detail: unsupported };
+            }
+
+            return this.#failure === undefined
+                ? {
+                      state: "missing",
+                      detail: `Installs specpi-lancet-guard@${LANCET_GUARD_VERSION} and downloads the LANCET Nano model (~113 MB) on demand.`,
+                  }
+                : { state: "failed", detail: `LANCET Guard setup failed: ${this.#failure}` };
         }
 
         let state: ReturnType<ModelStore["modelState"]>;
@@ -223,28 +451,76 @@ export class LancetGuard {
     }
 
     /**
-     * Download and check the pinned LANCET model, the same download Pi's `/lancet-guard setup` does. One download at a
-     * time: a call while one runs joins it. `changed` runs when its step changes. Nothing else starts this.
+     * Install `specpi-lancet-guard` on demand if missing, download and verify the pinned LANCET model, and enable
+     * `~/.pi/lancet-guard.json` if no settings file exists yet. One setup at a time: a second call joins it.
      */
     setupModel(changed: () => void = () => {}): Promise<void> {
         if (this.#download !== undefined) {
             return this.#download;
         }
 
+        const needsInstall = this.directory === undefined;
+
+        if (needsInstall) {
+            if (this.installDir === undefined) {
+                return Promise.reject(new Error("specpi-lancet-guard is not installed"));
+            }
+
+            const unsupported = lancetPlatformUnsupportedReason(this.#platform, this.#arch);
+
+            if (unsupported !== undefined) {
+                return Promise.reject(new Error(unsupported));
+            }
+        }
+
         this.#failure = undefined;
-        this.#step = "download";
+        this.#step = needsInstall ? "install" : "download";
 
         const run = (async () => {
+            await Promise.resolve();
+
             try {
+                if (this.directory === undefined) {
+                    this.#step = "install";
+                    changed();
+                    await this.#installPackage(this.installDir!, this.#abort.signal);
+                    this.#modules = undefined;
+                    this.#store = undefined;
+                    this.#loadError = undefined;
+
+                    if (this.directory === undefined) {
+                        throw new Error(
+                            "specpi-lancet-guard installed, but src/gate.ts could not be found.",
+                        );
+                    }
+                }
+
                 const store = await this.#modelStore();
 
-                await store.installModel({
-                    signal: this.#abort.signal,
-                    onProgress: (step) => {
-                        this.#step = step;
-                        changed();
-                    },
-                });
+                if (!store.modelState().installed) {
+                    this.#step = "download";
+                    changed();
+                    await store.installModel({
+                        signal: this.#abort.signal,
+                        onProgress: (step) => {
+                            this.#step = step;
+                            changed();
+                        },
+                    });
+                }
+
+                // A user setting up from Pi Pocket with no Pi CLI config yet expects the guard to be on immediately.
+                if (!existsSync(this.settingsFile)) {
+                    try {
+                        mkdirSync(dirname(this.settingsFile), { recursive: true });
+                        writeFileSync(this.settingsFile, '{"enabled":true}\n', {
+                            flag: "wx",
+                            mode: 0o600,
+                        });
+                    } catch {
+                        // Already created concurrently or unwritable; status() will report clearly.
+                    }
+                }
             } catch (error) {
                 this.#failure = describe(error);
 
@@ -286,7 +562,7 @@ export class LancetGuard {
         }
     }
 
-    async status(): Promise<GuardStatus> {
+    async status(options: { verifyClassifier?: boolean } = {}): Promise<GuardStatus> {
         if (this.disabled) {
             return {
                 available: false,
@@ -296,10 +572,20 @@ export class LancetGuard {
         }
 
         if (this.directory === undefined) {
+            const model = await this.model();
+
             return {
                 available: false,
                 enabled: false,
-                detail: "Lancet Guard is not installed in Pi; tools run unguarded.",
+                detail:
+                    model?.state === "downloading"
+                        ? model.detail
+                        : model?.state === "unavailable"
+                          ? model.detail
+                          : model !== undefined
+                            ? "LANCET Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
+                            : "Lancet Guard is not installed in Pi; tools run unguarded.",
+                ...(model === undefined ? {} : { model }),
             };
         }
 
@@ -316,6 +602,19 @@ export class LancetGuard {
                     detail: `Lancet Guard is on but has no model yet, so bash calls the local rules leave open are blocked: ${model.detail}`,
                     ...withModel,
                 };
+            }
+
+            if (settings.enabled === true && options.verifyClassifier !== false) {
+                try {
+                    await modules.classifier();
+                } catch (classifierError) {
+                    return {
+                        available: false,
+                        enabled: true,
+                        detail: `Lancet Guard is on but its classifier failed to load, so bash calls the local rules leave open are blocked: ${describe(classifierError)}`,
+                        ...withModel,
+                    };
+                }
             }
 
             return {

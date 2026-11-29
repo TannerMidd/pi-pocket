@@ -34,24 +34,30 @@ export function SignIn() {
             : `/login?token=${encodeURIComponent(text)}`;
     };
 
+    const onSubmit = (event) => {
+        event.preventDefault();
+        go();
+    };
+
     return html`<div class="signin" data-part="sign-in">
         <div class="pi big">π</div>
         <h1>Pi Pocket</h1>
         <p class="muted">
             Open the sign-in link Pi Pocket printed when it started, or an invite from a signed-in device. You can also paste the link, the token, or an invite code here.
         </p>
-        <div class="row">
+        <form class="row" onSubmit=${onSubmit}>
             <input
                 value=${value}
                 placeholder="Link, token, or invite code"
+                aria-label="Sign-in link or invite code"
+                enterkeyhint="go"
                 autocapitalize="none"
                 autocorrect="off"
                 autocomplete="off"
                 spellcheck=${false}
                 onInput=${(event) => setValue(event.currentTarget.value)}
-                onKeyDown=${(event) => event.key === "Enter" && go()}
             />
-            <button class="button primary" onClick=${go}>Sign in</button>
-        </div>
+            <button class="button primary" type="submit" disabled=${!value.trim()}>Sign in</button>
+        </form>
     </div>`;
 }

@@ -436,7 +436,7 @@ export default function setup(pocket) {
                     }
                 </div>`
             }
-            ${!current.available && error && html`<div class="error-box">${error}</div>`}
+            ${!current.available && error && html`<div class="error-box">${error.text}</div>`}
             <p class="muted small">
                 To look for new versions, install them by themselves, or turn Beta updates on or
                 off, open Menu → Extensions → Installed → Pi Pocket updates.

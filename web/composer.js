@@ -36,6 +36,7 @@ import {
     canSteer,
     collab,
     drafts,
+    insertIntoComposer,
     navigateUp,
     dropQuote,
     notify,
@@ -48,14 +49,19 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { fromServer } from "./seen.js";
+import { ComposerRow } from "./composer-more.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
+import { closeSheet } from "./store.js";
+import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
 import { prefs } from "./theme.js";
+import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.js";
 import { fingerprint } from "./text-hash.js";
 import { says } from "./turns.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
+    anchorStyle,
     APPLE,
     contextLevel,
     countdown,
@@ -67,8 +73,10 @@ import {
     Icon,
     Marked,
     modelLabel,
+    popAnchor,
     shortModelName,
     Spinner,
+    useMinute,
     useSecond,
 } from "./ui.js";
 
@@ -515,7 +523,10 @@ function ModePick({ mode, onPick }) {
                             close();
                         }}
                     >
-                        <span>${name}</span>
+                        <span class="mode-menu-text">
+                            <span class="mode-menu-name">${name}</span>
+                            <span class="mode-menu-tip">${tip}</span>
+                        </span>
                         ${mode === value && html`<${Icon} name="check" size=${14} />`}
                     </button>`,
                 )}
@@ -853,6 +864,7 @@ function WatchBar() {
 
 export function Composer() {
     const { view, conversationId } = store.state;
+    const personId = store.state.me?.id ?? null;
     const historyScope = { person: store.state.me?.id, conversation: conversationId };
     const [text, setText] = useState(() => drafts.get(conversationId));
     const [files, setFiles] = useState(() => loadAttached(conversationId));
@@ -985,9 +997,39 @@ export function Composer() {
     // The request id kept for the box's words: a change ends the wait of what was taken back.
     const request = keptRequest(conversationId)?.requestId;
 
+    // What the person typed or attached in this box, as the last render has it: not the textarea, which an update made in
+    // an effect does not change until the next render.
+    const sinceDrawn = useRef({ text, files });
+    // The box was drawn before the person was known (the device's copy of the session shows first on a reload), so it
+    // read nothing from the person's storage, which is theirs only once /api/me says who they are.
+    const drawnUnknown = useRef(personId === null);
+
+    sinceDrawn.current = { text, files };
+
     // The queued messages of this conversation taken back (`keepBack`) go before the box's words,
-    // once no send is on its way.
+    // once no send is on its way. When the person becomes known, what the device keeps for the box (draft, files, pasted
+    // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
+    // messages go on top of it.
     useEffect(() => {
+        const late = personId !== null && drawnUnknown.current;
+        const fresh =
+            late && sinceDrawn.current.text === "" && sinceDrawn.current.files.length === 0;
+
+        if (personId !== null) {
+            drawnUnknown.current = false;
+        }
+
+        let words = sinceDrawn.current.text;
+        let chips = [];
+
+        if (fresh) {
+            words = drafts.get(conversationId);
+            chips = loadAttached(conversationId);
+            setPastes(loadPastes(conversationId));
+            keepPieces(loadPieces(conversationId), conversationId, words);
+            setStrips(loadStrips(conversationId));
+        }
+
         // Read now, not at the render: a send can begin between the two.
         const all = onTheWay.has(conversationId) ? [] : keptBack(conversationId);
         const now = keptRequest(conversationId)?.requestId;
@@ -995,6 +1037,12 @@ export function Composer() {
         const list = all.filter(ready);
 
         if (list.length === 0) {
+            if (fresh) {
+                setText(words);
+                setCaret(words.length);
+                setFiles(chips);
+            }
+
             return;
         }
 
@@ -1004,8 +1052,7 @@ export function Composer() {
             backKey(conversationId),
             waiting.length === 0 ? null : JSON.stringify(waiting),
         );
-        let words = drafts.get(conversationId);
-        let chips = [];
+        words = fresh ? words : drafts.get(conversationId);
 
         for (const back of list) {
             words = words.trim() === "" ? back.text : `${back.text}\n${words}`;
@@ -1021,7 +1068,7 @@ export function Composer() {
             box.current?.focus();
             box.current?.setSelectionRange(at, at);
         });
-    }, [conversationId, sending, takenBack, request]);
+    }, [conversationId, sending, takenBack, request, personId]);
     useEffect(() => {
         const draft = drafts.get(conversationId);
 
@@ -1308,10 +1355,12 @@ export function Composer() {
         });
     };
 
-    /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once. */
-    const choose = (command) => {
-        if (command.args || command.template) {
-            edit(`/${command.name} `);
+    /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
+    const choose = (command, { completeOnly = false } = {}) => {
+        if (completeOnly || command.args || command.template) {
+            const space = command.args || command.template ? " " : "";
+
+            edit(`/${command.name}${space}`);
             focusEnd();
         } else if (strips.length > 0 || quoted.length > 0) {
             notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
@@ -1358,6 +1407,13 @@ export function Composer() {
 
         if (command === "") {
             return notify("info", "Say which command to run, such as !git status.");
+        }
+
+        if (store.state.connection === "closed") {
+            store.reconnectNow?.();
+            notify("error", "You appear to be offline — reconnecting. Try again in a moment.");
+
+            return;
         }
 
         const record = beginSend(conversationId, { text, files: [] }, ["shell", full]);
@@ -1420,6 +1476,13 @@ export function Composer() {
 
         if (shell) {
             return runShell(full);
+        }
+
+        if (store.state.connection === "closed") {
+            store.reconnectNow?.();
+            notify("error", "You appear to be offline — reconnecting. Try again in a moment.");
+
+            return;
         }
 
         const attachments = files
@@ -1504,6 +1567,21 @@ export function Composer() {
         }
     };
 
+    // Withdraw a queued message; for the user's own text message, offer a one-tap restore into the box.
+    const withdrawQueued = async (item) => {
+        const ownText =
+            item.by === me?.id && !queuedReports(item)
+                ? (item.text ?? "").replace(FROM, "").trim()
+                : "";
+        const ok = await attempt(() => actions.withdraw(item.id));
+
+        if (ok && ownText !== "") {
+            notify("info", "Withdrew queued message. Tap to put it back in the box.", () =>
+                insertIntoComposer(ownText),
+            );
+        }
+    };
+
     /** Put a message sent before into the box, to send again or change. */
     const recall = (value, at = value.length) => {
         edit(value, at);
@@ -1511,9 +1589,9 @@ export function Composer() {
     };
 
     /**
-     * ↑ in an empty box, or with the caret at its very start, goes back through what was sent; once going back, ↑ on
-     * the first line goes further and ↓ on the last line comes forward, then to the draft. A draft is never replaced by
-     * moving the caret up through it.
+     * ↑ in an empty box, or a deliberate (non-repeat) press at caret 0, goes back through what was sent; once going
+     * back, ↑ on the first line goes further and ↓ on the last line comes forward, then to the draft. Holding ↑ to
+     * walk up a multi-line draft stops at caret 0 without wiping the draft.
      */
     const browseHistory = (event) => {
         const element = event.currentTarget;
@@ -1527,7 +1605,7 @@ export function Composer() {
         if (event.key === "ArrowUp") {
             const starts =
                 text === "" ||
-                element.selectionStart === 0 ||
+                (element.selectionStart === 0 && !event.repeat) ||
                 (browsing !== null && !text.slice(0, element.selectionStart).includes("\n"));
 
             if (!starts) {
@@ -1692,13 +1770,17 @@ export function Composer() {
                 return;
             }
 
-            // Tab completes; Enter completes too, unless the name is typed out already, which runs it.
+            // Tab always completes into the box without executing; Enter executes unless still completing.
+            if (event.key === "Tab") {
+                event.preventDefault();
+                choose(chosen, { completeOnly: true });
+
+                return;
+            }
+
             const typedOut = parsed && text.trim() === `/${chosen.name}`;
 
-            if (
-                event.key === "Tab" ||
-                (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut)
-            ) {
+            if (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut) {
                 event.preventDefault();
                 choose(chosen);
 
@@ -1972,14 +2054,48 @@ export function Composer() {
               : ` · ${users.find((user) => user.id === item.by)?.name ?? "someone"}`;
 
     useDock(dock);
-    // View only now, or someone else took the wheel: the box goes, and dictation with it.
-    const writes = !collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id));
+    const unavailable = view.workspaceUnavailable ?? null;
+    // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
+    const writes =
+        unavailable === null &&
+        (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
         if (!writes) {
             dictation.stop(true);
         }
     }, [writes]);
+
+    if (unavailable !== null) {
+        const archived =
+            store.state.sessions.find((session) => session.id === conversationId)?.archived ===
+            true;
+
+        return html`<footer class="composer-wrap" data-part="composer">
+            <div class="dock" data-part="dock" ref=${dock}>
+                <${TypingLine} where="pi" />
+                <${SubagentsBar} />
+            </div>
+            <${ParentSessionButton} />
+            <div class="view-only workspace-unavailable" data-part="workspace-unavailable">
+                <span><strong>Read-only.</strong> ${unavailable}</span>
+                ${
+                    !archived &&
+                    canSteer() &&
+                    html`<button
+                        class="button small"
+                        onClick=${() =>
+                            attempt(() =>
+                                actions.updateSession(conversationId, { archived: true }),
+                            )}
+                    >
+                        Archive session
+                    </button>`
+                }
+            </div>
+            <${StatusLine} />
+        </footer>`;
+    }
 
     if (collab() && !canSteer()) {
         return html`<footer class="composer-wrap" data-part="composer">
@@ -2006,6 +2122,23 @@ export function Composer() {
         agent?.thinkingLevel && agent.thinkingLevel !== "off" && agent.reasoning
             ? agent.thinkingLevel
             : null;
+    const mod = APPLE ? "⌘" : "Ctrl+";
+    const sendLabel = busy && sendMode === "interrupt" ? "Interrupt and send" : "Send";
+    const sendTitle = !busy
+        ? coarse
+            ? "Send"
+            : "Send (Enter)"
+        : sendMode === "interrupt"
+          ? coarse
+              ? "Interrupt & send"
+              : "Interrupt & send (Enter)"
+          : sendMode === "followUp"
+            ? coarse
+                ? "Queue"
+                : `Queue (Enter · ${mod}Enter to steer)`
+            : coarse
+              ? "Steer"
+              : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
@@ -2021,8 +2154,15 @@ export function Composer() {
             ${
                 inbox.length > 0 &&
                 html`<div class="inbox">
-                    ${inbox.map(
-                        (item) => html`<div class="queued">
+                    ${inbox.map((item) => {
+                        const mine =
+                            item.by !== undefined &&
+                            item.by === me?.id &&
+                            canSteer() &&
+                            !blocked &&
+                            (item.mode === "steer" || item.mode === "followUp");
+
+                        return html`<div class="queued" key=${item.id}>
                             <span class="queued-mode">
                                 ${queuedMode(item)}
                                 <span class="muted">${queuedBy(item)}</span>
@@ -2033,7 +2173,26 @@ export function Composer() {
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
                                 ${queuedText(item)}
+                                ${
+                                    mine &&
+                                    html`<${Icon}
+                                        name="chevron"
+                                        size=${12}
+                                        class=${`queued-chev ${reading === item.id ? "open" : ""}`}
+                                    />`
+                                }
                             </button>
+                            ${
+                                mine &&
+                                reading !== item.id &&
+                                html`<button
+                                    class="link small queued-edit"
+                                    title="Take it back into the message box to change it"
+                                    onClick=${() => editQueued(item)}
+                                >
+                                    Edit
+                                </button>`
+                            }
                             ${
                                 canSteer() &&
                                 (!blocked || item.by === me?.id) &&
@@ -2041,7 +2200,7 @@ export function Composer() {
                                     class="icon-button small queued-remove"
                                     aria-label=${queuedReports(item) ? "Discard these reports" : "Withdraw"}
                                     title=${queuedReports(item) ? "Discard these reports: Pi will not get them" : "Withdraw"}
-                                    onClick=${() => attempt(() => actions.withdraw(item.id))}
+                                    onClick=${() => void withdrawQueued(item)}
                                 >
                                     <${Icon} name="close" size=${13} />
                                 </button>`
@@ -2049,11 +2208,7 @@ export function Composer() {
                             ${
                                 // Tapped open, one's own message: move it, or send it now. Only its sender can.
                                 reading === item.id &&
-                                item.by !== undefined &&
-                                item.by === me?.id &&
-                                canSteer() &&
-                                !blocked &&
-                                (item.mode === "steer" || item.mode === "followUp") &&
+                                mine &&
                                 html`<div class="queued-actions">
                                     <button
                                         class="button small"
@@ -2098,8 +2253,8 @@ export function Composer() {
                                     </button>
                                 </div>`
                             }
-                        </div>`,
-                    )}
+                        </div>`;
+                    })}
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
@@ -2154,6 +2309,28 @@ export function Composer() {
                           }
                       </div>`
                   }
+                ${
+                    browsing !== null &&
+                    !searching &&
+                    html`<div class="command-hint history-hint" data-part="history-hint">
+                        <span class="muted">History · ↓ back to draft</span>
+                        ${" "}
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { draft, pieces: saved } = browsing;
+
+                                setBrowsing(null);
+                                recall(draft);
+                                keepPieces(saved);
+                            }}
+                        >
+                            Back to draft
+                        </button>
+                    </div>`
+                }
                 ${
                     shell &&
                     html`<div class="command-hint">
@@ -2429,8 +2606,10 @@ export function Composer() {
                         onPaste=${onPaste}
                         enterkeyhint=${coarse ? "enter" : "send"}
                     ></textarea>
-                    <div class="composer-row" data-part="composer-tools">
-                        ${slotItems("composer", { picker, agent, level, view }).map(({ node }) => node)}
+                    <${ComposerRow}
+                        context=${{ picker, agent, level, view, dictation, busy, filled }}
+                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
+                    >
                         <input
                             ref=${picker}
                             type="file"
@@ -2492,11 +2671,11 @@ export function Composer() {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
-                            aria-label="Send"
-                            title=${coarse ? "Send" : "Send (Enter)"}
+                            aria-label=${sendLabel}
+                            title=${sendTitle}
                             disabled=${!canSend}
                             onClick=${send}
                         >
@@ -2507,7 +2686,7 @@ export function Composer() {
                             }
                         </button>
                         ${busy && html`<${StopButton} />`}
-                    </div>
+                    <//>
                 </div>`
         }
         <${StatusLine} />
@@ -2528,6 +2707,13 @@ defineItem("composer", {
     id: "core:attach",
     label: "Attach files",
     order: 200,
+    // Where the model's name would be cut short, in a box up to 480px wide, it folds into ⋯ (`composer-more.js`).
+    fold: 2,
+    more: ({ picker }) => ({
+        name: "Attach files",
+        icon: "clip",
+        run: () => picker.current?.click(),
+    }),
     render: ({ picker }) =>
         html`<button
             class="icon-button attach-button"
@@ -2561,9 +2747,18 @@ defineItem("composer", {
     id: "core:plan",
     label: "Plan",
     order: 400,
+    // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
+    fold: 1,
+    more: ({ view }) =>
+        planShown(view) && {
+            name: "Plan",
+            icon: "plan",
+            toggle: true,
+            on: view.plan?.on === true,
+            run: () => attempt(() => actions.setPlan(!view.plan?.on)),
+        },
     render: ({ view }) =>
-        planAvailable() &&
-        view.conversation?.kind !== "subagent" &&
+        planShown(view) &&
         html`<button
             class=${`plan-chip ${view.plan?.on ? "on" : ""}`}
             data-part="composer-button plan-chip"
@@ -2575,6 +2770,9 @@ defineItem("composer", {
             Plan
         </button>`,
 });
+
+/** Whether Plan shows in a session's message box: not in a subagent's. */
+const planShown = (view) => planAvailable() && view.conversation?.kind !== "subagent";
 
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
@@ -2632,10 +2830,14 @@ function PlacesButton() {
 
 /**
  * The status line's shorter forms, in the order a narrow line takes them until it fits on one row: shorter words and
- * gaps, no "1 here" while you are alone, extensions' items' short forms, the guard's and the context's labels, then the
- * cache, then the wait for the first token.
+ * gaps, no "1 here" while you are alone, extensions' items' short forms, the guard's and the context's labels, the
+ * usage's window ("7d"), then the cache, the usage's "used" and word, the wait for the first token, and last the
+ * usage's meter ("41%" alone).
  */
-const SHORTER = ["words", "here", "ext", "guard", "context", "cache", "wait"];
+const SHORTER = [
+    ...["words", "here", "ext", "guard", "context", "window", "cache"],
+    ...["used", "wait", "bare"],
+];
 /** What each status line was last fitted for: its text. Its width is the observer's to watch. */
 const fitted = new WeakMap();
 
@@ -2782,12 +2984,21 @@ defineItem("status", {
     render() {
         const { connection } = store.state;
 
-        return (
-            connection !== "open" &&
-            html`<span class="warn">
-                ${connection === "connecting" ? "connecting…" : "reconnecting…"}
-            </span>`
-        );
+        if (connection === "open") {
+            return null;
+        }
+
+        const closed = connection === "closed";
+
+        return html`<button
+            type="button"
+            class="warn status-reconnect"
+            data-part="status-connection"
+            title="Try reconnecting now"
+            onClick=${() => store.reconnectNow?.()}
+        >
+            ${closed ? "Offline · Reconnect" : "Reconnecting…"}
+        </button>`;
     },
 });
 defineItem("status", {
@@ -2838,24 +3049,126 @@ function contextFill() {
 const contextTitle = ({ used, window, about }) =>
     `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context`;
 
+/** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
+function ContextItem() {
+    const fill = contextFill();
+    const { view, me } = store.state;
+    const [open, setOpen] = useState(false);
+    const [anchor, setAnchor] = useState(null);
+    const wrap = useRef(null);
+
+    const close = () => setOpen(false);
+
+    useBack(open, close);
+    useLayoutEffect(() => {
+        if (!open) {
+            return;
+        }
+
+        const place = () => setAnchor(popAnchor(".status-line .context"));
+
+        place();
+
+        const outside = (event) => !wrap.current?.contains(event.target) && close();
+
+        const onKey = (event) => {
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            }
+        };
+
+        addEventListener("pointerdown", outside, true);
+        addEventListener("keydown", onKey, true);
+        addEventListener("resize", place);
+
+        return () => {
+            removeEventListener("pointerdown", outside, true);
+            removeEventListener("keydown", onKey, true);
+            removeEventListener("resize", place);
+        };
+    }, [open]);
+
+    if (!fill) {
+        return null;
+    }
+
+    const busy = view.live?.busy === true;
+    const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
+    const canAct = canSteer() && !busy && !blocked;
+
+    return html`<span class="context-wrap" ref=${wrap}>
+        <button
+            type="button"
+            class="context"
+            data-part="status-context"
+            aria-haspopup="dialog"
+            aria-expanded=${open ? "true" : "false"}
+            title=${contextTitle(fill)}
+            onClick=${() => setOpen(!open)}
+        >
+            <span class="word">context</span>
+            <span class=${`meter ${contextLevel(fill.percent)}`} aria-hidden="true">
+                <span style=${`width:${fill.percent}%`}></span>
+            </span>
+            <span class="num">${fill.about}${fill.percent}%</span>
+        </button>
+        ${
+            open &&
+            html`<div
+                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
+                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 280) })}
+                role="dialog"
+                aria-label="Context usage"
+            >
+                <div class="context-pop-body">
+                    <div class="context-pop-head">
+                        <span class="small">Context</span>
+                        <span class="num small">${fill.about}${fill.percent}%</span>
+                    </div>
+                    <span class=${`meter big ${contextLevel(fill.percent)}`} aria-hidden="true">
+                        <span style=${`width:${fill.percent}%`}></span>
+                    </span>
+                    <div class="muted small num">
+                        ${fill.about}${fill.used.toLocaleString()} / ${fill.window.toLocaleString()} tokens
+                    </div>
+                    ${
+                        canAct &&
+                        html`<div class="context-pop-actions">
+                            <button
+                                type="button"
+                                class="button small"
+                                onClick=${() => {
+                                    close();
+                                    void attempt(() => actions.compact());
+                                }}
+                            >
+                                Compact context
+                            </button>
+                            <button
+                                type="button"
+                                class="button small"
+                                onClick=${() => {
+                                    close();
+                                    void attempt(() => actions.reset());
+                                }}
+                            >
+                                New context
+                            </button>
+                        </div>`
+                    }
+                </div>
+            </div>`
+        }
+    </span>`;
+}
+
 defineItem("status", {
     id: "core:context",
     label: "Context",
     order: 300,
-    render() {
-        const fill = contextFill();
-
-        return (
-            fill &&
-            html`<span class="context" title=${contextTitle(fill)}>
-                <span class="word">context</span>
-                <span class=${`meter ${contextLevel(fill.percent)}`} aria-hidden="true">
-                    <span style=${`width:${fill.percent}%`}></span>
-                </span>
-                <span class="num">${fill.about}${fill.percent}%</span>
-            </span>`
-        );
-    },
+    render: () => (contextFill() ? html`<${ContextItem} />` : null),
     detail() {
         const fill = contextFill();
 
@@ -2877,6 +3190,117 @@ defineItem("status", {
     detail: () =>
         cacheRate() !== undefined &&
         `${Math.round(cacheRate() * 100)}% of the input came from the cache`,
+});
+
+/** Whether the session's provider should show in the status line: live numbers/hold, or an on-demand subscription check. */
+function canShowUsage(view, now) {
+    if (view === null) {
+        return false;
+    }
+
+    if (summary(view, now) !== null) {
+        return true;
+    }
+
+    return (
+        view.provider.refreshable === true && (view.state === "no-data" || view.state === "reset")
+    );
+}
+
+/**
+ * How much of the open session's provider's limits is left, from its last response or an on-demand subscription check
+ * (the owner's, `usage.js`): the tightest window ("7d 41% used"), then "41% used", then "41%". Low and limited keep a
+ * mark and a word. Refreshable subscriptions with no numbers yet still show a compact button that fetches on click.
+ */
+function UsageItem() {
+    useMinute();
+
+    const now = serverNow();
+    const view = sessionUsage(now);
+
+    if (!canShowUsage(view, now)) {
+        return null;
+    }
+
+    const words = summary(view, now);
+    const open = store.state.sheet?.type === "usage";
+
+    if (!words) {
+        const label = view.state === "reset" ? "Reset" : "Usage";
+        const aria =
+            view.state === "reset"
+                ? `${view.provider.name} usage: window reset. Click to check latest usage.`
+                : `${view.provider.name} usage: click to check latest usage.`;
+
+        return html`<button
+            class="usage-now usage-idle"
+            data-part="status-usage"
+            data-state=${view.state}
+            aria-haspopup="dialog"
+            aria-expanded=${open}
+            aria-label=${aria}
+            title=${aria}
+            onClick=${() => (open ? closeSheet() : openUsage("item"))}
+        >
+            <${Icon} path=${USAGE_ICONS.gauge} size=${12} class="gauge" />
+            <span class="val">${label}</span>
+        </button>`;
+    }
+
+    const { window, state, until } = view;
+    const limited = state === "limited";
+    const countText = limited && until !== undefined ? hoursMinutes(until - now) : "";
+
+    return html`<button
+        class=${`usage-now ${limited && countText === "" ? "no-count" : ""}`}
+        data-part="status-usage"
+        data-state=${state}
+        aria-haspopup="dialog"
+        aria-expanded=${open}
+        aria-label=${words.aria}
+        title=${words.aria}
+        onClick=${() => (open ? closeSheet() : openUsage("item"))}
+    >
+        ${limited && html`<${Icon} name="clock" size=${12} />`}
+        ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}
+        ${state === "ok" && html`<${Icon} path=${USAGE_ICONS.gauge} size=${12} class="gauge" />`}
+        ${
+            limited
+                ? html`<span class="word">Limited</span>`
+                : state === "low" && html`<span class="word">Low</span>`
+        }
+        ${!limited && window.tag !== "" && html`<span class="tag">${window.tag}</span>`}
+        ${!limited && html`<${UsageMeter} state=${state} used=${usedShare(window)} />`}
+        <span class="val">
+            <span class="num">${limited ? countText : percent(window)}</span>
+            ${limited ? "" : html`<span class="used"> used</span>`}
+        </span>
+    </button>`;
+}
+
+defineItem("status", {
+    id: "core:usage",
+    label: "Provider usage",
+    note: "For the owner. The model sheet still shows it when hidden",
+    order: 450,
+    render: () => {
+        const now = serverNow();
+        const view = sessionUsage(now);
+
+        return canShowUsage(view, now) ? html`<${UsageItem} />` : null;
+    },
+    detail: () => {
+        const now = serverNow();
+        const view = sessionUsage(now);
+
+        if (!canShowUsage(view, now)) {
+            return null;
+        }
+
+        return (
+            summary(view, now)?.aria ?? `${view.provider.name} usage: click to check latest usage.`
+        );
+    },
 });
 
 /**
@@ -2918,7 +3342,7 @@ function backgroundNow() {
 }
 
 const backgroundTitle = (count) =>
-    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch ${count === 1 ? "it" : "them"}, or Running now to stop one`;
+    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch or stop ${count === 1 ? "it" : "them"}`;
 
 defineItem("status", {
     id: "core:background",

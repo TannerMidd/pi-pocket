@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { actions, api, attempt, closeSheet, openSheet, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";
-import { favoriteModels } from "../model-favorites.js";
+import { favoriteModels, setModelFavorite } from "../model-favorites.js";
+import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
+import { summary, USAGE_ICONS, usedShare } from "../usage.js";
 import {
     anchorStyle,
     BOTTOM_SHEETS,
@@ -13,6 +15,7 @@ import {
     MODEL_SEARCH_AT,
     popAnchor,
     scrimPress,
+    Spinner,
 } from "../ui.js";
 
 /** Over the message box the picker is 330px wide; on a phone, the width `popAnchor` gives. */
@@ -57,6 +60,52 @@ const matches = (model, query) => {
         .every((word) => haystack.includes(word));
 };
 
+/** What the usage row says of the session's provider: its tightest window, or why it has none. */
+function usageWords(view, now) {
+    const words = summary(view, now);
+
+    if (words !== null) {
+        return words.text;
+    }
+
+    return view.state === "no-data"
+        ? "no usage yet"
+        : view.state === "not-reported"
+          ? "does not report usage"
+          : view.state === "ok"
+            ? "limits open"
+            : "reset, waiting for new numbers";
+}
+
+/** One row over the models: the session's provider and how much of its limits is left, opening every provider's. */
+function UsageRow() {
+    const now = serverNow();
+    const view = sessionUsage(now);
+
+    if (view === null) {
+        return null;
+    }
+
+    const { state, window } = view;
+    const numbers = (state === "ok" || state === "low") && window?.left !== undefined;
+
+    return html`<button
+        class="model-usage"
+        data-part="model-usage"
+        data-state=${state}
+        onClick=${() => openUsage("model")}
+    >
+        <span class="model-usage-name">${view.provider.name}</span>
+        <span class="model-usage-what">
+            ${state === "limited" && html`<${Icon} name="clock" size=${12} />`}
+            ${state === "low" && html`<${Icon} path=${USAGE_ICONS.warn} size=${12} />`}
+            ${numbers && html`<${UsageMeter} state=${state} used=${usedShare(window)} />`}
+            <span>${usageWords(view, now)}</span>
+        </span>
+        <span class="model-usage-all">All providers <${Icon} name="chevron" size=${12} /></span>
+    </button>`;
+}
+
 /**
  * The model picker: a menu that opens up from the message box's model chip, with the current model first and checked,
  * and how hard Pi thinks below, then, for the owner, Make default. Arrows and Enter pick, and Tab switches between the
@@ -88,6 +137,7 @@ export function ModelPicker() {
     const choices = showAll || scopedModels.length === 0 ? models : scopedModels;
     const favorites = new Set(favoriteModels());
     const [favoritesOnly, setFavoritesOnly] = useState(false);
+    const [saving, setSaving] = useState(null);
     const isFavorite = (model) => favorites.has(`${model.provider}/${model.id}`);
     // Decided once: a search box that went away when emptied would take the caret with it.
     const [searchable] = useState(() => models.length > MODEL_SEARCH_AT || query !== "");
@@ -98,6 +148,7 @@ export function ModelPicker() {
     const box = useRef(null);
     const search = useRef(null);
     const list = useRef(null);
+    const alive = useRef(true);
     // Arrows scroll the list to the model they reach; the mouse does not, or the list would run away under it.
     const keyed = useRef(false);
     const agent = view.agent;
@@ -130,6 +181,16 @@ export function ModelPicker() {
                 Number(isCurrent(b)) - Number(isCurrent(a)) ||
                 Number(isFavorite(b)) - Number(isFavorite(a)),
         );
+    const allHasMatches =
+        !showAll &&
+        scopedModels.length > 0 &&
+        query.trim() !== "" &&
+        models.some((model) => (!favoritesOnly || isFavorite(model)) && matches(model, query));
+    const lockedReason =
+        pipId !== undefined && view.conversation?.id !== pipId
+            ? "Loading PiP — model and thinking controls will unlock in a moment."
+            : "PiP is working — wait for it to finish before changing model or thinking.";
+    const busy = saving !== null;
     // The list can change while the picker is open.
     const active = Math.max(0, Math.min(picked, shown.length - 1));
     // The session's model and level are the default already.
@@ -147,6 +208,7 @@ export function ModelPicker() {
         );
 
     useEffect(() => {
+        alive.current = true;
         // The default's picker has no chip to open from: it stays in the middle.
         const place = () => setAnchor(forDefault || pipId !== undefined ? null : modelAnchor());
         const onKey = (event) => event.key === "Escape" && closeSheet();
@@ -160,6 +222,7 @@ export function ModelPicker() {
         });
 
         return () => {
+            alive.current = false;
             removeEventListener("resize", place);
             visualViewport?.removeEventListener("resize", place);
             removeEventListener("keydown", onKey);
@@ -175,28 +238,49 @@ export function ModelPicker() {
     }, [active]);
 
     const pick = (model) => {
-        if (locked) {
+        if (locked || busy) {
             return;
         }
 
+        const spec = `${model.provider}/${model.id}`;
+
         // The default's picker stays open, for its thinking level.
         if (forDefault) {
-            return isCurrent(model) ? undefined : setDefault(model, level);
-        }
-
-        attempt(async () => {
-            if (!isCurrent(model)) {
-                await configure({ model: { provider: model.provider, modelId: model.id } });
+            if (isCurrent(model)) {
+                return;
             }
 
+            setSaving(spec);
+            void setDefault(model, level).finally(() => alive.current && setSaving(null));
+
+            return;
+        }
+
+        if (isCurrent(model)) {
             closeSheet();
-        });
+
+            return;
+        }
+
+        setSaving(spec);
+        void attempt(async () => {
+            await configure({ model: { provider: model.provider, modelId: model.id } });
+            closeSheet();
+        }).finally(() => alive.current && setSaving(null));
     };
 
-    const think = (each) =>
-        forDefault
+    const think = (each) => {
+        if (locked || busy) {
+            return;
+        }
+
+        setSaving(`think:${each}`);
+        const run = forDefault
             ? setDefault(defaultModel, each)
             : attempt(() => configure({ thinkingLevel: each }));
+
+        void run.finally(() => alive.current && setSaving(null));
+    };
 
     // Arrows and Enter move through the models, and Tab switches scoped and all, from the search box or the picker
     // itself, not from its other buttons: there Tab and Shift+Tab move the focus as anywhere else.
@@ -304,6 +388,7 @@ export function ModelPicker() {
                     <${Icon} name="key" size=${13} /> Providers
                 </button>
             </header>
+            ${pipId === undefined && !forDefault && html`<${UsageRow} />`}
             ${
                 searchable &&
                 html`<label class="search pop-menu-search">
@@ -345,6 +430,12 @@ export function ModelPicker() {
                     </button>
                 </div>`
             }
+            ${
+                locked &&
+                html`<div class="pop-menu-note muted small model-locked" role="status">
+                    ${lockedReason}
+                </div>`
+            }
             <div class="pop-menu-list" ref=${list} role="listbox" aria-label="Models">
                 ${
                     models.length === 0 &&
@@ -355,43 +446,81 @@ export function ModelPicker() {
                 ${
                     models.length > 0 &&
                     shown.length === 0 &&
-                    html`<p class="muted pop-menu-note">
-                        ${favoritesOnly && query.trim() === "" ? "No favorites in this model scope." : `No model matches “${query.trim()}”.`}
-                    </p>`
+                    html`<div class="muted pop-menu-note model-empty">
+                        <p>
+                            ${favoritesOnly && query.trim() === "" ? "No favorites in this model scope." : `No model matches “${query.trim()}”.`}
+                        </p>
+                        ${
+                            allHasMatches &&
+                            html`<button
+                                type="button"
+                                class="button small"
+                                onClick=${() => {
+                                    setShowAll(true);
+                                    setPicked(0);
+                                }}
+                            >
+                                Show all models
+                            </button>`
+                        }
+                    </div>`
                 }
-                ${shown.map(
-                    (model, index) => html`<button
-                        key=${`${model.provider}/${model.id}`}
-                        class=${`pop-menu-row ${index === active ? "on" : ""} ${isCurrent(model) ? "current" : ""}`}
-                        role="option"
-                        aria-selected=${isCurrent(model)}
-                        disabled=${locked}
-                        title=${`${model.provider}/${model.id} · ${formatTokens(model.contextWindow)} context${model.images ? " · images" : ""}`}
-                        onMouseMove=${() => index !== active && setPicked(index)}
-                        onClick=${() => pick(model)}
-                    >
-                        <span class="pop-menu-row-text">
-                            <span class="pop-menu-row-name">${model.name}</span>
-                            <span class="pop-menu-row-sub">
-                                ${model.provider}${!forDefault && isDefault(model) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}
+                ${shown.map((model, index) => {
+                    const spec = `${model.provider}/${model.id}`;
+                    const starred = isFavorite(model);
+                    const pending = saving === spec;
+
+                    return html`<div class="model-row-wrap" key=${spec}>
+                        <button
+                            class=${`pop-menu-row ${index === active ? "on" : ""} ${isCurrent(model) ? "current" : ""}`}
+                            role="option"
+                            aria-selected=${isCurrent(model)}
+                            disabled=${locked || busy}
+                            title=${`${spec} · ${formatTokens(model.contextWindow)} context${model.images ? " · images" : ""}`}
+                            onMouseMove=${() => index !== active && setPicked(index)}
+                            onClick=${() => pick(model)}
+                        >
+                            <span class="pop-menu-row-text">
+                                <span class="pop-menu-row-name">${model.name}</span>
+                                <span class="pop-menu-row-sub">
+                                    ${model.provider}${!forDefault && isDefault(model) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}
+                                </span>
                             </span>
-                        </span>
-                        ${isFavorite(model) && html`<${Icon} name="star" size=${14} />`}
-                        ${isCurrent(model) && html`<${Icon} name="check" size=${14} />`}
-                    </button>`,
-                )}
+                            ${pending ? html`<${Spinner} />` : isCurrent(model) && html`<${Icon} name="check" size=${14} />`}
+                        </button>
+                        <button
+                            type="button"
+                            class="icon-button model-favorite model-row-star"
+                            aria-label=${starred ? `Unstar ${model.name}` : `Star ${model.name}`}
+                            aria-pressed=${starred}
+                            title=${starred ? "Remove from favorites" : "Add to favorites"}
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${(event) => {
+                                event.stopPropagation();
+
+                                if (favoritesOnly && starred && favorites.size <= 1) {
+                                    setFavoritesOnly(false);
+                                }
+
+                                setModelFavorite(spec, !starred);
+                            }}
+                        >
+                            <${Icon} name="star" size=${14} />
+                        </button>
+                    </div>`;
+                })}
             </div>
             ${
                 reasoning &&
                 html`<div class="pop-menu-foot">
-                    <div class="label">Thinking</div>
+                    <div class="label">Thinking${saving?.startsWith("think:") ? " · saving…" : ""}</div>
                     <div class="segmented model-levels" role="radiogroup" aria-label="Thinking">
                         ${levels.map(
                             (each) =>
                                 html`<button
                                     role="radio"
                                     aria-checked=${level === each}
-                                    disabled=${locked}
+                                    disabled=${locked || busy}
                                     class=${level === each ? "on" : ""}
                                     onClick=${() => think(each)}
                                 >

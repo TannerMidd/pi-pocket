@@ -85,7 +85,7 @@ function startValue(field, values) {
 }
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { html, useEffect, useRef, useState } = pocket;
 
     let data = null;
     let failure = null;
@@ -685,6 +685,13 @@ export default function setup(pocket) {
         const [error, setError] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
+        const keepRef = useRef(null);
+
+        useEffect(() => {
+            if (removing) {
+                keepRef.current?.focus();
+            }
+        }, [removing]);
 
         const set = (key, value) => setForm((before) => ({ ...before, [key]: value }));
         const setValue = (name, value) =>
@@ -826,7 +833,7 @@ export default function setup(pocket) {
                     onInput=${(event) => set("owners", event.currentTarget.value)}
                 ></textarea>
                 <div class="muted small">
-                    The IDs of your own accounts on this service. Pi reads them as trusted.
+                    Only authenticated account IDs match. HTTP and RSS have none.
                 </div>
             </div>
             ${
@@ -883,13 +890,29 @@ export default function setup(pocket) {
             ${error && html`<div class="error-box">${error}</div>`}
             ${
                 removing
-                    ? html`<div class="relay-confirm">
+                    ? html`<div
+                          class="relay-confirm"
+                          role="alertdialog"
+                          aria-label=${`Remove ${connector.name}?`}
+                          onKeyDown=${(event) => {
+                              if (
+                                  event.key === "Escape" &&
+                                  !event.isComposing &&
+                                  event.keyCode !== 229
+                              ) {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  setRemoving(false);
+                              }
+                          }}
+                      >
                           <p>${`Remove ${connector.name}? Its messages stop.`}</p>
                           <p class="muted small">This cannot be undone.</p>
                           <div class="relay-buttons">
                               <button
                                   class="button"
                                   type="button"
+                                  ref=${keepRef}
                                   disabled=${saving}
                                   onClick=${() => setRemoving(false)}
                               >

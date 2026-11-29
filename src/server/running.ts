@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type TaskGraphNode } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import { UPLOAD_INPUT } from "./entry-format.ts";
 import { projectEntry } from "./projection.ts";
 import { FollowsDoc, RepoWatchesDoc, ScheduleDoc, SubagentsDoc, WatchDoc } from "./docs.ts";
 import { COMMAND_TASK } from "./extension-commands.ts";
@@ -47,7 +48,13 @@ export type BoardSession = RunningSession & {
     /** What Pi spent in it, its subagents included. */
     spent: number;
     /** The oldest call waiting for approval there, as the session list shows it. */
-    approval?: { tool: string; subject: string; since: number };
+    approval?: {
+        tool: string;
+        subject: string;
+        since: number;
+        approvalConversationId: number;
+        subagent?: string;
+    };
     /** The last message sent to it, which its run works on: who sent it, when, and its text, cut at `PROMPT_CHARS`. */
     prompt?: BoardPrompt;
 };
@@ -386,7 +393,7 @@ async function lastPrompt(app: PocketApp, id: ConversationId): Promise<BoardProm
                 break;
             }
 
-            if (entry.kind !== "pi.user") {
+            if (entry.kind !== "pi.user" && entry.kind !== UPLOAD_INPUT) {
                 continue;
             }
 
@@ -458,7 +465,16 @@ function upcomingOf(id: string, next: number, every: Repeat | undefined, zone: s
 export async function runningBoard(app: PocketApp, user: User): Promise<RunningBoard> {
     const running = await runningNow(app, user);
     const listed = new Map(app.sessions(user).map((session) => [session.id, session]));
-    const oldest = new Map<number, { tool: string; subject: string; since: number }>();
+    const oldest = new Map<
+        number,
+        {
+            tool: string;
+            subject: string;
+            since: number;
+            approvalConversationId: number;
+            subagent?: string;
+        }
+    >();
 
     for (const approval of app.approvals.all()) {
         if (!app.canSee(user, approval.conversationId)) {
@@ -469,10 +485,22 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         const kept = oldest.get(root);
 
         if (kept === undefined || approval.createdAt < kept.since) {
+            const parent = app.parentOf(approval.conversationId);
+            const subagent =
+                parent === undefined
+                    ? undefined
+                    : Object.entries(
+                          (await app.harness.snapshot(SubagentsDoc, parent, context))?.agents ?? {},
+                      ).find(
+                          ([, record]) => record.conversationId === approval.conversationId,
+                      )?.[0];
+
             oldest.set(root, {
                 tool: approval.tool,
                 subject: approval.subject.slice(0, 200),
                 since: approval.createdAt,
+                approvalConversationId: Number(approval.conversationId),
+                ...(subagent === undefined ? {} : { subagent }),
             });
         }
     }

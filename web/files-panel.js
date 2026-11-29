@@ -163,6 +163,12 @@ function TreeFolder({ path, depth, ctx }) {
         return html`<div class="ft-row muted small" style=${`--depth:${depth}`}>${folder.error}</div>`;
     }
 
+    if (folder.entries.length === 0) {
+        return html`<div class="ft-row muted small" style=${`--depth:${depth}`}>
+            <em>(empty)</em>
+        </div>`;
+    }
+
     return html`${folder.entries.map((entry) => {
         const full = `${path}/${entry.name}`;
         const open = entry.dir && ctx.expanded.has(full);
@@ -271,7 +277,7 @@ function ResizeEdge() {
         class="resize-handle files-resize"
         role="separator"
         aria-orientation="vertical"
-        title="Drag to resize"
+        title="Drag to resize · double-click to reset"
         onPointerDown=${start}
         onDblClick=${reset}
     ></div>`;
@@ -538,6 +544,7 @@ function FilesTab({ changes, covering }) {
                 <input
                     type="search"
                     class="ft-filter"
+                    aria-label="Go to file"
                     placeholder="Go to file"
                     value=${query}
                     onInput=${(event) => setQuery(event.currentTarget.value)}
@@ -557,11 +564,12 @@ function FilesTab({ changes, covering }) {
                 <button
                     class="icon-button"
                     type="button"
-                    title="Fold every folder"
-                    aria-label="Fold every folder"
+                    title="Collapse all folders"
+                    aria-label="Collapse all folders"
+                    disabled=${expanded.size === 0}
                     onClick=${() => update(() => new Set())}
                 >
-                    <${Icon} name="down" size=${15} />
+                    <${Icon} name="collapse" size=${15} />
                 </button>
                 <button
                     class="icon-button"

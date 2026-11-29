@@ -52,9 +52,10 @@ const MAX_NESTED_IMAGES = 4;
 const INLINE_BUDGET = 3_000 * CHARS_PER_TOKEN;
 /**
  * Declared in Only mode too: tool search loads waiting tools. The cards of `artifact`, `ask`, and `memory` read their
- * call's details, and a script's nested call keeps its details to itself.
+ * call's details, and a script's nested call keeps its details to itself. The same holds for `ui`, whose call also waits
+ * for a person, which a script cannot do.
  */
-const DECLARED = new Set([CODEMODE_TOOL, TOOL_SEARCH_TOOL_NAME, "artifact", "ask", "memory"]);
+const DECLARED = new Set([CODEMODE_TOOL, TOOL_SEARCH_TOOL_NAME, "artifact", "ask", "memory", "ui"]);
 const ONLY_GUIDE = `Your other tools are not declared. Call them only from a codemode script: \`await tools.<name>({ ...args })\`. Where this prompt says to use one of them, call it from a script. Use one script to batch independent calls (Promise.allSettled), chain them, or filter large output.`;
 
 const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox, where top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
@@ -103,7 +104,7 @@ function toolHooks(extensions: readonly Extension[]): { before: BeforeTool[]; af
 }
 
 function parked(returned: ToolExecutionResult | ToolPark): returned is ToolPark {
-    return returned.sleep !== undefined || returned.wait !== undefined;
+    return returned.kind !== undefined;
 }
 
 /** A result's text as the model would read it: text parts, then its diagnostics. */
@@ -387,8 +388,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                                 callArgs,
                                 {
                                     ...toolApi,
-                                    checkpoint:
-                                        returned.sleep?.checkpoint ?? returned.wait?.checkpoint,
+                                    checkpoint: returned.checkpoint,
                                 },
                                 scope,
                             )

@@ -42,7 +42,7 @@ The calls of codemode scripts also go through `beforeTool`.
 
 ## Send Pi on
 
-`onYield(answer, api, context)` runs after Pi's last answer. To send Pi on with another message, return `{ continue: "the message" }`. Done when does this ([goals.ts](../../src/server/extensions/goals.ts)).
+`onYield(answer, api, context)` runs after Pi's last answer. To send Pi on with another message, return `{ kind: "continue", continue: "the message" }`. Done when does this ([goals.ts](../../src/server/extensions/goals.ts)).
 
 ## Restarts
 

@@ -4,6 +4,7 @@
 // while PiP works, or has something new. The panel watches PiP's conversation through a view of its own (`pipview`
 // events), so the session behind it stays as it was.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { OUTCOME_NOTE, pipReport } from "./agent-messages.js";
 import { followUpText } from "./artifact-bridge.js";
 import { useBack } from "./back.js";
 import { boxKey, keyBox } from "./box-keys.js";
@@ -15,6 +16,7 @@ import { usePipResize } from "./pip-window.js";
 import {
     api,
     attempt,
+    closeSheet,
     giveBackQuote,
     isRow,
     navigate,
@@ -624,7 +626,7 @@ function sessionOf(anchor) {
 // ─── The panel ──────────────────────────────────────────────────────────────
 
 /** A report from a session PiP follows, or a webhook's post (with what came as `data`): folded until opened. */
-function Report({ text, label = "Report", data = null, conversationId }) {
+function Report({ text, label = "Report", data = null, outcome, conversationId }) {
     const [open, setOpen] = useState(false);
 
     return html`<div class=${`pip-report ${open ? "open" : ""}`}>
@@ -644,6 +646,13 @@ function Report({ text, label = "Report", data = null, conversationId }) {
             conversationId=${conversationId}
         />
         ${data !== null && html`<pre class="pip-report-data">${data}</pre>`}
+        ${
+            outcome &&
+            html`<div class="pip-report-outcome">
+                <b data-outcome=${outcome.key}>Outcome: ${outcome.label}</b>
+                ${OUTCOME_NOTE}
+            </div>`
+        }
     </div>`;
 }
 
@@ -687,8 +696,11 @@ function Item({ item, last, busy, conversationId }) {
             const body = written(entry.text);
 
             if (body.startsWith(REPORT)) {
+                const report = pipReport(body.slice(REPORT.length));
+
                 return html`<${Report}
-                    text=${body.slice(REPORT.length)}
+                    text=${report.text}
+                    outcome=${report.outcome}
                     conversationId=${conversationId}
                 />`;
             }
@@ -1221,6 +1233,18 @@ export function PipBoardBox({ children }) {
     </footer>`;
 }
 
+/** Open PiP's full conversation over the current route, so closing it returns to the session behind it. */
+function openFullView(id) {
+    if (id === undefined) {
+        return;
+    }
+
+    const from = store.state.conversationId;
+
+    closePip();
+    navigate(id, { over: from !== null ? { id: from } : undefined });
+}
+
 function PipPanel({ leaving, scrim }) {
     const { pip, pipView: view, me } = store.state;
     const ref = useRef(null);
@@ -1354,6 +1378,15 @@ function PipPanel({ leaving, scrim }) {
             >
                 <${Icon} name="reload" size=${18} />
             </button>
+            <button
+                class="icon-button"
+                aria-label="Open full view"
+                title="Open full view: read older messages and use the full menu"
+                disabled=${!ready}
+                onClick=${() => openFullView(id)}
+            >
+                <${Icon} name="fit" size=${18} />
+            </button>
             <button class="icon-button" aria-label="Close PiP" title="Close (Esc)" onClick=${closePip}>
                 <${Icon} name="close" size=${18} />
             </button>
@@ -1408,10 +1441,7 @@ function PipPanel({ leaving, scrim }) {
                 <button
                     type="button"
                     class="button small"
-                    onClick=${() => {
-                        closePip();
-                        navigate(id);
-                    }}
+                    onClick=${() => openFullView(id)}
                 >
                     Review
                 </button>
@@ -1553,15 +1583,19 @@ export function PipRailButton() {
     const unread = pipUnread();
 
     return html`<button
-        class=${`rail-button rail-pip ${pip?.busy ? "lit" : ""} ${pipOpen ? "open" : ""}`}
+        class=${`list-item menu-row tool-row rail-button rail-pip ${pip?.busy ? "lit" : ""} ${pipOpen ? "open" : ""}`}
         data-part="rail-button"
         data-state=${railState(pipOpen, Boolean(pip?.busy))}
         title="PiP, your assistant (Alt+A)"
         aria-label=${["PiP", pip?.busy && "working", unread && "something new"].filter(Boolean).join(", ")}
         aria-pressed=${pipOpen}
-        onClick=${togglePip}
+        onClick=${() => {
+            closeSheet();
+            togglePip();
+        }}
     >
         <${Icon} name="pip" size=${18} />
+        <span class="tool-label">PiP</span>
         ${unread && html`<span class="rail-news" aria-hidden="true"></span>`}
     </button>`;
 }

@@ -1,9 +1,25 @@
 // Find in session: messages, commands, and files, through the whole history.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
+import { fromServer } from "../seen.js";
 import { actions, closeSheet, isRow, loadEarlier, store } from "../store.js";
-import { html, Icon, Marked, plainText, Sheet, Spinner, writtenText } from "../ui.js";
+import {
+    clockTime,
+    formatWhen,
+    html,
+    Icon,
+    Marked,
+    plainText,
+    Sheet,
+    Spinner,
+    writtenText,
+} from "../ui.js";
 import { userSearchText } from "../user-search.js";
+
+/** Last search query per session so reopening Find lets the reader jump again or type to replace. */
+const lastQueries = new Map();
+
+const clock = (at) => clockTime(new Date(fromServer(at)));
 
 /** How many entries a page of earlier history has (`app.history` on the server), and how many pages find reads. */
 const HISTORY_PAGE = 400;
@@ -83,8 +99,10 @@ function speaker(entry) {
  * the messages the transcript has not drawn. Picking one scrolls the transcript to it.
  */
 export function FindSheet({ initial }) {
-    const { view } = store.state;
-    const [query, setQuery] = useState(initial);
+    const { view, conversationId } = store.state;
+    const [query, setQuery] = useState(() =>
+        initial !== undefined && initial !== "" ? initial : (lastQueries.get(conversationId) ?? ""),
+    );
     const [pick, setPick] = useState(0);
     // History before a compaction or a new context, page by page, oldest first; `done` once all of it (or as much as
     // is searched) is here.
@@ -93,7 +111,34 @@ export function FindSheet({ initial }) {
     const [wholes, setWholes] = useState(() => new Map());
     const box = useRef(null);
 
-    useEffect(() => box.current?.focus(), []);
+    useEffect(() => {
+        const element = box.current;
+
+        if (!element) {
+            return;
+        }
+
+        element.focus();
+
+        if (element.value !== "") {
+            element.select();
+        }
+    }, []);
+    useEffect(() => {
+        if (conversationId == null) {
+            return;
+        }
+
+        if (query === "") {
+            lastQueries.delete(conversationId);
+        } else {
+            lastQueries.set(conversationId, query);
+
+            if (lastQueries.size > 50) {
+                lastQueries.delete(lastQueries.keys().next().value);
+            }
+        }
+    }, [conversationId, query]);
     useEffect(() => {
         let live = true;
 
@@ -299,7 +344,18 @@ export function FindSheet({ initial }) {
                     class=${`find-result ${result === chosen ? "on" : ""}`}
                     onClick=${() => jump(result.entry)}
                 >
-                    <span class="find-who">${speaker(result.entry)}</span>
+                    <span class="find-meta">
+                        <span class="find-who">${speaker(result.entry)}</span>
+                        ${
+                            result.entry.at !== undefined &&
+                            html`<span
+                                class="find-time muted small"
+                                title=${formatWhen(fromServer(result.entry.at))}
+                            >
+                                ${clock(result.entry.at)}
+                            </span>`
+                        }
+                    </span>
                     <span class="find-snippet">
                         <${Marked} text=${result.snippet} hits=${result.hits} />
                     </span>
