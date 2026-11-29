@@ -2,7 +2,7 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
@@ -47,6 +47,37 @@ function lanAddresses(): string[] {
         .flat()
         .filter((net) => net !== undefined && net.family === "IPv4" && !net.internal)
         .map((net) => net!.address);
+}
+
+/**
+ * The machine's drive roots on Windows (`C:\`, `R:\`, …), for the folder picker. Probed at most once a minute because
+ * a mapped drive whose server is unreachable can stall `existsSync`. Empty on other platforms.
+ */
+let cachedDrives: { at: number; roots: string[] } | undefined;
+
+export function probeWindowsDrives(
+    platform: NodeJS.Platform = process.platform,
+    exists: (path: string) => boolean = existsSync,
+): string[] {
+    if (platform !== "win32") {
+        return [];
+    }
+
+    return [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        .map((letter) => `${letter}:\\`)
+        .filter((root) => exists(root));
+}
+
+function windowsDrives(): string[] {
+    if (process.platform !== "win32") {
+        return [];
+    }
+
+    if (cachedDrives === undefined || Date.now() - cachedDrives.at > 60_000) {
+        cachedDrives = { at: Date.now(), roots: probeWindowsDrives() };
+    }
+
+    return cachedDrives.roots;
 }
 
 /** The `/api` routes. Each HTTP handler makes its own, and its event streams live as long as it does. */
@@ -732,6 +763,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 home: homedir(),
                 dirs: dirs.slice(0, 1000),
                 recent,
+                drives: windowsDrives(),
             });
         }
 

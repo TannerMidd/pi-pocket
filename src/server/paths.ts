@@ -2,13 +2,13 @@
 import { homedir } from "node:os";
 import { join, relative, sep } from "node:path";
 
-/** `~` and `~/x` to absolute paths; anything else unchanged. */
+/** `~` and `~/x` (or `~\x`) to absolute paths; anything else unchanged. */
 export function expandHome(path: string): string {
     if (path === "~") {
         return homedir();
     }
 
-    if (path.startsWith("~/")) {
+    if (path.startsWith("~/") || path.startsWith("~\\")) {
         return join(homedir(), path.slice(2));
     }
 

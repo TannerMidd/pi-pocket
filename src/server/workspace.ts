@@ -195,7 +195,15 @@ export class Workspace {
             );
         }
 
-        const absolute = resolve(expandHome(path.trim() === "" ? "~" : path.trim()));
+        const trimmed = path.trim();
+        // On Windows, bare `D:` resolves to that drive's current folder rather than its root.
+        const target =
+            trimmed === ""
+                ? "~"
+                : process.platform === "win32" && /^[A-Za-z]:$/.test(trimmed)
+                  ? `${trimmed}\\`
+                  : trimmed;
+        const absolute = resolve(expandHome(target));
         let found;
 
         try {
