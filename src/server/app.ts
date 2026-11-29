@@ -4829,18 +4829,32 @@ export class PocketApp {
             throw new HttpError(400, current.detail);
         }
 
-        if (current.state === "ready" || current.state === "downloading") {
+        if (
+            current.state === "downloading" ||
+            (current.state === "ready" && current.updateAvailable !== true)
+        ) {
             return current;
         }
 
+        const updating = current.state === "ready" && current.updateAvailable === true;
         const refresh = () => void this.#refreshClients().catch(() => {});
         const run = this.localClassifier.setupModel(refresh);
 
-        this.ownerNotice("info", `${user.name} started the Pulse Nano local classifier download.`);
+        this.ownerNotice(
+            "info",
+            updating
+                ? `${user.name} started updating Pulse Nano to v${current.latestVersion ?? "latest"}.`
+                : `${user.name} started the Pulse Nano local classifier download.`,
+        );
         refresh();
         run.then(
             () => {
-                this.ownerNotice("info", "Pulse Nano local classifier is installed and ready.");
+                this.ownerNotice(
+                    "info",
+                    updating
+                        ? "Pulse Nano local classifier is updated and ready."
+                        : "Pulse Nano local classifier is installed and ready.",
+                );
 
                 if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
                     void this.localClassifier.warm().catch(() => {});

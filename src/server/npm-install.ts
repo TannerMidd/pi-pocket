@@ -52,10 +52,20 @@ export async function npmInstallKind(appRoot: string): Promise<InstallKind> {
         return "npx";
     }
 
+    const parent = await realpath(dirname(root)).catch(() => dirname(root));
+    const configured = process.env.PI_POCKET_NPM_ROOT?.trim();
+
+    if (configured !== undefined && configured !== "") {
+        const expected = await realpath(configured).catch(() => undefined);
+
+        if (expected !== undefined && parent === expected) {
+            return "npm-global";
+        }
+    }
+
     const global = await globalNpmRoot()
         .then((path) => realpath(path))
         .catch(() => undefined);
-    const parent = await realpath(dirname(root)).catch(() => dirname(root));
 
     if (global !== undefined && parent === global) {
         return "npm-global";

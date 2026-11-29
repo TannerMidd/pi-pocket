@@ -3,6 +3,7 @@
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
 import { readdirSync, statSync } from "node:fs";
+import { access } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
@@ -47,6 +48,98 @@ function lanAddresses(): string[] {
         .flat()
         .filter((net) => net !== undefined && net.family === "IPv4" && !net.internal)
         .map((net) => net!.address);
+}
+
+/**
+ * The machine's drive roots on Windows (`C:\`, `R:\`, …), for the folder picker. Probed off the
+ * main thread with a bounded timeout so an unreachable mapped network drive can never freeze the
+ * server, and refreshed in the background at most once a minute. Empty on other platforms.
+ */
+const DRIVE_PROBE_TIMEOUT_MS = 1_500;
+const DRIVE_CACHE_TTL_MS = 60_000;
+let cachedDrives: { at: number; roots: string[] } | undefined;
+let refreshingDrives: Promise<string[]> | undefined;
+
+async function defaultDriveExists(path: string): Promise<boolean> {
+    try {
+        await access(path);
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export async function probeWindowsDrives(
+    platform: NodeJS.Platform = process.platform,
+    exists: (path: string) => Promise<boolean> | boolean = defaultDriveExists,
+    timeoutMs: number = DRIVE_PROBE_TIMEOUT_MS,
+): Promise<string[]> {
+    if (platform !== "win32") {
+        return [];
+    }
+
+    const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => `${letter}:\\`);
+    const checks = await Promise.all(
+        letters.map(async (root) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+
+            try {
+                const probe = Promise.resolve()
+                    .then(() => exists(root))
+                    .catch(() => false);
+                const timed = new Promise<boolean>((resolve) => {
+                    timer = setTimeout(() => resolve(false), timeoutMs);
+                    timer.unref?.();
+                });
+
+                return (await Promise.race([probe, timed])) ? root : undefined;
+            } finally {
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                }
+            }
+        }),
+    );
+
+    return checks.filter((root): root is string => root !== undefined);
+}
+
+function refreshWindowsDrives(): Promise<string[]> {
+    if (refreshingDrives === undefined) {
+        const pending = probeWindowsDrives().then((roots) => {
+            cachedDrives = { at: Date.now(), roots };
+
+            return roots;
+        });
+
+        refreshingDrives = pending;
+        pending
+            .catch(() => {})
+            .finally(() => {
+                if (refreshingDrives === pending) {
+                    refreshingDrives = undefined;
+                }
+            });
+    }
+
+    return refreshingDrives;
+}
+
+async function windowsDrives(): Promise<string[]> {
+    if (process.platform !== "win32") {
+        return [];
+    }
+
+    if (cachedDrives === undefined) {
+        return refreshWindowsDrives();
+    }
+
+    if (Date.now() - cachedDrives.at > DRIVE_CACHE_TTL_MS) {
+        void refreshWindowsDrives();
+    }
+
+    return cachedDrives.roots;
 }
 
 /** The `/api` routes. Each HTTP handler makes its own, and its event streams live as long as it does. */
@@ -732,6 +825,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 home: homedir(),
                 dirs: dirs.slice(0, 1000),
                 recent,
+                drives: await windowsDrives(),
             });
         }
 

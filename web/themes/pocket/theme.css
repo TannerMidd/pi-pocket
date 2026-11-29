@@ -250,6 +250,10 @@
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
 /* The rail is the darkest plane, the list one step up, the conversation the lightest. */
+:root {
+    --place-rail-width: 72px;
+}
+
 .places-rail {
     --place-rail-width: 72px;
     background: var(--desk);
@@ -260,6 +264,12 @@
    clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
     gap: 8px;
+    padding-inline: 8px;
+}
+
+.places-rail.desktop-rail .rail-pins {
+    width: calc(100% + 16px);
+    margin-inline: -8px;
     padding-inline: 8px;
 }
 
@@ -1224,8 +1234,12 @@ a,
     background: var(--sheet);
 }
 
-.sheet-host[data-navigation] .sheet {
+.sheet-host[data-navigation]:not([data-navigation="sidebar"]) .sheet {
     background: var(--sheet);
+}
+
+.sheet-host[data-navigation="sidebar"] .sheet {
+    background: var(--panel);
 }
 
 /* A lighter plane needs stronger quiet text for the same 4.5:1. */

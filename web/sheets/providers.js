@@ -290,9 +290,9 @@ function ClassifierModel({ providers }) {
                     <div class="small"><strong>Pulse Nano (Local CPU · Experimental)</strong></div>
                     <div class="muted small">${local.detail}</div>
                     <div class="muted small">
-                        Experimental short-context local model for run outcomes, stall checks, memory
-                        suggestions, and PiP search; may misread long inputs. Relay inbound and
-                        outbound screening requires a cloud classifier.
+                        Experimental local model for run outcomes, stall checks, memory suggestions,
+                        PiP search, and relay inbound/outbound screening. Images and custom schemas
+                        still require a cloud classifier.
                     </div>
                 </div>
                 <div class="provider-actions">
@@ -311,6 +311,24 @@ function ClassifierModel({ providers }) {
                     ${
                         local.state === "downloading"
                             ? html`<span class="muted small">Setting up…</span>`
+                            : null
+                    }
+                    ${
+                        local.state === "ready" && local.updateAvailable
+                            ? html`<button
+                                  type="button"
+                                  class="small"
+                                  disabled=${busyLocal}
+                                  onClick=${downloadLocal}
+                              >
+                                  ${
+                                      busyLocal
+                                          ? "Updating…"
+                                          : local.latestVersion
+                                            ? `Update to v${local.latestVersion}`
+                                            : "Update model"
+                                  }
+                              </button>`
                             : null
                     }
                     ${

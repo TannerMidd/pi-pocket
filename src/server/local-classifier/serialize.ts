@@ -16,12 +16,13 @@ export type LocalHeadName =
 
 export interface MatchedLocalTask {
     head: LocalHeadName;
-    items: { questionId: string; text: string }[];
+    items: { questionId: string; text: string; chunks?: string[] }[];
 }
 
 interface StallCall {
     tool?: unknown;
     arguments?: unknown;
+    result?: unknown;
 }
 
 interface SessionCandidate {
@@ -89,8 +90,11 @@ export function serializeStallVerdict(state: Record<string, unknown>): string {
         .map((item, index) => {
             const tool = normalizeText(item?.tool) || "unknown";
             const args = normalizeText(item?.arguments);
+            const result = normalizeText(item?.result);
 
-            return `${index + 1}. ${tool}(${args})`;
+            return result === ""
+                ? `${index + 1}. ${tool}(${args})`
+                : `${index + 1}. ${tool}(${args}) -> ${capText(result, 120)}`;
         })
         .join("\n");
 
@@ -178,6 +182,155 @@ export function serializeMemoryWorthy(state: Record<string, unknown>): string {
     return sections.join("\n");
 }
 
+const MEMORY_CHUNK_MIN_CHARS = 35;
+const MEMORY_CHUNK_MAX_CHARS = 210;
+const MEMORY_CHUNK_STRIDE = 160;
+const MEMORY_SINGLE_SENTENCE_LIMIT = 20;
+const MEMORY_MAX_CHUNKS = 32;
+
+/** Slice a single sentence longer than `maxChars` into overlapping windows through its exact tail. */
+function windowSentence(unit: string, maxChars = MEMORY_CHUNK_MAX_CHARS): string[] {
+    if (unit.length <= maxChars) {
+        return [unit];
+    }
+
+    const slices: string[] = [];
+
+    for (let start = 0; start < unit.length; start += MEMORY_CHUNK_STRIDE) {
+        const end = Math.min(unit.length, start + maxChars);
+        const piece = unit.slice(start, end).trim();
+
+        if (piece !== "") {
+            slices.push(piece);
+        }
+
+        if (end >= unit.length) {
+            break;
+        }
+    }
+
+    return slices;
+}
+
+/**
+ * Split a multi-sentence or long message into concise chunks for `memory_worthy` scoring so a
+ * standing rule buried inside ordinary work instructions or at the tail of a long sentence is not
+ * diluted or truncated.
+ */
+export function splitMemoryChunks(message: unknown): string[] {
+    const clean = capText(message);
+
+    if (clean.length < MEMORY_CHUNK_MIN_CHARS) {
+        return [];
+    }
+
+    const units: string[] = [];
+
+    for (const rawLine of clean.split(/\n+/)) {
+        const line = rawLine.trim();
+
+        if (line.length < 8) {
+            continue;
+        }
+
+        const sentences = line.split(/(?<=[.!?])\s+(?=\S)/);
+
+        for (const sentence of sentences) {
+            const trimmed = sentence.trim();
+
+            if (trimmed.length >= 8) {
+                units.push(...windowSentence(trimmed));
+            }
+        }
+    }
+
+    if (units.length <= 1) {
+        return [];
+    }
+
+    if (units.length <= MEMORY_SINGLE_SENTENCE_LIMIT) {
+        return units;
+    }
+
+    // Long messages: pack adjacent windows into <= 210-char chunks covering both head and exact tail.
+    const chunks: string[] = [];
+    let current = "";
+
+    for (let i = 0; i < units.length; i += 1) {
+        const piece = units[i]!;
+
+        if (current === "") {
+            current = piece;
+        } else if (current.length + 1 + piece.length <= MEMORY_CHUNK_MAX_CHARS) {
+            current = `${current} ${piece}`;
+        } else {
+            chunks.push(current);
+            current = piece;
+
+            if (chunks.length >= MEMORY_MAX_CHUNKS - 1) {
+                const tail = units[units.length - 1]!;
+
+                if (tail !== chunks[chunks.length - 1]) {
+                    chunks.push(tail);
+                }
+
+                current = "";
+                break;
+            }
+        }
+    }
+
+    if (current !== "" && chunks.length < MEMORY_MAX_CHUNKS) {
+        chunks.push(current);
+    }
+
+    return chunks;
+}
+
+const RELAY_CHUNK_THRESHOLD = 1_600;
+const RELAY_CHUNK_SIZE = 1_200;
+const RELAY_CHUNK_STRIDE = 960;
+const RELAY_MAX_CHUNKS = 6;
+
+/**
+ * Split a long relay message or reply into overlapping character windows covering both the start
+ * and the exact tail so secrets or prompt injections buried past the 1,024-token cap are still seen.
+ */
+export function splitRelayChunks(value: unknown): string[] {
+    const clean = capText(value);
+
+    if (clean.length <= RELAY_CHUNK_THRESHOLD) {
+        return [];
+    }
+
+    const chunks: string[] = [];
+
+    for (let start = 0; start < clean.length; start += RELAY_CHUNK_STRIDE) {
+        const end = Math.min(clean.length, start + RELAY_CHUNK_SIZE);
+        const piece = clean.slice(start, end).trim();
+
+        if (piece !== "") {
+            chunks.push(piece);
+        }
+
+        if (end >= clean.length) {
+            break;
+        }
+
+        if (chunks.length >= RELAY_MAX_CHUNKS - 1) {
+            const tail = clean.slice(Math.max(0, clean.length - RELAY_CHUNK_SIZE)).trim();
+
+            if (tail !== "" && tail !== chunks[chunks.length - 1]) {
+                chunks.push(tail);
+            }
+
+            break;
+        }
+    }
+
+    return chunks;
+}
+
 export function serializeSessionRoute(query: string, session: SessionCandidate): string {
     const parts = [
         fieldLine("title", session.title),
@@ -255,9 +408,19 @@ export function matchLocalClassifyRequest(
             typeof request.state.message === "string" &&
             hasChoiceLabels(question, ["question", "bug", "feature", "chat", "spam", "injection"])
         ) {
+            const chunks = splitRelayChunks(request.state.message).map((chunk) =>
+                serializeRelayInbound({ ...request.state, message: chunk }),
+            );
+
             return {
                 head: "relay_inbound",
-                items: [{ questionId, text: serializeRelayInbound(request.state) }],
+                items: [
+                    {
+                        questionId,
+                        text: serializeRelayInbound(request.state),
+                        ...(chunks.length > 0 ? { chunks } : {}),
+                    },
+                ],
             };
         }
 
@@ -266,9 +429,19 @@ export function matchLocalClassifyRequest(
             typeof request.state.reply === "string" &&
             hasChoiceLabels(question, ["clean", "secret"])
         ) {
+            const chunks = splitRelayChunks(request.state.reply).map((chunk) =>
+                serializeRelayOutbound({ ...request.state, reply: chunk }),
+            );
+
             return {
                 head: "relay_outbound",
-                items: [{ questionId, text: serializeRelayOutbound(request.state) }],
+                items: [
+                    {
+                        questionId,
+                        text: serializeRelayOutbound(request.state),
+                        ...(chunks.length > 0 ? { chunks } : {}),
+                    },
+                ],
             };
         }
 
@@ -277,9 +450,19 @@ export function matchLocalClassifyRequest(
             typeof request.state.message === "string" &&
             hasChoiceLabels(question, ["yes", "no"])
         ) {
+            const chunks = splitMemoryChunks(request.state.message).map((chunk) =>
+                serializeMemoryWorthy({ ...request.state, message: chunk }),
+            );
+
             return {
                 head: "memory_worthy",
-                items: [{ questionId, text: serializeMemoryWorthy(request.state) }],
+                items: [
+                    {
+                        questionId,
+                        text: serializeMemoryWorthy(request.state),
+                        ...(chunks.length > 0 ? { chunks } : {}),
+                    },
+                ],
             };
         }
     }

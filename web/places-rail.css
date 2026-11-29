@@ -129,6 +129,26 @@
         min-height: 0;
     }
 
+    /*
+     * The mobile rail sits below the pane and reserves `env(safe-area-inset-bottom)` for the home indicator, so
+     * surfaces inside the pane no longer touch the bottom edge of the screen and must not reserve it a second time.
+     */
+    .layout:has(> .mobile-rail) .composer-wrap {
+        padding-bottom: calc(12px * var(--space-y));
+    }
+
+    .layout:has(> .mobile-rail) > .pane .sessions {
+        padding-bottom: 10px;
+    }
+
+    .layout:has(> .mobile-rail) > .pane .ext-page-body {
+        padding-bottom: 1rem;
+    }
+
+    .layout:has(> .mobile-rail) > .pane .board-bar {
+        padding-bottom: 14px;
+    }
+
     .places-rail.mobile-rail {
         order: 1;
         display: grid;
@@ -157,11 +177,117 @@
     }
 }
 
+@media (max-width: 959px) and (pointer: coarse) {
+    /* The status line's own room below it is enough; the mobile rail already holds the bottom safe area. */
+    .layout:has(> .mobile-rail) .composer-wrap {
+        padding-bottom: 2px;
+    }
+}
+
 /* The old short-screen rule hides icon rails. The four primary destinations must remain available. */
 @media (max-height: 500px) {
-    .places-rail > .rail-place {
+    .places-rail > .rail-place,
+    .places-rail .rail-pinned {
         display: flex;
     }
+}
+
+/* User-pinned shortcuts in the desktop rail: scroll independently so primary destinations and Account stay reachable. */
+.places-rail .rail-pins {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: inherit;
+    width: calc(100% + 12px * var(--space-x));
+    margin: calc(4px * var(--space-y)) calc(-6px * var(--space-x)) 0;
+    padding: calc(8px * var(--space-y)) calc(6px * var(--space-x)) 0;
+    border-top: 1px solid var(--hair);
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+}
+
+.places-rail .rail-pins::-webkit-scrollbar,
+.drawer-pins::-webkit-scrollbar {
+    display: none;
+}
+
+.places-rail .rail-pinned {
+    flex: none;
+}
+
+.places-rail .rail-pinned .rail-label {
+    max-width: 100%;
+    padding-inline: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Mobile drawer and phone home-list strip for pinned shortcuts: keeps the bottom bar at four destinations. */
+.drawer:has(> .drawer-pins),
+.home-list:has(> .drawer-pins) {
+    flex-direction: column;
+}
+
+.drawer:has(> .drawer-pins) > .sessions,
+.home-list:has(> .drawer-pins) > .sessions {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    padding-top: 12px;
+}
+
+.drawer-pins {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    padding: calc(env(safe-area-inset-top) + 10px) 12px 10px calc(12px + var(--inset-l));
+    border-bottom: 1px solid var(--hair);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+}
+
+.drawer-pin {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-height: 44px;
+    max-width: 180px;
+    padding: 0 12px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-control);
+    background: var(--bg);
+    color: var(--text);
+    font: 500 13px/1.2 var(--sans);
+}
+
+.drawer-pin.on {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+}
+
+.drawer-pin-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.drawer-pin .rail-count,
+.drawer-pin .rail-trouble,
+.drawer-pin .rail-news {
+    position: static;
+    flex: none;
+    box-shadow: none;
 }
 
 /* Slot items keep their place labels, badges and handlers when displayed as rows. */
@@ -255,5 +381,67 @@
     .grouped-menu .menu-group .tool-row:hover {
         color: var(--text);
         background: var(--hover);
+    }
+}
+
+/* Pinnable rows in Tools and Activity: sibling pin button beside the row action.
+   Declared after `.tool-row` so it cleanly overrides `.tool-row`'s standalone negative margin. */
+.grouped-menu .pinnable-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: calc(100% + 16px * var(--space-x));
+    margin: 0 calc(-8px * var(--space-x));
+}
+
+.grouped-menu .menu-group .pinnable-row > :is(.list-item, .tool-row) {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    margin: 0;
+}
+
+.grouped-menu .rail-pin-toggle {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-control);
+    color: var(--muted);
+    opacity: 0.4;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+.grouped-menu .pinnable-row:hover .rail-pin-toggle,
+.grouped-menu .pinnable-row:focus-within .rail-pin-toggle,
+.grouped-menu .rail-pin-toggle:focus-visible {
+    opacity: 1;
+}
+
+.grouped-menu .rail-pin-toggle.pinned {
+    opacity: 1;
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+@media (max-width: 959px), (pointer: coarse) {
+    .grouped-menu .rail-pin-toggle {
+        min-width: 44px;
+        min-height: 44px;
+        opacity: 0.85;
+    }
+}
+
+@media (hover: hover) {
+    .grouped-menu .rail-pin-toggle:hover {
+        color: var(--text);
+        background: var(--hover);
+    }
+
+    .grouped-menu .rail-pin-toggle.pinned:hover {
+        color: var(--accent);
+        background: var(--accent-soft);
     }
 }

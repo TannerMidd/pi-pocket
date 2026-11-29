@@ -49,6 +49,9 @@
         justify-content: flex-end;
         padding: 0;
     }
+    .sheet-host[data-navigation][data-navigation-side="left"] .overlay {
+        justify-content: flex-start;
+    }
     .sheet-host[data-navigation] .sheet {
         position: static;
         width: var(--navigation-width);
@@ -59,6 +62,10 @@
         border-radius: 0;
         background: var(--card);
         box-shadow: var(--shadow);
+    }
+    .sheet-host[data-navigation][data-navigation-side="left"] .sheet {
+        border-left: 0;
+        border-right: 1px solid var(--line);
     }
     .sheet-host[data-navigation] .sheet-body {
         flex: 1;
@@ -73,12 +80,69 @@
     }
 }
 
+/* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
+@media (min-width: 960px) {
+    .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
+        left: calc(var(--place-rail-width, 64px) + env(safe-area-inset-left));
+    }
+
+    :root[data-tiling="on"]
+        .sheet-host[data-navigation="over"][data-navigation-side="left"]
+        .overlay {
+        left: calc(
+            var(--place-rail-width, 64px) + var(--gap-out) + env(safe-area-inset-left) + 2 *
+                var(--border)
+        );
+    }
+}
+
+/* Rail destinations docked inside the open left sidebar replace the session list in place. */
+.sidebar-clip > .sheet-host[data-navigation="sidebar"] {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.sidebar-clip > .sheet-host[data-navigation="sidebar"] .overlay {
+    position: static;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    background: none;
+    z-index: auto;
+    animation: none;
+}
+
+.sidebar-clip > .sheet-host[data-navigation="sidebar"] .sheet {
+    position: static;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    background: var(--panel);
+    box-shadow: none;
+    animation: none;
+}
+
+.sidebar-clip > .sheet-host[data-navigation="sidebar"] .sheet-body {
+    flex: 1;
+}
+
 /* A second side panel (Files, Peeks, an extension, or People) keeps its width. Navigation then floats over it. */
 @media (min-width: 1200px) {
+    .layout > .sidebar {
+        order: -2;
+    }
     .sheet-host[data-navigation="beside"] {
         display: flex;
         min-height: 0;
         flex: 0 0 var(--navigation-width);
+    }
+    .sheet-host[data-navigation="beside"][data-navigation-side="left"] {
+        order: -1;
     }
     .sheet-host[data-navigation="beside"] .overlay {
         position: static;

@@ -111,6 +111,8 @@ const DEFAULTS = {
     waitForUpdates: false,
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
+    /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
+    railPins: [],
 };
 
 function readJson(key, fallback) {
@@ -319,6 +321,28 @@ export function movePin(id, last) {
 
     localStorage.setItem(PINNED, JSON.stringify(pinned));
     store.set({ pinned });
+}
+
+// ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
+
+/** Shortcut ids pinned to the rail, in pin order. */
+export function railPins() {
+    const list = prefs().railPins;
+
+    return Array.isArray(list) ? list : [];
+}
+
+/** Whether shortcut `id` is pinned directly to the rail. */
+export function isRailPinned(id) {
+    return railPins().includes(id);
+}
+
+/** Pin or unpin shortcut `id` on the rail. */
+export function toggleRailPin(id) {
+    const current = railPins();
+    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+
+    setPrefs({ railPins: next });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────

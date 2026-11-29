@@ -47,7 +47,8 @@ import { SessionTabs } from "./session-tabs.js";
 import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
-import { Sheets } from "./sheets.js";
+import { PinnedRailShortcuts } from "./rail-pins.js";
+import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { SignIn } from "./signin.js";
@@ -561,6 +562,7 @@ function App() {
     // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
+    const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
     // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
     // their room.
     const board = state.board;
@@ -587,7 +589,10 @@ function App() {
                 sidebar &&
                 html`<div class="sidebar-clip">
                         <${RailNav} folded=${rail} />
-                        ${!rail && html`<${SessionList} />`}
+                        ${
+                            !rail &&
+                            (sidebarNav ? html`<${SidebarNavigation} />` : html`<${SessionList} />`)
+                        }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
             }
@@ -627,6 +632,7 @@ function App() {
                             : sidebar
                               ? html`<${Splash} />`
                               : html`<div class="home-list" data-part="home-list">
+                                  <${PinnedRailShortcuts} compact=${true} />
                                   <${SessionList} />
                               </div>`
             }
@@ -659,6 +665,7 @@ function App() {
         <${PipHost} />
         <${Sheets}
             sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
+            sidebarOpen=${sidebar && !rail}
         />
         <${QuoteReplyButton} />
         <${LauncherHost} />
