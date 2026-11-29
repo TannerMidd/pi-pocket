@@ -24,7 +24,7 @@ The link is printed again on every start. Open it once per browser. The launcher
 
 In `lan` mode the printed link names the container's own address (often `172.x.x.x`), which other devices cannot reach. Keep its path and token, and change the address to the host's: `http://localhost:8787/login?token=…` on the host, or the host's address on the local network for a phone. Invite links use the address the app is open at, so open it at the host's network address before you invite someone.
 
-Stop it with `docker compose down` or `podman compose down`. `down -v` is not needed for anything here: the state is in the host folders, not in an anonymous volume.
+Stop it with `docker compose down` or `podman compose down`. Avoid `down -v` if you want to keep in-app updates stored in the `pi-pocket-app` volume (your database and workspace live in host bind mounts either way).
 
 The container's entrypoint clears Chromium's stale `Singleton*` locks in `./data/browser/profile`. Without that, a recreated container can refuse to start the embedded browser, because the old locks name the previous container.
 
@@ -81,14 +81,18 @@ On an SELinux host, add `:Z` to bind mounts, or run `chcon` on the folders yours
 
 ## Updating
 
-The source is copied into the image, so rebuild after pulling:
+**From the app (Menu → Update Pi Pocket).** At startup, the container syncs its bundled package (`/opt/pi-pocket`) into the persistent `pi-pocket-app` volume mounted at `/app` (`/app/node_modules/pi-pocket`). Because `PI_POCKET_NPM_ROOT=/app/node_modules`, Pi Pocket uses its built-in atomic `npm-global` updater (with crash rollback and no dev dependencies), and updates survive container restarts and recreations.
+
+**Rebuilding the image.** In-app updates move only Pi Pocket's code and npm dependencies; Node.js, Chromium, `gh`, `ripgrep`, and `cloudflared` stay as the image was built. When `/app` is ahead of the image, the entrypoint logs a reminder at startup. Rebuild when you want newer system tools or a fresh image:
 
 ```bash
 git pull
 docker compose up -d --build
 ```
 
-The external folders and the database are untouched. Extensions are live-edited without a rebuild only once they are mounted; the built-in code and the web app are read from the image, so a rebuild is needed for changes to `src/` and `web/`.
+A rebuilt image refreshes `/app` automatically when its version is the same (new build) or newer, and never overwrites an in-app update that moved `/app` ahead of the image or an update in flight. The external folders and the database are untouched.
+
+**Optional: run a host git checkout (`PI_POCKET_APP=.`).** Set `PI_POCKET_APP=.` in `.env` to bind-mount your host git clone at `/app`. The container runs that checkout directly (installing runtime `node_modules` once if missing) and in-app updates move the host git checkout forward. Keep the trade-offs in mind: bind-mounted `node_modules` can be slow on Docker Desktop, files written by the container follow the container user's uid, and only one server should run per checkout.
 
 ## Security
 

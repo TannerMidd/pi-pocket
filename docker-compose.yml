@@ -43,6 +43,9 @@ services:
             # OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
         volumes:
+            # Pi Pocket's live runtime package, so Menu -> Update Pi Pocket survives container
+            # recreations. Set PI_POCKET_APP=. in .env to run a host git checkout directly instead.
+            - ${PI_POCKET_APP:-pi-pocket-app}:/app
             # Pi Pocket's database, people, settings, uploads, worktrees, and themes.
             - ${PI_POCKET_DATA:-./data}:/data
             # The owner's drop-in extensions, loaded from this external folder.
@@ -81,3 +84,6 @@ services:
             timeout: 5s
             start_period: 20s
             retries: 3
+
+volumes:
+    pi-pocket-app:

@@ -59,8 +59,10 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/cloudflared; \
     /usr/local/bin/cloudflared --version
 
-# The app: source, web app, docs it tells Pi about, and types for drop-ins.
-WORKDIR /app
+# The image's copy of Pi Pocket: a self-contained runtime package copied into the `/app`
+# volume at container start so Menu -> Update Pi Pocket works via the built-in `npm-global`
+# updater and updates persist across container recreations.
+WORKDIR /opt/pi-pocket
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json package-lock.json ./
 COPY bin ./bin
@@ -68,20 +70,26 @@ COPY src ./src
 COPY web ./web
 COPY docs ./docs
 COPY types ./types
-COPY test ./test
-COPY README.md AGENTS.md SECURITY.md LICENSE ./
+COPY contrib ./contrib
+COPY README.md AGENTS.md CONTRIBUTING.md SECURITY.md LICENSE ./
+
+RUN node -e 'const fs=require("node:fs"),crypto=require("node:crypto"),pkg=JSON.parse(fs.readFileSync("/opt/pi-pocket/package.json","utf8"));fs.writeFileSync("/opt/pi-pocket/.pocket-image.json",JSON.stringify({version:pkg.version,buildId:crypto.randomUUID()},null,4)+"\n");' \
+    && chmod -R a+rX /opt/pi-pocket \
+    && git config --system --add safe.directory /app
 
 # Pi's folder (sign-ins, settings, skills, sessions) and Pi Pocket's data folder
 # are bind mounts in docker-compose.yml. These are the fallbacks for `docker run`.
 ENV HOME=/home/node \
     PI_POCKET_DIR=/data \
+    PI_POCKET_NPM_ROOT=/app/node_modules \
     PI_POCKET_ACCESS=lan \
     PI_POCKET_PORT=8787 \
     PI_POCKET_BROWSER=/usr/bin/chromium \
     PI_POCKET_BROWSER_ARGS="--no-sandbox --disable-dev-shm-usage" \
     NODE_OPTIONS=--disable-warning=ExperimentalWarning
 
-RUN mkdir -p /data /workspace /home/node/.pi \
+RUN mkdir -p /app /data /workspace /home/node/.pi \
+    && chown node:node /app \
     && chmod 0700 /data
 
 WORKDIR /workspace
@@ -91,10 +99,12 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD node -e "fetch('http://127.0.0.1:'+(process.env.PI_POCKET_PORT||8787)+'/style.css').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 
-# tini reaps Chromium's children and forwards signals to the launcher. The
-# entrypoint clears Chromium's stale profile locks before the app starts.
+# tini reaps Chromium's children and forwards signals to the launcher. The entrypoint clears
+# Chromium's stale profile locks and syncs `/opt/pi-pocket` into `/app` before starting.
+COPY docker/sync-app.ts /usr/local/lib/pi-pocket-sync.ts
 COPY docker/entrypoint.sh /usr/local/bin/pi-pocket-entrypoint
-RUN chmod 0755 /usr/local/bin/pi-pocket-entrypoint
+RUN chmod 0644 /usr/local/lib/pi-pocket-sync.ts \
+    && chmod 0755 /usr/local/bin/pi-pocket-entrypoint
 
 # No arguments by default: an --access argument would override PI_POCKET_ACCESS, and
 # the base image's CMD (node) is not one of the launcher's options.
