@@ -2,18 +2,32 @@
  * Optional local ONNX INT8 multi-head classifier (Pulse Nano).
  *
  * Weights are downloaded on demand into `<dataDir>/models/pulse-nano/` (or loaded from
- * `PI_POCKET_PULSE_NANO_DIR`), verified against SHA-256 digests in `manifest.json`, and run
+ * `PI_POCKET_PULSE_NANO_DIR`), verified against the pinned SHA-256 manifest digest (when fetching
+ * from the official release URL) and per-file SHA-256 digests in `manifest.json`, and run
  * completely offline on CPU via `onnxruntime-node` + `@huggingface/tokenizers`.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ClassifierAnswer } from "@earendil-works/pi-ai";
 import type { ClassifyRequest } from "./classify.ts";
+import { APP_ROOT } from "./config.ts";
 import { describe } from "./errors.ts";
-import { evaluateLocalHead, type LocalHeadsIndex } from "./local-classifier/heads.ts";
+import {
+    evaluateLocalHead,
+    type LocalHeadsIndex,
+    validateLocalHeadsIndex,
+} from "./local-classifier/heads.ts";
 import { type LocalHeadName, matchLocalClassifyRequest } from "./local-classifier/serialize.ts";
 
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
@@ -23,6 +37,13 @@ export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 export const DEFAULT_PULSE_NANO_URL =
     "https://github.com/TannerMidd/pulse-nano/releases/download/v0.2.0";
 
+/** Pinned manifest digest for the default Pulse Nano v0.2.0 release so the host is a transport, not a trust root. */
+export const PINNED_PULSE_NANO_MANIFEST = Object.freeze({
+    version: "0.2.0",
+    bytes: 914,
+    sha256: "9b4732496b893381a91b5e221034ec721f1740f681960e581c2769ed2c91b4de",
+});
+
 const REQUIRED_FILES = [
     "backbone.int8.onnx",
     "heads.fp32.bin",
@@ -31,6 +52,10 @@ const REQUIRED_FILES = [
     "tokenizer_config.json",
 ] as const;
 
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_BUNDLE_FILE_BYTES = 256 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const MAX_CACHE = 512;
 
 export interface PulseNanoManifest {
@@ -86,23 +111,37 @@ function sha256Of(buffer: Buffer): string {
 }
 
 function isSafeFilename(name: string): boolean {
-    return name !== "" && basename(name) === name && !name.includes("..") && !name.includes("/");
+    return (
+        name !== "" &&
+        basename(name) === name &&
+        !name.includes("..") &&
+        !name.includes("/") &&
+        !name.includes("\\")
+    );
 }
 
-/** Verify a Pulse Nano bundle directory against its `manifest.json` sizes and SHA-256 digests. */
-export function verifyLocalBundle(directory: string): PulseNanoManifest {
-    const manifestPath = join(directory, "manifest.json");
-
-    if (!existsSync(manifestPath)) {
-        throw new Error("manifest.json is missing");
+function parseManifest(
+    rawBuffer: Buffer,
+    pinned?: { bytes: number; sha256: string },
+): PulseNanoManifest {
+    if (rawBuffer.byteLength === 0 || rawBuffer.byteLength > MAX_MANIFEST_BYTES) {
+        throw new Error("manifest.json is empty or larger than allowed");
     }
 
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as PulseNanoManifest;
+    if (
+        pinned !== undefined &&
+        (rawBuffer.byteLength !== pinned.bytes || sha256Of(rawBuffer) !== pinned.sha256)
+    ) {
+        throw new Error("manifest.json failed its pinned SHA-256 checksum");
+    }
+
+    const manifest = JSON.parse(rawBuffer.toString("utf8")) as PulseNanoManifest;
 
     if (
         manifest.schemaVersion !== 1 ||
         typeof manifest.files !== "object" ||
-        manifest.files === null
+        manifest.files === null ||
+        Array.isArray(manifest.files)
     ) {
         throw new Error("manifest.json has an unsupported schema");
     }
@@ -113,17 +152,75 @@ export function verifyLocalBundle(directory: string): PulseNanoManifest {
         }
     }
 
-    for (const name of Object.keys(manifest.files)) {
+    for (const [name, expected] of Object.entries(manifest.files)) {
         if (!isSafeFilename(name)) {
             throw new Error(`invalid bundle filename: ${name}`);
         }
+
+        if (
+            typeof expected !== "object" ||
+            expected === null ||
+            !Number.isSafeInteger(expected.bytes) ||
+            expected.bytes <= 0 ||
+            expected.bytes > MAX_BUNDLE_FILE_BYTES ||
+            typeof expected.sha256 !== "string" ||
+            !SHA256_HEX.test(expected.sha256)
+        ) {
+            throw new Error(`invalid manifest entry for ${name}`);
+        }
     }
+
+    return manifest;
+}
+
+/** Verify a Pulse Nano bundle directory against its `manifest.json` sizes and SHA-256 digests. */
+export function verifyLocalBundle(
+    directory: string,
+    options: { pinnedManifest?: { bytes: number; sha256: string } } = {},
+): PulseNanoManifest {
+    let dirStat;
+
+    try {
+        dirStat = lstatSync(directory);
+    } catch {
+        throw new Error("bundle directory is missing");
+    }
+
+    if (!dirStat.isDirectory()) {
+        throw new Error("bundle path is not a regular directory");
+    }
+
+    const manifestPath = join(directory, "manifest.json");
+    let manifestStat;
+
+    try {
+        manifestStat = lstatSync(manifestPath);
+    } catch {
+        throw new Error("manifest.json is missing");
+    }
+
+    if (!manifestStat.isFile()) {
+        throw new Error("manifest.json is not a regular file");
+    }
+
+    const manifest = parseManifest(readFileSync(manifestPath), options.pinnedManifest);
 
     for (const [name, expected] of Object.entries(manifest.files)) {
         const filePath = join(directory, name);
+        let fileStat;
 
-        if (!existsSync(filePath)) {
+        try {
+            fileStat = lstatSync(filePath);
+        } catch {
             throw new Error(`bundle file ${name} is missing`);
+        }
+
+        if (!fileStat.isFile()) {
+            throw new Error(`bundle file ${name} is not a regular file`);
+        }
+
+        if (fileStat.size !== expected.bytes) {
+            throw new Error(`${name} size mismatch (${fileStat.size} !== ${expected.bytes})`);
         }
 
         const raw = readFileSync(filePath);
@@ -142,7 +239,74 @@ export function verifyLocalBundle(directory: string): PulseNanoManifest {
     return manifest;
 }
 
-/** Resolve an optional package from Pi Pocket's own node_modules or a dev sibling folder. */
+/** Stream one HTTP response with a hard byte ceiling, timeout, and HTTPS-redirect guard. */
+async function fetchBounded(
+    fetchImpl: typeof globalThis.fetch,
+    url: string,
+    options: {
+        maxBytes: number;
+        exactBytes?: number;
+        requireHttps: boolean;
+        signal: AbortSignal;
+        label: string;
+    },
+): Promise<Buffer> {
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+    const response = await fetchImpl(url, { redirect: "follow", signal });
+
+    if (!response.ok) {
+        throw new Error(`Could not download ${options.label} (HTTP ${response.status}).`);
+    }
+
+    if (options.requireHttps && response.url !== "" && !response.url.startsWith("https://")) {
+        throw new Error(`Download of ${options.label} was redirected off HTTPS.`);
+    }
+
+    const declared = Number(response.headers?.get?.("content-length"));
+
+    if (Number.isFinite(declared) && declared > 0) {
+        if (options.exactBytes !== undefined && declared !== options.exactBytes) {
+            throw new Error(
+                `${options.label} size mismatch (${declared} !== ${options.exactBytes}).`,
+            );
+        }
+
+        if (declared > options.maxBytes) {
+            throw new Error(`${options.label} is larger than the allowed download limit.`);
+        }
+    }
+
+    if (response.body === null || response.body === undefined) {
+        const raw = Buffer.from(await response.arrayBuffer());
+
+        if (raw.byteLength > options.maxBytes) {
+            throw new Error(`${options.label} is larger than the allowed download limit.`);
+        }
+
+        return raw;
+    }
+
+    const chunks: Buffer[] = [];
+    let received = 0;
+
+    for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+        const buf = Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+
+        received += buf.byteLength;
+
+        if (received > options.maxBytes) {
+            throw new Error(`${options.label} is larger than the allowed download limit.`);
+        }
+
+        chunks.push(buf);
+    }
+
+    return Buffer.concat(chunks, received);
+}
+
+/** Resolve an optional package from Pi Pocket's own node_modules or explicit test/dev directories. */
 function resolveOptional(pkg: string, extraDirs: readonly string[]): string | undefined {
     const roots = [
         import.meta.url,
@@ -163,21 +327,29 @@ function resolveOptional(pkg: string, extraDirs: readonly string[]): string | un
 export class LocalClassifier {
     readonly directory: string;
     readonly #baseUrl: string;
+    readonly #pinnedManifest: { bytes: number; sha256: string } | undefined;
     readonly #fetchImpl: typeof globalThis.fetch;
     readonly #extraResolveDirs: readonly string[];
-    readonly #abort = new AbortController();
     readonly #cache = new Map<string, ClassifierAnswer>();
     #loaded: Promise<LoadedRuntime> | undefined;
     #download: Promise<void> | undefined;
+    #downloadAbort: AbortController | undefined;
     #step: string | undefined;
     #failure: string | undefined;
-    #verified: { mtimeDir: string; manifest: PulseNanoManifest } | undefined;
+    #verified:
+        | {
+              directory: string;
+              manifestMtimeMs: number;
+              manifest: PulseNanoManifest;
+          }
+        | undefined;
 
     constructor(
         dataDir: string,
         options: {
             bundleDir?: string;
             baseUrl?: string;
+            pinnedManifest?: { bytes: number; sha256: string } | null;
             fetch?: typeof globalThis.fetch;
             extraResolveDirs?: readonly string[];
         } = {},
@@ -193,10 +365,24 @@ export class LocalClassifier {
             process.env.PI_POCKET_PULSE_NANO_URL ??
             DEFAULT_PULSE_NANO_URL
         ).replace(/\/+$/, "");
+
+        if (options.pinnedManifest === null) {
+            this.#pinnedManifest = undefined;
+        } else if (options.pinnedManifest !== undefined) {
+            this.#pinnedManifest = options.pinnedManifest;
+        } else if (this.#baseUrl === DEFAULT_PULSE_NANO_URL) {
+            this.#pinnedManifest = PINNED_PULSE_NANO_MANIFEST;
+        }
+
         this.#fetchImpl = options.fetch ?? globalThis.fetch;
-        this.#extraResolveDirs = options.extraResolveDirs ?? [
-            resolve(process.cwd(), "tools", "pulse-nano"),
-        ];
+
+        if (options.extraResolveDirs !== undefined) {
+            this.#extraResolveDirs = options.extraResolveDirs;
+        } else {
+            const devTools = join(APP_ROOT, "tools", "pulse-nano");
+
+            this.#extraResolveDirs = existsSync(devTools) ? [devTools] : [];
+        }
     }
 
     #resolveDeps(): { ort: string; tokenizers: string } | undefined {
@@ -206,22 +392,55 @@ export class LocalClassifier {
         return ort !== undefined && tokenizers !== undefined ? { ort, tokenizers } : undefined;
     }
 
-    /** Check whether the bundle is installed and passes SHA-256 verification. */
-    #checkBundle(): { manifest?: PulseNanoManifest; problem?: string } {
-        if (!existsSync(join(this.directory, "manifest.json"))) {
+    /** Cheap presence & size check for status lines; re-runs full SHA-256 verification whenever manifest changes. */
+    #checkBundle(fullVerify = false): { manifest?: PulseNanoManifest; problem?: string } {
+        const manifestPath = join(this.directory, "manifest.json");
+        let manifestStat;
+
+        try {
+            manifestStat = lstatSync(manifestPath);
+        } catch {
             this.#verified = undefined;
 
             return { problem: "not downloaded" };
         }
 
-        if (this.#verified?.mtimeDir === this.directory) {
-            return { manifest: this.#verified.manifest };
+        if (!manifestStat.isFile()) {
+            this.#verified = undefined;
+
+            return { problem: "manifest.json is not a regular file" };
+        }
+
+        if (
+            !fullVerify &&
+            this.#verified?.directory === this.directory &&
+            this.#verified.manifestMtimeMs === manifestStat.mtimeMs
+        ) {
+            const filesOk = Object.entries(this.#verified.manifest.files).every(
+                ([name, expected]) => {
+                    try {
+                        const stat = lstatSync(join(this.directory, name));
+
+                        return stat.isFile() && stat.size === expected.bytes;
+                    } catch {
+                        return false;
+                    }
+                },
+            );
+
+            if (filesOk) {
+                return { manifest: this.#verified.manifest };
+            }
         }
 
         try {
             const manifest = verifyLocalBundle(this.directory);
 
-            this.#verified = { mtimeDir: this.directory, manifest };
+            this.#verified = {
+                directory: this.directory,
+                manifestMtimeMs: manifestStat.mtimeMs,
+                manifest,
+            };
 
             return { manifest };
         } catch (error) {
@@ -319,62 +538,61 @@ export class LocalClassifier {
 
         this.#failure = undefined;
         this.#step = "Fetching Pulse Nano manifest…";
+        const controller = new AbortController();
+
+        this.#downloadAbort = controller;
 
         const run = (async () => {
-            const staging = `${this.directory}.staging-${Date.now()}`;
+            const parent = dirname(this.directory);
+
+            mkdirSync(parent, { recursive: true, mode: 0o700 });
+
+            if (lstatSync(parent).isSymbolicLink()) {
+                throw new Error(
+                    "The Pulse Nano models directory is a symbolic link; refusing to write through it.",
+                );
+            }
+
+            const staging = `${this.directory}.staging-${process.pid}-${Date.now()}`;
+            const requireHttps = this.#baseUrl.startsWith("https://");
+            let retired: string | undefined;
 
             try {
-                mkdirSync(staging, { recursive: true });
-                const manifestResp = await this.#fetchImpl(`${this.#baseUrl}/manifest.json`, {
-                    signal: this.#abort.signal,
+                mkdirSync(staging, { recursive: true, mode: 0o700 });
+                const manifestBuffer = await fetchBounded(
+                    this.#fetchImpl,
+                    `${this.#baseUrl}/manifest.json`,
+                    {
+                        maxBytes: MAX_MANIFEST_BYTES,
+                        exactBytes: this.#pinnedManifest?.bytes,
+                        requireHttps,
+                        signal: controller.signal,
+                        label: "manifest.json",
+                    },
+                );
+                const manifest = parseManifest(manifestBuffer, this.#pinnedManifest);
+
+                writeFileSync(join(staging, "manifest.json"), manifestBuffer, {
+                    flag: "wx",
+                    mode: 0o600,
                 });
-
-                if (!manifestResp.ok) {
-                    throw new Error(`Could not fetch manifest.json (HTTP ${manifestResp.status}).`);
-                }
-
-                const manifestRaw = await manifestResp.text();
-                const manifest = JSON.parse(manifestRaw) as PulseNanoManifest;
-
-                if (
-                    manifest.schemaVersion !== 1 ||
-                    typeof manifest.files !== "object" ||
-                    manifest.files === null
-                ) {
-                    throw new Error("Downloaded manifest.json has an unsupported schema.");
-                }
-
-                for (const required of REQUIRED_FILES) {
-                    if (!Object.hasOwn(manifest.files, required)) {
-                        throw new Error(`Downloaded manifest.json is missing ${required}.`);
-                    }
-                }
-
-                writeFileSync(join(staging, "manifest.json"), manifestRaw, "utf8");
 
                 const entries = Object.entries(manifest.files);
 
                 for (let i = 0; i < entries.length; i += 1) {
                     const [name, expected] = entries[i]!;
-
-                    if (!isSafeFilename(name)) {
-                        throw new Error(`Unsafe filename in manifest: ${name}`);
-                    }
-
                     const mb = (expected.bytes / (1024 * 1024)).toFixed(1);
 
                     this.#step = `Downloading ${name} (${mb} MB, ${i + 1}/${entries.length})…`;
                     changed();
 
-                    const response = await this.#fetchImpl(`${this.#baseUrl}/${name}`, {
-                        signal: this.#abort.signal,
+                    const data = await fetchBounded(this.#fetchImpl, `${this.#baseUrl}/${name}`, {
+                        maxBytes: expected.bytes,
+                        exactBytes: expected.bytes,
+                        requireHttps,
+                        signal: controller.signal,
+                        label: name,
                     });
-
-                    if (!response.ok) {
-                        throw new Error(`Could not download ${name} (HTTP ${response.status}).`);
-                    }
-
-                    const data = Buffer.from(await response.arrayBuffer());
 
                     if (data.byteLength !== expected.bytes) {
                         throw new Error(
@@ -386,25 +604,56 @@ export class LocalClassifier {
                         throw new Error(`${name} SHA-256 checksum mismatch.`);
                     }
 
-                    writeFileSync(join(staging, name), data);
+                    writeFileSync(join(staging, name), data, { flag: "wx", mode: 0o600 });
                 }
 
                 this.#step = "Verifying checksums…";
                 changed();
-                verifyLocalBundle(staging);
+                verifyLocalBundle(staging, { pinnedManifest: this.#pinnedManifest });
 
                 await this.#unload();
-                rmSync(this.directory, { recursive: true, force: true });
-                mkdirSync(resolve(this.directory, ".."), { recursive: true });
+
+                if (existsSync(this.directory)) {
+                    if (lstatSync(this.directory).isSymbolicLink()) {
+                        throw new Error(
+                            "The Pulse Nano model path is a symbolic link; refusing to replace it.",
+                        );
+                    }
+
+                    retired = `${this.directory}.replaced-${process.pid}-${Date.now()}`;
+                    renameSync(this.directory, retired);
+                }
+
                 renameSync(staging, this.directory);
                 this.#verified = undefined;
-                this.#checkBundle();
+                this.#checkBundle(true);
             } catch (error) {
                 rmSync(staging, { recursive: true, force: true });
+
+                if (retired !== undefined && !existsSync(this.directory)) {
+                    try {
+                        renameSync(retired, this.directory);
+                    } catch {
+                        // Best-effort rollback.
+                    }
+                }
+
                 this.#failure = describe(error);
 
                 throw error;
             } finally {
+                if (retired !== undefined && existsSync(retired) && existsSync(this.directory)) {
+                    try {
+                        rmSync(retired, { recursive: true, force: true });
+                    } catch {
+                        // Best-effort cleanup after successful swap.
+                    }
+                }
+
+                if (this.#downloadAbort === controller) {
+                    this.#downloadAbort = undefined;
+                }
+
                 this.#download = undefined;
                 this.#step = undefined;
             }
@@ -416,8 +665,14 @@ export class LocalClassifier {
         return run;
     }
 
-    /** Remove the downloaded Pulse Nano bundle from disk and release its ONNX session. */
+    /** Remove the downloaded Pulse Nano bundle from disk, aborting any active download and releasing ONNX. */
     async removeModel(): Promise<void> {
+        this.#downloadAbort?.abort();
+
+        if (this.#download !== undefined) {
+            await this.#download.catch(() => {});
+        }
+
         await this.#unload();
         this.#verified = undefined;
         this.#failure = undefined;
@@ -433,7 +688,11 @@ export class LocalClassifier {
             );
         }
 
-        const checked = this.#checkBundle();
+        if (this.#loaded !== undefined) {
+            return this.#loaded;
+        }
+
+        const checked = this.#checkBundle(true);
 
         if (checked.manifest === undefined) {
             throw new Error(
@@ -441,7 +700,7 @@ export class LocalClassifier {
             );
         }
 
-        this.#loaded ??= (async () => {
+        this.#loaded = (async () => {
             const ortMod = (await import(
                 pathToFileURL(deps.ort).href
             )) as unknown as OrtModuleLike & {
@@ -466,13 +725,20 @@ export class LocalClassifier {
             );
             const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
 
-            const heads = JSON.parse(
+            const headsRaw: unknown = JSON.parse(
                 readFileSync(join(this.directory, "heads.json"), "utf8"),
-            ) as LocalHeadsIndex;
+            );
             const rawBin = readFileSync(join(this.directory, "heads.fp32.bin"));
+
+            if (rawBin.byteLength % 4 !== 0) {
+                throw new Error("heads.fp32.bin byte length is not a multiple of 4.");
+            }
+
             const weights = new Float32Array(
                 rawBin.buffer.slice(rawBin.byteOffset, rawBin.byteOffset + rawBin.byteLength),
             );
+
+            validateLocalHeadsIndex(headsRaw, weights.length);
 
             const session = await ort.InferenceSession.create(
                 join(this.directory, "backbone.int8.onnx"),
@@ -484,7 +750,14 @@ export class LocalClassifier {
                 },
             );
 
-            return { ort, session, tokenizer, heads, weights, manifest: checked.manifest! };
+            return {
+                ort,
+                session,
+                tokenizer,
+                heads: headsRaw,
+                weights,
+                manifest: checked.manifest!,
+            };
         })();
 
         this.#loaded.catch(() => {
@@ -597,8 +870,12 @@ export class LocalClassifier {
             input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
             attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
         });
-        const pooled = outputs.pooled!.data;
+        const pooled = outputs.pooled?.data;
         const pooledDim = runtime.heads.pooledDim;
+
+        if (pooled === undefined || pooled.length !== batchSize * pooledDim) {
+            throw new Error("Pulse Nano backbone returned an unexpected pooled embedding shape.");
+        }
 
         for (let b = 0; b < batchSize; b += 1) {
             const vector = pooled.subarray(b * pooledDim, (b + 1) * pooledDim);
@@ -623,7 +900,7 @@ export class LocalClassifier {
 
     /** Abort any download in progress and release the loaded ONNX session. */
     close(): void {
-        this.#abort.abort();
+        this.#downloadAbort?.abort();
         void this.#unload();
     }
 }

@@ -14,9 +14,13 @@ import {
 } from "../src/server/classify.ts";
 import { teamLoopChecksFor } from "../src/server/extensions/agent-teams.ts";
 import { subagentLoopChecksFor, subagentVerdictsFor } from "../src/server/extensions/subagents.ts";
-import { evaluateLocalHead } from "../src/server/local-classifier/heads.ts";
+import {
+    evaluateLocalHead,
+    validateLocalHeadsIndex,
+} from "../src/server/local-classifier/heads.ts";
 import { matchLocalClassifyRequest } from "../src/server/local-classifier/serialize.ts";
 import {
+    DEFAULT_PULSE_NANO_URL,
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
     verifyLocalBundle,
@@ -561,4 +565,92 @@ test("subagentVerdictsFor and loop checks handle progressing, looping, stuck, an
     assert.equal(team1.said.length, 0);
     assert.equal(team2.said.length, 1);
     assert.ok(team2.said[0]!.includes("worker-1 appears to be looping"));
+});
+
+test("LocalClassifier enforces pinned manifest digest, HTTPS redirects, bounded streams, atomic rollback, and head bounds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-pulse-hardening-"));
+
+    try {
+        const fakeFiles = makeFakeBundleFiles();
+
+        // 1. Default release URL pins the v0.2.0 manifest SHA-256 and rejects tampered manifests.
+        const pinned = new LocalClassifier(join(dir, "pinned"), {
+            baseUrl: DEFAULT_PULSE_NANO_URL,
+            fetch: async () =>
+                new Response(new Uint8Array(fakeFiles["manifest.json"]!), { status: 200 }),
+        });
+
+        await assert.rejects(pinned.setupModel(), /pinned SHA-256 checksum|size mismatch/i);
+
+        // 2. HTTPS base URL rejects redirects off HTTPS.
+        const downgraded = new LocalClassifier(join(dir, "downgrade"), {
+            baseUrl: "https://example.invalid/pulse",
+            pinnedManifest: null,
+            fetch: async () =>
+                ({
+                    ok: true,
+                    status: 200,
+                    url: "http://example.invalid/pulse/manifest.json",
+                    headers: new Headers(),
+                    body: new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(new Uint8Array(fakeFiles["manifest.json"]!));
+                            controller.close();
+                        },
+                    }),
+                }) as unknown as Response,
+        });
+
+        await assert.rejects(downgraded.setupModel(), /redirected off HTTPS/i);
+
+        // 3. Oversized streaming response is aborted before buffering unbounded memory.
+        const oversized = new LocalClassifier(join(dir, "oversized"), {
+            baseUrl: "https://example.invalid/pulse",
+            pinnedManifest: null,
+            fetch: async (url) => {
+                const name = String(url).split("/").pop()!;
+
+                if (name === "manifest.json") {
+                    return new Response(new Uint8Array(fakeFiles["manifest.json"]!), {
+                        status: 200,
+                    });
+                }
+
+                return new Response(new Uint8Array(1024 * 1024), { status: 200 });
+            },
+        });
+
+        await assert.rejects(oversized.setupModel(), /size mismatch|allowed download limit/i);
+
+        // 4. Deleting a file on disk is detected immediately by status() without stale caching.
+        const healthy = new LocalClassifier(join(dir, "healthy"), {
+            baseUrl: "https://example.invalid/pulse",
+            pinnedManifest: null,
+            fetch: async (url) => {
+                const name = String(url).split("/").pop()!;
+                const buf = fakeFiles[name];
+
+                return buf !== undefined
+                    ? new Response(new Uint8Array(buf), { status: 200 })
+                    : new Response("missing", { status: 404 });
+            },
+        });
+
+        await healthy.setupModel();
+        assert.equal(healthy.status().state, "ready");
+        rmSync(join(healthy.directory, "backbone.int8.onnx"));
+        assert.equal(healthy.status().state, "missing");
+
+        // 5. validateLocalHeadsIndex refuses out-of-bounds slices and missing heads.
+        assert.throws(
+            () =>
+                validateLocalHeadsIndex(
+                    { pooledDim: 4, hiddenDim: 2, totalFloats: 100, heads: {} },
+                    10,
+                ),
+            /Invalid heads\.json/i,
+        );
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -35,6 +35,123 @@ export interface LocalHeadsIndex {
     heads: Record<LocalHeadName, LocalHeadMeta>;
 }
 
+const REQUIRED_HEADS: readonly LocalHeadName[] = [
+    "run_outcome",
+    "stall_verdict",
+    "relay_inbound",
+    "relay_outbound",
+    "memory_worthy",
+    "session_route",
+];
+
+function assertSlice(
+    slice: unknown,
+    expectedShape: readonly number[],
+    totalFloats: number,
+    label: string,
+): void {
+    if (typeof slice !== "object" || slice === null) {
+        throw new Error(`Invalid heads.json tensor slice: ${label}`);
+    }
+
+    const typed = slice as Partial<TensorSlice>;
+    const expectedLength = expectedShape.reduce((product, dim) => product * dim, 1);
+
+    if (
+        !Number.isInteger(typed.offset) ||
+        typed.offset! < 0 ||
+        !Number.isInteger(typed.length) ||
+        typed.length !== expectedLength ||
+        typed.offset! + typed.length! > totalFloats ||
+        !Array.isArray(typed.shape) ||
+        typed.shape.length !== expectedShape.length ||
+        typed.shape.some((dim, index) => dim !== expectedShape[index])
+    ) {
+        throw new Error(`Invalid heads.json tensor bounds or shape: ${label}`);
+    }
+}
+
+/** Validate `heads.json` metadata and verify every tensor slice fits inside `heads.fp32.bin`. */
+export function validateLocalHeadsIndex(
+    heads: unknown,
+    totalFloats: number,
+): asserts heads is LocalHeadsIndex {
+    if (typeof heads !== "object" || heads === null) {
+        throw new Error("Invalid heads.json metadata");
+    }
+
+    const index = heads as Partial<LocalHeadsIndex>;
+
+    if (
+        !Number.isInteger(index.pooledDim) ||
+        index.pooledDim! <= 0 ||
+        !Number.isInteger(index.hiddenDim) ||
+        index.hiddenDim! <= 0 ||
+        !Number.isInteger(index.totalFloats) ||
+        index.totalFloats! <= 0 ||
+        index.totalFloats! > totalFloats ||
+        typeof index.heads !== "object" ||
+        index.heads === null
+    ) {
+        throw new Error("Invalid heads.json dimensions");
+    }
+
+    for (const name of REQUIRED_HEADS) {
+        const head = index.heads[name] as Partial<LocalHeadMeta> | undefined;
+
+        if (
+            head === undefined ||
+            (head.type !== "choice" && head.type !== "score") ||
+            !Array.isArray(head.labels) ||
+            !head.labels.every((label) => typeof label === "string" && label.length > 0) ||
+            !Number.isInteger(head.maxLength) ||
+            head.maxLength! < 4 ||
+            !Number.isFinite(head.normEps) ||
+            head.normEps! <= 0 ||
+            !Number.isFinite(head.temperature) ||
+            head.temperature! <= 0 ||
+            typeof head.weights !== "object" ||
+            head.weights === null
+        ) {
+            throw new Error(`Invalid heads.json head definition: ${name}`);
+        }
+
+        const outDim = head.type === "score" ? 1 : head.labels.length;
+
+        if (outDim < 1) {
+            throw new Error(`Invalid heads.json output dimension: ${name}`);
+        }
+
+        const fc1 = head.weights.fc1_weight as Partial<TensorSlice> | undefined;
+        const headHidden =
+            Array.isArray(fc1?.shape) && Number.isInteger(fc1.shape[0]) && fc1.shape[0]! > 0
+                ? fc1.shape[0]!
+                : index.hiddenDim!;
+
+        assertSlice(
+            head.weights.norm_weight,
+            [index.pooledDim!],
+            totalFloats,
+            `${name}.norm_weight`,
+        );
+        assertSlice(head.weights.norm_bias, [index.pooledDim!], totalFloats, `${name}.norm_bias`);
+        assertSlice(
+            head.weights.fc1_weight,
+            [headHidden, index.pooledDim!],
+            totalFloats,
+            `${name}.fc1_weight`,
+        );
+        assertSlice(head.weights.fc1_bias, [headHidden], totalFloats, `${name}.fc1_bias`);
+        assertSlice(
+            head.weights.fc2_weight,
+            [outDim, headHidden],
+            totalFloats,
+            `${name}.fc2_weight`,
+        );
+        assertSlice(head.weights.fc2_bias, [outDim], totalFloats, `${name}.fc2_bias`);
+    }
+}
+
 function sliceOf(blob: Float32Array, meta: TensorSlice): Float32Array {
     return blob.subarray(meta.offset, meta.offset + meta.length);
 }
@@ -134,7 +251,13 @@ export function evaluateLocalHead(
     const temp = Math.max(0.05, head.temperature || 1.0);
 
     if (head.type === "score") {
-        const score = 1 / (1 + Math.exp(-logits[0]! / temp));
+        const logit = logits[0]!;
+
+        if (!Number.isFinite(logit)) {
+            throw new Error("Pulse Nano produced a non-finite score logit");
+        }
+
+        const score = 1 / (1 + Math.exp(-logit / temp));
 
         return {
             type: "score",
@@ -147,6 +270,10 @@ export function evaluateLocalHead(
 
     for (let i = 0; i < logits.length; i += 1) {
         const scaled = logits[i]! / temp;
+
+        if (!Number.isFinite(scaled)) {
+            throw new Error("Pulse Nano produced a non-finite class logit");
+        }
 
         if (scaled > maxLogit) {
             maxLogit = scaled;

@@ -4818,7 +4818,7 @@ export class PocketApp {
             throw new HttpError(400, current.detail);
         }
 
-        if (current.state === "ready") {
+        if (current.state === "ready" || current.state === "downloading") {
             return current;
         }
 
