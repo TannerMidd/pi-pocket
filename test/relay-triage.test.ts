@@ -305,6 +305,15 @@ test("replies are held only when the classifier is sure they hold a secret; the 
     assert.equal(await goes("the key sk-still-here"), "send");
     assert.equal(asked.length, before, "no classify call with screening off");
 
+    // Experimental local Pulse Nano is skipped cleanly for both inbound and outbound relay screening.
+    values.screenOutbound = true;
+    values.classifyModel = "local/pulse-nano";
+    const beforeLocal = asked.length;
+
+    assert.equal(await goes("the key sk-pulse-nano"), "send");
+    assert.equal(asked.length, beforeLocal, "relay screening never routes to local/pulse-nano");
+    values.classifyModel = "";
+
     // A server too old for `host.classify` sends as today.
     const old = fakeWeb();
 

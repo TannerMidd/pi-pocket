@@ -1323,6 +1323,7 @@ function stallWatchFor(
     limits: () => { soft: number; hard: number },
     verdictOf: SubagentVerdictOf,
     classifierChosen: () => boolean,
+    activeLoopChecksEnabled: () => boolean,
 ) {
     return defineTask<null, StallState, null>({
         name: "pocket.subagent-stall-watch",
@@ -1365,6 +1366,7 @@ function stallWatchFor(
                 const classify: HeldSubagentStall[] = [];
                 const loopChecks: SubagentLoopCheck[] = [];
                 const hasClassifier = typeof host.classify === "function" && classifierChosen();
+                const checkActiveLoops = hasClassifier && activeLoopChecksEnabled();
 
                 await runtime.commit(async (tx) => {
                     // Reads first: a commit reads the tables only before it writes one.
@@ -1478,7 +1480,7 @@ function stallWatchFor(
                                 reports.push({ name, requestedBy, text });
                             }
                         } else if (
-                            hasClassifier &&
+                            checkActiveLoops &&
                             stall.told !== true &&
                             work !== undefined &&
                             work.calls.length >= LOOP_CHECK.minCalls
@@ -1788,9 +1790,17 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall or active loop check it sends the subagent's last 5 calls with arguments and 800 characters of output.",
+                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall (or active loop check when enabled) it sends the subagent's last 5 calls with arguments and 800 characters of output.",
             type: "text",
             default: "",
+        },
+        {
+            name: "activeLoopChecks",
+            label: "Check active workers for loops",
+            description:
+                "Every 5 minutes while a subagent is busy (after at least 4 tool calls), send its recent 5 calls and 800 characters of output to the classifier to catch repeating failure loops early. Off by default to avoid periodic classifier calls.",
+            type: "boolean",
+            default: false,
         },
     ]);
 
@@ -1847,6 +1857,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         }),
         verdictOf,
         () => classifierFor(host, web?.setting("classifyModel")) !== undefined,
+        () => web?.setting("activeLoopChecks") === true,
     );
     // Read as the module is built: the app builds it again when the owner changes the models subagents may use, so the
     // tool offers Pi a model only while some are allowed. Its call checks the list as it is then, whatever it offered.

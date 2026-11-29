@@ -241,6 +241,7 @@ function stallWatchFor(
     verdictOf: VerdictOf,
     verdictDetailOf: VerdictDetailOf,
     classifierChosen: () => boolean,
+    activeLoopChecksEnabled: () => boolean,
 ) {
     return defineTask<null, StallState, null>({
         name: "pocket.linked-stall-watch",
@@ -284,6 +285,7 @@ function stallWatchFor(
                 const stop: { to: string; callId: string }[] = [];
                 const alerts: string[] = [];
                 const hasClassifier = typeof host.classify === "function" && classifierChosen();
+                const checkActiveLoops = hasClassifier && activeLoopChecksEnabled();
                 const emptySince =
                     busy.length === 0 ? (watch.state.checkpoint.emptySince ?? at) : undefined;
 
@@ -361,7 +363,7 @@ function stallWatchFor(
                                 lines.push(line);
                             }
                         } else if (
-                            hasClassifier &&
+                            checkActiveLoops &&
                             spell.told !== true &&
                             each.recent !== undefined &&
                             each.recent.calls.length >= LOOP_CHECK.minCalls
@@ -606,9 +608,17 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall it sends the session's last 5 calls with arguments and 800 characters of output to its provider.",
+                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall (or active loop check when enabled) it sends the session's last 5 calls with arguments and 800 characters of output to its provider.",
             type: "text",
             default: "",
+        },
+        {
+            name: "activeLoopChecks",
+            label: "Check active workers for loops",
+            description:
+                "Every 5 minutes while a linked session is busy (after at least 4 tool calls), send its recent 5 calls and 800 characters of output to the classifier to catch repeating failure loops early. Off by default to avoid periodic classifier calls.",
+            type: "boolean",
+            default: false,
         },
     ]);
 
@@ -669,6 +679,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         verdictOf,
         verdictDetailOf,
         () => classifierFor(host, web?.setting("classifyModel")) !== undefined,
+        () => web?.setting("activeLoopChecks") === true,
     );
 
     /** Start the stall watch of this lead when none runs; a message sent to `to` starts its stops over. */

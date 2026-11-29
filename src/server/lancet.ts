@@ -604,6 +604,19 @@ export class LancetGuard {
                 };
             }
 
+            if (settings.enabled === true) {
+                try {
+                    await modules.classifier();
+                } catch (classifierError) {
+                    return {
+                        available: false,
+                        enabled: true,
+                        detail: `Lancet Guard is on but its classifier failed to load, so bash calls the local rules leave open are blocked: ${describe(classifierError)}`,
+                        ...withModel,
+                    };
+                }
+            }
+
             return {
                 available: true,
                 enabled: settings.enabled === true,

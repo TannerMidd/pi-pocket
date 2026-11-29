@@ -287,8 +287,13 @@ function ClassifierModel({ providers }) {
             local &&
             html`<div class="provider-row" style="margin-top:8px;">
                 <div class="provider-info">
-                    <div class="small"><strong>Pulse Nano (Local CPU)</strong></div>
+                    <div class="small"><strong>Pulse Nano (Local CPU · Experimental)</strong></div>
                     <div class="muted small">${local.detail}</div>
+                    <div class="muted small">
+                        Experimental short-context local model for run outcomes, stall checks, memory
+                        suggestions, and PiP search; may misread long inputs. Relay inbound and
+                        outbound screening requires a cloud classifier.
+                    </div>
                 </div>
                 <div class="provider-actions">
                     ${

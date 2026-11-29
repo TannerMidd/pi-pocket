@@ -148,3 +148,61 @@ test("loadSharedOnnxRuntime caches the first loaded module across paths and rese
         resetSharedOnnxRuntimeForTest();
     }
 });
+
+test("LancetGuard status reports unavailable when enabled but its classifier fails to load", async () => {
+    const previous = process.env.PI_POCKET_LANCET_DIR;
+    const previousGuard = process.env.PI_POCKET_GUARD;
+    const pkg = join(root, "broken-classifier-lancet");
+    const settingsFile = join(root, "broken-classifier-settings.json");
+
+    mkdirSync(join(pkg, "src"), { recursive: true });
+    mkdirSync(join(pkg, "node_modules", "onnxruntime-node"), { recursive: true });
+    writeFileSync(
+        join(pkg, "node_modules", "onnxruntime-node", "package.json"),
+        JSON.stringify({ name: "onnxruntime-node", main: "index.js" }),
+    );
+    writeFileSync(
+        join(pkg, "node_modules", "onnxruntime-node", "index.js"),
+        "module.exports = {};\n",
+    );
+    writeFileSync(join(pkg, "src", "index.ts"), "");
+    writeFileSync(
+        join(pkg, "src", "gate.ts"),
+        "export const judgeCommand = async () => ({ action: 'allow', source: 'rules', reason: 'ok', audited: false });\nexport const judgePath = () => undefined;\n",
+    );
+    writeFileSync(
+        join(pkg, "src", "settings.ts"),
+        "export const loadSettings = () => ({ enabled: true });\n",
+    );
+    writeFileSync(
+        join(pkg, "src", "model-store.mjs"),
+        "export const modelState = () => ({ installed: true });\n",
+    );
+    writeFileSync(
+        join(pkg, "src", "runtime.mjs"),
+        'export function useRuntimeImporter() {}\nexport async function classifier() { throw new Error("onnx init exploded"); }\n',
+    );
+    writeFileSync(settingsFile, '{"enabled":true}\n');
+    process.env.PI_POCKET_LANCET_DIR = pkg;
+    delete process.env.PI_POCKET_GUARD;
+
+    try {
+        const { LancetGuard } = await import("../src/server/lancet.ts");
+        const guard = new LancetGuard(undefined, { settingsFile });
+        const status = await guard.status();
+
+        assert.equal(status.available, false);
+        assert.equal(status.enabled, true);
+        assert.match(status.detail, /classifier failed to load.*onnx init exploded/i);
+    } finally {
+        if (previous !== undefined) {
+            process.env.PI_POCKET_LANCET_DIR = previous;
+        } else {
+            delete process.env.PI_POCKET_LANCET_DIR;
+        }
+
+        if (previousGuard !== undefined) {
+            process.env.PI_POCKET_GUARD = previousGuard;
+        }
+    }
+});

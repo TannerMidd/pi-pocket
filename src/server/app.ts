@@ -4890,7 +4890,11 @@ export class PocketApp {
 
         if (this.localClassifier.isReady()) {
             return [
-                { spec: LOCAL_CLASSIFIER_SPEC, name: "Pulse Nano (Local CPU)", provider: "local" },
+                {
+                    spec: LOCAL_CLASSIFIER_SPEC,
+                    name: "Pulse Nano (Local CPU, Experimental)",
+                    provider: "local",
+                },
                 ...remote,
             ];
         }

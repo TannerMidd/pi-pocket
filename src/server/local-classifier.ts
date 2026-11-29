@@ -490,6 +490,7 @@ async function installLocalRuntime(runtimeDir: string, signal: AbortSignal): Pro
 export class LocalClassifier {
     readonly directory: string;
     readonly runtimeDir: string;
+    readonly #managedBundle: boolean;
     readonly #baseUrl: string;
     readonly #pinnedManifest: { bytes: number; sha256: string } | undefined;
     readonly #fetchImpl: typeof globalThis.fetch;
@@ -526,11 +527,12 @@ export class LocalClassifier {
         } = {},
     ) {
         const override = options.bundleDir ?? process.env.PI_POCKET_PULSE_NANO_DIR;
+        const hasOverride = override !== undefined && override.trim() !== "";
 
-        this.directory =
-            override !== undefined && override.trim() !== ""
-                ? resolve(override.trim())
-                : join(dataDir, "models", "pulse-nano");
+        this.#managedBundle = !hasOverride;
+        this.directory = hasOverride
+            ? resolve(override.trim())
+            : join(dataDir, "models", "pulse-nano");
         this.runtimeDir =
             options.runtimeDir !== undefined
                 ? resolve(options.runtimeDir)
@@ -897,7 +899,9 @@ export class LocalClassifier {
         this.#verified = undefined;
         this.#failure = undefined;
 
-        for (const target of [this.directory, this.runtimeDir]) {
+        const targets = this.#managedBundle ? [this.directory, this.runtimeDir] : [this.runtimeDir];
+
+        for (const target of targets) {
             try {
                 if (!lstatSync(target).isSymbolicLink()) {
                     rmSync(target, { recursive: true, force: true });
@@ -1026,7 +1030,13 @@ export class LocalClassifier {
 
         if (matched === undefined) {
             throw new Error(
-                `host.classify: ${LOCAL_CLASSIFIER_SPEC} supports Pi Pocket's six text tasks (run outcomes, stall verdicts, relay inbound/outbound, memory suggestions, PiP search); images and custom schemas need a cloud classifier.`,
+                `host.classify: ${LOCAL_CLASSIFIER_SPEC} (experimental) supports run outcomes, stall verdicts, memory suggestions, and PiP search; relay screening, images, and custom schemas need a cloud classifier.`,
+            );
+        }
+
+        if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
+            throw new Error(
+                `host.classify: ${LOCAL_CLASSIFIER_SPEC} (experimental) does not run relay inbound or outbound screening; choose a cloud classifier for Relay Triage.`,
             );
         }
 
