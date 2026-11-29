@@ -552,6 +552,32 @@ test("LocalClassifier removeModel never deletes an external PI_POCKET_PULSE_NANO
         assert.equal(existsSync(local.runtimeDir), false);
         assert.equal(existsSync(keepFile), true);
         assert.equal(existsSync(join(externalBundle, "manifest.json")), true);
+
+        // If the external folder has no valid bundle, setupModel refuses to overwrite it and leaves all files intact.
+        rmSync(join(externalBundle, "manifest.json"));
+        let touchedRemote = false;
+        const invalidExternal = new LocalClassifier(join(dir, "data2"), {
+            bundleDir: externalBundle,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+            installRuntime: async () => {
+                touchedRemote = true;
+            },
+            fetch: (async () => {
+                touchedRemote = true;
+
+                return new Response("no", { status: 500 });
+            }) as typeof globalThis.fetch,
+        });
+
+        await assert.rejects(
+            invalidExternal.setupModel(),
+            /does not contain a valid bundle.*PI_POCKET_PULSE_NANO_DIR/i,
+        );
+        assert.equal(touchedRemote, false);
+        assert.equal(existsSync(keepFile), true);
+        invalidExternal.close();
         local.close();
     } finally {
         rmSync(dir, { recursive: true, force: true });

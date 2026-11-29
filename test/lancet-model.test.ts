@@ -189,6 +189,14 @@ test("LancetGuard status reports unavailable when enabled but its classifier fai
     try {
         const { LancetGuard } = await import("../src/server/lancet.ts");
         const guard = new LancetGuard(undefined, { settingsFile });
+
+        // With verifyClassifier: false (when guard extension is off in Pi Pocket), status does not load the classifier.
+        const skipped = await guard.status({ verifyClassifier: false });
+
+        assert.equal(skipped.available, true);
+        assert.equal(skipped.enabled, true);
+
+        // With verifyClassifier enabled (default / guard extension on), classifier load failure is reported honestly.
         const status = await guard.status();
 
         assert.equal(status.available, false);

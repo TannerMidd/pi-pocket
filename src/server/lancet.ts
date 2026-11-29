@@ -562,7 +562,7 @@ export class LancetGuard {
         }
     }
 
-    async status(): Promise<GuardStatus> {
+    async status(options: { verifyClassifier?: boolean } = {}): Promise<GuardStatus> {
         if (this.disabled) {
             return {
                 available: false,
@@ -604,7 +604,7 @@ export class LancetGuard {
                 };
             }
 
-            if (settings.enabled === true) {
+            if (settings.enabled === true && options.verifyClassifier !== false) {
                 try {
                     await modules.classifier();
                 } catch (classifierError) {

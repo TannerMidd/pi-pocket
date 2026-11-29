@@ -757,6 +757,12 @@ export class LocalClassifier {
             let retired: string | undefined;
 
             try {
+                if (!this.#managedBundle && this.#checkBundle(true).manifest === undefined) {
+                    throw new Error(
+                        `External Pulse Nano directory (${this.directory}) does not contain a valid bundle; fix or unset PI_POCKET_PULSE_NANO_DIR instead of overwriting it.`,
+                    );
+                }
+
                 if (this.#resolveDeps() === undefined) {
                     this.#step = "Installing local ONNX runtime (onnxruntime-node)…";
                     changed();

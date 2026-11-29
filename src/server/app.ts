@@ -4328,9 +4328,10 @@ export class PocketApp {
 
     /** Lancet Guard as it applies here: Pi's own setting, unless the guard extension is off in Pi Pocket. */
     async guardStatus(): Promise<GuardStatus> {
-        const status = await this.guard.status();
+        const on = this.guardOn();
+        const status = await this.guard.status({ verifyClassifier: on });
 
-        if (this.guardOn()) {
+        if (on) {
             return status;
         }
 
@@ -4369,7 +4370,7 @@ export class PocketApp {
         // The guard row shows Pi's own setting, so the owner can tell "off here" from "off everywhere".
         return {
             modules,
-            guard: await this.guard.status(),
+            guard: await this.guard.status({ verifyClassifier: this.guardOn() }),
             ...(owner ? { dropIns: join(this.dataDir, "extensions") } : {}),
         };
     }
