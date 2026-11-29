@@ -139,6 +139,7 @@ interface LoadedRuntime {
     heads: LocalHeadsIndex;
     weights: Float32Array;
     manifest: PulseNanoManifest;
+    generation: number;
 }
 
 /**
@@ -530,7 +531,7 @@ export class LocalClassifier {
     readonly #platform: NodeJS.Platform;
     readonly #arch: string;
     readonly #cache = new Map<string, ClassifierAnswer>();
-    #loaded: Promise<LoadedRuntime> | undefined;
+    #loaded: Promise<LoadedRuntime | undefined> | undefined;
     #generation = 0;
     #swapping: Promise<void> | undefined;
     #activeCalls = 0;
@@ -1007,11 +1008,17 @@ export class LocalClassifier {
         }
     }
 
-    async #load(): Promise<LoadedRuntime> {
-        while (this.#swapping !== undefined) {
-            await this.#swapping;
-        }
+    #releaseRuntime(): void {
+        this.#activeCalls -= 1;
 
+        if (this.#activeCalls === 0 && this.#idleWaiters.length > 0) {
+            for (const wake of this.#idleWaiters.splice(0)) {
+                wake();
+            }
+        }
+    }
+
+    async #loadOnce(): Promise<LoadedRuntime | undefined> {
         const deps = this.#resolveDeps();
 
         if (deps === undefined) {
@@ -1033,7 +1040,7 @@ export class LocalClassifier {
         }
 
         const generation = this.#generation;
-        let loading: Promise<LoadedRuntime> | undefined;
+        let loading: Promise<LoadedRuntime | undefined> | undefined;
 
         loading = (async () => {
             const ortMod = (await loadSharedOnnxRuntime(deps.ort)) as unknown as OrtModuleLike & {
@@ -1084,7 +1091,8 @@ export class LocalClassifier {
             );
 
             // If an update or removal bumped `#generation` while this load was in flight,
-            // release the stale session and reload against the new bundle on disk.
+            // release the stale session and return `undefined` without waiting on `#swapping`
+            // so `#unload()` unblocks immediately and the caller retries against the new bundle.
             if (this.#generation !== generation) {
                 await session.release?.();
 
@@ -1092,7 +1100,7 @@ export class LocalClassifier {
                     this.#loaded = undefined;
                 }
 
-                return this.#load();
+                return undefined;
             }
 
             return {
@@ -1102,6 +1110,7 @@ export class LocalClassifier {
                 heads: headsRaw,
                 weights,
                 manifest: checked.manifest!,
+                generation,
             };
         })();
 
@@ -1115,6 +1124,26 @@ export class LocalClassifier {
         return loading;
     }
 
+    async #acquireRuntime(): Promise<LoadedRuntime> {
+        for (;;) {
+            while (this.#swapping !== undefined) {
+                await this.#swapping;
+            }
+
+            const loaded = await this.#loadOnce();
+
+            if (
+                loaded !== undefined &&
+                loaded.generation === this.#generation &&
+                this.#swapping === undefined
+            ) {
+                this.#activeCalls += 1;
+
+                return loaded;
+            }
+        }
+    }
+
     async #unload(): Promise<void> {
         this.#cache.clear();
         const pending = this.#loaded;
@@ -1125,7 +1154,7 @@ export class LocalClassifier {
             try {
                 const loaded = await pending;
 
-                await loaded.session.release?.();
+                await loaded?.session.release?.();
             } catch {
                 // Ignore cleanup errors on already-failed loads.
             }
@@ -1138,7 +1167,10 @@ export class LocalClassifier {
             return;
         }
 
-        await this.#load();
+        const runtime = await this.#acquireRuntime();
+
+        void runtime;
+        this.#releaseRuntime();
     }
 
     /** Classify one Pi Pocket `host.classify` request locally on CPU. */
@@ -1164,128 +1196,134 @@ export class LocalClassifier {
             }
         }
 
-        const runtime = await this.#load();
+        const runtime = await this.#acquireRuntime();
 
-        if (
-            (matched.head === "relay_inbound" || matched.head === "relay_outbound") &&
-            (compareReleases(runtime.manifest.version, "0.3.0") ?? -1) < 0
-        ) {
-            throw new Error(
-                `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
+        try {
+            if (
+                (matched.head === "relay_inbound" || matched.head === "relay_outbound") &&
+                (compareReleases(runtime.manifest.version, "0.3.0") ?? -1) < 0
+            ) {
+                throw new Error(
+                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
+                );
+            }
+
+            const result: Record<string, ClassifierAnswer> = {};
+
+            if (matched.head === "memory_worthy") {
+                for (const item of matched.items) {
+                    const chunks = item.chunks ?? [];
+                    const answers: ClassifierAnswer[] = [];
+
+                    // Always score the full message when short; for long messages where chunks cover the
+                    // full text, keep the full pass separate (or skip it past 1,200 chars) so short chunks
+                    // are never right-padded to the full message's 1,024-token length.
+                    if (chunks.length === 0 || item.text.length <= 1_200) {
+                        answers.push(
+                            ...(await this.#predictBatch(runtime, matched.head, [item.text])),
+                        );
+                    }
+
+                    if (chunks.length > 0) {
+                        answers.push(...(await this.#predictBatch(runtime, matched.head, chunks)));
+                    }
+
+                    let best = answers[0]!;
+                    let bestYes = best.type === "choice" ? (best.probabilities.yes ?? 0) : 0;
+
+                    for (let i = 1; i < answers.length; i += 1) {
+                        const candidate = answers[i]!;
+                        const probYes =
+                            candidate.type === "choice" ? (candidate.probabilities.yes ?? 0) : 0;
+
+                        if (probYes > bestYes) {
+                            bestYes = probYes;
+                            best = candidate;
+                        }
+                    }
+
+                    result[item.questionId] = best;
+                }
+
+                return result;
+            }
+
+            if (matched.head === "relay_outbound") {
+                for (const item of matched.items) {
+                    const chunks = item.chunks ?? [];
+                    const answers =
+                        chunks.length > 0
+                            ? await this.#predictBatch(runtime, matched.head, chunks)
+                            : await this.#predictBatch(runtime, matched.head, [item.text]);
+
+                    let best = answers[0]!;
+                    let bestSecret = best.type === "choice" ? (best.probabilities.secret ?? 0) : 0;
+
+                    for (let i = 1; i < answers.length; i += 1) {
+                        const candidate = answers[i]!;
+                        const probSecret =
+                            candidate.type === "choice" ? (candidate.probabilities.secret ?? 0) : 0;
+
+                        if (probSecret > bestSecret) {
+                            bestSecret = probSecret;
+                            best = candidate;
+                        }
+                    }
+
+                    result[item.questionId] = best;
+                }
+
+                return result;
+            }
+
+            if (matched.head === "relay_inbound") {
+                for (const item of matched.items) {
+                    const chunks = item.chunks ?? [];
+                    const answers =
+                        chunks.length > 0
+                            ? await this.#predictBatch(runtime, matched.head, chunks)
+                            : await this.#predictBatch(runtime, matched.head, [item.text]);
+                    let best = answers[0]!;
+                    let bestInjection =
+                        best.type === "choice" && best.choice === "injection"
+                            ? (best.probabilities.injection ?? 0)
+                            : 0;
+
+                    for (let i = 1; i < answers.length; i += 1) {
+                        const candidate = answers[i]!;
+
+                        if (candidate.type !== "choice" || candidate.choice !== "injection") {
+                            continue;
+                        }
+
+                        const probInjection = candidate.probabilities.injection ?? 0;
+
+                        if (probInjection > bestInjection) {
+                            bestInjection = probInjection;
+                            best = candidate;
+                        }
+                    }
+
+                    result[item.questionId] = best;
+                }
+
+                return result;
+            }
+
+            const answers = await this.#predictBatch(
+                runtime,
+                matched.head,
+                matched.items.map((item) => item.text),
             );
-        }
 
-        const result: Record<string, ClassifierAnswer> = {};
-
-        if (matched.head === "memory_worthy") {
-            for (const item of matched.items) {
-                const chunks = item.chunks ?? [];
-                const answers: ClassifierAnswer[] = [];
-
-                // Always score the full message when short; for long messages where chunks cover the
-                // full text, keep the full pass separate (or skip it past 1,200 chars) so short chunks
-                // are never right-padded to the full message's 1,024-token length.
-                if (chunks.length === 0 || item.text.length <= 1_200) {
-                    answers.push(...(await this.#predictBatch(runtime, matched.head, [item.text])));
-                }
-
-                if (chunks.length > 0) {
-                    answers.push(...(await this.#predictBatch(runtime, matched.head, chunks)));
-                }
-
-                let best = answers[0]!;
-                let bestYes = best.type === "choice" ? (best.probabilities.yes ?? 0) : 0;
-
-                for (let i = 1; i < answers.length; i += 1) {
-                    const candidate = answers[i]!;
-                    const probYes =
-                        candidate.type === "choice" ? (candidate.probabilities.yes ?? 0) : 0;
-
-                    if (probYes > bestYes) {
-                        bestYes = probYes;
-                        best = candidate;
-                    }
-                }
-
-                result[item.questionId] = best;
+            for (let i = 0; i < matched.items.length; i += 1) {
+                result[matched.items[i]!.questionId] = answers[i]!;
             }
 
             return result;
+        } finally {
+            this.#releaseRuntime();
         }
-
-        if (matched.head === "relay_outbound") {
-            for (const item of matched.items) {
-                const chunks = item.chunks ?? [];
-                const answers =
-                    chunks.length > 0
-                        ? await this.#predictBatch(runtime, matched.head, chunks)
-                        : await this.#predictBatch(runtime, matched.head, [item.text]);
-
-                let best = answers[0]!;
-                let bestSecret = best.type === "choice" ? (best.probabilities.secret ?? 0) : 0;
-
-                for (let i = 1; i < answers.length; i += 1) {
-                    const candidate = answers[i]!;
-                    const probSecret =
-                        candidate.type === "choice" ? (candidate.probabilities.secret ?? 0) : 0;
-
-                    if (probSecret > bestSecret) {
-                        bestSecret = probSecret;
-                        best = candidate;
-                    }
-                }
-
-                result[item.questionId] = best;
-            }
-
-            return result;
-        }
-
-        if (matched.head === "relay_inbound") {
-            for (const item of matched.items) {
-                const chunks = item.chunks ?? [];
-                const answers =
-                    chunks.length > 0
-                        ? await this.#predictBatch(runtime, matched.head, chunks)
-                        : await this.#predictBatch(runtime, matched.head, [item.text]);
-                let best = answers[0]!;
-                let bestInjection =
-                    best.type === "choice" && best.choice === "injection"
-                        ? (best.probabilities.injection ?? 0)
-                        : 0;
-
-                for (let i = 1; i < answers.length; i += 1) {
-                    const candidate = answers[i]!;
-
-                    if (candidate.type !== "choice" || candidate.choice !== "injection") {
-                        continue;
-                    }
-
-                    const probInjection = candidate.probabilities.injection ?? 0;
-
-                    if (probInjection > bestInjection) {
-                        bestInjection = probInjection;
-                        best = candidate;
-                    }
-                }
-
-                result[item.questionId] = best;
-            }
-
-            return result;
-        }
-
-        const answers = await this.#predictBatch(
-            runtime,
-            matched.head,
-            matched.items.map((item) => item.text),
-        );
-
-        for (let i = 0; i < matched.items.length; i += 1) {
-            result[matched.items[i]!.questionId] = answers[i]!;
-        }
-
-        return result;
     }
 
     async #predictBatch(
@@ -1346,24 +1384,10 @@ export class LocalClassifier {
             }
         }
 
-        this.#activeCalls += 1;
-
-        let outputs: Record<string, { data: Float32Array; dims?: readonly number[] }>;
-
-        try {
-            outputs = await runtime.session.run({
-                input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
-                attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
-            });
-        } finally {
-            this.#activeCalls -= 1;
-
-            if (this.#activeCalls === 0 && this.#idleWaiters.length > 0) {
-                for (const wake of this.#idleWaiters.splice(0)) {
-                    wake();
-                }
-            }
-        }
+        const outputs = await runtime.session.run({
+            input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
+            attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
+        });
 
         const pooled = outputs.pooled?.data;
         const pooledDim = runtime.heads.pooledDim;

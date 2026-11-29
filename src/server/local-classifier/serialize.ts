@@ -288,8 +288,8 @@ export function splitMemoryChunks(message: unknown): string[] {
 }
 
 const RELAY_CHUNK_THRESHOLD = 1_600;
-const RELAY_CHUNK_SIZE = 1_100;
-const RELAY_CHUNK_STRIDE = 950;
+const RELAY_CHUNK_SIZE = 1_200;
+const RELAY_CHUNK_STRIDE = 960;
 const RELAY_MAX_CHUNKS = 6;
 
 /**

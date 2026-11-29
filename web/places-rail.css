@@ -236,7 +236,9 @@
 .drawer:has(> .drawer-pins) > .sessions,
 .home-list:has(> .drawer-pins) > .sessions {
     flex: 1;
+    width: 100%;
     min-height: 0;
+    padding-top: 12px;
 }
 
 .drawer-pins {
