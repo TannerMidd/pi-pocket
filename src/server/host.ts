@@ -675,6 +675,8 @@ export interface PocketHost {
         answerId: number,
         answer: string,
     ): Promise<string | undefined>;
+    /** Internal: redact hidden owner values from text before sending to a classifier. */
+    redactHidden?(text: string, conversationId: ConversationId): string;
     /**
      * Why work Pi would start in a conversation with nobody asking (a subagent's report, say) may not start now: the
      * spend limit its session or whoever pays there reached. Undefined when it may.

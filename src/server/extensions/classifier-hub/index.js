@@ -11,6 +11,7 @@ const SOURCES = {
     "relay-inbound": "Relay inbound",
     "relay-outbound": "Relay outbound",
     "agent-teams": "Agent Teams",
+    subagents: "Subagents",
     "pip-search": "PiP search",
     "browser-screenshots": "Browser screenshots",
     "memory-suggestions": "Memory suggestions",

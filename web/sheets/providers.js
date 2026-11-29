@@ -203,9 +203,11 @@ function SubagentModels({ names }) {
  */
 function ClassifierModel({ providers }) {
     const chosen = store.state.server?.classifierModel;
+    const local = store.state.server?.localClassifier;
     const [models, setModels] = useState(null);
     const [error, setError] = useState(null);
     const [asked, setAsked] = useState(null);
+    const [busyLocal, setBusyLocal] = useState(false);
 
     const load = async () => {
         setError(null);
@@ -219,7 +221,7 @@ function ClassifierModel({ providers }) {
 
     useEffect(() => {
         load();
-    }, [providers]);
+    }, [providers, local?.state]);
 
     // A server that does not keep the choice sends none.
     if (chosen === undefined) {
@@ -235,13 +237,26 @@ function ClassifierModel({ providers }) {
         setAsked(null);
     };
 
+    const downloadLocal = async () => {
+        setBusyLocal(true);
+        await attempt(() => api("classifier/local/setup", {}));
+        setBusyLocal(false);
+    };
+
+    const removeLocal = async () => {
+        setBusyLocal(true);
+        await attempt(() => api("classifier/local", undefined, { method: "DELETE" }));
+        setBusyLocal(false);
+        await load();
+    };
+
     return html`<div class="limit-wait">
         <label class="small" for="classifier-model">Classifier model</label>
         <p class="muted small">
             Used by the features that read text with a classifier (relay triage, run outcomes, stall
             verdicts, PiP search, screenshots, memory suggestions) unless their own setting names another.
-            Pi Pocket chooses none for you: the text those features read goes to this model's provider.
-            Empty: they do nothing.
+            Pi Pocket chooses none for you: the text those features read goes to this model's provider
+            (or stays on this machine when using Pulse Nano locally). Empty: they do nothing.
         </p>
         ${
             error &&
@@ -256,18 +271,77 @@ function ClassifierModel({ providers }) {
             onChange=${(event) => change(event.currentTarget.value)}
         >
             <option value="">None chosen</option>
-            ${value !== "" && !listed && html`<option value=${value}>${value} (not signed in)</option>`}
+            ${
+                value !== "" &&
+                !listed &&
+                html`<option value=${value}>
+                    ${value} (${value === local?.spec ? "not downloaded" : "not signed in"})
+                </option>`
+            }
             ${(models ?? []).map(
                 (model) =>
                     html`<option value=${model.spec}>${model.name} · ${model.provider}</option>`,
             )}
         </select>
         ${
+            local &&
+            html`<div class="provider-row" style="margin-top:8px;">
+                <div class="provider-info">
+                    <div class="small"><strong>Pulse Nano (Local CPU)</strong></div>
+                    <div class="muted small">${local.detail}</div>
+                </div>
+                <div class="provider-actions">
+                    ${
+                        local.state === "missing" || local.state === "failed"
+                            ? html`<button
+                                  type="button"
+                                  class="small"
+                                  disabled=${busyLocal}
+                                  onClick=${downloadLocal}
+                              >
+                                  ${busyLocal ? "Starting…" : "Download (~117 MB)"}
+                              </button>`
+                            : null
+                    }
+                    ${
+                        local.state === "downloading"
+                            ? html`<span class="muted small">Downloading…</span>`
+                            : null
+                    }
+                    ${
+                        local.state === "ready" && value !== local.spec
+                            ? html`<button
+                                  type="button"
+                                  class="small"
+                                  disabled=${busyLocal}
+                                  onClick=${() => change(local.spec)}
+                              >
+                                  Use local
+                              </button>`
+                            : null
+                    }
+                    ${
+                        local.state === "ready"
+                            ? html`<button
+                                  type="button"
+                                  class="small ghost"
+                                  disabled=${busyLocal}
+                                  onClick=${removeLocal}
+                              >
+                                  Remove
+                              </button>`
+                            : null
+                    }
+                </div>
+            </div>`
+        }
+        ${
             models !== null &&
             models.length === 0 &&
             html`<p class="muted small">
-                No classifier models yet: sign in to a provider that has them (TypeSafe, OpenRouter,
-                Cloudflare Workers AI, OpenCode, OpenAI, GitHub Copilot).
+                No classifier models yet: download Pulse Nano locally above, or sign in to a provider
+                that has them (TypeSafe, OpenRouter, Cloudflare Workers AI, OpenCode, OpenAI, GitHub
+                Copilot).
             </p>`
         }
     </div>`;

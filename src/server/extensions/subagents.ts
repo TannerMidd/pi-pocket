@@ -41,6 +41,8 @@ import {
     type ToolRegistration,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { classifierFor } from "../classify.ts";
+import { classifyFor } from "../classifier-activity.ts";
 import {
     HeldDoc,
     InterruptsDoc,
@@ -57,12 +59,19 @@ import { levelFor, sameModel, THINKING_LEVELS } from "../models.ts";
 import { modelLine } from "../model-facts.ts";
 import { requestFor, requestPerson } from "../requests.ts";
 import {
+    advanceLoopWatch,
     callTimeoutMs,
     clock,
     hardLimitOf,
+    LOOP_CHECK,
+    type LoopWatchState,
     progressOf,
+    recentWork,
+    type RecentWork,
     span,
     STALL_LOOK,
+    STALL_VERDICT_QUESTIONS,
+    type StallVerdictResult,
     waitingOn,
 } from "../stall-facts.ts";
 import { whyUnanswered } from "../subagent-runs.ts";
@@ -1117,22 +1126,20 @@ async function lastActivity(tx: Tx, conversationId: ConversationId): Promise<num
     return (await recentOf(tx, conversationId)).at;
 }
 
-/** When a transcript's newest message came, and the start of the newest text Pi wrote there. */
+/** When a transcript's newest message came, the start of the newest text Pi wrote there, and recent tool work. */
 async function recentOf(
     tx: Tx,
     conversationId: ConversationId,
     callId?: string,
-): Promise<{ at?: number; words?: string; timeoutMs?: number }> {
+    live?: LiveState,
+    hide?: (text: string) => string,
+): Promise<{ at?: number; words?: string; timeoutMs?: number; work?: RecentWork }> {
     const page = await tx.scanEntries({ conversationId, order: "descending" }, ACTIVITY_ENTRIES);
+    const messages = page.items.flatMap((entry) => entry.model ?? []);
     let at: number | undefined;
     let words: string | undefined;
-    const timeoutMs =
-        callId === undefined
-            ? undefined
-            : callTimeoutMs(
-                  page.items.flatMap((entry) => entry.model ?? []),
-                  callId,
-              );
+    const timeoutMs = callId === undefined ? undefined : callTimeoutMs(messages, callId);
+    const work = live === undefined ? undefined : recentWork(messages, live, hide);
 
     for (const entry of page.items) {
         const times = (entry.model ?? [])
@@ -1166,11 +1173,15 @@ async function recentOf(
         ...(at === undefined ? {} : { at }),
         ...(words === undefined ? {} : { words }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(work === undefined ? {} : { work }),
     };
 }
 
 /** The default hard limit: past it with no progress, the stuck call is stopped. Twice the soft one, as a margin. */
 const STOP_MINUTES = 60;
+
+/** How long one stall/loop classifier call may take before falling back cleanly. */
+const VERDICT_TIMEOUT_MS = 10_000;
 
 /** How often the stall watch stops a subagent's work by itself until it answers again; after that, a person decides. */
 export const MAX_STOPS = 2;
@@ -1179,27 +1190,139 @@ type StallAction =
     | { kind: "tool"; conversationId: ConversationId; callId: string; requestedBy?: string }
     | { kind: "run"; conversationId: ConversationId; taskId: number; requestedBy?: string };
 
-/** `seen`: each subagent's progress, as last seen, and since when it is so. */
+/** One soft-stall report held for a classifier verdict before deciding whether to send or defer. */
+export interface HeldSubagentStall {
+    name: string;
+    since: number;
+    requestedBy?: string;
+    text: string;
+    state: Record<string, unknown>;
+}
+
+/** One active-worker check for repeated looping even while tool calls keep changing progress. */
+export interface SubagentLoopCheck {
+    name: string;
+    epoch: number;
+    requestedBy?: string;
+    state: Record<string, unknown>;
+}
+
+export type SubagentVerdictOf = (
+    state: Record<string, unknown>,
+) => Promise<StallVerdictResult | undefined>;
+
+/** `seen`: each subagent's progress, as last seen, and since when it is so. `loops`: active-loop streak per subagent. */
 type StallState =
-    | { phase: "look"; seen?: Record<string, { print: string; at: number }> }
+    | {
+          phase: "look";
+          seen?: Record<string, { print: string; at: number }>;
+          loops?: Record<string, LoopWatchState>;
+      }
     | {
           phase: "act";
           seen: Record<string, { print: string; at: number }>;
+          loops?: Record<string, LoopWatchState>;
+          at?: number;
           actions: StallAction[];
           alerts: string[];
+          classify?: HeldSubagentStall[];
+          loopChecks?: SubagentLoopCheck[];
       };
 
 /**
- * Looks at a parent's subagents at work, once a minute, without a model call. One with no progress past the soft limit
- * (`stalledMinutes`) is reported to the parent, once a quiet spell, with what it waits on and since when; those of one
- * look go as one message. Past the hard limit, the stuck call is stopped (or the run, when no call runs), the parent is
- * told, and so is the owner; at most `MAX_STOPS` times until it answers again, then a person decides. It ends when none is at
- * work, and the next message to a subagent starts it again.
+ * Evaluate held subagent stall reports in parallel. `progressing` holds the report until 2x soft
+ * limit; `looping` and `stuck` attach the verdict; a failed/timed-out call sends the plain line.
+ */
+export async function subagentVerdictsFor(
+    held: readonly HeldSubagentStall[] | undefined,
+    verdictOf: SubagentVerdictOf,
+): Promise<{ reports: PendingReport[]; sent: HeldSubagentStall[] }> {
+    const each = held ?? [];
+
+    if (each.length === 0) {
+        return { reports: [], sent: [] };
+    }
+
+    const verdicts = await Promise.all(
+        each.map((one) => verdictOf(one.state).catch(() => undefined)),
+    );
+    const reports: PendingReport[] = [];
+    const sent: HeldSubagentStall[] = [];
+
+    for (const [at, one] of each.entries()) {
+        const result = verdicts[at];
+        const verdict = result?.verdict;
+
+        if (verdict === "looping" || verdict === "stuck") {
+            const text = one.text.endsWith("]")
+                ? `${one.text.slice(0, -1)} A classifier model reads its recent activity as ${verdict}.]`
+                : `${one.text} A classifier model reads its recent activity as ${verdict}.`;
+
+            reports.push({ name: one.name, requestedBy: one.requestedBy, text });
+            sent.push(one);
+        } else if (verdict !== "progressing") {
+            reports.push({ name: one.name, requestedBy: one.requestedBy, text: one.text });
+            sent.push(one);
+        }
+    }
+
+    return { reports, sent };
+}
+
+/**
+ * Evaluate active-worker loop checks in parallel and update hysteresis streaks.
+ * Warns the parent once per epoch after `LOOP_CHECK.streak` consecutive high-confidence `looping` verdicts.
+ */
+export async function subagentLoopChecksFor(
+    checks: readonly SubagentLoopCheck[] | undefined,
+    previous: Record<string, LoopWatchState> | undefined,
+    at: number,
+    verdictOf: SubagentVerdictOf,
+): Promise<{ reports: PendingReport[]; loops: Record<string, LoopWatchState> }> {
+    const loops: Record<string, LoopWatchState> = { ...(previous ?? {}) };
+    const each = checks ?? [];
+
+    if (each.length === 0) {
+        return { reports: [], loops };
+    }
+
+    const results = await Promise.all(
+        each.map((one) => verdictOf(one.state).catch(() => undefined)),
+    );
+    const reports: PendingReport[] = [];
+
+    for (const [index, one] of each.entries()) {
+        const { next, warn } = advanceLoopWatch(loops[one.name], results[index], at, one.epoch);
+
+        loops[one.name] = next;
+
+        if (warn) {
+            reports.push({
+                name: one.name,
+                requestedBy: one.requestedBy,
+                text: `${REPORT_PREFIX}${one.name} appears to be looping: a classifier read its recent tool calls as repeating the same work twice in a row. Check its status or steer it with a different approach]`,
+            });
+        }
+    }
+
+    return { reports, loops };
+}
+
+/**
+ * Looks at a parent's subagents at work, once a minute. One with no progress past the soft limit
+ * (`stalledMinutes`) is reported to the parent (or checked by the configured classifier first: `progressing`
+ * delays until twice the soft limit; `looping` and `stuck` report right away). Actively churning subagents
+ * with >= 4 tool calls are also checked every 5 minutes when a classifier is configured, warning the parent
+ * after two consecutive high-confidence `looping` verdicts. Past the hard limit, the stuck call is stopped
+ * (or the run, when no call runs), the parent is told, and so is the owner; at most `MAX_STOPS` times until
+ * it answers again, then a person decides.
  */
 function stallWatchFor(
     Courier: CourierTask,
     host: PocketHost,
     limits: () => { soft: number; hard: number },
+    verdictOf: SubagentVerdictOf,
+    classifierChosen: () => boolean,
 ) {
     return defineTask<null, StallState, null>({
         name: "pocket.subagent-stall-watch",
@@ -1212,6 +1335,7 @@ function stallWatchFor(
                 const at = runtime.now();
                 const doc = await runtime.snapshot(SubagentsDoc, parent, context);
                 const before = watch.state.checkpoint.seen ?? {};
+                const prevLoops = watch.state.checkpoint.loops ?? {};
                 const busy: { name: string; record: SubagentRecord; live: LiveState }[] = [];
 
                 for (const [name, record] of Object.entries(doc?.agents ?? {})) {
@@ -1223,25 +1347,44 @@ function stallWatchFor(
                 }
 
                 const seen: Record<string, { print: string; at: number }> = {};
+                const loops: Record<string, LoopWatchState> = {};
 
                 for (const { name, live } of busy) {
                     const print = progressOf(live);
                     const prev = Object.hasOwn(before, name) ? before[name] : undefined;
 
                     seen[name] = { print, at: prev?.print === print ? prev.at : at };
+
+                    if (Object.hasOwn(prevLoops, name)) {
+                        loops[name] = prevLoops[name]!;
+                    }
                 }
 
                 const actions: StallAction[] = [];
                 const alerts: string[] = [];
+                const classify: HeldSubagentStall[] = [];
+                const loopChecks: SubagentLoopCheck[] = [];
+                const hasClassifier = typeof host.classify === "function" && classifierChosen();
 
                 await runtime.commit(async (tx) => {
                     // Reads first: a commit reads the tables only before it writes one.
                     const recent = new Map<string, Awaited<ReturnType<typeof recentOf>>>();
 
                     for (const { name, record, live } of busy) {
+                        const hide =
+                            typeof host.redactHidden === "function"
+                                ? (text: string) => host.redactHidden!(text, record.conversationId)
+                                : undefined;
+
                         recent.set(
                             name,
-                            await recentOf(tx, record.conversationId, waitingOn(live).callId),
+                            await recentOf(
+                                tx,
+                                record.conversationId,
+                                waitingOn(live).callId,
+                                hasClassifier ? live : undefined,
+                                hide,
+                            ),
                         );
                     }
 
@@ -1296,14 +1439,60 @@ function stallWatchFor(
                         // A call with its own timeout runs until then: no stall before it, no stop.
                         const own = recent.get(name)?.timeoutMs;
                         const hard = limit <= 0 ? 0 : hardLimitOf(limit, own);
+                        const due = Math.max(soft, own ?? 0);
+                        const work = recent.get(name)?.work;
+                        const stallState = {
+                            address: name,
+                            waitingOn: on.what,
+                            quietFor: span(quiet),
+                            since: clock(since),
+                            ...(on.callId === undefined
+                                ? {}
+                                : {
+                                      call: {
+                                          id: on.callId,
+                                          ownTimeout: own === undefined ? "none" : span(own),
+                                      },
+                                  }),
+                            ...(work === undefined ? {} : { recentCalls: work.calls }),
+                            ...(work?.output === undefined ? {} : { outputTail: work.output }),
+                        };
 
-                        if (quiet >= Math.max(soft, own ?? 0) && stall.told !== true) {
-                            stall.told = true;
-                            reports.push({
-                                name,
-                                requestedBy,
-                                text: `${REPORT_PREFIX}${name} stalled: no progress for ${span(quiet)}, waiting on ${on.what} since ${clock(since)}.${hard > 0 ? ` Pi Pocket stops that ${on.callId === undefined ? "run" : "call"} at ${span(hard)} with no progress.` : ""} Its report still comes by itself]`,
-                            });
+                        if (
+                            quiet >= (stall.classified === true ? due * 2 : due) &&
+                            stall.told !== true
+                        ) {
+                            const text = `${REPORT_PREFIX}${name} stalled: no progress for ${span(quiet)}, waiting on ${on.what} since ${clock(since)}.${hard > 0 ? ` Pi Pocket stops that ${on.callId === undefined ? "run" : "call"} at ${span(hard)} with no progress.` : ""} Its report still comes by itself]`;
+
+                            if (hasClassifier && stall.classified !== true) {
+                                stall.classified = true;
+                                classify.push({
+                                    name,
+                                    since,
+                                    requestedBy,
+                                    text,
+                                    state: stallState,
+                                });
+                            } else {
+                                stall.told = true;
+                                reports.push({ name, requestedBy, text });
+                            }
+                        } else if (
+                            hasClassifier &&
+                            stall.told !== true &&
+                            work !== undefined &&
+                            work.calls.length >= LOOP_CHECK.minCalls
+                        ) {
+                            const epoch = record.askedAt ?? 0;
+                            const loopState =
+                                loops[name]?.epoch === epoch ? loops[name] : undefined;
+
+                            if (
+                                loopState?.warned !== true &&
+                                at - (loopState?.checkedAt ?? 0) >= LOOP_CHECK.ms
+                            ) {
+                                loopChecks.push({ name, epoch, requestedBy, state: stallState });
+                            }
                         }
 
                         if (hard <= 0 || quiet < hard || stall.stopped === true) {
@@ -1375,23 +1564,38 @@ function stallWatchFor(
                         };
                     }
 
-                    if (actions.length > 0 || alerts.length > 0) {
+                    if (
+                        actions.length > 0 ||
+                        alerts.length > 0 ||
+                        classify.length > 0 ||
+                        loopChecks.length > 0
+                    ) {
                         return {
                             status: "running",
-                            checkpoint: { phase: "act", seen, actions, alerts },
+                            checkpoint: {
+                                phase: "act",
+                                seen,
+                                loops,
+                                at,
+                                actions,
+                                alerts,
+                                classify,
+                                loopChecks,
+                            },
                         };
                     }
 
                     return {
                         status: "sleeping",
                         until: at + STALL_LOOK.ms,
-                        checkpoint: { phase: "look", seen },
+                        checkpoint: { phase: "look", seen, loops },
                     };
                 }, context);
             },
             // What a look decided, done once its marks are stored: a restart here does it again, which stops nothing twice.
             act: async (watch, runtime, context) => {
                 const checkpoint = watch.state.checkpoint as Extract<StallState, { phase: "act" }>;
+                const parent = runtime.conversationId;
 
                 for (const action of checkpoint.actions) {
                     if (!host.canSteer?.(action.conversationId, action.requestedBy)) {
@@ -1416,18 +1620,48 @@ function stallWatchFor(
 
                 for (const alert of checkpoint.alerts) {
                     if (typeof host.alertOwner === "function") {
-                        host.alertOwner(runtime.conversationId, "Subagent stalled", alert);
+                        host.alertOwner(parent, "Subagent stalled", alert);
                     }
                 }
 
-                await runtime.commit(
-                    () => ({
+                const [{ reports: stallReports, sent }, { reports: loopReports, loops }] =
+                    await Promise.all([
+                        subagentVerdictsFor(checkpoint.classify, verdictOf),
+                        subagentLoopChecksFor(
+                            checkpoint.loopChecks,
+                            checkpoint.loops,
+                            checkpoint.at ?? runtime.now(),
+                            verdictOf,
+                        ),
+                    ]);
+
+                const pending = [...stallReports, ...loopReports].filter((report) =>
+                    host.canSteer?.(parent, report.requestedBy),
+                );
+
+                await runtime.commit(async (tx) => {
+                    if (sent.length > 0) {
+                        const state = await tx.doc(SubagentsDoc, parent);
+
+                        for (const held of sent) {
+                            const record = state.agents[held.name];
+
+                            if (record?.stall?.since === held.since) {
+                                record.stall.told = true;
+                            }
+                        }
+                    }
+
+                    if (pending.length > 0) {
+                        await putReports(tx, parent, Courier, pending);
+                    }
+
+                    return {
                         status: "sleeping",
                         until: runtime.now() + STALL_LOOK.ms,
-                        checkpoint: { phase: "look", seen: checkpoint.seen },
-                    }),
-                    context,
-                );
+                        checkpoint: { phase: "look", seen: checkpoint.seen, loops },
+                    };
+                }, context);
             },
         },
         abort: (_watch, runtime, context) =>
@@ -1550,6 +1784,14 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             min: 0,
             max: 10080,
         },
+        {
+            name: "classifyModel",
+            label: "Classify model",
+            description:
+                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall or active loop check it sends the subagent's last 5 calls with arguments and 800 characters of output.",
+            type: "text",
+            default: "",
+        },
     ]);
 
     const minutes = (name: string, fallback: number) => {
@@ -1558,13 +1800,54 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         return (typeof value === "number" ? value : fallback) * 60_000;
     };
 
+    const verdictOf: SubagentVerdictOf = async (state) => {
+        const call = typeof host.classify === "function" ? host.classify : undefined;
+
+        if (call === undefined) {
+            return undefined;
+        }
+
+        const model = classifierFor(host, web?.setting("classifyModel"));
+
+        if (model === undefined) {
+            return undefined;
+        }
+
+        const answers = await classifyFor(
+            call,
+            "subagents",
+            { model, state, questions: STALL_VERDICT_QUESTIONS },
+            VERDICT_TIMEOUT_MS,
+        );
+        const answer = answers?.verdict;
+
+        return answer?.type === "choice" &&
+            (answer.choice === "progressing" ||
+                answer.choice === "looping" ||
+                answer.choice === "stuck")
+            ? {
+                  verdict: answer.choice,
+                  confidence:
+                      typeof answer.confidence === "number" && Number.isFinite(answer.confidence)
+                          ? answer.confidence
+                          : 0,
+              }
+            : undefined;
+    };
+
     const stalledMs = () => minutes("stalledMinutes", STALLED_MINUTES);
     const Courier = courierFor(host);
     const Reporter = reporterFor(Courier, host);
-    const StallWatch = stallWatchFor(Courier, host, () => ({
-        soft: stalledMs(),
-        hard: minutes("stopMinutes", STOP_MINUTES),
-    }));
+    const StallWatch = stallWatchFor(
+        Courier,
+        host,
+        () => ({
+            soft: stalledMs(),
+            hard: minutes("stopMinutes", STOP_MINUTES),
+        }),
+        verdictOf,
+        () => classifierFor(host, web?.setting("classifyModel")) !== undefined,
+    );
     // Read as the module is built: the app builds it again when the owner changes the models subagents may use, so the
     // tool offers Pi a model only while some are allowed. Its call checks the list as it is then, whatever it offered.
     const choosing = allowedModels(host).length > 0;

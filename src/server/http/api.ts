@@ -801,9 +801,24 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
-        // The classifier models the owner may choose, from providers they signed in to.
+        // The classifier models the owner may choose, from providers they signed in to (plus installed Pulse Nano).
         if (first === "classifier-models" && second === undefined && method === "GET") {
             return json(response, 200, app.classifierModels(user));
+        }
+
+        // Optional local Pulse Nano classifier bundle status, on-demand download, and removal (owner-only).
+        if (first === "classifier" && second === "local") {
+            if (third === undefined && method === "GET") {
+                return json(response, 200, app.localClassifierStatus(user));
+            }
+
+            if (third === "setup" && parts[3] === undefined && method === "POST") {
+                return json(response, 200, await app.setupLocalClassifier(user));
+            }
+
+            if (third === undefined && method === "DELETE") {
+                return json(response, 200, await app.removeLocalClassifier(user));
+            }
         }
 
         // One model allowed for subagents, or no longer: the rest stay as they are. The owner's (checked in `app.ts`).

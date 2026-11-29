@@ -9,6 +9,7 @@ const choices = {
     "relay-inbound": ["question", "bug", "feature", "chat", "spam", "injection"],
     "relay-outbound": ["clean", "secret"],
     "agent-teams": ["progressing", "looping", "stuck"],
+    subagents: ["progressing", "looping", "stuck"],
     "pip-search": [],
     "browser-screenshots": ["content", "loading", "error", "broken-layout"],
     "memory-suggestions": ["yes", "no"],

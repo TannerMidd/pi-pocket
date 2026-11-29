@@ -12,6 +12,7 @@ import type {
     ImageContent,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { LOCAL_CLASSIFIER_SPEC } from "./local-classifier.ts";
 
 /** What `host.classify` throws when no classifier model is named and the owner chose none. */
 export const NO_CLASSIFIER_MESSAGE =
@@ -251,16 +252,23 @@ function classifierOf(models: ClassifyRuntime, spec: string): ClassifierModel<Cl
     );
 }
 
+/** Minimal local classifier runner accepted by `classifyThrough` for `local/pulse-nano`. */
+export interface LocalClassifierRunner {
+    classify(request: ClassifyRequest): Promise<Record<string, ClassifierAnswer>>;
+}
+
 /**
- * One classifier call, through the model runtime: `answers` by question id. The request's model, or else `shared`
- * (the owner's choice in Providers). It throws when neither names one (`NoClassifierError`), when no such classifier
- * exists, when the spec names a chat model, when the model's provider has no stored sign-in or key, and when the
- * call fails; nothing is sent without the owner's stored key.
+ * One classifier call, through the model runtime (or the optional local Pulse Nano runner when
+ * `local/pulse-nano` is chosen): `answers` by question id. The request's model, or else `shared`
+ * (the owner's choice in Providers). It throws when neither names one (`NoClassifierError`), when
+ * no such classifier exists, when the spec names a chat model, when a cloud provider has no stored
+ * sign-in or key, and when the call fails; nothing is sent remotely without the owner's stored key.
  */
 export async function classifyThrough(
     models: ClassifyRuntime,
     request: ClassifyRequest,
     shared?: string,
+    local?: LocalClassifierRunner,
 ): Promise<Record<string, ClassifierAnswer>> {
     checkRequest(request);
 
@@ -268,6 +276,16 @@ export async function classifyThrough(
 
     if (!spec) {
         throw new NoClassifierError();
+    }
+
+    if (spec === LOCAL_CLASSIFIER_SPEC) {
+        if (local === undefined) {
+            throw new Error(
+                `host.classify: local classifier "${LOCAL_CLASSIFIER_SPEC}" is not available on this server.`,
+            );
+        }
+
+        return local.classify(request);
     }
 
     const model = classifierOf(models, spec);

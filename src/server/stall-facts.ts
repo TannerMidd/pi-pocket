@@ -3,9 +3,91 @@
  * changes while a conversation at work makes progress, what it waits on, and times in words. No model calls, no I/O.
  */
 import type { LiveState } from "@earendil-works/pi-durable";
+import type { ClassifyRequest } from "./classify.ts";
 
 /** How often the stall watches look at what is at work; tests make it quick. Here, as extension modules reload. */
 export const STALL_LOOK = { ms: 60_000 };
+
+/** Active loop detection tuning: check busy workers every 5 minutes once they have >= 4 recent calls. */
+export const LOOP_CHECK = { ms: 5 * 60_000, minCalls: 4, confidence: 0.85, streak: 2 };
+
+export type StallVerdict = "progressing" | "looping" | "stuck";
+
+export interface StallVerdictResult {
+    verdict: StallVerdict;
+    confidence: number;
+}
+
+export interface LoopWatchState {
+    /** Timestamp of the last active-loop check for this worker. */
+    checkedAt: number;
+    /** Consecutive high-confidence `looping` verdicts. */
+    streak: number;
+    /** Reset key (`askedAt` or `sentAt`): a new message from the parent resets the watch. */
+    epoch: number;
+    /** True once the parent/lead has been warned about looping during this epoch. */
+    warned?: true;
+}
+
+/** Shared `host.classify` question schema for both soft-stall verdicts and active loop detection. */
+export const STALL_VERDICT_QUESTIONS: ClassifyRequest["questions"] = {
+    verdict: {
+        type: "choice",
+        instructions:
+            "A helper session of a team has made no progress for the quiet time in state, so the stall rule fired once. Judge from its recent activity in state whether it is still progressing, looping, or stuck.",
+        criteria: {
+            progressing:
+                "Its work looks healthy: a long call that can still run or is still writing, and the quiet time is within what that work can take. Likely slow, not stuck.",
+            looping:
+                "It repeats the same work: turns or calls that cycle back to the same state, with nothing new. Likely looping.",
+            stuck: "It waits on one call or its model with no change, and nothing suggests the work will move again. Likely stuck.",
+        },
+    },
+};
+
+/**
+ * Advance one worker's active-loop hysteresis state after a classifier verdict.
+ * Requires `LOOP_CHECK.streak` consecutive `looping` verdicts at `>= LOOP_CHECK.confidence` before
+ * warning once per epoch; any non-looping, low-confidence, or failed check resets the streak.
+ */
+export function advanceLoopWatch(
+    prev: LoopWatchState | undefined,
+    result: StallVerdictResult | undefined,
+    at: number,
+    epoch: number,
+): { next: LoopWatchState; warn: boolean } {
+    const base = prev !== undefined && prev.epoch === epoch ? prev : undefined;
+    const isLoop =
+        result !== undefined &&
+        result.verdict === "looping" &&
+        Number.isFinite(result.confidence) &&
+        result.confidence >= LOOP_CHECK.confidence;
+
+    if (!isLoop) {
+        return {
+            next: {
+                checkedAt: at,
+                streak: 0,
+                epoch,
+                ...(base?.warned === true ? { warned: true } : {}),
+            },
+            warn: false,
+        };
+    }
+
+    const streak = (base?.streak ?? 0) + 1;
+    const shouldWarn = streak >= LOOP_CHECK.streak && base?.warned !== true;
+
+    return {
+        next: {
+            checkedAt: at,
+            streak,
+            epoch,
+            ...(shouldWarn || base?.warned === true ? { warned: true } : {}),
+        },
+        warn: shouldWarn,
+    };
+}
 
 /** What changes while a conversation makes progress: its run, its answer as it streams, its calls and their output. */
 export function progressOf(live: LiveState): string {

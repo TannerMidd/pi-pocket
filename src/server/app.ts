@@ -107,6 +107,11 @@ import {
     type WorkspaceProvider,
 } from "./host.ts";
 import { type GuardStatus, LancetGuard } from "./lancet.ts";
+import {
+    LOCAL_CLASSIFIER_SPEC,
+    LocalClassifier,
+    type LocalClassifierStatus,
+} from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
 import { pendingApprovalsFor } from "./pending-approvals.ts";
 import { Memory } from "./memory.ts";
@@ -428,6 +433,7 @@ export class PocketApp {
         (id, by) => this.steeringUser(id, by) !== undefined,
     );
     readonly guard = new LancetGuard();
+    readonly localClassifier: LocalClassifier;
     readonly dataDir: string;
     /** The data directory this server opened. Do not authorize or collect uploads under a replacement link. */
     readonly canonicalDataDir: string;
@@ -771,6 +777,7 @@ export class PocketApp {
             log: (line) => this.#log(line),
         });
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
+        this.localClassifier = new LocalClassifier(this.dataDir);
     }
 
     /**
@@ -1069,7 +1076,12 @@ export class PocketApp {
             modelProblem: (ref, fresh) => this.providers.problem(ref, fresh),
             classifierModel: () => this.config.classifierModel,
             classify: (request) =>
-                classifyThrough(this.models, request, this.config.classifierModel),
+                classifyThrough(
+                    this.models,
+                    request,
+                    this.config.classifierModel,
+                    this.localClassifier,
+                ),
             registerModelProvider: (provider, config) =>
                 this.#registerModelProvider(provider, config),
             registerWorkspaceProvider: (scheme, provider) =>
@@ -1109,6 +1121,7 @@ export class PocketApp {
                 this.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
             classifyRunOutcome: (id, answerId, answer) =>
                 this.classifyRunOutcome(id, answerId, answer),
+            redactHidden: (text, id) => this.hidden.replace(text, id),
             alertOwner: (conversationId, title, body) =>
                 this.alerts.ownerAlert(conversationId, title, body),
             heldBack: (conversationId) => this.spend.heldBack(conversationId),
@@ -1311,6 +1324,10 @@ export class PocketApp {
 
         if (this.guardOn()) {
             void this.guard.warm().catch(() => {});
+        }
+
+        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+            void this.localClassifier.warm().catch(() => {});
         }
 
         // Core's secrets are hidden before any work goes on, with the settings the modules that loaded declare.
@@ -3249,6 +3266,7 @@ export class PocketApp {
                     ? {
                           subagentModels: [...this.config.subagentModels],
                           classifierModel: this.config.classifierModel ?? null,
+                          localClassifier: this.localClassifier.status(),
                       }
                     : {}),
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
@@ -4776,16 +4794,82 @@ export class PocketApp {
         await this.#saveSubagentModels(chosen);
     }
 
+    /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
+    localClassifierStatus(user: User): LocalClassifierStatus {
+        if (user.role !== "owner") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        return this.localClassifier.status();
+    }
+
     /**
-     * The classifier models the owner may choose: those of providers with a stored sign-in or key, as
-     * `{ spec, name, provider }`. Pi Pocket names none itself.
+     * The owner starts the on-demand Pulse Nano local classifier download. Runs in the background;
+     * owner tabs hear each step via `hello.server.localClassifier`, and completion triggers a notice.
+     */
+    async setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        if (user.role !== "owner") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        const current = this.localClassifier.status();
+
+        if (!current.runtimeAvailable) {
+            throw new HttpError(400, current.detail);
+        }
+
+        if (current.state === "ready") {
+            return current;
+        }
+
+        const refresh = () => void this.#refreshClients().catch(() => {});
+        const run = this.localClassifier.setupModel(refresh);
+
+        this.ownerNotice("info", `${user.name} started the Pulse Nano local classifier download.`);
+        refresh();
+        run.then(
+            () => {
+                this.ownerNotice("info", "Pulse Nano local classifier is installed and ready.");
+
+                if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+                    void this.localClassifier.warm().catch(() => {});
+                }
+            },
+            (error: unknown) =>
+                this.ownerNotice("warning", `The Pulse Nano download failed: ${describe(error)}`),
+        ).finally(refresh);
+
+        return this.localClassifier.status();
+    }
+
+    /** Remove the downloaded Pulse Nano weights and clear `classifierModel` if it pointed to them. */
+    async removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        if (user.role !== "owner") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        await this.localClassifier.removeModel();
+
+        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
+            this.config.classifierModel = undefined;
+        }
+
+        await this.#refreshClients();
+
+        return this.localClassifier.status();
+    }
+
+    /**
+     * The classifier models the owner may choose: those of providers with a stored sign-in or key,
+     * plus the optional local Pulse Nano model once downloaded, as `{ spec, name, provider }`.
+     * Pi Pocket names none itself.
      */
     classifierModels(user: User): { spec: string; name: string; provider: string }[] {
         if (user.role !== "owner") {
             throw new HttpError(403, "Only the owner can do that");
         }
 
-        return this.models
+        const remote = this.models
             .getModelsOfType("classifier")
             .filter((model) => this.models.hasConfiguredAuth(model.provider))
             .map((model) => ({
@@ -4793,11 +4877,20 @@ export class PocketApp {
                 name: model.name,
                 provider: model.provider,
             }));
+
+        if (this.localClassifier.isReady()) {
+            return [
+                { spec: LOCAL_CLASSIFIER_SPEC, name: "Pulse Nano (Local CPU)", provider: "local" },
+                ...remote,
+            ];
+        }
+
+        return remote;
     }
 
     /**
      * The owner chooses the classifier model modules use when their own setting is empty (`provider/modelId`), or null
-     * for none. It must be a classifier of a provider the owner signed in to.
+     * for none. It must be either the installed local Pulse Nano bundle or a classifier of a provider the owner signed in to.
      */
     async setClassifierModel(user: User, spec: unknown): Promise<void> {
         if (user.role !== "owner") {
@@ -4809,6 +4902,24 @@ export class PocketApp {
                 this.config.classifierModel = undefined;
                 await this.#refreshClients();
             }
+
+            return;
+        }
+
+        if (spec === LOCAL_CLASSIFIER_SPEC) {
+            if (!this.localClassifier.isReady()) {
+                throw new HttpError(
+                    400,
+                    `Download Pulse Nano first: ${this.localClassifier.status().detail}`,
+                );
+            }
+
+            if (this.config.classifierModel !== LOCAL_CLASSIFIER_SPEC) {
+                this.config.classifierModel = LOCAL_CLASSIFIER_SPEC;
+                await this.#refreshClients();
+            }
+
+            void this.localClassifier.warm().catch(() => {});
 
             return;
         }
@@ -4974,6 +5085,7 @@ export class PocketApp {
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
+            this.localClassifier.close();
 
             // Modules' cleanups may wait (closing a connection), but not for long: the rest must close too.
             const cleaned = this.loader?.close();
