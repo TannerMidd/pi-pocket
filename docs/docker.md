@@ -135,7 +135,7 @@ To go back to the default, remove `PI_POCKET_APP` from `.env` and run `docker co
 
 ### What makes the image updatable
 
-The build ([`docker/checkout.ts`](../docker/checkout.ts)) clones the repository that `package.json` names, with commits and trees but no file contents until they are needed (`--filter=blob:none`). It looks for the commit with the same files as the build context: the tag of the context's version (`v0.31.0`), then the default branch. It checks that commit out, so the image is the release you built, with its git history.
+The build ([`docker/checkout.ts`](../docker/checkout.ts)) clones the repository that `package.json` names, with commits and trees but no file contents until they are needed (`--filter=blob:none`). It looks for the commit with the same files as the build context: the tag of the context's version (`v0.31.0`), then the default branch. It checks that commit out, so the image is the release you built, with its git history. New files of the context's own, which the commit does not have and its `.gitignore` does not leave out, are copied in too, and the build log names them. They do not stop an update, since an update leaves files that git does not track alone.
 
 Updates from the app are off, and the log and the update sheet say why, when:
 
@@ -144,7 +144,7 @@ Updates from the app are off, and the log and the update sheet say why, when:
 
 ### What still needs a rebuild
 
-Node.js, Chromium, `git`, `gh`, `ripgrep`, `fd`, and `cloudflared` come from the image. When a release needs a newer Node.js than the image has, the update sheet says so; rebuild from a newer checkout:
+An update from the app moves only Pi Pocket's code and packages. Node.js, Chromium, `git`, `gh`, `ripgrep`, `fd`, and `cloudflared` stay as the image was built, and the log says so at each start once the code is newer than the image. The update sheet checks only the Node.js version a release needs. When a new version does not start, the launcher goes back to the version before. Rebuild from a newer checkout to bring the rest up to date:
 
 ```bash
 git pull

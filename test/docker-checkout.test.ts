@@ -103,6 +103,24 @@ test("a context past its version's tag is the default branch's checkout", () => 
     assert.equal(info.commit, main);
 });
 
+test("a context's new files are in the image too, but not the files its .gitignore leaves out", () => {
+    const ctx = context("ctx-new", main);
+
+    writeFileSync(join(ctx, "src", "extra.ts"), "export {};\n");
+    mkdirSync(join(ctx, "node_modules"));
+    writeFileSync(join(ctx, "node_modules", "dep.js"), "");
+
+    const app = join(root, "app-new");
+    const info = makeCheckout(ctx, app, { repository: url });
+
+    // Files git does not track do not stop an update, so the image stays updatable; the note says what it added.
+    assert.equal(info.updatable, true);
+    assert.equal(info.commit, main);
+    assert.match(info.note ?? "", /1 new file .*src\/extra\.ts/);
+    assert.equal(readFileSync(join(app, "src", "extra.ts"), "utf8"), "export {};\n");
+    assert.equal(existsSync(join(app, "node_modules")), false);
+});
+
 test("a context with changes of its own keeps them, over the nearest commit", () => {
     const ctx = context("ctx-edited", main);
 

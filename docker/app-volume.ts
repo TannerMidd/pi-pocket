@@ -294,6 +294,19 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
         console.log(
             `Pi Pocket ${folder.version ?? "(no version)"} runs from ${app}. Updates from the app are ${updates}.`,
         );
+
+        const imageVersion = readJson<ImageInfo>(join(image, MARKER))?.version;
+        const order =
+            folder.version === undefined || imageVersion === undefined
+                ? undefined
+                : compareReleases(folder.version, imageVersion);
+
+        // The app moves only the code forward: the rest of the image stays as it was built.
+        if (order !== undefined && order > 0) {
+            console.log(
+                `The image is ${imageVersion}: Node.js ${process.versions.node}, Chromium, and the tools are as it was built. Rebuild it when a release asks for newer ones.`,
+            );
+        }
     } catch (error) {
         console.error(
             `Pi Pocket could not prepare ${app}: ${error instanceof Error ? error.message : String(error)}`,

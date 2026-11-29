@@ -9,7 +9,8 @@
  * only), finds the commit that has the same files as the context, and checks that commit out at `<app>`. It tries
  * `PI_POCKET_REF` when it is set; else the tag of the context's version (`v0.31.0`), then the default branch. When no
  * commit matches, the context has changes of its own: they are copied over the nearest commit found, and the app shows
- * them as changes that are not committed, which stop an update. When git cannot reach the repository, `<app>` is a
+ * them as changes that are not committed, which stop an update. New files of the context's own (not in the commit, and
+ * not left out by its `.gitignore`) are copied too, and named in the note. When git cannot reach the repository, `<app>` is a
  * plain copy of the context: it runs, but only a rebuild updates it. `<app>/.pocket-image.json` says which happened.
  */
 import { spawnSync } from "node:child_process";
@@ -19,12 +20,11 @@ import {
     existsSync,
     lstatSync,
     mkdirSync,
-    readdirSync,
     readFileSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageInfo } from "./app-volume.ts";
 
@@ -96,6 +96,35 @@ export function changedFiles(app: string, context: string, commit: string): stri
     }
 }
 
+/**
+ * The context's files that commit `commit` does not have and its `.gitignore` does not leave out: new files of the
+ * context's own. No file contents are downloaded for this either.
+ */
+export function newFiles(app: string, context: string, commit: string): string[] | undefined {
+    const index = join(app, ".git", "pocket-context-index");
+    const exclude = join(app, ".git", "pocket-context-exclude");
+    const rules = git(["-C", app, "show", `${commit}:.gitignore`]);
+    const env = { GIT_DIR: join(app, ".git"), GIT_WORK_TREE: context, GIT_INDEX_FILE: index };
+
+    try {
+        writeFileSync(exclude, rules.ok ? rules.out : "");
+
+        if (!git(["read-tree", commit], { cwd: context, env }).ok) {
+            return undefined;
+        }
+
+        const listed = git(
+            ["ls-files", "-z", "--others", "--exclude-standard", `--exclude-from=${exclude}`],
+            { cwd: context, env },
+        );
+
+        return listed.ok ? listed.out.split("\0").filter((path) => path !== "") : undefined;
+    } finally {
+        rmSync(index, { force: true });
+        rmSync(exclude, { force: true });
+    }
+}
+
 /** Each regular file of a commit, by path: its blob. */
 function commitFiles(app: string, commit: string): Map<string, string> | undefined {
     const tree = git(["-C", app, "ls-tree", "-r", "-z", "--full-tree", commit]);
@@ -119,39 +148,38 @@ function commitFiles(app: string, commit: string): Map<string, string> | undefin
 }
 
 /**
- * Copy the context's own files onto the checkout: the ones it changed, and the ones the commit does not have. A file
- * the commit has keeps the mode git gave it, so that only its contents count as a change.
+ * Copy the context's own files onto the checkout: the ones it changed (each one the commit has, when that is not
+ * known), and the new ones. A file the commit has keeps the mode git gave it, so that only its contents change.
  */
 function overlay(
     app: string,
     context: string,
     commit: string,
     changed: string[] | undefined,
+    added: string[],
 ): void {
-    const tracked = commitFiles(app, commit) ?? new Map<string, string>();
-    const differ = changed === undefined ? undefined : new Set(changed);
+    const differ =
+        changed ??
+        [...(commitFiles(app, commit)?.keys() ?? [])].filter((path) =>
+            existsSync(join(context, path)),
+        );
 
-    for (const entry of readdirSync(context, { recursive: true, withFileTypes: true })) {
-        if (entry.isDirectory()) {
-            continue;
-        }
+    for (const path of differ) {
+        writeFileSync(join(app, path), readFileSync(join(context, path)));
+    }
 
-        const from = join(entry.parentPath, entry.name);
-        const path = relative(context, from).split(sep).join("/");
+    for (const path of added) {
         const to = join(app, path);
-
-        if (tracked.has(path) && entry.isFile()) {
-            if (differ === undefined || differ.has(path)) {
-                writeFileSync(to, readFileSync(from));
-            }
-
-            continue;
-        }
 
         mkdirSync(dirname(to), { recursive: true });
         rmSync(to, { recursive: true, force: true });
-        cpSync(from, to, { verbatimSymlinks: true });
+        cpSync(join(context, path), to, { verbatimSymlinks: true });
     }
+}
+
+/** A few paths, for a note. */
+function some(paths: string[]): string {
+    return `${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}`;
 }
 
 export function makeCheckout(
@@ -246,12 +274,27 @@ export function makeCheckout(
             throw new Error(`git could not check out ${commit}: ${checkedOut.err.trim()}`);
         }
 
+        const added = newFiles(app, context, commit);
+
+        if (added === undefined) {
+            log(
+                `git could not list the build context's new files: only the files of ${commit} are in the image.`,
+            );
+        }
+
+        overlay(app, context, commit, changes?.length === 0 ? [] : changes, added ?? []);
+
+        // New files do not stop an update (it leaves files git does not track alone), but they are not the commit's.
+        const extra =
+            added === undefined || added.length === 0
+                ? ""
+                : `, with ${added.length} new ${added.length === 1 ? "file" : "files"} of the build context's own (${some(added)})`;
+
         if (changes?.length === 0) {
             updatable = true;
-            note = `the image is commit ${commit} of ${repository}`;
+            note = `the image is commit ${commit} of ${repository}${extra}`;
         } else {
-            overlay(app, context, commit, changes);
-            note = `the build context has changes that commit ${commit} does not have (${(changes ?? ["its files"]).slice(0, 3).join(", ")}${(changes?.length ?? 0) > 3 ? ", …" : ""}); set PI_POCKET_REF to a commit, branch, or tag with the context's files`;
+            note = `the build context has changes that commit ${commit} does not have (${changes === undefined ? "its files" : some(changes)})${extra}; set PI_POCKET_REF to a commit, branch, or tag with the context's files`;
         }
     } else {
         rmSync(app, { recursive: true, force: true });
