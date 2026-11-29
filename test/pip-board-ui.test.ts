@@ -839,11 +839,11 @@ test("Floating PiP stays under the menu: a tool row takes the click", real, asyn
     await floating("PiP floating over the session");
     await settle();
 
-    await clickNavigation(page, { selector: '.desktop-rail [data-nav="tools"]' });
-    assert.ok(await page.waitFor({ selector: ".nav-menu .rail-pip" }), "the Tools drawer");
+    // The top-right Menu drawer opens on the right and stays above floating PiP where they overlap.
+    await clickNavigation(page, { selector: ".topbar .navigation-trigger" });
+    assert.ok(await page.waitFor({ selector: ".nav-menu" }), "the Menu drawer");
     await settle();
 
-    // The drawer is over PiP where they overlap. Beside it, its rows are under PiP's own box, which takes the click.
     const over = await inPage<boolean>(`(() => {
         const sheet = document.querySelector(".nav-menu")?.closest(".sheet");
         const pip = document.querySelector(".pip-panel:not(.leaving)");
@@ -863,7 +863,14 @@ test("Floating PiP stays under the menu: a tool row takes the click", real, asyn
         return hit !== null && sheet.contains(hit);
     })()`);
 
-    assert.ok(over, "the drawer is over floating PiP, where they overlap");
+    assert.ok(over, "the right-side Menu drawer is over floating PiP, where they overlap");
+
+    // Close the right-side Menu overlay, then verify Tools in the left rail takes clicks cleanly beside PiP.
+    await page.press("Escape");
+    await settle();
+    await clickNavigation(page, { selector: '.desktop-rail [data-nav="tools"]' });
+    assert.ok(await page.waitFor({ selector: ".nav-menu .rail-pip" }), "the Tools sidebar");
+    await settle();
 
     // A real click on a row of the drawer reaches that row, and PiP stays as it was.
     await clickNavigation(page, { row: "All artifacts" });

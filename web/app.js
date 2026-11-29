@@ -47,6 +47,7 @@ import { SessionTabs } from "./session-tabs.js";
 import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
+import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
@@ -631,6 +632,7 @@ function App() {
                             : sidebar
                               ? html`<${Splash} />`
                               : html`<div class="home-list" data-part="home-list">
+                                  <${PinnedRailShortcuts} compact=${true} />
                                   <${SessionList} />
                               </div>`
             }

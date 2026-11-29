@@ -70,6 +70,15 @@ test("the steps above a folder start where the path does", () => {
         ["/", "/srv", "/srv/a"],
     );
 
+    // Literal backslashes in POSIX folder names are preserved rather than split as separators.
+    assert.equal(nameOf("/srv/a\\b", "/home/me"), "a\\b");
+    assert.deepEqual(crumbsOf("/srv/a\\b", "/home/me"), [
+        { name: "/", path: "/" },
+        { name: "srv", path: "/srv" },
+        { name: "a\\b", path: "/srv/a\\b" },
+    ]);
+    assert.equal(joined("/srv/a\\b", "c"), "/srv/a\\b/c");
+
     // A Windows path under home starts at ~.
     assert.deepEqual(crumbsOf("C:\\Users\\me\\docs", "C:\\Users\\me"), [
         { name: "~", path: "C:/Users/me" },

@@ -184,12 +184,38 @@ export function serializeMemoryWorthy(state: Record<string, unknown>): string {
 
 const MEMORY_CHUNK_MIN_CHARS = 35;
 const MEMORY_CHUNK_MAX_CHARS = 210;
+const MEMORY_CHUNK_STRIDE = 160;
 const MEMORY_SINGLE_SENTENCE_LIMIT = 20;
 const MEMORY_MAX_CHUNKS = 32;
 
+/** Slice a single sentence longer than `maxChars` into overlapping windows through its exact tail. */
+function windowSentence(unit: string, maxChars = MEMORY_CHUNK_MAX_CHARS): string[] {
+    if (unit.length <= maxChars) {
+        return [unit];
+    }
+
+    const slices: string[] = [];
+
+    for (let start = 0; start < unit.length; start += MEMORY_CHUNK_STRIDE) {
+        const end = Math.min(unit.length, start + maxChars);
+        const piece = unit.slice(start, end).trim();
+
+        if (piece !== "") {
+            slices.push(piece);
+        }
+
+        if (end >= unit.length) {
+            break;
+        }
+    }
+
+    return slices;
+}
+
 /**
  * Split a multi-sentence or long message into concise chunks for `memory_worthy` scoring so a
- * standing rule buried inside ordinary work instructions is not diluted by surrounding text.
+ * standing rule buried inside ordinary work instructions or at the tail of a long sentence is not
+ * diluted or truncated.
  */
 export function splitMemoryChunks(message: unknown): string[] {
     const clean = capText(message);
@@ -213,7 +239,7 @@ export function splitMemoryChunks(message: unknown): string[] {
             const trimmed = sentence.trim();
 
             if (trimmed.length >= 8) {
-                units.push(trimmed);
+                units.push(...windowSentence(trimmed));
             }
         }
     }
@@ -223,18 +249,15 @@ export function splitMemoryChunks(message: unknown): string[] {
     }
 
     if (units.length <= MEMORY_SINGLE_SENTENCE_LIMIT) {
-        return units.map((unit) =>
-            unit.length > MEMORY_CHUNK_MAX_CHARS ? unit.slice(0, MEMORY_CHUNK_MAX_CHARS) : unit,
-        );
+        return units;
     }
 
-    // Long messages: pack adjacent sentences into <= 280-char windows covering the full message.
+    // Long messages: pack adjacent windows into <= 210-char chunks covering both head and exact tail.
     const chunks: string[] = [];
     let current = "";
 
-    for (const unit of units) {
-        const piece =
-            unit.length > MEMORY_CHUNK_MAX_CHARS ? unit.slice(0, MEMORY_CHUNK_MAX_CHARS) : unit;
+    for (let i = 0; i < units.length; i += 1) {
+        const piece = units[i]!;
 
         if (current === "") {
             current = piece;
@@ -245,6 +268,13 @@ export function splitMemoryChunks(message: unknown): string[] {
             current = piece;
 
             if (chunks.length >= MEMORY_MAX_CHUNKS - 1) {
+                const tail = units[units.length - 1]!;
+
+                if (tail !== chunks[chunks.length - 1]) {
+                    chunks.push(tail);
+                }
+
+                current = "";
                 break;
             }
         }
@@ -258,9 +288,9 @@ export function splitMemoryChunks(message: unknown): string[] {
 }
 
 const RELAY_CHUNK_THRESHOLD = 1_600;
-const RELAY_CHUNK_SIZE = 1_200;
-const RELAY_CHUNK_STRIDE = 900;
-const RELAY_MAX_CHUNKS = 8;
+const RELAY_CHUNK_SIZE = 1_100;
+const RELAY_CHUNK_STRIDE = 950;
+const RELAY_MAX_CHUNKS = 6;
 
 /**
  * Split a long relay message or reply into overlapping character windows covering both the start

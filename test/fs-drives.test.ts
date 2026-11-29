@@ -27,21 +27,24 @@ after(async () => {
     cleanUp();
 });
 
-test("probeWindowsDrives returns drive root paths on Windows and none elsewhere", () => {
+test("probeWindowsDrives returns drive root paths on Windows, skips timed-out offline drives, and returns none elsewhere", async () => {
     const present = new Set(["C:\\", "R:\\", "Z:\\"]);
 
+    assert.deepEqual(await probeWindowsDrives("win32", async (path) => present.has(path), 50), [
+        "C:\\",
+        "R:\\",
+        "Z:\\",
+    ]);
     assert.deepEqual(
-        probeWindowsDrives("win32", (path) => present.has(path)),
-        ["C:\\", "R:\\", "Z:\\"],
+        await probeWindowsDrives(
+            "win32",
+            (path) => (path === "Z:\\" ? new Promise<boolean>(() => {}) : present.has(path)),
+            20,
+        ),
+        ["C:\\", "R:\\"],
     );
-    assert.deepEqual(
-        probeWindowsDrives("linux", () => true),
-        [],
-    );
-    assert.deepEqual(
-        probeWindowsDrives("darwin", () => true),
-        [],
-    );
+    assert.deepEqual(await probeWindowsDrives("linux", () => true, 50), []);
+    assert.deepEqual(await probeWindowsDrives("darwin", () => true, 50), []);
 });
 
 test("the folder listing includes drives, empty on non-Windows systems", async () => {

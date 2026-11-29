@@ -250,6 +250,10 @@
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
 /* The rail is the darkest plane, the list one step up, the conversation the lightest. */
+:root {
+    --place-rail-width: 72px;
+}
+
 .places-rail {
     --place-rail-width: 72px;
     background: var(--desk);

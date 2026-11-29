@@ -34,6 +34,7 @@ import {
 } from "./local-classifier/heads.ts";
 import { type LocalHeadName, matchLocalClassifyRequest } from "./local-classifier/serialize.ts";
 import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
+import { compareReleases } from "./versions.ts";
 
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
 export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
@@ -530,6 +531,10 @@ export class LocalClassifier {
     readonly #arch: string;
     readonly #cache = new Map<string, ClassifierAnswer>();
     #loaded: Promise<LoadedRuntime> | undefined;
+    #generation = 0;
+    #swapping: Promise<void> | undefined;
+    #activeCalls = 0;
+    #idleWaiters: (() => void)[] = [];
     #download: Promise<void> | undefined;
     #downloadAbort: AbortController | undefined;
     #step: string | undefined;
@@ -882,22 +887,24 @@ export class LocalClassifier {
                 changed();
                 verifyLocalBundle(staging, { pinnedManifest: this.#pinnedManifest });
 
-                await this.#unload();
+                const nextStaging = staging;
 
-                if (existsSync(this.directory)) {
-                    if (lstatSync(this.directory).isSymbolicLink()) {
-                        throw new Error(
-                            "The Pulse Nano model path is a symbolic link; refusing to replace it.",
-                        );
+                await this.#withSwapLock(() => {
+                    if (existsSync(this.directory)) {
+                        if (lstatSync(this.directory).isSymbolicLink()) {
+                            throw new Error(
+                                "The Pulse Nano model path is a symbolic link; refusing to replace it.",
+                            );
+                        }
+
+                        retired = `${this.directory}.replaced-${process.pid}-${Date.now()}`;
+                        renameSync(this.directory, retired);
                     }
 
-                    retired = `${this.directory}.replaced-${process.pid}-${Date.now()}`;
-                    renameSync(this.directory, retired);
-                }
-
-                renameSync(staging, this.directory);
-                this.#verified = undefined;
-                this.#checkBundle(true);
+                    renameSync(nextStaging, this.directory);
+                    this.#verified = undefined;
+                    this.#checkBundle(true);
+                });
             } catch (error) {
                 if (staging !== undefined) {
                     rmSync(staging, { recursive: true, force: true });
@@ -946,24 +953,65 @@ export class LocalClassifier {
             await this.#download.catch(() => {});
         }
 
-        await this.#unload();
-        this.#verified = undefined;
-        this.#failure = undefined;
+        await this.#withSwapLock(() => {
+            this.#verified = undefined;
+            this.#failure = undefined;
 
-        const targets = this.#managedBundle ? [this.directory, this.runtimeDir] : [this.runtimeDir];
+            const targets = this.#managedBundle
+                ? [this.directory, this.runtimeDir]
+                : [this.runtimeDir];
 
-        for (const target of targets) {
-            try {
-                if (!lstatSync(target).isSymbolicLink()) {
-                    rmSync(target, { recursive: true, force: true });
+            for (const target of targets) {
+                try {
+                    if (!lstatSync(target).isSymbolicLink()) {
+                        rmSync(target, { recursive: true, force: true });
+                    }
+                } catch {
+                    // Already absent.
                 }
-            } catch {
-                // Already absent.
             }
+        });
+    }
+
+    async #waitForIdle(): Promise<void> {
+        if (this.#activeCalls === 0) {
+            return;
+        }
+
+        await new Promise<void>((resolve) => {
+            this.#idleWaiters.push(resolve);
+        });
+    }
+
+    async #withSwapLock(action: () => void): Promise<void> {
+        while (this.#swapping !== undefined) {
+            await this.#swapping;
+        }
+
+        let finish!: () => void;
+
+        this.#swapping = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+
+        try {
+            this.#generation += 1;
+            await this.#waitForIdle();
+            await this.#unload();
+            action();
+            this.#cache.clear();
+            this.#verified = undefined;
+        } finally {
+            this.#swapping = undefined;
+            finish();
         }
     }
 
     async #load(): Promise<LoadedRuntime> {
+        while (this.#swapping !== undefined) {
+            await this.#swapping;
+        }
+
         const deps = this.#resolveDeps();
 
         if (deps === undefined) {
@@ -984,7 +1032,10 @@ export class LocalClassifier {
             );
         }
 
-        this.#loaded = (async () => {
+        const generation = this.#generation;
+        let loading: Promise<LoadedRuntime> | undefined;
+
+        loading = (async () => {
             const ortMod = (await loadSharedOnnxRuntime(deps.ort)) as unknown as OrtModuleLike & {
                 default?: OrtModuleLike;
             };
@@ -1032,6 +1083,18 @@ export class LocalClassifier {
                 },
             );
 
+            // If an update or removal bumped `#generation` while this load was in flight,
+            // release the stale session and reload against the new bundle on disk.
+            if (this.#generation !== generation) {
+                await session.release?.();
+
+                if (this.#loaded === loading) {
+                    this.#loaded = undefined;
+                }
+
+                return this.#load();
+            }
+
             return {
                 ort,
                 session,
@@ -1042,11 +1105,14 @@ export class LocalClassifier {
             };
         })();
 
-        this.#loaded.catch(() => {
-            this.#loaded = undefined;
+        this.#loaded = loading;
+        loading.catch(() => {
+            if (this.#loaded === loading) {
+                this.#loaded = undefined;
+            }
         });
 
-        return this.#loaded;
+        return loading;
     }
 
     async #unload(): Promise<void> {
@@ -1085,7 +1151,30 @@ export class LocalClassifier {
             );
         }
 
+        if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
+            const installed = this.#checkBundle().manifest;
+
+            if (
+                installed !== undefined &&
+                (compareReleases(installed.version, "0.3.0") ?? -1) < 0
+            ) {
+                throw new Error(
+                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${installed.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
+                );
+            }
+        }
+
         const runtime = await this.#load();
+
+        if (
+            (matched.head === "relay_inbound" || matched.head === "relay_outbound") &&
+            (compareReleases(runtime.manifest.version, "0.3.0") ?? -1) < 0
+        ) {
+            throw new Error(
+                `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
+            );
+        }
+
         const result: Record<string, ClassifierAnswer> = {};
 
         if (matched.head === "memory_worthy") {
@@ -1155,27 +1244,28 @@ export class LocalClassifier {
         if (matched.head === "relay_inbound") {
             for (const item of matched.items) {
                 const chunks = item.chunks ?? [];
-                const [fullAnswer] = await this.#predictBatch(runtime, matched.head, [item.text]);
-                let best = fullAnswer!;
+                const answers =
+                    chunks.length > 0
+                        ? await this.#predictBatch(runtime, matched.head, chunks)
+                        : await this.#predictBatch(runtime, matched.head, [item.text]);
+                let best = answers[0]!;
+                let bestInjection =
+                    best.type === "choice" && best.choice === "injection"
+                        ? (best.probabilities.injection ?? 0)
+                        : 0;
 
-                if (chunks.length > 0) {
-                    const chunkAnswers = await this.#predictBatch(runtime, matched.head, chunks);
-                    let bestInjection =
-                        best.type === "choice" && best.choice === "injection"
-                            ? (best.probabilities.injection ?? 0)
-                            : 0;
+                for (let i = 1; i < answers.length; i += 1) {
+                    const candidate = answers[i]!;
 
-                    for (const candidate of chunkAnswers) {
-                        if (candidate.type !== "choice" || candidate.choice !== "injection") {
-                            continue;
-                        }
+                    if (candidate.type !== "choice" || candidate.choice !== "injection") {
+                        continue;
+                    }
 
-                        const probInjection = candidate.probabilities.injection ?? 0;
+                    const probInjection = candidate.probabilities.injection ?? 0;
 
-                        if (probInjection > bestInjection) {
-                            bestInjection = probInjection;
-                            best = candidate;
-                        }
+                    if (probInjection > bestInjection) {
+                        bestInjection = probInjection;
+                        best = candidate;
                     }
                 }
 
@@ -1256,10 +1346,25 @@ export class LocalClassifier {
             }
         }
 
-        const outputs = await runtime.session.run({
-            input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
-            attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
-        });
+        this.#activeCalls += 1;
+
+        let outputs: Record<string, { data: Float32Array; dims?: readonly number[] }>;
+
+        try {
+            outputs = await runtime.session.run({
+                input_ids: new runtime.ort.Tensor("int64", inputIds, [batchSize, seqLen]),
+                attention_mask: new runtime.ort.Tensor("int64", attentionMask, [batchSize, seqLen]),
+            });
+        } finally {
+            this.#activeCalls -= 1;
+
+            if (this.#activeCalls === 0 && this.#idleWaiters.length > 0) {
+                for (const wake of this.#idleWaiters.splice(0)) {
+                    wake();
+                }
+            }
+        }
+
         const pooled = outputs.pooled?.data;
         const pooledDim = runtime.heads.pooledDim;
 

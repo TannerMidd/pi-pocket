@@ -2,15 +2,27 @@
 // and the steps above it. A path may be POSIX (`/home/x`) or Windows (`R:\x`, `R:/x`, `\\host\share`, `//host/share`),
 // with either separator.
 
-/** A path with Windows backslashes turned into `/` for comparison and splitting. */
-const normalized = (path) => String(path ?? "").replace(/\\/g, "/");
+/** Whether `path` uses Windows path syntax (a drive root, UNC share, or `~\`). */
+const isWindowsPath = (path) => /^([A-Za-z]:($|[\\/])|\\\\|~\\)/.test(String(path ?? ""));
+
+/** Turn Windows backslashes into `/` without breaking literal `\` characters in POSIX folder names. */
+const normalized = (path) => {
+    const raw = String(path ?? "");
+
+    return isWindowsPath(raw) ? raw.replace(/\\/g, "/") : raw;
+};
 
 /** A folder's path with a name added: `/a` and `b` make `/a/b`, `R:\` and `b` make `R:\b`. */
 export function joined(folder, name) {
     const base = String(folder ?? "");
-    const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+    const win = isWindowsPath(base);
+    const sep = win && base.includes("\\") && !base.includes("/") ? "\\" : "/";
+    const cleanBase = win ? base.replace(/[\\/]+$/, "") : base.replace(/\/+$/, "");
+    const cleanName = win
+        ? String(name ?? "").replace(/^[\\/]+/, "")
+        : String(name ?? "").replace(/^\/+/, "");
 
-    return `${base.replace(/[\\/]+$/, "")}${sep}${String(name ?? "").replace(/^[\\/]+/, "")}`;
+    return `${cleanBase}${sep}${cleanName}`;
 }
 
 /**

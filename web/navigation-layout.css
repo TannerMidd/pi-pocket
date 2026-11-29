@@ -80,6 +80,22 @@
     }
 }
 
+/* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
+@media (min-width: 960px) {
+    .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
+        left: calc(var(--place-rail-width, 64px) + env(safe-area-inset-left));
+    }
+
+    :root[data-tiling="on"]
+        .sheet-host[data-navigation="over"][data-navigation-side="left"]
+        .overlay {
+        left: calc(
+            var(--place-rail-width, 64px) + var(--gap-out) + env(safe-area-inset-left) + 2 *
+                var(--border)
+        );
+    }
+}
+
 /* Rail destinations docked inside the open left sidebar replace the session list in place. */
 .sidebar-clip > .sheet-host[data-navigation="sidebar"] {
     display: flex;
