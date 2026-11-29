@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -41,4 +41,83 @@ export async function installModel({ onProgress }) {
     await first;
     assert.ok(steps > 0);
     assert.equal((await guard.model())?.state, "ready");
+});
+
+test("the guard installs specpi-lancet-guard and its model on demand in one click, and respects existing settings", async () => {
+    const previous = process.env.PI_POCKET_LANCET_DIR;
+
+    delete process.env.PI_POCKET_LANCET_DIR;
+
+    try {
+        const dataDir = join(root, "on-demand-data");
+        const marker = join(root, "on-demand-model");
+        const settingsFile = join(root, "on-demand-settings.json");
+        let installed = 0;
+
+        const { LancetGuard, lancetPlatformUnsupportedReason } =
+            await import("../src/server/lancet.ts");
+        const guard = new LancetGuard(dataDir, {
+            settingsFile,
+            platform: "linux",
+            arch: "x64",
+            installPackage: async (installDir) => {
+                installed += 1;
+                const pkg = join(installDir, "node_modules", "specpi-lancet-guard");
+
+                mkdirSync(join(pkg, "src"), { recursive: true });
+                writeFileSync(join(pkg, "src", "gate.ts"), "");
+                writeFileSync(
+                    join(pkg, "src", "model-store.mjs"),
+                    `import fs from "node:fs";
+export const modelState = () => fs.existsSync(${JSON.stringify(marker)}) ? { installed: true } : { installed: false, problem: "not downloaded" };
+export async function installModel({ onProgress }) {
+    onProgress("download");
+    fs.writeFileSync(${JSON.stringify(marker)}, "ok");
+    return { installed: true, reason: "downloaded" };
+}
+`,
+                );
+            },
+        });
+
+        assert.equal(guard.directory, undefined);
+        const before = await guard.model();
+
+        assert.equal(before?.state, "missing");
+        assert.match(before?.detail ?? "", /^Installs specpi-lancet-guard/);
+
+        const seenSteps: string[] = [];
+
+        await guard.setupModel(() => {
+            void guard.model().then((m) => {
+                if (m !== undefined) {
+                    seenSteps.push(m.detail);
+                }
+            });
+        });
+
+        assert.equal(installed, 1);
+        assert.match(String(guard.directory), /specpi-lancet-guard$/);
+        assert.equal((await guard.model())?.state, "ready");
+        assert.equal(existsSync(settingsFile), true);
+        assert.deepEqual(JSON.parse(readFileSync(settingsFile, "utf8")), { enabled: true });
+
+        // Unsupported platforms report unavailable cleanly before touching network or disk.
+        assert.match(lancetPlatformUnsupportedReason("darwin", "x64") ?? "", /darwin\/x64/);
+        const unsupported = new LancetGuard(join(root, "intel-mac"), {
+            settingsFile: join(root, "intel-settings.json"),
+            platform: "darwin",
+            arch: "x64",
+            installPackage: async () => {
+                throw new Error("should not install on unsupported platform");
+            },
+        });
+
+        assert.equal((await unsupported.model())?.state, "unavailable");
+        await assert.rejects(unsupported.setupModel(), /darwin\/x64/);
+    } finally {
+        if (previous !== undefined) {
+            process.env.PI_POCKET_LANCET_DIR = previous;
+        }
+    }
 });

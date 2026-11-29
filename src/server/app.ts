@@ -432,7 +432,7 @@ export class PocketApp {
         (id) => this.attribution.requesterOf(id),
         (id, by) => this.steeringUser(id, by) !== undefined,
     );
-    readonly guard = new LancetGuard();
+    readonly guard: LancetGuard;
     readonly localClassifier: LocalClassifier;
     readonly dataDir: string;
     /** The data directory this server opened. Do not authorize or collect uploads under a replacement link. */
@@ -776,6 +776,7 @@ export class PocketApp {
             settingsOf: (module) => this.webs.settingsOf(module),
             log: (line) => this.#log(line),
         });
+        this.guard = new LancetGuard(this.dataDir);
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
         this.localClassifier = new LocalClassifier(this.dataDir);
     }
@@ -4442,37 +4443,45 @@ export class PocketApp {
     }
 
     /**
-     * The owner starts the LANCET model download. It runs on in the background; every tab hears each step in the guard's
-     * status, and everyone in the app is told how it ended.
+     * The owner starts the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading
+     * the pinned LANCET Nano model). Runs in the background; every tab hears each step in the guard's status.
      */
     async setupGuardModel(user: User): Promise<void> {
         if (user.role !== "owner") {
             throw new HttpError(403, "Only the owner can do that");
         }
 
-        if (this.guard.directory === undefined) {
-            throw new HttpError(400, "specpi-lancet-guard is not installed in Pi");
+        const current = await this.guard.model();
+
+        if (current === undefined || current.state === "unavailable") {
+            throw new HttpError(400, current?.detail ?? "specpi-lancet-guard is not available");
         }
 
-        if ((await this.guard.model())?.state === "ready") {
+        if (current.state === "ready" || current.state === "downloading") {
             return;
         }
 
+        const needsInstall = this.guard.directory === undefined;
         const refresh = () => void this.#refreshClients().catch(() => {});
         const run = this.guard.setupModel(refresh);
 
-        this.notice("info", `${user.name} started the LANCET model download.`);
+        this.notice(
+            "info",
+            needsInstall
+                ? `${user.name} started setting up LANCET Guard.`
+                : `${user.name} started the LANCET model download.`,
+        );
         refresh();
         run.then(
             () => {
-                this.notice("info", "The LANCET model is installed.");
+                this.notice("info", "LANCET Guard is installed and ready.");
 
                 if (this.guardOn()) {
                     void this.guard.warm().catch(() => {});
                 }
             },
             (error: unknown) =>
-                this.notice("warning", `The LANCET model download failed: ${describe(error)}`),
+                this.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
         ).finally(refresh);
     }
 

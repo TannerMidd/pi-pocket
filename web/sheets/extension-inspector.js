@@ -32,31 +32,34 @@ function guardNote(module, guard) {
     };
 }
 
-/** The LANCET model Lancet Guard scores commands with: a one-time download the owner starts here. */
+/** One-click on-demand setup for `specpi-lancet-guard` and its pinned LANCET Nano model. */
 function GuardModel({ owner, model, onStart }) {
     if (!model || model.state === "ready") {
         return null;
     }
 
     const downloading = model.state === "downloading";
+    const unavailable = model.state === "unavailable";
+    const needsInstall = typeof model.detail === "string" && model.detail.startsWith("Installs ");
 
     return html`<div class="setting">
         <div class="grow">
-            <div class="small">LANCET model</div>
+            <div class="small">${needsInstall ? "LANCET Guard setup" : "LANCET model"}</div>
             <div class=${`small ${model.state === "failed" ? "warn" : "muted"}`}>
                 ${
-                    model.state === "missing"
-                        ? "Not downloaded yet. The guard needs it to score commands. The download (about 109 MB) comes from the LANCET-model GitHub release, is checked against fixed checksums, and Pi uses it too."
+                    model.state === "missing" && !needsInstall
+                        ? "Not downloaded yet. The guard needs it to score commands. The download (about 113 MB) comes from the LANCET-model GitHub release, is checked against fixed checksums, and Pi uses it too."
                         : model.detail
                 }
             </div>
         </div>
         ${
             downloading
-                ? html`<${Loader} label="Downloading" />`
-                : owner &&
+                ? html`<${Loader} label="Setting up" />`
+                : !unavailable &&
+                  owner &&
                   html`<button class="button small primary" onClick=${onStart}>
-                      ${model.state === "failed" ? "Try again" : "Download"}
+                      ${model.state === "failed" ? "Try again" : needsInstall ? "Set up" : "Download"}
                   </button>`
         }
     </div>`;
