@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { defang } from "../src/server/fence.ts";
-import { LEFT_OUT, screen } from "../src/server/hooks.ts";
+import { askedMode, LEFT_OUT, screen } from "../src/server/hooks.ts";
 import { createHandler } from "../src/server/http.ts";
 import { hookReads, readingNow } from "../src/server/http/hook-routes.ts";
 
@@ -501,6 +501,45 @@ test("a post that does not go gives its place in the hour back", async () => {
 
     assert.equal((await post()).status, 202);
     await until(async () => !app.isBusy(id) && (await messages(id)).length === 1, "Pi to answer");
+    await app.commands.removeHook(owner(app), hook.id);
+});
+
+test("a post may say how it lands, and its words go alone", async () => {
+    // The three modes of a message, and nothing else: a typo must not change how a webhook's post lands.
+    for (const mode of ["steer", "followUp", "interrupt"] as const) {
+        assert.deepEqual(askedMode({ json: { text: "x", mode } }), { mode });
+    }
+
+    for (const bad of ["Steer", "queue", 1, ["steer"], { mode: "steer" }]) {
+        assert.match(
+            askedMode({ json: { text: "x", mode: bad } }).error ?? "",
+            /mode must be one of/,
+        );
+    }
+
+    assert.deepEqual(askedMode({ json: { text: "x" } }), {});
+    assert.deepEqual(askedMode({}), {});
+    assert.deepEqual(askedMode({ json: "plain text" }), {});
+
+    const id = await newSession(app);
+    const hook = await app.commands.addHook(owner(app), { target: Number(id), name: "Mode" });
+    const post = (body: object) =>
+        fetch(`${base}${hook.path}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+        });
+
+    assert.equal((await post({ text: "deploy failed", mode: "sideways" })).status, 400);
+    assert.equal((await post({ text: "deploy failed on main", mode: "steer" })).status, 202);
+
+    await until(async () => !app.isBusy(id) && (await messages(id)).length === 1, "Pi to answer");
+
+    const [text] = await messages(id);
+
+    // The words, and not the body around them: a message that steers carries no envelope.
+    assert.match(text ?? "", /deploy failed on main/);
+    assert.equal(/"mode"|\{"text"/.test(text ?? ""), false);
     await app.commands.removeHook(owner(app), hook.id);
 });
 
