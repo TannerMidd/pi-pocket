@@ -744,19 +744,18 @@ export class LocalClassifier {
         const run = (async () => {
             await Promise.resolve();
             const parent = dirname(this.directory);
-
-            mkdirSync(parent, { recursive: true, mode: 0o700 });
-
-            if (lstatSync(parent).isSymbolicLink()) {
-                throw new Error(
-                    "The Pulse Nano models directory is a symbolic link; refusing to write through it.",
-                );
-            }
-
             let staging: string | undefined;
             let retired: string | undefined;
 
             try {
+                mkdirSync(parent, { recursive: true, mode: 0o700 });
+
+                if (lstatSync(parent).isSymbolicLink()) {
+                    throw new Error(
+                        "The Pulse Nano models directory is a symbolic link; refusing to write through it.",
+                    );
+                }
+
                 if (!this.#managedBundle && this.#checkBundle(true).manifest === undefined) {
                     throw new Error(
                         `External Pulse Nano directory (${this.directory}) does not contain a valid bundle; fix or unset PI_POCKET_PULSE_NANO_DIR instead of overwriting it.`,

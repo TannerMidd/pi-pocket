@@ -9,6 +9,7 @@ const supported =
 
 let registering = null;
 let syncedUser = null;
+let syncingUser = null;
 
 /** The service worker that shows notifications. Push needs a secure page: https, or localhost. */
 export function registerWorker() {
@@ -29,7 +30,13 @@ export function registerWorker() {
 export function syncPushSubscription(state) {
     const userId = state?.me?.id;
 
-    if (!userId || userId === syncedUser || !supported || !isSecureContext) {
+    if (
+        !userId ||
+        userId === syncedUser ||
+        userId === syncingUser ||
+        !supported ||
+        !isSecureContext
+    ) {
         return;
     }
 
@@ -39,33 +46,48 @@ export function syncPushSubscription(state) {
         return;
     }
 
-    syncedUser = userId;
+    syncingUser = userId;
 
     void (async () => {
-        const registration = await registerWorker();
+        try {
+            const registration = await registerWorker();
 
-        if (!registration) {
-            return;
+            if (!registration) {
+                syncedUser = userId;
+
+                return;
+            }
+
+            const current = await registration.pushManager.getSubscription();
+
+            if (!current) {
+                syncedUser = userId;
+
+                return;
+            }
+
+            const info = await api("push");
+
+            if (
+                !info?.publicKey ||
+                info.endpoint === current.endpoint ||
+                !sameKey(current, info.publicKey)
+            ) {
+                syncedUser = userId;
+
+                return;
+            }
+
+            await api("push/subscribe", { subscription: current.toJSON() });
+            syncedUser = userId;
+        } catch {
+            // Transient network or auth errors leave `syncedUser` unset so the next connected update retries.
+        } finally {
+            if (syncingUser === userId) {
+                syncingUser = null;
+            }
         }
-
-        const current = await registration.pushManager.getSubscription();
-
-        if (!current) {
-            return;
-        }
-
-        const info = await api("push");
-
-        if (
-            !info?.publicKey ||
-            info.endpoint === current.endpoint ||
-            !sameKey(current, info.publicKey)
-        ) {
-            return;
-        }
-
-        await api("push/subscribe", { subscription: current.toJSON() });
-    })().catch(() => {});
+    })();
 }
 
 /** The count on the icon, null until this page sets it: the service worker may have set one meanwhile. */
