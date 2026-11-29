@@ -121,3 +121,30 @@ export async function installModel({ onProgress }) {
         }
     }
 });
+
+test("loadSharedOnnxRuntime caches the first loaded module across paths and resets after load failure", async () => {
+    const { loadSharedOnnxRuntime, resetSharedOnnxRuntimeForTest, sharedOnnxRuntimePath } =
+        await import("../src/server/onnx-runtime.ts");
+
+    resetSharedOnnxRuntimeForTest();
+
+    try {
+        const modA = join(root, "ort-a.mjs");
+        const modB = join(root, "ort-b.mjs");
+
+        writeFileSync(modA, 'export const tag = "a";\n');
+        writeFileSync(modB, 'export const tag = "b";\n');
+
+        await assert.rejects(loadSharedOnnxRuntime(join(root, "missing-ort.mjs")));
+        assert.equal(sharedOnnxRuntimePath(), undefined);
+
+        const first = (await loadSharedOnnxRuntime(modA)) as { tag: string };
+        const second = (await loadSharedOnnxRuntime(modB)) as { tag: string };
+
+        assert.equal(first.tag, "a");
+        assert.equal(second, first);
+        assert.equal(sharedOnnxRuntimePath(), modA);
+    } finally {
+        resetSharedOnnxRuntimeForTest();
+    }
+});

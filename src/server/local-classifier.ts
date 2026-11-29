@@ -33,6 +33,7 @@ import {
     validateLocalHeadsIndex,
 } from "./local-classifier/heads.ts";
 import { type LocalHeadName, matchLocalClassifyRequest } from "./local-classifier/serialize.ts";
+import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
 
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
 export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
@@ -929,9 +930,7 @@ export class LocalClassifier {
         }
 
         this.#loaded = (async () => {
-            const ortMod = (await import(
-                pathToFileURL(deps.ort).href
-            )) as unknown as OrtModuleLike & {
+            const ortMod = (await loadSharedOnnxRuntime(deps.ort)) as unknown as OrtModuleLike & {
                 default?: OrtModuleLike;
             };
             const ort = ortMod.InferenceSession !== undefined ? ortMod : ortMod.default!;

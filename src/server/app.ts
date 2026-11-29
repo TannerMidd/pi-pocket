@@ -4338,6 +4338,7 @@ export class PocketApp {
             available: status.available,
             enabled: false,
             detail: "Lancet Guard is off in Pi Pocket: bash, background, write, and edit calls run unchecked here.",
+            ...(status.model === undefined ? {} : { model: status.model }),
         };
     }
 

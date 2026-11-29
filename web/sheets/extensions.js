@@ -91,6 +91,7 @@ export function ExtensionsContent({
     const pending = useRef(null);
     const owner = store.state.me?.role === "owner";
     const modelState = store.state.guard?.model?.state;
+    const modelDetail = store.state.guard?.model?.detail;
     const serverExtensions = store.state.server?.extensions?.join("\n");
     const selected = selectedFile || selectedGallery;
 
@@ -122,7 +123,7 @@ export function ExtensionsContent({
         load();
 
         return () => pending.current?.abort();
-    }, [modelState, serverExtensions, galleryInstalled]);
+    }, [modelState, modelDetail, serverExtensions, galleryInstalled]);
     useEffect(() => {
         const resize = () => setWide(split.matches);
 

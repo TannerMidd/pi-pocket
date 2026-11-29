@@ -24,6 +24,7 @@ import { pathToFileURL } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 import { describe } from "./errors.ts";
+import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
 
 /** Pinned `specpi-lancet-guard` npm version installed on demand by Menu → Extensions → LANCET Guard. */
 export const LANCET_GUARD_VERSION = "0.7.0";
@@ -358,7 +359,7 @@ export class LancetGuard {
             };
             const onnx = createRequire(join(src, "index.ts")).resolve("onnxruntime-node");
 
-            runtime.useRuntimeImporter(() => import(pathToFileURL(onnx).href));
+            runtime.useRuntimeImporter(() => loadSharedOnnxRuntime(onnx));
 
             return {
                 judgeCommand: gate.judgeCommand,
