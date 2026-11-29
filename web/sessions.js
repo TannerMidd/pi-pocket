@@ -14,6 +14,7 @@ import {
 import { useDragToClose } from "./gestures.js";
 import { wholeOnTile } from "./peeks.js";
 import { pipUnread } from "./pip.js";
+import { PinnedRailShortcuts, resolvedRailPins } from "./rail-pins.js";
 import {
     ancestorMatches,
     atWork,
@@ -48,7 +49,7 @@ import {
 } from "./store.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import { isPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
+import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
 import {
     APPLE,
     dragWidth,
@@ -3247,12 +3248,21 @@ function Rail({ folded = false, mobile = false }) {
         root.current = sheet?.type ?? null;
     }
 
+    const boardPinned = !mobile && Boolean(board) && isRailPinned(`core:${board}`);
+    const extPinnedOpen =
+        !mobile &&
+        Boolean(page || extPanel) &&
+        resolvedRailPins().some((item) => item.id.startsWith("ext:") && item.open);
     const active = ["activity", "tools", "account"].includes(root.current)
         ? root.current
         : board
-          ? "activity"
+          ? boardPinned
+              ? null
+              : "activity"
           : page || extPanel
-            ? "tools"
+            ? extPinnedOpen
+                ? null
+                : "tools"
             : "sessions";
 
     const select = (id) => {
@@ -3366,6 +3376,7 @@ function Rail({ folded = false, mobile = false }) {
         ${place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
             news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
         })}
+        ${!mobile && html`<${PinnedRailShortcuts} />`}
         ${place(
             "account",
             "Account",
@@ -3401,6 +3412,8 @@ const RAIL_KEYS = [
     "extPanel",
     "family",
     "sheet",
+    "extensionsRev",
+    "missing",
 ];
 
 /** Drawn again only when what it reads changes (`RAIL_KEYS`): not as an answer streams. */
@@ -3509,6 +3522,7 @@ export function Drawer() {
                 data-state=${leaving ? "closing" : undefined}
                 ref=${ref}
             >
+                <${PinnedRailShortcuts} compact=${true} onPick=${close} />
                 <${SessionList} compact=${true} />
             </aside>
         </div>

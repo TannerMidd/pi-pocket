@@ -2165,11 +2165,32 @@ export function extensionRailItems() {
     );
 
     return available.map(({ record, spec }) => {
+        const id = `ext:${record.module}:${spec.id}`;
         const open = opened(record, spec);
         const toggles = spec.page !== undefined || spec.panel !== undefined;
         const badge = badgeFor(spec);
+        const iconPath = pathOf(spec);
+
+        const onClick = () => {
+            if (spec.sheet === undefined) {
+                closeSheet();
+            }
+
+            if (open) {
+                closeOf(spec);
+            } else {
+                activate(record, spec);
+            }
+        };
 
         return {
+            id,
+            title: spec.title,
+            iconPath,
+            badge,
+            open,
+            toggles,
+            onClick,
             panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
             node: html`<button
                 key=${`${record.module}:${spec.id}`}
@@ -2179,19 +2200,9 @@ export function extensionRailItems() {
                 title=${spec.title}
                 aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
                 aria-pressed=${toggles ? open : undefined}
-                onClick=${() => {
-                    if (spec.sheet === undefined) {
-                        closeSheet();
-                    }
-
-                    if (open) {
-                        closeOf(spec);
-                    } else {
-                        activate(record, spec);
-                    }
-                }}
+                onClick=${onClick}
             >
-                <${Icon} path=${pathOf(spec)} size=${18} />
+                <${Icon} path=${iconPath} size=${18} />
                 <span class="tool-label">${spec.title}</span>
                 ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
             </button>`,

@@ -1,5 +1,6 @@
 // The open sheet: which component shows it. The sheets themselves are in web/sheets/, and a few beside their features
 // (chat.js, notify.js, share.js).
+import { useRef } from "preact/hooks";
 import { ChatSheet } from "./chat.js";
 import { ComposerMoreSheet } from "./composer-more.js";
 import { ExtensionSheet, onExtensionsGone } from "./extension-ui.js";
@@ -52,8 +53,20 @@ import { Boundary, html, Icon, NAV_BESIDE, SheetBack, SheetInfo, usePresence } f
 // Identity must not change when Installed turns the gallery module on or off.
 const isHubDetail = (sheet) => ["gallery-entry", "extension-detail"].includes(sheet.type);
 const isNavigation = (sheet) => ["menu", "activity", "tools", "account"].includes(sheet.type);
+const isRailDestination = (sheet) => ["activity", "tools", "account"].includes(sheet.type);
 const isExtensionHub = (sheet) =>
     ["extensions", "gallery"].includes(sheet.type) || isHubDetail(sheet);
+
+/** True when `sheet` is a navigation view rooted in a left-rail destination (Activity, Tools, Account). */
+export function isRailNavigation(sheet) {
+    if (!sheet || !isNavigation(sheet)) {
+        return false;
+    }
+
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+
+    return isRailDestination(navRoot);
+}
 
 /** A hub selection is one step back, even when desktop browsing changes the selected entry. */
 const sheetKey = (sheet) =>
@@ -173,11 +186,50 @@ store.subscribe(({ sheet, launcher }) => {
 });
 
 /**
+ * Rail-rooted navigation (Activity, Tools, Account, and sub-sections opened from them) docked inside
+ * the open left sidebar in place of the session list.
+ */
+export function SidebarNavigation() {
+    const sheet = store.state.sheet;
+
+    if (!isRailNavigation(sheet)) {
+        return null;
+    }
+
+    const key = `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+    const navigationTrail = trail.some((step) => isNavigation(step.sheet));
+
+    return html`<div
+        class="sheet-host"
+        data-navigation="sidebar"
+        data-navigation-side="left"
+        data-navigation-trail=${navigationTrail || undefined}
+    >
+        <${SheetBack.Provider} value=${trail.length > 1 ? goBack : null}>
+            <${SheetInfo.Provider}
+                value=${{
+                    type: sheet.type,
+                    navigation: "sidebar",
+                    navigationSide: "left",
+                    navigationTrail,
+                    closing: false,
+                }}
+            >
+                <${Boundary} key=${key} reset=${sheet}>${sheetBody(sheet)}<//>
+            <//>
+        <//>
+    </div>`;
+}
+
+/**
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
  * replacing another swaps at once.
  */
-export function Sheets({ sideOccupied }) {
-    const [sheet, leaving] = usePresence(store.state.sheet, 200);
+export function Sheets({ sideOccupied, sidebarOpen = false }) {
+    const activeSheet =
+        sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
+    const [sheet, leaving] = usePresence(activeSheet, 200);
+    const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
 
     if (!sheet) {
@@ -193,10 +245,23 @@ export function Sheets({ sideOccupied }) {
             ? "beside"
             : "over"
         : undefined;
+    const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
+    const navigationSide = navigation
+        ? leaving
+            ? (lastNavSide.current ?? (isRailDestination(navRoot) ? "left" : "right"))
+            : isRailDestination(navRoot)
+              ? "left"
+              : "right"
+        : undefined;
+
+    if (navigationSide !== undefined && !leaving) {
+        lastNavSide.current = navigationSide;
+    }
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-navigation=${navigation}
+        data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
         inert=${leaving}
     >
@@ -205,6 +270,7 @@ export function Sheets({ sideOccupied }) {
                 value=${{
                     type: sheet.type,
                     navigation,
+                    navigationSide,
                     navigationTrail,
                     closing: Boolean(leaving),
                 }}

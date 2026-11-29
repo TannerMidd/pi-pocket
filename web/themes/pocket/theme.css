@@ -263,6 +263,12 @@
     padding-inline: 8px;
 }
 
+.places-rail.desktop-rail .rail-pins {
+    width: calc(100% + 16px);
+    margin-inline: -8px;
+    padding-inline: 8px;
+}
+
 /* The folded sidebar holds the whole rail, which is slightly wider here than the app's 64 px: nothing of a label or a
    badge is cut off, and a saved narrower width still gives the list the room beside it. */
 @media (min-width: 960px) {
@@ -1224,8 +1230,12 @@ a,
     background: var(--sheet);
 }
 
-.sheet-host[data-navigation] .sheet {
+.sheet-host[data-navigation]:not([data-navigation="sidebar"]) .sheet {
     background: var(--sheet);
+}
+
+.sheet-host[data-navigation="sidebar"] .sheet {
+    background: var(--panel);
 }
 
 /* A lighter plane needs stronger quiet text for the same 4.5:1. */
