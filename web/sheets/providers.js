@@ -299,13 +299,13 @@ function ClassifierModel({ providers }) {
                                   disabled=${busyLocal}
                                   onClick=${downloadLocal}
                               >
-                                  ${busyLocal ? "Starting…" : "Download (~117 MB)"}
+                                  ${busyLocal ? "Starting…" : "Set up local model"}
                               </button>`
                             : null
                     }
                     ${
                         local.state === "downloading"
-                            ? html`<span class="muted small">Downloading…</span>`
+                            ? html`<span class="muted small">Setting up…</span>`
                             : null
                     }
                     ${

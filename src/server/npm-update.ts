@@ -61,7 +61,6 @@ export async function stageNpmUpdate(
                         ...options.env,
                         npm_config_update_notifier: "false",
                         npm_config_fund: "false",
-                        ONNXRUNTIME_NODE_INSTALL: "skip",
                     },
                     stdio: ["ignore", "pipe", "pipe"],
                 },

@@ -3,7 +3,7 @@
 // `classifyThrough` routing, and live INT8 ONNX verification when the local v2 bundle is present.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -23,11 +23,37 @@ import {
     DEFAULT_PULSE_NANO_URL,
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
+    pulseNanoPlatformUnsupportedReason,
     verifyLocalBundle,
 } from "../src/server/local-classifier.ts";
 import { advanceLoopWatch, LOOP_CHECK } from "../src/server/stall-facts.ts";
 
 const sha256 = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
+
+function writeFakeRuntime(runtimeDir: string): void {
+    mkdirSync(join(runtimeDir, "node_modules", "onnxruntime-node"), { recursive: true });
+    mkdirSync(join(runtimeDir, "node_modules", "@huggingface", "tokenizers"), { recursive: true });
+    writeFileSync(
+        join(runtimeDir, "package.json"),
+        JSON.stringify({ name: "fake-runtime", private: true }),
+    );
+    writeFileSync(
+        join(runtimeDir, "node_modules", "onnxruntime-node", "package.json"),
+        JSON.stringify({ name: "onnxruntime-node", main: "index.js" }),
+    );
+    writeFileSync(
+        join(runtimeDir, "node_modules", "onnxruntime-node", "index.js"),
+        "module.exports = {};\n",
+    );
+    writeFileSync(
+        join(runtimeDir, "node_modules", "@huggingface", "tokenizers", "package.json"),
+        JSON.stringify({ name: "@huggingface/tokenizers", main: "index.js" }),
+    );
+    writeFileSync(
+        join(runtimeDir, "node_modules", "@huggingface", "tokenizers", "index.js"),
+        "module.exports = {};\n",
+    );
+}
 
 function makeFakeBundleFiles(): Record<string, Buffer> {
     const files: Record<string, Buffer> = {
@@ -268,7 +294,7 @@ test("verifyLocalBundle checks SHA-256 digests and rejects tampering or traversa
     }
 });
 
-test("LocalClassifier downloads on demand, verifies checksums, and removes cleanly", async () => {
+test("LocalClassifier installs runtime and downloads model on demand, verifies checksums, and removes cleanly", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "pulse-nano-setup-"));
     const bundleFiles = makeFakeBundleFiles();
     const fakeFetch = (async (input: string | URL | Request) => {
@@ -283,18 +309,23 @@ test("LocalClassifier downloads on demand, verifies checksums, and removes clean
         return new Response(new Uint8Array(body), { status: 200 });
     }) as typeof globalThis.fetch;
 
+    let runtimeInstalls = 0;
     const local = new LocalClassifier(dataDir, {
         baseUrl: "https://bundle.example/v0.2.0",
         fetch: fakeFetch,
+        extraResolveDirs: [],
+        platform: "linux",
+        arch: "x64",
+        installRuntime: async (runtimeDir) => {
+            runtimeInstalls += 1;
+            writeFakeRuntime(runtimeDir);
+        },
     });
 
     try {
         const before = local.status();
 
-        if (!before.runtimeAvailable) {
-            return;
-        }
-
+        assert.equal(before.runtimeAvailable, true);
         assert.equal(before.state, "missing");
         assert.equal(local.isReady(), false);
 
@@ -304,14 +335,56 @@ test("LocalClassifier downloads on demand, verifies checksums, and removes clean
             steps.push(local.status().detail);
         });
 
-        assert.ok(steps.length > 0);
+        assert.equal(runtimeInstalls, 1);
+        assert.ok(steps.some((step) => step.includes("local ONNX runtime")));
         assert.equal(local.isReady(), true);
         assert.equal(local.status().state, "ready");
         assert.equal(local.status().version, "0.2.0");
+        assert.equal(existsSync(local.runtimeDir), true);
 
         await local.removeModel();
         assert.equal(local.isReady(), false);
         assert.equal(local.status().state, "missing");
+        assert.equal(existsSync(local.directory), false);
+        assert.equal(existsSync(local.runtimeDir), false);
+    } finally {
+        local.close();
+        rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
+test("LocalClassifier reports unsupported platforms cleanly before touching network or disk", async () => {
+    assert.equal(pulseNanoPlatformUnsupportedReason("linux", "x64"), undefined);
+    assert.equal(pulseNanoPlatformUnsupportedReason("linux", "arm64"), undefined);
+    assert.equal(pulseNanoPlatformUnsupportedReason("darwin", "arm64"), undefined);
+    assert.equal(pulseNanoPlatformUnsupportedReason("win32", "x64"), undefined);
+    assert.equal(pulseNanoPlatformUnsupportedReason("win32", "arm64"), undefined);
+    assert.match(pulseNanoPlatformUnsupportedReason("darwin", "x64") ?? "", /darwin\/x64/);
+
+    const dataDir = mkdtempSync(join(tmpdir(), "pulse-nano-unsupported-"));
+    let called = false;
+    const local = new LocalClassifier(dataDir, {
+        baseUrl: "https://bundle.example/v0.2.0",
+        extraResolveDirs: [],
+        platform: "darwin",
+        arch: "x64",
+        installRuntime: async () => {
+            called = true;
+        },
+        fetch: (async () => {
+            called = true;
+
+            return new Response("no", { status: 500 });
+        }) as typeof globalThis.fetch,
+    });
+
+    try {
+        const status = local.status();
+
+        assert.equal(status.runtimeAvailable, false);
+        assert.equal(status.state, "unavailable");
+        await assert.rejects(local.setupModel(), /darwin\/x64/);
+        assert.equal(called, false);
     } finally {
         local.close();
         rmSync(dataDir, { recursive: true, force: true });
@@ -572,10 +645,15 @@ test("LocalClassifier enforces pinned manifest digest, HTTPS redirects, bounded 
 
     try {
         const fakeFiles = makeFakeBundleFiles();
+        const stubInstall = async (runtimeDir: string) => writeFakeRuntime(runtimeDir);
 
         // 1. Default release URL pins the v0.2.0 manifest SHA-256 and rejects tampered manifests.
         const pinned = new LocalClassifier(join(dir, "pinned"), {
             baseUrl: DEFAULT_PULSE_NANO_URL,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+            installRuntime: stubInstall,
             fetch: async () =>
                 new Response(new Uint8Array(fakeFiles["manifest.json"]!), { status: 200 }),
         });
@@ -586,6 +664,10 @@ test("LocalClassifier enforces pinned manifest digest, HTTPS redirects, bounded 
         const downgraded = new LocalClassifier(join(dir, "downgrade"), {
             baseUrl: "https://example.invalid/pulse",
             pinnedManifest: null,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+            installRuntime: stubInstall,
             fetch: async () =>
                 ({
                     ok: true,
@@ -607,6 +689,10 @@ test("LocalClassifier enforces pinned manifest digest, HTTPS redirects, bounded 
         const oversized = new LocalClassifier(join(dir, "oversized"), {
             baseUrl: "https://example.invalid/pulse",
             pinnedManifest: null,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+            installRuntime: stubInstall,
             fetch: async (url) => {
                 const name = String(url).split("/").pop()!;
 
@@ -626,6 +712,10 @@ test("LocalClassifier enforces pinned manifest digest, HTTPS redirects, bounded 
         const healthy = new LocalClassifier(join(dir, "healthy"), {
             baseUrl: "https://example.invalid/pulse",
             pinnedManifest: null,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+            installRuntime: stubInstall,
             fetch: async (url) => {
                 const name = String(url).split("/").pop()!;
                 const buf = fakeFiles[name];

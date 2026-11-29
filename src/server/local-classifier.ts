@@ -1,11 +1,15 @@
 /**
  * Optional local ONNX INT8 multi-head classifier (Pulse Nano).
  *
- * Weights are downloaded on demand into `<dataDir>/models/pulse-nano/` (or loaded from
+ * The native runtime (`onnxruntime-node` + `@huggingface/tokenizers`) is installed on demand into
+ * `<dataDir>/models/pulse-nano-runtime/` with `--ignore-scripts` (never a root dependency, so
+ * Pi Pocket's core install and universal desktop installers stay pure JavaScript). Weights are
+ * downloaded on demand into `<dataDir>/models/pulse-nano/` (or loaded from
  * `PI_POCKET_PULSE_NANO_DIR`), verified against the pinned SHA-256 manifest digest (when fetching
  * from the official release URL) and per-file SHA-256 digests in `manifest.json`, and run
- * completely offline on CPU via `onnxruntime-node` + `@huggingface/tokenizers`.
+ * completely offline on CPU.
  */
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
     existsSync,
@@ -43,6 +47,33 @@ export const PINNED_PULSE_NANO_MANIFEST = Object.freeze({
     bytes: 914,
     sha256: "9b4732496b893381a91b5e221034ec721f1740f681960e581c2769ed2c91b4de",
 });
+
+/** Pinned npm versions installed on demand into `<dataDir>/models/pulse-nano-runtime/`. */
+export const PULSE_NANO_ORT_VERSION = "1.31.1";
+export const PULSE_NANO_TOKENIZERS_VERSION = "0.1.3";
+
+/**
+ * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary,
+ * or `undefined` when Pulse Nano's local runtime is supported here.
+ */
+export function pulseNanoPlatformUnsupportedReason(
+    platform: NodeJS.Platform = process.platform,
+    arch: string = process.arch,
+): string | undefined {
+    if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
+        return undefined;
+    }
+
+    if (platform === "darwin" && arch === "arm64") {
+        return undefined;
+    }
+
+    if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
+        return undefined;
+    }
+
+    return `Pulse Nano's local ONNX runtime has prebuilt CPU binaries for Linux (x64/arm64), macOS Apple Silicon (arm64), and Windows (x64/arm64), not ${platform}/${arch}.`;
+}
 
 const REQUIRED_FILES = [
     "backbone.int8.onnx",
@@ -306,11 +337,11 @@ async function fetchBounded(
     return Buffer.concat(chunks, received);
 }
 
-/** Resolve an optional package from Pi Pocket's own node_modules or explicit test/dev directories. */
-function resolveOptional(pkg: string, extraDirs: readonly string[]): string | undefined {
+/** Resolve an optional package from explicit runtime/dev directories first, then Pi Pocket's own node_modules. */
+function resolveOptional(pkg: string, searchDirs: readonly string[]): string | undefined {
     const roots = [
+        ...searchDirs.map((dir) => pathToFileURL(join(dir, "x.js")).href),
         import.meta.url,
-        ...extraDirs.map((dir) => pathToFileURL(join(dir, "x.js")).href),
     ];
 
     for (const root of roots) {
@@ -324,12 +355,147 @@ function resolveOptional(pkg: string, extraDirs: readonly string[]): string | un
     return undefined;
 }
 
+/**
+ * Install the pinned `onnxruntime-node` + `@huggingface/tokenizers` packages on demand into a
+ * private staging directory with `--ignore-scripts`, verify they resolve, and swap into place.
+ */
+async function installLocalRuntime(runtimeDir: string, signal: AbortSignal): Promise<void> {
+    const parent = dirname(runtimeDir);
+
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+
+    if (lstatSync(parent).isSymbolicLink()) {
+        throw new Error(
+            "The Pulse Nano models directory is a symbolic link; refusing to install into it.",
+        );
+    }
+
+    const staging = `${runtimeDir}.staging-${process.pid}-${Date.now()}`;
+    let retired: string | undefined;
+
+    try {
+        mkdirSync(staging, { recursive: true, mode: 0o700 });
+        writeFileSync(
+            join(staging, "package.json"),
+            JSON.stringify({ name: "pocket-pulse-nano-runtime", private: true }),
+            { flag: "wx", mode: 0o600 },
+        );
+
+        const bin = dirname(process.execPath);
+        const bundledNpmCli =
+            process.platform === "win32"
+                ? join(bin, "node_modules", "npm", "bin", "npm-cli.js")
+                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+        const installArgs = [
+            "install",
+            `onnxruntime-node@${PULSE_NANO_ORT_VERSION}`,
+            `@huggingface/tokenizers@${PULSE_NANO_TOKENIZERS_VERSION}`,
+            "--save-exact",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+        ];
+        const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            ONNXRUNTIME_NODE_INSTALL: "skip",
+            NPM_CONFIG_UPDATE_NOTIFIER: "false",
+            NPM_CONFIG_FUND: "false",
+            NPM_CONFIG_AUDIT: "false",
+        };
+        const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+
+        env[pathKey] = `${bin}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
+
+        const useBundled = existsSync(bundledNpmCli);
+        const command = useBundled
+            ? process.execPath
+            : process.platform === "win32"
+              ? "npm.cmd"
+              : "npm";
+        const args = useBundled ? [bundledNpmCli, ...installArgs] : installArgs;
+        const combined = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+
+        await new Promise<void>((resolveInstall, rejectInstall) => {
+            const child = spawn(command, args, {
+                cwd: staging,
+                env,
+                shell: !useBundled && process.platform === "win32",
+                stdio: ["ignore", "pipe", "pipe"],
+                signal: combined,
+            });
+            let tail = "";
+
+            const collect = (chunk: Buffer) => {
+                tail = (tail + chunk.toString("utf8")).slice(-2000);
+            };
+
+            child.stdout.on("data", collect);
+            child.stderr.on("data", collect);
+            child.once("error", rejectInstall);
+            child.once("close", (code) => {
+                if (code === 0) {
+                    resolveInstall();
+                } else {
+                    rejectInstall(
+                        new Error(
+                            `Installing local ONNX runtime failed (exit ${code ?? "unknown"})${tail.trim() ? `: ${tail.trim()}` : ""}`,
+                        ),
+                    );
+                }
+            });
+        });
+
+        const req = createRequire(join(staging, "package.json"));
+
+        req.resolve("onnxruntime-node");
+        req.resolve("@huggingface/tokenizers");
+
+        if (existsSync(runtimeDir)) {
+            if (lstatSync(runtimeDir).isSymbolicLink()) {
+                throw new Error(
+                    "The Pulse Nano runtime path is a symbolic link; refusing to replace it.",
+                );
+            }
+
+            retired = `${runtimeDir}.replaced-${process.pid}-${Date.now()}`;
+            renameSync(runtimeDir, retired);
+        }
+
+        renameSync(staging, runtimeDir);
+    } catch (error) {
+        rmSync(staging, { recursive: true, force: true });
+
+        if (retired !== undefined && !existsSync(runtimeDir)) {
+            try {
+                renameSync(retired, runtimeDir);
+            } catch {
+                // Best-effort rollback.
+            }
+        }
+
+        throw error;
+    } finally {
+        if (retired !== undefined && existsSync(retired) && existsSync(runtimeDir)) {
+            try {
+                rmSync(retired, { recursive: true, force: true });
+            } catch {
+                // Best-effort cleanup after successful swap.
+            }
+        }
+    }
+}
+
 export class LocalClassifier {
     readonly directory: string;
+    readonly runtimeDir: string;
     readonly #baseUrl: string;
     readonly #pinnedManifest: { bytes: number; sha256: string } | undefined;
     readonly #fetchImpl: typeof globalThis.fetch;
     readonly #extraResolveDirs: readonly string[];
+    readonly #installRuntime: (runtimeDir: string, signal: AbortSignal) => Promise<void>;
+    readonly #platform: NodeJS.Platform;
+    readonly #arch: string;
     readonly #cache = new Map<string, ClassifierAnswer>();
     #loaded: Promise<LoadedRuntime> | undefined;
     #download: Promise<void> | undefined;
@@ -348,10 +514,14 @@ export class LocalClassifier {
         dataDir: string,
         options: {
             bundleDir?: string;
+            runtimeDir?: string;
             baseUrl?: string;
             pinnedManifest?: { bytes: number; sha256: string } | null;
             fetch?: typeof globalThis.fetch;
             extraResolveDirs?: readonly string[];
+            installRuntime?: (runtimeDir: string, signal: AbortSignal) => Promise<void>;
+            platform?: NodeJS.Platform;
+            arch?: string;
         } = {},
     ) {
         const override = options.bundleDir ?? process.env.PI_POCKET_PULSE_NANO_DIR;
@@ -360,6 +530,10 @@ export class LocalClassifier {
             override !== undefined && override.trim() !== ""
                 ? resolve(override.trim())
                 : join(dataDir, "models", "pulse-nano");
+        this.runtimeDir =
+            options.runtimeDir !== undefined
+                ? resolve(options.runtimeDir)
+                : join(dataDir, "models", "pulse-nano-runtime");
         this.#baseUrl = (
             options.baseUrl ??
             process.env.PI_POCKET_PULSE_NANO_URL ??
@@ -375,6 +549,9 @@ export class LocalClassifier {
         }
 
         this.#fetchImpl = options.fetch ?? globalThis.fetch;
+        this.#installRuntime = options.installRuntime ?? installLocalRuntime;
+        this.#platform = options.platform ?? process.platform;
+        this.#arch = options.arch ?? process.arch;
 
         if (options.extraResolveDirs !== undefined) {
             this.#extraResolveDirs = options.extraResolveDirs;
@@ -386,8 +563,9 @@ export class LocalClassifier {
     }
 
     #resolveDeps(): { ort: string; tokenizers: string } | undefined {
-        const ort = resolveOptional("onnxruntime-node", this.#extraResolveDirs);
-        const tokenizers = resolveOptional("@huggingface/tokenizers", this.#extraResolveDirs);
+        const searchDirs = [this.runtimeDir, ...this.#extraResolveDirs];
+        const ort = resolveOptional("onnxruntime-node", searchDirs);
+        const tokenizers = resolveOptional("@huggingface/tokenizers", searchDirs);
 
         return ort !== undefined && tokenizers !== undefined ? { ort, tokenizers } : undefined;
     }
@@ -457,7 +635,11 @@ export class LocalClassifier {
 
     status(): LocalClassifierStatus {
         const deps = this.#resolveDeps();
-        const runtimeAvailable = deps !== undefined;
+        const unsupported =
+            deps !== undefined
+                ? undefined
+                : pulseNanoPlatformUnsupportedReason(this.#platform, this.#arch);
+        const runtimeAvailable = deps !== undefined || unsupported === undefined;
 
         if (!runtimeAvailable) {
             return {
@@ -465,7 +647,7 @@ export class LocalClassifier {
                 available: false,
                 runtimeAvailable: false,
                 state: "unavailable",
-                detail: "Local ONNX runtime (onnxruntime-node / @huggingface/tokenizers) is not available on this platform.",
+                detail: unsupported!,
             };
         }
 
@@ -475,13 +657,13 @@ export class LocalClassifier {
                 available: false,
                 runtimeAvailable: true,
                 state: "downloading",
-                detail: this.#step ?? "Downloading Pulse Nano (~117 MB)…",
+                detail: this.#step ?? "Setting up Pulse Nano…",
             };
         }
 
         const checked = this.#checkBundle();
 
-        if (checked.manifest !== undefined) {
+        if (checked.manifest !== undefined && deps !== undefined) {
             const totalBytes = Object.values(checked.manifest.files).reduce(
                 (sum, file) => sum + file.bytes,
                 0,
@@ -506,7 +688,17 @@ export class LocalClassifier {
                 available: false,
                 runtimeAvailable: true,
                 state: "failed",
-                detail: `Pulse Nano download failed: ${this.#failure}`,
+                detail: `Pulse Nano setup failed: ${this.#failure}`,
+            };
+        }
+
+        if (checked.manifest !== undefined && deps === undefined) {
+            return {
+                spec: LOCAL_CLASSIFIER_SPEC,
+                available: false,
+                runtimeAvailable: true,
+                state: "missing",
+                detail: "Pulse Nano model is downloaded, but the local ONNX runtime is not installed yet.",
             };
         }
 
@@ -517,32 +709,37 @@ export class LocalClassifier {
             state: "missing",
             detail:
                 checked.problem === "not downloaded"
-                    ? "Pulse Nano is not downloaded (~117 MB on-demand download)."
+                    ? "Pulse Nano is not set up yet (installs local ONNX runtime + ~117 MB model on demand)."
                     : `Pulse Nano bundle is not usable: ${checked.problem}.`,
         };
     }
 
-    /** Download and checksum-verify the Pulse Nano bundle on demand. One download at a time. */
+    /** Install the local ONNX runtime if needed and download + checksum-verify the Pulse Nano bundle. One setup at a time. */
     setupModel(changed: () => void = () => {}): Promise<void> {
         if (this.#download !== undefined) {
             return this.#download;
         }
 
-        if (this.#resolveDeps() === undefined) {
-            return Promise.reject(
-                new Error(
-                    "Local ONNX runtime is not installed on this platform (onnxruntime-node / @huggingface/tokenizers).",
-                ),
-            );
+        const unsupported =
+            this.#resolveDeps() !== undefined
+                ? undefined
+                : pulseNanoPlatformUnsupportedReason(this.#platform, this.#arch);
+
+        if (unsupported !== undefined) {
+            return Promise.reject(new Error(unsupported));
         }
 
         this.#failure = undefined;
-        this.#step = "Fetching Pulse Nano manifest…";
+        this.#step =
+            this.#resolveDeps() === undefined
+                ? "Installing local ONNX runtime (onnxruntime-node)…"
+                : "Fetching Pulse Nano manifest…";
         const controller = new AbortController();
 
         this.#downloadAbort = controller;
 
         const run = (async () => {
+            await Promise.resolve();
             const parent = dirname(this.directory);
 
             mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -553,11 +750,31 @@ export class LocalClassifier {
                 );
             }
 
-            const staging = `${this.directory}.staging-${process.pid}-${Date.now()}`;
-            const requireHttps = this.#baseUrl.startsWith("https://");
+            let staging: string | undefined;
             let retired: string | undefined;
 
             try {
+                if (this.#resolveDeps() === undefined) {
+                    this.#step = "Installing local ONNX runtime (onnxruntime-node)…";
+                    changed();
+                    await this.#installRuntime(this.runtimeDir, controller.signal);
+
+                    if (this.#resolveDeps() === undefined) {
+                        throw new Error(
+                            "Local ONNX runtime installed, but onnxruntime-node or @huggingface/tokenizers could not be resolved.",
+                        );
+                    }
+                }
+
+                if (this.#checkBundle(true).manifest !== undefined) {
+                    return;
+                }
+
+                this.#step = "Fetching Pulse Nano manifest…";
+                changed();
+                staging = `${this.directory}.staging-${process.pid}-${Date.now()}`;
+                const requireHttps = this.#baseUrl.startsWith("https://");
+
                 mkdirSync(staging, { recursive: true, mode: 0o700 });
                 const manifestBuffer = await fetchBounded(
                     this.#fetchImpl,
@@ -628,7 +845,9 @@ export class LocalClassifier {
                 this.#verified = undefined;
                 this.#checkBundle(true);
             } catch (error) {
-                rmSync(staging, { recursive: true, force: true });
+                if (staging !== undefined) {
+                    rmSync(staging, { recursive: true, force: true });
+                }
 
                 if (retired !== undefined && !existsSync(this.directory)) {
                     try {
@@ -665,7 +884,7 @@ export class LocalClassifier {
         return run;
     }
 
-    /** Remove the downloaded Pulse Nano bundle from disk, aborting any active download and releasing ONNX. */
+    /** Remove the downloaded Pulse Nano bundle and on-demand runtime from disk, aborting any active setup. */
     async removeModel(): Promise<void> {
         this.#downloadAbort?.abort();
 
@@ -676,7 +895,16 @@ export class LocalClassifier {
         await this.#unload();
         this.#verified = undefined;
         this.#failure = undefined;
-        rmSync(this.directory, { recursive: true, force: true });
+
+        for (const target of [this.directory, this.runtimeDir]) {
+            try {
+                if (!lstatSync(target).isSymbolicLink()) {
+                    rmSync(target, { recursive: true, force: true });
+                }
+            } catch {
+                // Already absent.
+            }
+        }
     }
 
     async #load(): Promise<LoadedRuntime> {
