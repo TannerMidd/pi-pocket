@@ -2,7 +2,7 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
@@ -47,6 +47,28 @@ function lanAddresses(): string[] {
         .flat()
         .filter((net) => net !== undefined && net.family === "IPv4" && !net.internal)
         .map((net) => net!.address);
+}
+
+/**
+ * The machine's top-level places, for the folder picker: on Windows, the drive letters that are there. Probed at most
+ * once a minute, because a mapped drive whose server is away makes a probe wait, and each listing would pay for it.
+ */
+let drives: { at: number; letters: string[] } | undefined;
+
+function windowsDrives(): string[] {
+    if (process.platform !== "win32") {
+        return [];
+    }
+
+    if (drives === undefined || Date.now() - drives.at > 60_000) {
+        const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].filter((letter) =>
+            existsSync(`${letter}:\\`),
+        );
+
+        drives = { at: Date.now(), letters };
+    }
+
+    return drives.letters;
 }
 
 /** The `/api` routes. Each HTTP handler makes its own, and its event streams live as long as it does. */
@@ -732,6 +754,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 home: homedir(),
                 dirs: dirs.slice(0, 1000),
                 recent,
+                drives: windowsDrives(),
             });
         }
 
