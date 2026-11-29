@@ -9,7 +9,6 @@
 import { capText, classifierFor, type ClassifyRequest } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
 import type {
     RelayOutbound,
     RelayOutboundEvent,
@@ -111,7 +110,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional cloud classifier (provider/modelId). Empty: the one in Providers (Pulse Nano is skipped). With neither, nothing is screened. Unmarked messages send sender, channel, file names, and up to 6,000 characters.",
+                "Optional classifier model (provider/modelId, including local/pulse-nano). Empty: the one in Providers. With neither, nothing is screened. Unmarked messages send sender, channel, file names, and up to 6,000 characters.",
             type: "text",
             default: "",
         },
@@ -129,19 +128,14 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "screenOutbound",
             label: "Screen replies before they leave",
             description:
-                "Classify each reply and hold one with a secret. Best effort, not a boundary: files by name only, encoded text passes, a failing classifier lets it go. Replies to owners are not screened. The full reply (6,000 characters), secrets too, goes to the classifier's provider.",
+                "Classify each reply and hold one with a secret. Best effort, not a boundary: files by name only, encoded text passes, a failing classifier lets it go. Replies to owners are skipped. Up to 6,000 chars go to the classifier (or stay local with Pulse Nano).",
             type: "boolean",
             default: true,
         },
     ]);
 
     /** The classifier model: this module's setting, else the owner's choice; undefined: none, and nothing is screened. */
-    const model = () => {
-        const chosen = classifierFor(host, web.setting("classifyModel"));
-
-        // Pulse Nano (experimental) is short-context and does not run relay inbound/outbound screening.
-        return chosen === LOCAL_CLASSIFIER_SPEC ? undefined : chosen;
-    };
+    const model = () => classifierFor(host, web.setting("classifyModel"));
 
     // Calls in a row that gave no answer; past a few, the owner is told once (until one answers again).
     let failures = 0;

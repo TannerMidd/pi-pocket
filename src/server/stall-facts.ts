@@ -116,20 +116,45 @@ export function progressOf(live: LiveState): string {
     ]);
 }
 
-/** The most tool calls, and characters of each one's arguments and of the last output, a stall verdict reads. */
+/** The most tool calls, and characters of each one's arguments, short result, and of the last output, a stall verdict reads. */
 const RECENT_CALLS = 5;
 const RECENT_ARGUMENTS = 300;
+const RECENT_RESULT = 120;
 const RECENT_OUTPUT = 800;
 
-/** What a classifier reads of a session's recent work: its last calls with trimmed arguments, and the output's tail. */
+/** What a classifier reads of a session's recent work: its last calls with trimmed arguments and short results, and the output's tail. */
 export type RecentWork = {
-    calls: { tool: string; arguments: string }[];
+    calls: { tool: string; arguments: string; result?: string }[];
     /** The tail of the running call's output so far, else of the last call's result. */
     output?: string;
 };
 
 const tail = (text: string, max: number) => (text.length > max ? `…${text.slice(-max)}` : text);
 const head = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** Collapse a tool result into one compact line keeping both its start and its final status/summary. */
+function trimmedResult(
+    text: string,
+    isError: boolean,
+    hide: (value: string) => string,
+): string | undefined {
+    const clean = hide(text).replace(/\s+/g, " ").trim();
+
+    if (clean === "") {
+        return isError ? "[error]" : undefined;
+    }
+
+    const prefixed = isError && !/^\[?error\b/i.test(clean) ? `[error] ${clean}` : clean;
+
+    if (prefixed.length <= RECENT_RESULT) {
+        return prefixed;
+    }
+
+    const headLen = 46;
+    const tailLen = RECENT_RESULT - headLen - 3;
+
+    return `${prefixed.slice(0, headLen).trimEnd()} … ${prefixed.slice(-tailLen).trimStart()}`;
+}
 
 /** A call's arguments in one trimmed line: each value cut, the whole capped. */
 function trimmedArguments(args: unknown, hide: (text: string) => string): string {
@@ -148,8 +173,8 @@ function trimmedArguments(args: unknown, hide: (text: string) => string): string
 
 /**
  * What a stall verdict reads: from the newest `messages` (newest first), the last few tool calls with their arguments
- * trimmed, and a trimmed tail of the output so far, which is the running call's, or else the last result's. Capped in
- * size; `live` is the session's live state, `hide` takes out values the owner hid.
+ * and short result summaries trimmed, and a trimmed tail of the output so far, which is the running call's, or else
+ * the last result's. Capped in size; `live` is the session's live state, `hide` takes out values the owner hid.
  */
 export function recentWork(
     messages: readonly unknown[],
@@ -157,33 +182,53 @@ export function recentWork(
     hide: (text: string) => string = (text) => text,
 ): RecentWork {
     const calls: RecentWork["calls"] = [];
+    const resultsByCallId = new Map<string, string>();
     let output: string | undefined;
 
     for (const message of messages as {
         role?: string;
+        toolCallId?: unknown;
+        isError?: unknown;
         content?: unknown;
     }[]) {
         const parts = Array.isArray(message.content)
             ? (message.content as {
                   type?: string;
+                  id?: unknown;
                   name?: string;
                   arguments?: unknown;
                   text?: string;
               }[])
             : [];
 
-        if (message.role === "toolResult" && output === undefined) {
-            const text = parts.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []));
+        if (message.role === "toolResult") {
+            const text = parts
+                .flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []))
+                .join("\n");
 
-            output = text.join("\n");
+            if (output === undefined) {
+                output = text;
+            }
+
+            if (typeof message.toolCallId === "string" && message.toolCallId !== "") {
+                const summary = trimmedResult(text, message.isError === true, hide);
+
+                if (summary !== undefined && !resultsByCallId.has(message.toolCallId)) {
+                    resultsByCallId.set(message.toolCallId, summary);
+                }
+            }
         }
 
         if (message.role === "assistant") {
             for (const part of [...parts].reverse()) {
                 if (part.type === "toolCall" && calls.length < RECENT_CALLS) {
+                    const callId = typeof part.id === "string" ? part.id : undefined;
+                    const result = callId === undefined ? undefined : resultsByCallId.get(callId);
+
                     calls.unshift({
                         tool: String(part.name ?? ""),
                         arguments: trimmedArguments(part.arguments, hide),
+                        ...(result === undefined ? {} : { result }),
                     });
                 }
             }
