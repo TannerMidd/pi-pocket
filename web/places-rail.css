@@ -286,68 +286,6 @@
     box-shadow: none;
 }
 
-/* Pinnable rows in Tools and Activity: sibling pin button beside the row action. */
-.grouped-menu .pinnable-row {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    width: calc(100% + 16px * var(--space-x));
-    margin: 0 calc(-8px * var(--space-x));
-}
-
-.grouped-menu .pinnable-row > .list-item,
-.grouped-menu .pinnable-row > .tool-row {
-    flex: 1 1 auto;
-    min-width: 0;
-    width: auto;
-    margin: 0;
-}
-
-.grouped-menu .rail-pin-toggle {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    border-radius: var(--r-control);
-    color: var(--muted);
-    opacity: 0.4;
-    transition:
-        opacity var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
-}
-
-.grouped-menu .pinnable-row:hover .rail-pin-toggle,
-.grouped-menu .pinnable-row:focus-within .rail-pin-toggle,
-.grouped-menu .rail-pin-toggle:focus-visible {
-    opacity: 1;
-}
-
-.grouped-menu .rail-pin-toggle.pinned {
-    opacity: 1;
-    color: var(--accent);
-    background: var(--accent-soft);
-}
-
-@media (max-width: 959px), (pointer: coarse) {
-    .grouped-menu .rail-pin-toggle {
-        min-width: 44px;
-        min-height: 44px;
-        opacity: 0.85;
-    }
-}
-
-@media (hover: hover) {
-    .grouped-menu .rail-pin-toggle:hover {
-        color: var(--text);
-        background: var(--hover);
-    }
-
-    .grouped-menu .rail-pin-toggle.pinned:hover {
-        color: var(--accent);
-        background: var(--accent-soft);
-    }
-}
-
 /* Slot items keep their place labels, badges and handlers when displayed as rows. */
 .grouped-menu .tool-place-row .place:not(.on) {
     background: transparent;
@@ -439,5 +377,67 @@
     .grouped-menu .menu-group .tool-row:hover {
         color: var(--text);
         background: var(--hover);
+    }
+}
+
+/* Pinnable rows in Tools and Activity: sibling pin button beside the row action.
+   Declared after `.tool-row` so it cleanly overrides `.tool-row`'s standalone negative margin. */
+.grouped-menu .pinnable-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: calc(100% + 16px * var(--space-x));
+    margin: 0 calc(-8px * var(--space-x));
+}
+
+.grouped-menu .menu-group .pinnable-row > :is(.list-item, .tool-row) {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    margin: 0;
+}
+
+.grouped-menu .rail-pin-toggle {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-control);
+    color: var(--muted);
+    opacity: 0.4;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+.grouped-menu .pinnable-row:hover .rail-pin-toggle,
+.grouped-menu .pinnable-row:focus-within .rail-pin-toggle,
+.grouped-menu .rail-pin-toggle:focus-visible {
+    opacity: 1;
+}
+
+.grouped-menu .rail-pin-toggle.pinned {
+    opacity: 1;
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+@media (max-width: 959px), (pointer: coarse) {
+    .grouped-menu .rail-pin-toggle {
+        min-width: 44px;
+        min-height: 44px;
+        opacity: 0.85;
+    }
+}
+
+@media (hover: hover) {
+    .grouped-menu .rail-pin-toggle:hover {
+        color: var(--text);
+        background: var(--hover);
+    }
+
+    .grouped-menu .rail-pin-toggle.pinned:hover {
+        color: var(--accent);
+        background: var(--accent-soft);
     }
 }
