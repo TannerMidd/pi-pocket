@@ -5,7 +5,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Command, hasDesktop, reveal, revealCommands } from "../src/server/reveal.ts";
+import {
+    type Command,
+    hasDesktop,
+    reveal,
+    revealCommands,
+    revealSpawnOptions,
+} from "../src/server/reveal.ts";
 
 test("each system's file manager shows a file selected, and a folder itself", () => {
     assert.deepEqual(revealCommands("/a/b.txt", false, "darwin"), [["open", ["-R", "/a/b.txt"]]]);
@@ -13,6 +19,9 @@ test("each system's file manager shows a file selected, and a folder itself", ()
     assert.deepEqual(revealCommands("C:\\a\\b.txt", false, "win32"), [
         ["explorer.exe", ["/select,C:\\a\\b.txt"]],
     ]);
+    assert.equal(revealSpawnOptions("explorer.exe").windowsHide, false);
+    assert.equal(revealSpawnOptions("open").windowsHide, true);
+    assert.equal(revealSpawnOptions("xdg-open").windowsHide, true);
 
     const linux = revealCommands("/home/me/it's here.txt", false, "linux");
 

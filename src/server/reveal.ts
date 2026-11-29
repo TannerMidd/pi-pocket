@@ -48,10 +48,15 @@ export function revealCommands(
     return [showItems, ["xdg-open", [folder ? path : dirname(path)]]];
 }
 
+/** How `run` spawns a file manager command: Explorer opens a visible window, so it must not start hidden. */
+export function revealSpawnOptions(command: string) {
+    return { stdio: "ignore" as const, windowsHide: command !== "explorer.exe" };
+}
+
 /** Run one command to its end, or 5 seconds: whether it worked. */
 function run([command, args]: Command): Promise<boolean> {
     return new Promise((resolve) => {
-        const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+        const child = spawn(command, args, revealSpawnOptions(command));
         const timer = setTimeout(() => {
             child.kill();
             resolve(false);
