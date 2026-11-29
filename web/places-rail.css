@@ -129,6 +129,26 @@
         min-height: 0;
     }
 
+    /*
+     * The mobile rail sits below the pane and reserves `env(safe-area-inset-bottom)` for the home indicator, so
+     * surfaces inside the pane no longer touch the bottom edge of the screen and must not reserve it a second time.
+     */
+    .layout:has(> .mobile-rail) .composer-wrap {
+        padding-bottom: calc(12px * var(--space-y));
+    }
+
+    .layout:has(> .mobile-rail) > .pane .sessions {
+        padding-bottom: 10px;
+    }
+
+    .layout:has(> .mobile-rail) > .pane .ext-page-body {
+        padding-bottom: 1rem;
+    }
+
+    .layout:has(> .mobile-rail) > .pane .board-bar {
+        padding-bottom: 14px;
+    }
+
     .places-rail.mobile-rail {
         order: 1;
         display: grid;
@@ -154,6 +174,13 @@
     .drawer > .sessions,
     .home-list > .sessions {
         padding-left: calc(12px + var(--inset-l));
+    }
+}
+
+@media (max-width: 959px) and (pointer: coarse) {
+    /* The status line's own room below it is enough; the mobile rail already holds the bottom safe area. */
+    .layout:has(> .mobile-rail) .composer-wrap {
+        padding-bottom: 2px;
     }
 }
 

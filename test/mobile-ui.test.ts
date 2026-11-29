@@ -2506,6 +2506,120 @@ test(
     },
 );
 
+// Issue #432: on a phone with a home indicator, the mobile rail already holds the bottom safe area; the message box
+// and home list above it must not reserve it a second time.
+test(
+    "with a bottom safe-area inset, the mobile rail absorbs it and the message box adds no second gap",
+    real,
+    async (t) => {
+        const BOTTOM = 34;
+        const chrome = await Chromium.launch(
+            chromium!,
+            mkdtempSync(join(root, "bottom-inset-")),
+            [],
+        );
+
+        t.after(() => chrome.kill());
+
+        async function measure(bottom: number) {
+            const { connection } = chrome;
+            const { targetId } = await connection.send("Target.createTarget", {
+                url: "about:blank",
+            });
+            const { sessionId } = await connection.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+            const send = (method: string, params: Record<string, unknown> = {}) =>
+                connection.send(method, params, sessionId);
+
+            const run = async <T>(body: string): Promise<T> => {
+                const answer = await send("Runtime.evaluate", {
+                    expression: `(async () => { ${body} })().then((value) => JSON.stringify(value ?? null))`,
+                    awaitPromise: true,
+                    returnByValue: true,
+                });
+
+                return JSON.parse(answer.result.value as string) as T;
+            };
+
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: 390,
+                height: 844,
+                deviceScaleFactor: 2,
+                mobile: true,
+            });
+            await send("Emulation.setSafeAreaInsetsOverride", {
+                insets: { top: 0, left: 0, bottom, right: 0 },
+            });
+            await send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                () =>
+                    run<boolean>(
+                        `return !!document.querySelector(".mobile-rail") && !!document.querySelector(".home-list > .sessions")`,
+                    ).catch(() => false),
+                "the home list with mobile rail",
+                20_000,
+            );
+
+            const homeSessionsPad = await run<number>(
+                `return parseFloat(getComputedStyle(document.querySelector(".home-list > .sessions")).paddingBottom);`,
+            );
+
+            await run(`(await import("/store.js")).navigate(${Number(first)})`);
+            await until(
+                () =>
+                    run<boolean>(`
+                        return [".composer-wrap .composer", ".mobile-rail"].every((each) => document.querySelector(each))
+                            && document.getAnimations().every((each) => each.effect?.getComputedTiming().iterations === Infinity);
+                    `),
+                "the conversation with mobile rail",
+            );
+
+            const conv = await run<{ railPad: number; composerPad: number; gap: number }>(`
+                const rail = document.querySelector(".mobile-rail");
+                const wrap = document.querySelector(".composer-wrap");
+
+                return {
+                    railPad: parseFloat(getComputedStyle(rail).paddingBottom),
+                    composerPad: parseFloat(getComputedStyle(wrap).paddingBottom),
+                    gap: Math.round(rail.getBoundingClientRect().top - wrap.getBoundingClientRect().bottom),
+                };
+            `);
+
+            return { homeSessionsPad, ...conv };
+        }
+
+        try {
+            const plain = await measure(0);
+            const inset = await measure(BOTTOM);
+
+            assert.equal(inset.railPad, BOTTOM, "mobile rail absorbs the bottom safe-area inset");
+            assert.equal(
+                inset.composerPad,
+                plain.composerPad,
+                "composer bottom padding does not grow by the bottom safe-area inset",
+            );
+            assert.equal(
+                inset.homeSessionsPad,
+                plain.homeSessionsPad,
+                "home session list does not reserve a second bottom safe-area inset",
+            );
+            assert.equal(inset.gap, 0, "composer sits directly above the mobile rail");
+        } catch (error) {
+            if (error instanceof BrowserError) {
+                t.skip("this Chromium cannot fake safe-area insets");
+
+                return;
+            }
+
+            throw error;
+        }
+    },
+);
+
 test(
     "Refresh in Changes reads the diffs on screen again, even when the file list is the same",
     real,
