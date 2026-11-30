@@ -151,7 +151,6 @@ interface LoadedRuntime {
 const RELAY_SERVE_MAX_WINDOWS = 12;
 const RELAY_WINDOW_TARGET_TOKENS = 360;
 const MEMORY_SERVE_MAX_WINDOWS = 6;
-const EARLY_EXIT_CONFIDENCE = 0.85;
 
 /** Format one relay/memory piece, prepending the opening line on later inbound windows. */
 function formatWindowPiece(spec: LocalWindowSpec, piece: string, index: number): string {
@@ -1466,14 +1465,6 @@ export class LocalClassifier {
                             bestSecret = probSecret;
                             best = candidate!;
                         }
-
-                        if (
-                            candidate!.type === "choice" &&
-                            candidate!.choice === "secret" &&
-                            probSecret >= EARLY_EXIT_CONFIDENCE
-                        ) {
-                            break;
-                        }
                     }
 
                     result[item.questionId] = best!;
@@ -1522,10 +1513,6 @@ export class LocalClassifier {
                             if (prob > bestInjectionProb) {
                                 bestInjectionProb = prob;
                                 bestInjection = candidate!;
-                            }
-
-                            if (prob >= EARLY_EXIT_CONFIDENCE) {
-                                break;
                             }
                         } else if (candidate!.choice === "spam") {
                             const prob = candidate!.probabilities.spam ?? 0;
