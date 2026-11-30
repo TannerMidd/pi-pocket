@@ -41,12 +41,11 @@ module.exports = { Vad, OfflineRecognizer };
 `;
 
 /** Put the stand-in where Hush's setup would put the real ones, in `hush` (`<dataDir>/models/hush`). */
-export function fakeEngine(hush: string): void {
+export function fakeEngine(hush: string, { model: withModel = true } = {}): void {
     const runtime = join(hush, "runtime", "node_modules", "sherpa-onnx-node");
     const model = join(hush, "parakeet-tdt-0.6b-v3-int8");
 
     mkdirSync(runtime, { recursive: true });
-    mkdirSync(model, { recursive: true });
     writeFileSync(join(hush, "runtime", "package.json"), "{}");
     writeFileSync(join(runtime, "package.json"), '{"name":"sherpa-onnx-node","main":"index.js"}');
     writeFileSync(join(runtime, "index.js"), FAKE_SHERPA);
@@ -61,6 +60,12 @@ export function fakeEngine(hush: string): void {
 
     mkdirSync(binary, { recursive: true });
     writeFileSync(join(binary, "sherpa-onnx.node"), "");
+
+    if (!withModel) {
+        return;
+    }
+
+    mkdirSync(model, { recursive: true });
 
     for (const name of [
         "encoder.int8.onnx",

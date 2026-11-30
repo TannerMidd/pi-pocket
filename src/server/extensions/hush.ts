@@ -1,8 +1,8 @@
 /**
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
  * browser and streams to a local speech engine (sherpa-onnx with NVIDIA's Parakeet TDT model, on the CPU); Set up
- * installs the engine and downloads the model (about 640 MB), checked against fixed SHA-256 sums. Audio and words stay
- * in memory, and after setup it uses no network.
+ * installs the engine and downloads the model (about 671 MB) from the TannerMidd/hush-models release, each file checked
+ * against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -16,43 +16,28 @@ import type { ExtensionWeb, PocketHost } from "../host.ts";
 
 /** The engine's npm package, installed on demand with `--ignore-scripts`; it brings its own prebuilt binaries. */
 const ENGINE = { name: "sherpa-onnx-node", version: "2.0.3" };
-/** The model and the voice detector: each file pinned by its size and SHA-256. */
-const MODEL = {
-    name: "parakeet-tdt-0.6b-v3-int8",
-    files: [
-        {
-            name: "encoder.int8.onnx",
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/encoder.int8.onnx",
-            size: 652_282_294,
-            sha256: "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
-        },
-        {
-            name: "decoder.int8.onnx",
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/decoder.int8.onnx",
-            size: 11_845_274,
-            sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
-        },
-        {
-            name: "joiner.int8.onnx",
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/joiner.int8.onnx",
-            size: 6_355_277,
-            sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
-        },
-        {
-            name: "tokens.txt",
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/tokens.txt",
-            size: 93_939,
-            sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        },
-        {
-            name: "silero_vad.onnx",
-            url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
-            size: 643_854,
-            sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
-        },
-    ],
-};
-const MODEL_MB = Math.round(MODEL.files.reduce((sum, file) => sum + file.size, 0) / 1e6);
+/** The model's folder in `<dataDir>/models/hush/`. */
+const MODEL_NAME = "parakeet-tdt-0.6b-v3-int8";
+/** The release that hosts `manifest.json` and the files it lists: PI_POCKET_HUSH_URL names a mirror. */
+const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.1.0";
+/** The default release's manifest, pinned: its host is a transport, not a trust root. */
+const PINNED_MANIFEST = Object.freeze({
+    version: "0.1.0",
+    bytes: 847,
+    sha256: "ef82c64d8bccab0a69c7dfa9e194515b1a5c91dba161204834fcd7aa26e7fd4d",
+});
+/** The files the engine loads: the manifest must list each. */
+const MODEL_FILES = [
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "silero_vad.onnx",
+];
+/** About what the files weigh, for the sheet before the manifest is read. */
+const MODEL_MB = 671;
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 ** 3;
 /** Where sherpa-onnx has prebuilt binaries. */
 const PLATFORMS = [
     "linux-x64",
@@ -127,17 +112,72 @@ function run(
     });
 }
 
+type Manifest = { version: string; files: Record<string, { bytes: number; sha256: string }> };
+
+const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
+async function readManifest(base: string, signal: AbortSignal): Promise<Manifest> {
+    const response = await fetch(`${base}/manifest.json`, { signal, redirect: "follow" });
+
+    if (!response.ok) {
+        throw new Error(`manifest.json: the download answered ${response.status}`);
+    }
+
+    const raw = Buffer.from(await response.arrayBuffer());
+
+    if (raw.length === 0 || raw.length > MAX_MANIFEST_BYTES) {
+        throw new Error("manifest.json is empty or too large");
+    }
+
+    if (
+        base === DEFAULT_MODELS_URL &&
+        (raw.length !== PINNED_MANIFEST.bytes || sha256(raw) !== PINNED_MANIFEST.sha256)
+    ) {
+        throw new Error("manifest.json does not match its pinned checksum");
+    }
+
+    const manifest = JSON.parse(raw.toString("utf8")) as Manifest & { schemaVersion?: unknown };
+
+    if (
+        manifest.schemaVersion !== 1 ||
+        typeof manifest.files !== "object" ||
+        manifest.files === null
+    ) {
+        throw new Error("manifest.json has a schema Hush does not know");
+    }
+
+    for (const name of MODEL_FILES) {
+        const entry = manifest.files[name];
+
+        if (
+            typeof entry !== "object" ||
+            entry === null ||
+            !Number.isSafeInteger(entry.bytes) ||
+            entry.bytes <= 0 ||
+            entry.bytes > MAX_FILE_BYTES ||
+            !/^[0-9a-f]{64}$/.test(String(entry.sha256))
+        ) {
+            throw new Error(`manifest.json has no valid entry for ${name}`);
+        }
+    }
+
+    return manifest;
+}
+
 /** Download one file into `folder`, and check its size and SHA-256 as it comes. `got` hears each piece's size. */
 async function download(
-    file: (typeof MODEL.files)[number],
+    base: string,
+    name: string,
+    expected: { bytes: number; sha256: string },
     folder: string,
     signal: AbortSignal,
     got: (bytes: number) => void,
 ) {
-    const response = await fetch(file.url, { signal, redirect: "follow" });
+    const response = await fetch(`${base}/${name}`, { signal, redirect: "follow" });
 
     if (!response.ok || response.body === null) {
-        throw new Error(`${file.name}: the download answered ${response.status}`);
+        throw new Error(`${name}: the download answered ${response.status}`);
     }
 
     const hash = createHash("sha256");
@@ -147,17 +187,17 @@ async function download(
         hash.update(chunk);
         got(chunk.length);
 
-        if (size > file.size) {
-            counted.destroy(new Error(`${file.name} is larger than it should be`));
+        if (size > expected.bytes) {
+            counted.destroy(new Error(`${name} is larger than it should be`));
         }
     });
 
-    await pipeline(counted, createWriteStream(join(folder, file.name), { mode: 0o600 }), {
+    await pipeline(counted, createWriteStream(join(folder, name), { mode: 0o600 }), {
         signal,
     });
 
-    if (size !== file.size || hash.digest("hex") !== file.sha256) {
-        throw new Error(`${file.name} does not match its checksum`);
+    if (size !== expected.bytes || hash.digest("hex") !== expected.sha256) {
+        throw new Error(`${name} does not match its checksum`);
     }
 }
 
@@ -168,7 +208,8 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     const home = join(host.dataDir, "models", "hush");
     const runtime = join(home, "runtime");
-    const model = join(home, MODEL.name);
+    const model = join(home, MODEL_NAME);
+    const base = (process.env.PI_POCKET_HUSH_URL?.trim() || DEFAULT_MODELS_URL).replace(/\/+$/, "");
     const platform = `${process.platform}-${process.arch}`;
     const stop = new AbortController();
     let failure: string | undefined;
@@ -186,7 +227,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         existsSync(join(runtime, "node_modules", ENGINE.name, "package.json")) &&
         existsSync(binary);
     const installed = () =>
-        engineInstalled() && MODEL.files.every((file) => existsSync(join(model, file.name)));
+        engineInstalled() && MODEL_FILES.every((name) => existsSync(join(model, name)));
 
     const status = (): { state: State; detail: string; model: string; sizeMb: number } => {
         const state: State = !PLATFORMS.includes(platform)
@@ -206,7 +247,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             missing: `Set up installs ${ENGINE.name} ${ENGINE.version} and downloads the model (about ${MODEL_MB} MB).`,
         }[state];
 
-        return { state, detail, model: MODEL.name, sizeMb: MODEL_MB };
+        return { state, detail, model: MODEL_NAME, sizeMb: MODEL_MB };
     };
 
     const changed = () => web.send("status", status());
@@ -268,29 +309,50 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 });
             }
 
-            if (!MODEL.files.every((file) => existsSync(join(model, file.name)))) {
+            if (!MODEL_FILES.every((name) => existsSync(join(model, name)))) {
+                step = "Reading the model's manifest…";
+                changed();
+
+                const manifest = await readManifest(base, signal);
+                const total = MODEL_FILES.reduce(
+                    (sum, name) => sum + manifest.files[name]!.bytes,
+                    0,
+                );
+
                 await staged(model, async (folder) => {
                     let done = 0;
                     let told = 0;
 
                     const tell = () => {
-                        step = `Downloading the model: ${Math.round(done / 1e6)} of ${MODEL_MB} MB…`;
+                        step = `Downloading the model: ${Math.round(done / 1e6)} of ${Math.round(total / 1e6)} MB…`;
                         changed();
                     };
 
                     tell();
 
-                    for (const file of MODEL.files) {
-                        await download(file, folder, signal, (bytes) => {
-                            done += bytes;
+                    for (const name of MODEL_FILES) {
+                        await download(
+                            base,
+                            name,
+                            manifest.files[name]!,
+                            folder,
+                            signal,
+                            (bytes) => {
+                                done += bytes;
 
-                            // A word to the tabs once a second is enough.
-                            if (Date.now() - told > 1000) {
-                                told = Date.now();
-                                tell();
-                            }
-                        });
+                                // A word to the tabs once a second is enough.
+                                if (Date.now() - told > 1000) {
+                                    told = Date.now();
+                                    tell();
+                                }
+                            },
+                        );
                     }
+
+                    await writeFile(
+                        join(folder, "manifest.json"),
+                        `${JSON.stringify(manifest, null, 2)}\n`,
+                    );
                 });
             }
         })()

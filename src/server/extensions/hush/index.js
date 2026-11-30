@@ -358,7 +358,8 @@ export default function setup(pocket) {
             <p class="muted small">
                 sherpa-onnx (Apache-2.0) runs NVIDIA's Parakeet TDT 0.6B v3 model (CC-BY-4.0), int8,
                 on the CPU, with the Silero voice detector (MIT). It understands English and 24
-                other European languages.
+                other European languages. The model comes from the TannerMidd/hush-models release on
+                GitHub, checked against pinned SHA-256 sums.
             </p>
         </div>`;
     }

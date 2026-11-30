@@ -3,10 +3,11 @@
 // so the test downloads nothing. Before setup, dictation says so; set up, words come back as phrases settle.
 import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
 import { fakeEngine } from "./hush-fake.ts";
 
@@ -16,6 +17,40 @@ let app: App;
 let server: Server;
 let base = "";
 const people: Record<string, { token: string }> = {};
+/** A stand-in for the models' release: a manifest and its files, which a test can spoil. */
+const release: Record<string, Buffer> = {};
+const files = [
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "silero_vad.onnx",
+];
+const host = createServer((request, response) => {
+    const body = release[(request.url ?? "").split("/").at(-1) ?? ""];
+
+    response.writeHead(body === undefined ? 404 : 200).end(body);
+});
+
+for (const name of files) {
+    release[name] = Buffer.from(`model file ${name}`);
+}
+
+release["manifest.json"] = Buffer.from(
+    JSON.stringify({
+        schemaVersion: 1,
+        version: "0.0.1",
+        files: Object.fromEntries(
+            files.map((name) => [
+                name,
+                {
+                    bytes: release[name]!.length,
+                    sha256: createHash("sha256").update(release[name]!).digest("hex"),
+                },
+            ]),
+        ),
+    }),
+);
 
 /** 16 kHz 16-bit PCM in base64: \`seconds\` of a loud square wave, or of silence. */
 function pcm(seconds: number, loud: boolean): string {
@@ -43,6 +78,8 @@ async function call(who: string, path: string, method = "GET", body?: unknown) {
 }
 
 before(async () => {
+    await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+    process.env.PI_POCKET_HUSH_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/v0`;
     app = await openApp(scriptedModel(), dataDir);
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -55,6 +92,8 @@ before(async () => {
 });
 
 after(async () => {
+    host.closeAllConnections();
+    host.close();
     server?.closeAllConnections();
     server?.close();
     await app?.close();
@@ -81,6 +120,44 @@ test("Hush is off until the owner turns it on, and then waits for setup", async 
 
     assert.equal(early.status, 409);
     assert.match(String(early.data.error), /not set up/);
+});
+
+test("Set up downloads each file the manifest lists, and refuses one that does not match", async () => {
+    // The engine is there already: setup only downloads the model.
+    fakeEngine(hush, { model: false });
+
+    const settled = async () => {
+        for (let tries = 0; tries < 200; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("setup did not end");
+    };
+
+    const good = release["joiner.int8.onnx"]!;
+
+    release["joiner.int8.onnx"] = Buffer.from(`model file joiner.int8.onnz`);
+    assert.equal((await call("owner", "setup", "POST", {})).status, 200);
+
+    const spoiled = await settled();
+
+    assert.equal(spoiled.state, "failed");
+    assert.match(String(spoiled.detail), /joiner\.int8\.onnx does not match its checksum/);
+    assert.ok(!existsSync(join(hush, "parakeet-tdt-0.6b-v3-int8")), "nothing half done is left");
+
+    release["joiner.int8.onnx"] = good;
+    await call("owner", "setup", "POST", {});
+    assert.equal((await settled()).state, "ready");
+    assert.equal(
+        readFileSync(join(hush, "parakeet-tdt-0.6b-v3-int8", "tokens.txt"), "utf8"),
+        "model file tokens.txt",
+    );
 });
 
 test("a dictation goes through the engine: phrases settle as they end, the rest when it stops", async () => {
