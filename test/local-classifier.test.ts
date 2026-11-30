@@ -1103,6 +1103,31 @@ test("splitMemoryChunks preserves sentence tails beyond 650 characters instead o
     assert.ok(chunks.some((chunk) => chunk.includes(tailRule)));
 });
 
+test("splitMemoryChunks preserves every middle paragraph across long multi-paragraph messages", () => {
+    const middleRule = "Never push directly to main; always open a pull request first.";
+    const paragraphs = Array.from({ length: 16 }, (_, idx) => {
+        const marker = `Paragraph ${idx + 1}:`;
+        const pad = " ordinary deployment status and metrics context".repeat(6);
+
+        return idx === 11 ? `${marker} ${middleRule}${pad}` : `${marker}${pad}`;
+    });
+    const message = paragraphs.join("\n\n");
+
+    assert.ok(message.length <= 6_000, `expected <= 6000 chars, got ${message.length}`);
+
+    const chunks = splitMemoryChunks(message);
+
+    assert.equal(chunks.length, 10);
+    assert.ok(chunks.some((chunk) => chunk.includes(middleRule)));
+
+    for (let idx = 1; idx <= 16; idx += 1) {
+        assert.ok(
+            chunks.some((chunk) => chunk.includes(`Paragraph ${idx}:`)),
+            `Paragraph ${idx} was dropped from memory chunks`,
+        );
+    }
+});
+
 test("LocalClassifier refuses relay inbound on pre-0.4.0 bundles and relay outbound on pre-0.3.0 bundles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pulse-nano-v2-relay-"));
 

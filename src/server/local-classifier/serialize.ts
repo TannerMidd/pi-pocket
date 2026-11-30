@@ -212,6 +212,47 @@ function windowLongUnit(unit: string, maxChars = MEMORY_WINDOW_MAX_CHARS): strin
 }
 
 /**
+ * Partition `units` into `maxChunks` contiguous, character-balanced chunks so long messages
+ * (> `MEMORY_MAX_CHUNKS` natural windows) never silently drop middle paragraphs.
+ */
+function packBalancedChunks(units: string[], maxChunks: number): string[] {
+    const packed: string[] = [];
+    let cursor = 0;
+    let remainingChars = units.reduce((sum, unit) => sum + unit.length, 0);
+
+    for (let slot = 0; slot < maxChunks && cursor < units.length; slot += 1) {
+        const slotsLeft = maxChunks - slot;
+        const maxTake = units.length - cursor - (slotsLeft - 1);
+        const target = remainingChars / slotsLeft;
+        const bucket: string[] = [];
+        let bucketChars = 0;
+
+        while (cursor < units.length && bucket.length < maxTake) {
+            const next = units[cursor]!;
+            const sep = bucket.length > 0 ? 1 : 0;
+
+            if (bucket.length > 0 && slotsLeft > 1 && bucketChars + sep + next.length > target) {
+                const under = target - bucketChars;
+                const over = bucketChars + sep + next.length - target;
+
+                if (over >= under) {
+                    break;
+                }
+            }
+
+            bucket.push(next);
+            bucketChars += sep + next.length;
+            remainingChars -= next.length;
+            cursor += 1;
+        }
+
+        packed.push(bucket.join(" "));
+    }
+
+    return packed;
+}
+
+/**
  * Split a long message (> 600 chars) into contextual multi-sentence windows for `memory_worthy`
  * scoring so standing rules keep their surrounding framing instead of scoring isolated sentences.
  */
@@ -286,14 +327,7 @@ export function splitMemoryChunks(message: unknown): string[] {
     }
 
     if (windows.length > MEMORY_MAX_CHUNKS) {
-        const tail = windows[windows.length - 1]!;
-        const kept = windows.slice(0, MEMORY_MAX_CHUNKS - 1);
-
-        if (tail !== kept[kept.length - 1]) {
-            kept.push(tail);
-        }
-
-        return kept;
+        return packBalancedChunks(units, MEMORY_MAX_CHUNKS);
     }
 
     return windows;
