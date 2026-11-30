@@ -1,6 +1,7 @@
 /*
- * Pi Pocket's look on Starlight, as the product site has it (site/style.css): Tokyo Night colors, Geist for text,
- * JetBrains Mono for code, soft corners and thin borders. It follows the system's light or dark setting.
+ * Pi Pocket's look on Starlight, matching the app ("Pocket · C · Bold") and product site (site/style.css):
+ * warm near-black neutral planes in dark mode, warm paper in light mode, coral accent for primary actions and
+ * active navigation, muted blue for links, Geist for text, JetBrains Mono for code, and crisp sharp corners.
  */
 @font-face {
     font-family: "Pocket Sans";
@@ -20,39 +21,43 @@
     --sl-font-mono:
         "Pocket Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     --sl-font: "Pocket Sans", "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    --sl-color-accent-low: #1f2a4a;
-    --sl-color-accent: #7aa2f7;
-    --sl-color-accent-high: #c0d4ff;
-    --sl-color-white: #c0caf5;
-    --sl-color-gray-1: #a9b1d6;
-    --sl-color-gray-2: #9aa5ce;
-    --sl-color-gray-3: #7a82ad;
-    --sl-color-gray-4: #3b4261;
-    --sl-color-gray-5: #292e42;
-    --sl-color-gray-6: #1a1b26;
-    --sl-color-black: #13141c;
-    --pocket-ok: #9ece6a;
-    --pocket-warn: #e0af68;
-    --pocket-err: #f7768e;
+    --sl-color-accent-low: #3a2520;
+    --sl-color-accent: #eb927b;
+    --sl-color-accent-high: #f6cdc2;
+    --sl-color-white: #f0e9dd;
+    --sl-color-gray-1: #d9cfc0;
+    --sl-color-gray-2: #b8aea0;
+    --sl-color-gray-3: #9b9082;
+    --sl-color-gray-4: #443e37;
+    --sl-color-gray-5: #2c2722;
+    --sl-color-gray-6: #1f1c19;
+    --sl-color-black: #141210;
+    --pocket-link: #7ca3d2;
+    --pocket-on-accent: #1f1c19;
+    --pocket-ok: #a3b58c;
+    --pocket-warn: #d8b46a;
+    --pocket-err: #e06c75;
 }
 
-/* Light: every text color keeps a contrast of 4.5:1 or more on these backgrounds. */
+/* Light: Pocket neutral light on warm paper, 4.5:1+ contrast across every surface. */
 :root[data-theme="light"] {
-    --sl-color-accent-low: #dbe5fb;
-    --sl-color-accent: #2e5bd8;
-    --sl-color-accent-high: #1f2335;
-    --sl-color-white: #1f2335;
-    --sl-color-gray-1: #3b4261;
-    --sl-color-gray-2: #4c5375;
-    --sl-color-gray-3: #5c6383;
-    --sl-color-gray-4: #b4bccf;
-    --sl-color-gray-5: #d4d9e5;
-    --sl-color-gray-6: #eceef4;
-    --sl-color-gray-7: #f5f6fa;
+    --sl-color-accent-low: #f4ddd7;
+    --sl-color-accent: #a44430;
+    --sl-color-accent-high: #522015;
+    --sl-color-white: #28231f;
+    --sl-color-gray-1: #413a33;
+    --sl-color-gray-2: #584f45;
+    --sl-color-gray-3: #6f6557;
+    --sl-color-gray-4: #c6beb2;
+    --sl-color-gray-5: #e1dad0;
+    --sl-color-gray-6: #f5f1ea;
+    --sl-color-gray-7: #fbf8f3;
     --sl-color-black: #ffffff;
-    --pocket-ok: #3f6d12;
-    --pocket-warn: #8a5a00;
-    --pocket-err: #b4233c;
+    --pocket-link: #4a78ad;
+    --pocket-on-accent: #fbf8f3;
+    --pocket-ok: #5f7d44;
+    --pocket-warn: #9c7425;
+    --pocket-err: #b84a45;
 }
 
 .site-title,
@@ -66,18 +71,29 @@ h1#_top {
     letter-spacing: -0.035em;
 }
 
-/* Soft corners, as the product site and the app have. */
+/* Muted blue for prose links, coral for primary actions and active navigation. */
+.sl-markdown-content a:not(.sl-link-button):not(.sl-link-card a) {
+    color: var(--pocket-link);
+}
+
+/* Sharp corners, matching Pocket C · Bold. */
 .sl-link-button {
-    border-radius: 999px;
+    border-radius: 6px;
+}
+
+.sl-link-button.primary {
+    background: var(--sl-color-accent);
+    border-color: var(--sl-color-accent);
+    color: var(--pocket-on-accent);
 }
 
 .card,
 .sl-link-card {
-    border-radius: 14px;
+    border-radius: 8px;
 }
 
 .sl-markdown-content code {
-    border-radius: 5px;
+    border-radius: 4px;
 }
 
 /* Wide tables scroll inside themselves on a phone, not the page. */
@@ -106,7 +122,7 @@ h1#_top {
 
 .sl-markdown-content p.member-meta .tag {
     border: 1px solid var(--sl-color-gray-4);
-    border-radius: 999px;
+    border-radius: 4px;
     padding: 0 0.5rem;
     font-family: var(--sl-font-mono);
     font-style: normal;

@@ -1,7 +1,8 @@
 /*
- * Pi Pocket's site. The app's own look: Tokyo Night colors, Geist for text and JetBrains Mono for code, soft
- * corners, thin lines, and one accent. It follows the system's light or dark setting; the screenshots of the app,
- * and the phones they sit in, stay dark.
+ * Pi Pocket's site. The app's own look ("Pocket · C · Bold"): warm near-black neutral planes that step by tone,
+ * sharp corners, crisp 1px hairlines, coral for primary actions and "here", muted blue for links and focus,
+ * Geist for text and JetBrains Mono for code and numbers. Follows the system's light or dark setting;
+ * the screenshots of the app, and the phones they sit in, stay dark.
  */
 @font-face {
     font-family: "Pocket Sans";
@@ -18,74 +19,88 @@
 }
 
 :root {
-    --bg: #111219;
-    --bg-2: #15161f;
-    --card: #191a25;
-    --card-2: #1f2131;
-    --line: rgba(192, 202, 245, 0.08);
-    --line-strong: rgba(192, 202, 245, 0.16);
-    --text: #e3e8ff;
-    --body: #a9b1d6;
-    --muted: #7c84ab;
-    --accent: #7aa2f7;
-    --accent-soft: rgba(122, 162, 247, 0.12);
-    --accent-line: rgba(122, 162, 247, 0.45);
-    --on-accent: #0e0f16;
-    --brand: #ff9e64;
-    --ok: #9ece6a;
-    --warn: #e0af68;
-    --warn-soft: rgba(224, 175, 104, 0.08);
-    --warn-line: rgba(224, 175, 104, 0.45);
-    --err: #f7768e;
-    --err-soft: rgba(247, 118, 142, 0.08);
-    --magenta: #bb9af7;
-    --code-bg: #0d0e14;
-    --nav-bg: rgba(17, 18, 25, 0.72);
-    --glow-1: rgba(122, 162, 247, 0.18);
-    --glow-2: rgba(187, 154, 247, 0.12);
-    --shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.8), 0 10px 30px -12px rgba(0, 0, 0, 0.6);
-    --focus: #7dcfff;
+    --bg: #191614;
+    --bg-2: #141210;
+    --card: #211e1a;
+    --card-2: #2a2622;
+    --line: rgba(217, 207, 192, 0.1);
+    --line-strong: rgba(217, 207, 192, 0.21);
+    --lip: rgba(240, 233, 221, 0.06);
+    --text: #f0e9dd;
+    --body: #d9cfc0;
+    --muted: #9e9385;
+    --accent: #eb927b;
+    --accent-hover: #df826b;
+    --accent-soft: rgba(235, 146, 123, 0.14);
+    --accent-line: rgba(235, 146, 123, 0.45);
+    --on-accent: #1f1c19;
+    --link: #7ca3d2;
+    --link-line: rgba(124, 163, 210, 0.45);
+    --brand: #eb927b;
+    --ok: #a3b58c;
+    --ok-soft: rgba(163, 181, 140, 0.14);
+    --warn: #d8b46a;
+    --warn-soft: rgba(216, 180, 106, 0.1);
+    --warn-line: rgba(216, 180, 106, 0.48);
+    --err: #e06c75;
+    --err-soft: rgba(224, 108, 117, 0.11);
+    --magenta: #c49ab5;
+    --code-bg: #141210;
+    --nav-bg: rgba(25, 22, 20, 0.84);
+    --glow-1: rgba(235, 146, 123, 0.11);
+    --glow-2: rgba(124, 163, 210, 0.08);
+    --shadow:
+        inset 0 1px 0 var(--lip), 0 26px 64px -26px rgba(0, 0, 0, 0.78),
+        0 8px 24px -12px rgba(0, 0, 0, 0.55);
+    --focus: #7ca3d2;
     --sans:
         "Pocket Sans", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
         sans-serif;
     --mono: "Pocket Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     --max: 1140px;
-    --r-sm: 8px;
-    --r: 12px;
-    --r-lg: 18px;
+    --r-sm: 4px;
+    --r: 6px;
+    --r-lg: 8px;
     color-scheme: dark;
 }
 
-/* Light: the same layout on paper. Every text color keeps a contrast of 4.5:1 or more on these backgrounds. */
+/* Light: Pocket neutral light on warm paper. Every text color keeps a contrast of 4.5:1 or more. */
 @media (prefers-color-scheme: light) {
     :root {
-        --bg: #f7f8fb;
-        --bg-2: #eff1f6;
+        --bg: #fbf8f3;
+        --bg-2: #f5f1ea;
         --card: #ffffff;
-        --card-2: #eef0f6;
-        --line: rgba(31, 35, 53, 0.09);
-        --line-strong: rgba(31, 35, 53, 0.17);
-        --text: #161926;
-        --body: #3b4261;
-        --muted: #5a6182;
-        --accent: #2a56c6;
-        --accent-soft: rgba(42, 86, 198, 0.08);
-        --accent-line: rgba(42, 86, 198, 0.4);
-        --on-accent: #ffffff;
-        --brand: #b35400;
-        --ok: #33701c;
-        --warn: #7d5300;
-        --warn-soft: rgba(196, 140, 40, 0.08);
-        --warn-line: rgba(125, 83, 0, 0.35);
-        --err: #b8204a;
-        --err-soft: rgba(184, 32, 74, 0.06);
-        --magenta: #7139c4;
-        --code-bg: #f0f2f7;
-        --nav-bg: rgba(247, 248, 251, 0.75);
-        --glow-1: rgba(42, 86, 198, 0.1);
-        --glow-2: rgba(113, 57, 196, 0.07);
-        --shadow: 0 30px 70px -32px rgba(22, 25, 38, 0.45), 0 8px 24px -12px rgba(22, 25, 38, 0.2);
-        --focus: #0b6bb8;
+        --card-2: #efeae1;
+        --line: rgba(40, 35, 31, 0.1);
+        --line-strong: rgba(40, 35, 31, 0.21);
+        --lip: rgba(255, 255, 255, 0.75);
+        --text: #28231f;
+        --body: #413a33;
+        --muted: #6f6557;
+        --accent: #a44430;
+        --accent-hover: #8f3927;
+        --accent-soft: rgba(164, 68, 48, 0.1);
+        --accent-line: rgba(164, 68, 48, 0.42);
+        --on-accent: #fbf8f3;
+        --link: #4a78ad;
+        --link-line: rgba(74, 120, 173, 0.42);
+        --brand: #a44430;
+        --ok: #5f7d44;
+        --ok-soft: rgba(95, 125, 68, 0.12);
+        --warn: #9c7425;
+        --warn-soft: rgba(156, 116, 37, 0.09);
+        --warn-line: rgba(156, 116, 37, 0.4);
+        --err: #b84a45;
+        --err-soft: rgba(184, 74, 69, 0.08);
+        --magenta: #8f5f86;
+        --code-bg: #f3eee5;
+        --nav-bg: rgba(251, 248, 243, 0.86);
+        --glow-1: rgba(164, 68, 48, 0.08);
+        --glow-2: rgba(74, 120, 173, 0.07);
+        --shadow:
+            inset 0 1px 0 var(--lip), 0 24px 56px -28px rgba(40, 35, 31, 0.26),
+            0 6px 18px -10px rgba(40, 35, 31, 0.14);
+        --focus: #4a78ad;
         color-scheme: light;
     }
 }
@@ -111,7 +126,7 @@ body {
 }
 
 a {
-    color: var(--accent);
+    color: var(--link);
     text-decoration: none;
 }
 
@@ -124,7 +139,7 @@ a:hover {
 :is(p, li, small, .term-foot, figcaption) a:not(.btn) {
     text-decoration: underline;
     text-decoration-thickness: 1px;
-    text-decoration-color: var(--accent-line);
+    text-decoration-color: var(--link-line);
     text-underline-offset: 3px;
 }
 
@@ -210,14 +225,15 @@ kbd {
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 44px;
-    padding: 0 20px;
+    height: 42px;
+    padding: 0 18px;
     border: 1px solid var(--line-strong);
-    border-radius: 999px;
-    background: transparent;
+    border-radius: var(--r);
+    background: var(--card);
     color: var(--text);
-    font: 500 15px var(--sans);
+    font: 500 14.5px var(--sans);
     cursor: pointer;
+    box-shadow: inset 0 1px 0 var(--lip);
     transition:
         border-color 0.15s,
         background 0.15s,
@@ -227,7 +243,7 @@ kbd {
 .btn:hover {
     text-decoration: none;
     border-color: var(--muted);
-    background: var(--card);
+    background: var(--card-2);
 }
 
 .btn:active {
@@ -235,21 +251,22 @@ kbd {
 }
 
 .btn-primary {
-    background: var(--text);
-    border-color: var(--text);
-    color: var(--bg);
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+    box-shadow: none;
 }
 
 .btn-primary:hover {
-    background: var(--text);
-    border-color: var(--text);
-    opacity: 0.88;
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
 }
 
 .btn-sm {
-    height: 36px;
-    padding: 0 14px;
-    font-size: 14px;
+    height: 34px;
+    padding: 0 13px;
+    font-size: 13.5px;
 }
 
 .btn svg {
@@ -353,13 +370,14 @@ kbd {
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    margin-bottom: 28px;
-    padding: 5px 14px 5px 5px;
+    margin-bottom: 26px;
+    padding: 5px 12px 5px 5px;
     border: 1px solid var(--line-strong);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--card) 70%, transparent);
+    border-radius: var(--r);
+    background: var(--card);
     color: var(--body);
     font-size: 13.5px;
+    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 .badge:hover {
@@ -369,8 +387,8 @@ kbd {
 }
 
 .badge b {
-    padding: 2px 9px;
-    border-radius: 999px;
+    padding: 2px 8px;
+    border-radius: var(--r-sm);
     background: var(--accent-soft);
     color: var(--accent);
     font: 600 12px var(--mono);
@@ -557,7 +575,7 @@ kbd {
     overflow: hidden;
     aspect-ratio: 402 / 874;
     border-radius: calc(64 * var(--u));
-    background: #1a1b26;
+    background: #1f1c19;
     container-type: inline-size;
 }
 
@@ -756,8 +774,8 @@ kbd {
 .window {
     margin: 0;
     border-radius: var(--r-lg);
-    background: #16161e;
-    border: 1px solid rgba(192, 202, 245, 0.12);
+    background: #141210;
+    border: 1px solid rgba(217, 207, 192, 0.14);
     box-shadow: var(--shadow);
     overflow: hidden;
 }
@@ -766,10 +784,10 @@ kbd {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    height: 42px;
-    padding: 0 16px;
-    background: #1c1d27;
-    border-bottom: 1px solid rgba(192, 202, 245, 0.08);
+    height: 40px;
+    padding: 0 14px;
+    background: #1b1815;
+    border-bottom: 1px solid rgba(217, 207, 192, 0.09);
 }
 
 .window-dots {
@@ -778,22 +796,22 @@ kbd {
 }
 
 .window-dots i {
-    width: 12px;
-    height: 12px;
+    width: 11px;
+    height: 11px;
     border-radius: 50%;
-    background: #3b3d4d;
+    background: #46403a;
 }
 
 .window-dots i:nth-child(1) {
-    background: #ff5f57;
+    background: #d98a7c;
 }
 
 .window-dots i:nth-child(2) {
-    background: #febc2e;
+    background: #d8b46a;
 }
 
 .window-dots i:nth-child(3) {
-    background: #28c840;
+    background: #a3b58c;
 }
 
 .window-url {
@@ -803,10 +821,11 @@ kbd {
     min-width: 280px;
     justify-content: center;
     padding: 4px 14px;
-    border-radius: 8px;
-    background: #12131a;
-    color: #8a91b4;
-    font: 12.5px var(--sans);
+    border-radius: var(--r-sm);
+    background: #141210;
+    border: 1px solid rgba(217, 207, 192, 0.08);
+    color: #9e9385;
+    font: 12.5px var(--mono);
 }
 
 .window-url svg {
@@ -920,9 +939,21 @@ kbd {
     top: 0.42em;
     width: 16px;
     height: 16px;
-    border-radius: 50%;
-    background: var(--accent-soft)
-        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='%237aa2f7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    border-radius: var(--r-sm);
+    background: var(--accent-soft);
+}
+
+.points li::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.42em;
+    width: 16px;
+    height: 16px;
+    background: var(--accent);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+        center / 16px no-repeat;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
         center / 16px no-repeat;
 }
 
@@ -940,13 +971,14 @@ kbd {
 }
 
 .card {
-    padding: 26px;
+    padding: 24px;
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     background: var(--card);
+    box-shadow: inset 0 1px 0 var(--lip);
     transition:
         border-color 0.2s,
-        transform 0.2s;
+        background 0.2s;
 }
 
 .card:hover {
@@ -967,25 +999,27 @@ kbd {
 .icon {
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
-    margin-bottom: 20px;
-    border-radius: 11px;
+    width: 38px;
+    height: 38px;
+    margin-bottom: 18px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r);
     background: var(--accent-soft);
     color: var(--accent);
 }
 
 .icon svg {
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
 }
 
 .map .card > code,
 .card > .label {
     display: inline-block;
     margin-bottom: 14px;
-    padding: 3px 9px;
-    border-radius: 6px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
     background: var(--card-2);
     color: var(--brand);
     font-size: 12.5px;
@@ -1031,15 +1065,15 @@ kbd {
 }
 
 .bento .icon {
-    width: 36px;
-    height: 36px;
-    margin-bottom: 16px;
-    border-radius: 10px;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 14px;
+    border-radius: var(--r);
 }
 
 .bento .icon svg {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
 }
 
 .bento .card h3 {
@@ -1059,9 +1093,9 @@ kbd {
 }
 
 .tag {
-    padding: 4px 11px;
+    padding: 4px 10px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-sm);
     background: var(--card);
     font-size: 13px;
     color: var(--body);
@@ -1122,8 +1156,8 @@ kbd {
     place-items: center;
     width: 22px;
     height: 22px;
-    border-radius: 50%;
-    background: rgba(158, 206, 106, 0.12);
+    border-radius: var(--r-sm);
+    background: var(--ok-soft);
     color: var(--ok);
     font-size: 11px;
 }
@@ -1150,7 +1184,7 @@ kbd {
 }
 
 .timeline .crash .mark {
-    background: rgba(247, 118, 142, 0.15);
+    background: var(--err-soft);
     color: var(--err);
 }
 
@@ -1165,6 +1199,78 @@ kbd {
 
 .timeline .resume .state {
     color: var(--accent);
+}
+
+/* Pulse Nano: on-device task table inside a panel. */
+
+.nano-list {
+    list-style: none;
+    margin: 0;
+    padding: 6px 0;
+}
+
+.nano-list li {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr) auto;
+    gap: 14px;
+    align-items: center;
+    padding: 11px 20px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13.5px;
+}
+
+.nano-list li:last-child {
+    border-bottom: 0;
+}
+
+.nano-list .task {
+    color: var(--brand);
+    font: 500 12.5px var(--mono);
+    white-space: nowrap;
+}
+
+.nano-list .desc {
+    color: var(--body);
+    min-width: 0;
+}
+
+.nano-list .verdict {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--card-2);
+    color: var(--muted);
+    font: 500 11.5px var(--mono);
+    white-space: nowrap;
+}
+
+.nano-list .verdict.ok {
+    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.nano-list .verdict.warn {
+    border-color: var(--warn-line);
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.nano-list .verdict.accent {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.panel-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--line);
+    background: var(--code-bg);
+    font: 12px var(--mono);
+    color: var(--muted);
 }
 
 /* Live editing: three steps. */
@@ -1293,7 +1399,7 @@ kbd {
 .approval-actions .btn {
     height: 36px;
     padding: 0 18px;
-    border-radius: 9px;
+    border-radius: var(--r);
     font-size: 14px;
 }
 
@@ -1301,6 +1407,8 @@ kbd {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--on-accent);
+    font-weight: 600;
+    box-shadow: none;
 }
 
 .btn-deny {
@@ -1319,7 +1427,7 @@ kbd {
     gap: 14px;
     margin-top: 20px;
     padding: 18px 20px;
-    border: 1px solid var(--line);
+    border: 1px solid color-mix(in srgb, var(--err) 40%, transparent);
     border-radius: var(--r-lg);
     background: var(--err-soft);
     font-size: 14.5px;
@@ -1330,8 +1438,8 @@ kbd {
     place-items: center;
     width: 24px;
     height: 24px;
-    border-radius: 50%;
-    background: rgba(247, 118, 142, 0.16);
+    border-radius: var(--r-sm);
+    background: var(--err-soft);
     color: var(--err);
     font-size: 13px;
 }
@@ -1370,13 +1478,13 @@ kbd {
     content: counter(step);
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r);
     border: 1px solid var(--line-strong);
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 600;
+    background: var(--card);
+    color: var(--accent);
+    font: 600 13.5px var(--mono);
 }
 
 .steps b {
@@ -1569,9 +1677,9 @@ kbd {
 }
 
 .parts span {
-    padding: 2px 10px;
+    padding: 2px 9px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-sm);
     background: var(--bg);
     font-size: 12.5px;
 }
@@ -1996,6 +2104,17 @@ kbd {
 
     .timeline .state {
         display: none;
+    }
+
+    .nano-list li {
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 4px 10px;
+        padding: 10px 16px;
+    }
+
+    .nano-list .desc {
+        grid-column: 1 / -1;
+        font-size: 13px;
     }
 
     .page-head {
