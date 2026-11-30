@@ -511,7 +511,7 @@ test("a post may say how it lands, and its words go alone", async () => {
         assert.deepEqual(askedMode({ json: { text: "x", mode } }), { mode });
     }
 
-    for (const bad of ["interrupt", "Steer", "queue", 1, ["steer"], { mode: "steer" }]) {
+    for (const bad of [null, "interrupt", "Steer", "queue", 1, ["steer"], { mode: "steer" }]) {
         assert.match(
             askedMode({ json: { text: "x", mode: bad } }).error ?? "",
             /mode must be one of/,
@@ -537,6 +537,7 @@ test("a post may say how it lands, and its words go alone", async () => {
             body: JSON.stringify(body),
         });
 
+    assert.equal((await post({ text: "deploy failed", mode: null })).status, 400);
     assert.equal((await post({ text: "deploy failed", mode: "sideways" })).status, 400);
     assert.equal((await post({ text: "deploy failed", mode: "interrupt" })).status, 400);
     await assert.rejects(

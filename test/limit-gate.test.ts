@@ -196,7 +196,7 @@ test("a conversation failure frees the shared canary without declaring the model
         rt.calls[2]!.end();
         assert.equal((await b).stopReason, "stop");
         assert.equal(g.waitFor(1)?.scope, "request");
-        assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 2, gates: [] });
+        assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 3, gates: [] });
     } finally {
         stop.abort();
         await a;
@@ -689,6 +689,43 @@ test("an Anthropic account gate that 0.30.0 kept is dropped once; other gates st
     );
     writeFileSync(file, JSON.stringify({ version: 2, gates }));
     assert.equal(gate({ file }).gates().length, 2);
+});
+
+test("saved gateway account gates from before 0.31.3 are dropped on load and never block namespaced routes", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "limit-gate-")), "provider-limits.json");
+    const now = Date.now();
+    const kept = (provider: string) => ({
+        ...{ state: "refusing", key: provider, scope: "account", provider, kind: "reset" },
+        ...{ since: now, until: now + 3_600_000, subscription: true, reason: "429", tries: 1 },
+    });
+    const gates = [
+        kept("openrouter"),
+        kept("vercel-ai-gateway"),
+        kept("cloudflare-ai-gateway"),
+        kept("gateway"),
+        kept("openai"),
+    ];
+
+    writeFileSync(file, JSON.stringify({ version: 2, gates }));
+    const g = gate({ file });
+
+    assert.deepEqual(
+        g.gates().map((each) => each.provider),
+        ["gateway", "openai"],
+    );
+
+    const rt = fake([], { ok: true });
+
+    g.install(rt.models);
+
+    try {
+        // Known gateway providers dropped their account gate; a custom gateway's namespaced route also ignores it.
+        assert.equal((await ask(rt, "anthropic/claude-sonnet-4", "openrouter")).stopReason, "stop");
+        assert.equal((await ask(rt, "vendor-b/model-2", "gateway")).stopReason, "stop");
+        assert.equal(rt.calls.length, 2);
+    } finally {
+        g.close();
+    }
 });
 
 test("a refusing weekly limit on one gateway route does not block another model on the same gateway", async () => {

@@ -166,7 +166,7 @@ export function askedMode(content: { json?: unknown }): { mode?: Mode; error?: s
 
     const raw = (body as { mode?: unknown }).mode;
 
-    if (raw === undefined || raw === null) {
+    if (raw === undefined) {
         return {};
     }
 
