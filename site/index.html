@@ -590,40 +590,37 @@
             <section class="section alt" id="pulse-nano">
                 <div class="wrap split flip">
                     <div class="split-copy reveal">
-                        <span class="kicker">On-device intelligence</span>
-                        <h2>Pulse Nano runs locally.</h2>
+                        <span class="kicker">Local classifier</span>
+                        <h2>Pulse Nano runs on your machine.</h2>
                         <p>
-                            Optional one-click setup in <b>Menu → Providers</b> downloads a verified
-                            ~123 MB INT8 ONNX model and runs it on your CPU with zero cloud calls.
-                            Or point classification at any cloud provider you already use—with no
-                            classifier selected, nothing runs.
+                            Install it with one click in <b>Menu → Providers</b> (~123 MB ONNX model
+                            on CPU, no cloud API calls), or point classification at any cloud
+                            provider you already use. With no classifier chosen, nothing runs.
                         </p>
                         <ul class="points">
                             <li>
-                                <b>Memory suggestions &amp; loop watch.</b> Spots standing rules you
-                                type (skipping automated deliveries) and catches subagents or linked
-                                sessions stuck in edit-test loops.
+                                <b>Memory suggestions and loop watch.</b> Spots standing rules you
+                                type (skipping automated deliveries) and warns when a subagent or
+                                linked session gets stuck repeating edits.
                             </li>
                             <li>
-                                <b>Relay triage &amp; run outcomes.</b> Screens untrusted inbound
-                                chat messages for prompt injection, holds replies with leaked
-                                secrets, and labels finished reports without rewriting them.
+                                <b>Relay triage and run outcomes.</b> Screens messages from unknown
+                                senders for prompt injection, holds replies with leaked secrets, and
+                                labels finished reports without changing their text.
                             </li>
                             <li>
-                                <b>Classifier Hub.</b> Inspect live local or cloud verdicts in one
-                                sheet, update the model in place, or switch any check off in
-                                Extensions.
+                                <b>Classifier Hub.</b> See every verdict in one sheet, update the
+                                model in place, or turn any check off in Extensions.
                             </li>
                         </ul>
                     </div>
                     <div
                         class="panel reveal"
                         role="img"
-                        aria-label="Pulse Nano v0.4.0 running six local classification tasks on CPU with zero cloud calls."
+                        aria-label="Pulse Nano v0.4.0 running six local classification tasks on CPU without cloud API calls."
                     >
                         <div class="panel-head" aria-hidden="true">
-                            <b>pulse-nano v0.4.0</b
-                            ><span class="right">local CPU · 0 cloud calls</span>
+                            <b>pulse-nano v0.4.0</b><span class="right">local CPU · offline</span>
                         </div>
                         <ul class="nano-list" aria-hidden="true">
                             <li>
@@ -635,12 +632,12 @@
                             </li>
                             <li>
                                 <span class="task">stall_verdict</span>
-                                <span class="desc">Catches stuck edit-test and retry loops</span>
+                                <span class="desc">Catches stuck edit-and-test loops</span>
                                 <span class="verdict warn">loop watch</span>
                             </li>
                             <li>
                                 <span class="task">run_outcome</span>
-                                <span class="desc">Labels subagent and team reports cleanly</span>
+                                <span class="desc">Labels finished subagent and team reports</span>
                                 <span class="verdict ok">completed</span>
                             </li>
                             <li>
@@ -652,14 +649,12 @@
                             </li>
                             <li>
                                 <span class="task">relay_outbound</span>
-                                <span class="desc"
-                                    >Holds replies that look like leaked secrets</span
-                                >
+                                <span class="desc">Holds replies that contain leaked secrets</span>
                                 <span class="verdict warn">hold</span>
                             </li>
                             <li>
                                 <span class="task">session_route</span>
-                                <span class="desc">Ranks sessions when you ask PiP about work</span>
+                                <span class="desc">Finds the right session when you ask PiP</span>
                                 <span class="verdict ok">top-1</span>
                             </li>
                         </ul>
@@ -723,7 +718,7 @@
                             </div>
                             <h3>Relay</h3>
                             <p>
-                                Discord, Slack, Telegram, and Matrix directly from your machine—no
+                                Connect Discord, Slack, Telegram, or Matrix from your machine. No
                                 public server needed.
                             </p>
                         </article>
@@ -747,7 +742,7 @@
                             <h3>Priority &amp; linked trees</h3>
                             <p>
                                 Priority sorts by what needs you. Linked families start collapsed
-                                cleanly and expand inline with connectors.
+                                and expand inline with connectors.
                             </p>
                         </article>
                         <article class="card reveal">
@@ -810,7 +805,9 @@
                                 </svg>
                             </div>
                             <h3>A built-in browser</h3>
-                            <p>Pi drives a real Chromium. You watch and click the same page.</p>
+                            <p>
+                                Pi tests pages in Chromium while you watch and click the same page.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -1098,8 +1095,8 @@
                             </li>
                             <li>
                                 <b>Text from outside is data.</b> Webhooks, GitHub events, Relay
-                                messages, and what PiP reads reach Pi marked as data—with optional
-                                Relay triage screening inbound messages and holding leaked secrets.
+                                messages, and what PiP reads reach Pi marked as data. Optional Relay
+                                triage also screens inbound messages and holds leaked secrets.
                             </li>
                             <li>
                                 <b>Sandboxes.</b> Artifacts and the built-in browser cannot reach

@@ -20,13 +20,13 @@ Start a coding session on your computer, check its diff on your phone, and invit
 
 ## Highlights
 
-- **Durable work.** Restart the server mid-run and [Pi Durable](https://earendil.com/posts/pi-durable/) resumes from the last committed step in one SQLite file. Schedule checks with `/schedule`, loop until a command passes with `/until`, watch pull requests with `/watch`, or run background tasks with tracked job attempts.
-- **Agent orchestration and Priority.** Delegate focused work to subagents or spin up full **Agent Teams** child sessions with collapse-first tree connectors in the sidebar and a paginated Family Explorer for large trees. **Priority** groups sessions by what needs you (`Needs you`, `Ready to read`, `Working`, `Quiet`), and **PiP** follows runs and reports back.
-- **On-device classification with Pulse Nano.** Optional 1-click setup in **Menu → Providers** downloads Pulse Nano (~123 MB INT8 ONNX on CPU, SHA-256 verified, zero cloud calls) — or point classification at any cloud model you already use. Powers automatic memory suggestions, stuck-loop detection, run outcome labels, relay screening, and PiP session search, with live activity in **Classifier Hub**.
-- **Relay.** Connect a Discord, Slack, Telegram, or Matrix conversation to a Pi session directly from your machine — no public server required. Optional **Relay triage** screens untrusted inbound messages and holds outbound replies that look like leaked secrets. [Relay setup](docs/extensions/relay.md).
-- **Memory.** Short lessons scoped to **This project**, **Everywhere**, or **This session** (plus **PiP only**). Pi proposes lessons when asked or when a standing rule appears; nothing takes effect until the owner approves.
-- **Multiplayer.** Invite a teammate to watch or steer with live presence, take-turns driving, queued follow-ups, quote replies, and a side chat Pi does not read.
-- **Browser, artifacts, and themes.** Watch Pi drive a real Chromium browser or inspect versioned HTML, Markdown, and SVG artifacts beside the conversation. Fork from any reply into a git worktree. Switch between **Pocket**, **Lantern**, every Omarchy palette, or your own CSS theme folder.
+- **Durable work.** Restart the server mid-run and [Pi Durable](https://earendil.com/posts/pi-durable/) picks up where it left off from one SQLite file. Schedule checks with `/schedule`, loop until a command passes with `/until`, watch pull requests with `/watch`, or run background jobs you can inspect and resume.
+- **Agents and Priority.** Hand focused tasks to subagents, or use **Agent Teams** to start linked child sessions that report back. Linked sessions start collapsed in the sidebar and expand inline with connectors. **Priority** groups sessions by what needs you (`Needs you`, `Ready to read`, `Working`, `Quiet`), and **PiP** follows runs for you.
+- **Local classification with Pulse Nano.** Install Pulse Nano from **Menu → Providers** (~123 MB ONNX model on CPU, no cloud API calls), or pick a cloud model instead. It handles memory suggestions, stuck-loop checks, run outcome labels, relay screening, and PiP session search. View verdicts in **Classifier Hub**.
+- **Relay.** Connect Discord, Slack, Telegram, or Matrix to a Pi session from your machine, with no public server. Optional **Relay triage** screens messages from unknown senders and holds replies that contain secrets. [Relay setup](docs/extensions/relay.md).
+- **Memory.** Save short lessons for a project, a session, PiP, or everywhere. Pi proposes lessons when asked or when you state a standing rule; nothing takes effect until the owner approves it.
+- **Multiplayer.** Invite teammates to watch or steer. See who is in the session, take turns driving, queue follow-ups, quote replies, or talk in a side chat Pi does not see.
+- **Browser, artifacts, and themes.** Watch Pi test a page in Chromium or open versioned HTML, Markdown, and SVG artifacts beside the chat. Fork any reply into a git worktree. Pick from **Pocket**, **Lantern**, any Omarchy palette, or your own CSS theme.
 
 ## Quick start
 
