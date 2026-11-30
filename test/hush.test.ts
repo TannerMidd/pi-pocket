@@ -1,0 +1,148 @@
+// Hush, the local dictation module: who may use its routes, and a dictation through its real engine process, with a
+// stand-in for sherpa-onnx (a voice detector that hears any loud sample, and a recognizer that counts what it got),
+// so the test downloads nothing. Before setup, dictation says so; set up, words come back as phrases settle.
+import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { createHandler } from "../src/server/http.ts";
+import { fakeEngine } from "./hush-fake.ts";
+
+const dataDir = join(root, "data");
+const hush = join(dataDir, "models", "hush");
+let app: App;
+let server: Server;
+let base = "";
+const people: Record<string, { token: string }> = {};
+
+/** 16 kHz 16-bit PCM in base64: \`seconds\` of a loud square wave, or of silence. */
+function pcm(seconds: number, loud: boolean): string {
+    const samples = new Int16Array(Math.round(16_000 * seconds));
+
+    if (loud) {
+        samples.forEach((_, index) => (samples[index] = index % 40 < 20 ? 16_000 : -16_000));
+    }
+
+    return Buffer.from(samples.buffer).toString("base64");
+}
+
+async function call(who: string, path: string, method = "GET", body?: unknown) {
+    const response = await fetch(`${base}/api/x/hush/${path}`, {
+        method,
+        headers: {
+            authorization: `Bearer ${people[who]!.token}`,
+            "x-pocket": "1",
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+    return { status: response.status, data: (await response.json()) as Record<string, unknown> };
+}
+
+before(async () => {
+    app = await openApp(scriptedModel(), dataDir);
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    people.owner = { token: app.config.ownerToken };
+    people.Gale = { token: app.config.addUser("Gale", "guest").token };
+    people.Vic = { token: app.config.addUser("Vic", "viewer").token };
+});
+
+after(async () => {
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+test("Hush is off until the owner turns it on, and then waits for setup", async () => {
+    assert.equal((await call("owner", "status")).status, 404, "off by default");
+    await app.setExtensionEnabled(owner(app), "hush.ts", true);
+
+    const status = await call("owner", "status");
+
+    assert.equal(status.status, 200);
+    assert.match(String(status.data.state), /^(missing|unavailable)$/);
+    assert.equal((await call("Gale", "status")).status, 200, "a guest who steers uses the mic");
+    assert.equal((await call("Vic", "status")).status, 404, "a viewer types nothing");
+    assert.equal(
+        (await call("Gale", "setup", "POST", {})).status,
+        404,
+        "only the owner sets it up",
+    );
+
+    const early = await call("Gale", "listen", "POST", { pcm: pcm(0.2, true) });
+
+    assert.equal(early.status, 409);
+    assert.match(String(early.data.error), /not set up/);
+});
+
+test("a dictation goes through the engine: phrases settle as they end, the rest when it stops", async () => {
+    fakeEngine(hush);
+
+    assert.equal((await call("owner", "status")).data.state, "ready");
+
+    // Two seconds of speech, then quiet: the phrase settles.
+    let answer = await call("Gale", "listen", "POST", { pcm: pcm(2, true) });
+
+    assert.equal(answer.status, 200, JSON.stringify(answer.data));
+
+    const stream = answer.data.stream as string;
+
+    assert.deepEqual(answer.data.final, []);
+    assert.equal(answer.data.partial, "zyzzyva zyzzyva", "words still coming show");
+    answer = await call("Gale", "listen", "POST", { stream, pcm: pcm(1, false) });
+    assert.deepEqual(answer.data.final, ["zyzzyva zyzzyva"]);
+    assert.equal(answer.data.partial, "");
+
+    // Someone else cannot add to it.
+    assert.equal(
+        (await call("owner", "listen", "POST", { stream, pcm: pcm(0.1, false) })).status,
+        404,
+    );
+
+    // A phrase cut off by the stop settles at once, and the dictation is gone.
+    answer = await call("Gale", "listen", "POST", { stream, pcm: pcm(1, true), end: true });
+    assert.deepEqual(answer.data.final, ["zyzzyva"]);
+    assert.equal((await call("Gale", "listen", "POST", { stream, pcm: "" })).status, 404);
+
+    // Too much audio in one piece is refused.
+    assert.equal((await call("Gale", "listen", "POST", { pcm: pcm(5, false) })).status, 400);
+});
+
+test("nothing heard is written to the data folder", () => {
+    const files: string[] = [];
+
+    const walk = (folder: string) => {
+        for (const name of readdirSync(folder)) {
+            const path = join(folder, name);
+
+            if (lstatSync(path).isSymbolicLink()) {
+                continue;
+            }
+
+            if (statSync(path).isDirectory()) {
+                walk(path);
+            } else {
+                files.push(path);
+            }
+        }
+    };
+
+    walk(dataDir);
+
+    for (const file of files) {
+        if (statSync(file).size < 50_000_000) {
+            assert.ok(
+                !readFileSync(file).includes("zyzzyva zyzzyva"),
+                `${file} holds a transcript`,
+            );
+        }
+    }
+});

@@ -1,0 +1,342 @@
+// Hush's browser module: the mic's recognizer (`pocket.dictation`) once Hush is set up, and the owner's Hush sheet to
+// set it up. The recognizer records the microphone in this tab and streams it to the server's speech engine; the
+// words come back as results, as the browser's own speech recognition gives them. Nothing is stored in the browser.
+export const pocketApi = 2;
+
+/** About this much audio goes in one request, and at most one request is on its way at a time. */
+const SEND_SAMPLES = 16_000 / 4;
+const MAX_SAMPLES = 16_000 * 3;
+
+function base64(samples) {
+    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    let text = "";
+
+    for (let at = 0; at < bytes.length; at += 0x8000) {
+        text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    }
+
+    return btoa(text);
+}
+
+/** A recognizer with the part of the Web Speech API's `SpeechRecognition` that dictation uses. */
+class HushRecognition {
+    lang = "";
+    continuous = true;
+    interimResults = true;
+    onresult = null;
+    onerror = null;
+    onend = null;
+
+    #pocket;
+    #release = () => {};
+    #chunks = [];
+    #queued = 0;
+    #stream = undefined;
+    #final = [];
+    #partial = "";
+    #sending = false;
+    #stopping = false;
+    #aborted = false;
+    #ended = false;
+    #forget;
+
+    constructor(pocket, active) {
+        this.#pocket = pocket;
+        active.add(this);
+        this.#forget = () => active.delete(this);
+    }
+
+    start() {
+        this.#record().catch((error) =>
+            this.#fail("audio-capture", `The microphone did not start: ${error.message}`),
+        );
+    }
+
+    stop() {
+        if (this.#stopping) {
+            return;
+        }
+
+        this.#stopping = true;
+        this.#release();
+        this.#send();
+    }
+
+    abort() {
+        this.#aborted = true;
+        this.stop();
+    }
+
+    async #record() {
+        let media;
+
+        try {
+            media = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    channelCount: 1,
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                },
+            });
+        } catch (error) {
+            const blocked = error?.name === "NotAllowedError" || error?.name === "SecurityError";
+
+            this.#fail(blocked ? "not-allowed" : "audio-capture");
+
+            return;
+        }
+
+        const context = new AudioContext();
+
+        // Safari starts a context suspended when the permission prompt took the tap.
+        context.resume().catch(() => {});
+
+        this.#release = () => {
+            for (const track of media.getTracks()) {
+                track.stop();
+            }
+
+            context.close().catch(() => {});
+
+            this.#release = () => {};
+        };
+
+        if (this.#stopping) {
+            this.#release();
+
+            return;
+        }
+
+        await context.audioWorklet.addModule(new URL("./capture.js", import.meta.url));
+
+        if (this.#stopping) {
+            return;
+        }
+
+        const capture = new AudioWorkletNode(context, "hush-capture", { numberOfOutputs: 0 });
+
+        capture.port.onmessage = ({ data }) => {
+            if (!this.#stopping) {
+                this.#chunks.push(data);
+                this.#queued += data.length;
+                this.#send();
+            }
+        };
+
+        context.createMediaStreamSource(media).connect(capture);
+    }
+
+    /** Send what was recorded, one request at a time; the last one ends the dictation once it stops. */
+    async #send() {
+        if (this.#sending || this.#ended) {
+            return;
+        }
+
+        this.#sending = true;
+
+        try {
+            while (!this.#ended && (this.#queued >= SEND_SAMPLES || this.#stopping)) {
+                // Up to three seconds a request: the server takes four at most.
+                const taken = [];
+                let count = 0;
+
+                while (this.#chunks.length > 0 && count + this.#chunks[0].length <= MAX_SAMPLES) {
+                    const chunk = this.#chunks.shift();
+
+                    taken.push(chunk);
+                    count += chunk.length;
+                }
+
+                const samples = new Int16Array(count);
+                let at = 0;
+
+                for (const chunk of taken) {
+                    samples.set(chunk, at);
+                    at += chunk.length;
+                }
+
+                this.#queued -= count;
+
+                const end = this.#stopping && this.#chunks.length === 0;
+
+                // Stopped before a word went out: nothing to close.
+                if (end && this.#stream === undefined && samples.length === 0) {
+                    this.#finish();
+
+                    return;
+                }
+
+                const answer = await this.#pocket.api("listen", {
+                    ...(this.#stream === undefined ? {} : { stream: this.#stream }),
+                    pcm: base64(samples),
+                    end,
+                });
+
+                this.#stream = answer.stream;
+                this.#final.push(...answer.final);
+                this.#partial = answer.partial;
+                this.#results();
+
+                if (end) {
+                    this.#finish();
+                }
+            }
+        } catch (error) {
+            const words =
+                error?.status === 409 ? error.message : `Hush: ${error?.message ?? error}`;
+
+            this.#fail(error?.status === 409 ? "service-not-allowed" : "network", words);
+        } finally {
+            this.#sending = false;
+        }
+    }
+
+    #results() {
+        if (this.#aborted) {
+            return;
+        }
+
+        const results = this.#final.map((transcript) => ({ isFinal: true, 0: { transcript } }));
+
+        if (this.#partial !== "") {
+            results.push({ isFinal: false, 0: { transcript: this.#partial } });
+        }
+
+        this.onresult?.({ results });
+    }
+
+    #fail(error, message) {
+        if (!this.#aborted) {
+            this.onerror?.({ error, message });
+        }
+
+        this.#stopping = true;
+        this.#release();
+        this.#finish();
+    }
+
+    #finish() {
+        if (!this.#ended) {
+            this.#ended = true;
+            this.#forget();
+            this.onend?.();
+        }
+    }
+}
+
+export default function setup(pocket) {
+    const { html, useEffect, useState } = pocket;
+    const owner = pocket.me()?.role === "owner";
+    /** The dictations listening now: a new version of the module stops them. */
+    const active = new Set();
+    let status = null;
+    let added = null;
+    const listeners = new Set();
+
+    const apply = (next) => {
+        status = next;
+
+        // The mic uses Hush once it is set up: before, it stays the browser's own.
+        if (typeof pocket.dictation === "function") {
+            if (status?.state === "ready" && added === null) {
+                added = pocket.dictation({
+                    id: "hush",
+                    label: "Hush, on this server",
+                    recognition: () => new HushRecognition(pocket, active),
+                });
+            } else if (status?.state !== "ready" && added !== null) {
+                added.remove();
+                added = null;
+            }
+        }
+
+        for (const listener of listeners) {
+            listener(status);
+        }
+    };
+
+    pocket.on("status", apply);
+    pocket.api("status").then(apply, () => {});
+    pocket.onDispose(() => {
+        for (const recognition of active) {
+            recognition.abort();
+        }
+    });
+
+    if (!owner) {
+        return;
+    }
+
+    function Setup() {
+        const [shown, setShown] = useState(status);
+        const [error, setError] = useState(null);
+
+        useEffect(() => {
+            listeners.add(setShown);
+
+            return () => listeners.delete(setShown);
+        }, []);
+
+        const act = (method) => {
+            setError(null);
+            pocket
+                .api("setup", method === "POST" ? {} : undefined, { method })
+                .then(apply, (failure) => setError(failure.message));
+        };
+
+        if (shown === null) {
+            return html`<${pocket.Loader} label="Hush" />`;
+        }
+
+        const { state, detail } = shown;
+
+        return html`<div class="hush-setup">
+            <p>
+                Dictation recognised on this server: the mic in the message box records in your
+                browser and sends the audio here, never to anyone else. Audio and words stay in
+                memory, and after setup Hush uses no network.
+            </p>
+            <div class="setting">
+                <div class="grow">
+                    <div class="small">Speech engine and model</div>
+                    <div class=${`small ${state === "failed" ? "warn" : "muted"}`}>${detail}</div>
+                </div>
+                ${
+                    state === "installing"
+                        ? html`<${pocket.Loader} label="Setting up" />`
+                        : state === "missing" || state === "failed"
+                          ? html`<button class="button small primary" onClick=${() => act("POST")}>
+                                ${state === "failed" ? "Try again" : "Set up"}
+                            </button>`
+                          : state === "ready"
+                            ? html`<button class="button small" onClick=${() => act("DELETE")}>
+                                  Remove
+                              </button>`
+                            : null
+                }
+            </div>
+            ${error && html`<div class="error-box small">${error}</div>`}
+            ${
+                typeof pocket.dictation !== "function" &&
+                html`<div class="error-box small">
+                    This version of Pi Pocket cannot give the mic to Hush.
+                </div>`
+            }
+            <p class="muted small">
+                sherpa-onnx (Apache-2.0) runs NVIDIA's Parakeet TDT 0.6B v3 model (CC-BY-4.0), int8,
+                on the CPU, with the Silero voice detector (MIT). It understands English and 24
+                other European languages.
+            </p>
+        </div>`;
+    }
+
+    pocket.style("style.css");
+    pocket.sheet({ id: "setup", title: "Hush", component: Setup });
+    pocket.menu({
+        id: "hush",
+        label: "Hush dictation",
+        hint: "Speech to text on this server",
+        sheet: "setup",
+    });
+}
