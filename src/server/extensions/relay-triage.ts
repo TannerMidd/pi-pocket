@@ -6,9 +6,12 @@
  * That screen is best effort, not a boundary: files are judged by name only, encoded text passes, and a classifier
  * that fails lets the reply go. A reply to an owner is not screened (the relay skips it).
  */
-import { capText, classifierFor, type ClassifyRequest } from "../classify.ts";
+import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
+import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
+import { findLikelySecret } from "../secret-scan.ts";
 import type {
     RelayOutbound,
     RelayOutboundEvent,
@@ -196,7 +199,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     fromId: event.author.id,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => `${file.name} (${file.type})`),
-                    message: capText(event.text),
+                    message: capText(
+                        event.text,
+                        chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
+                    ),
                 },
                 questions: QUESTIONS,
             },
@@ -255,6 +261,19 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
         counts.outbound.asked += 1;
 
+        // Deterministic scan over the full uncapped reply first so known live keys or private keys
+        // buried past any truncation window or inside dense CJK/base64 text are always held.
+        const deterministicKind = findLikelySecret(event.text);
+
+        if (deterministicKind !== undefined) {
+            counts.outbound.held += 1;
+            console.log(
+                `${MODULE}: held a reply to ${event.connector}${event.channel === undefined ? "" : ` (${event.channel})`}: matched deterministic secret pattern (${deterministicKind})`,
+            );
+
+            return "block";
+        }
+
         const answers = await classifyFor(
             host.classify,
             "relay-outbound",
@@ -265,7 +284,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
                     kind: event.kind,
                     ...(event.channel === undefined ? {} : { channel: event.channel }),
                     attachments: event.files.map((file) => file.name),
-                    reply: capText(event.text),
+                    reply: capText(
+                        event.text,
+                        chosen === LOCAL_CLASSIFIER_SPEC ? MAX_RELAY_TEXT : MAX_CLASSIFY_TEXT,
+                    ),
                 },
                 questions: OUTBOUND_QUESTIONS,
             },

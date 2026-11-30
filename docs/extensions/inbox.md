@@ -85,6 +85,7 @@ Pi reads the instructions first, then who sent it, then the text between `<tell-
 - `instructions`, when given, are text of 4,000 characters at most.
 - `tag` is a lowercase word with `-`. `attributes` are up to 8 pairs: the name is a lowercase word with `-`, and the value is text.
 - `limit.perHour` is a whole number of 1 or more.
+- `mode`, when given, is `"steer"` (land at the session's next tool boundary when busy) or `"followUp"` (wait until the active run finishes). Without `mode`, delivery uses `"followUp"`. Any other value is rejected with status 400.
 
 ## Keys: once
 

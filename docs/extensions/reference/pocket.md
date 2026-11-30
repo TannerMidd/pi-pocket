@@ -1061,7 +1061,7 @@ interface SessionChipsSpec {
 Since 0.20.0 · Experimental
 
 - `id`: the chips' id in the module.
-- `chips`: the chips for a session. Up to 6 show for each module. The row calls it when it draws, so keep it fast, and do not call `pocket` in it. Unchanged rows can skip a draw. Read what it needs from the module's own state. When that state changes, give `update` a new function, so the list draws again: `added.update({ chips: (session) => chipsOf(session) })`.
+- `chips`: the chips for a session. Up to 6 show for each module; when there are more, a "+N" chip follows, and its tooltip names the rest. The row calls it when it draws, so keep it fast, and do not call `pocket` in it. Unchanged rows can skip a draw. Read what it needs from the module's own state. When that state changes, give `update` a new function, so the list draws again: `added.update({ chips: (session) => chipsOf(session) })`.
 
 A `chips` that throws stops its module in that browser, as a failed module stops.
 

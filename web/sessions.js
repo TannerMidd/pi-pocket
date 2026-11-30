@@ -1310,6 +1310,7 @@ function SessionRow({
                     chip.run
                         ? html`<button
                             key=${chip.key}
+                            type="button"
                             class="session-chip"
                             data-part="session-chip"
                             title=${chip.title}
@@ -1317,14 +1318,32 @@ function SessionRow({
                         >
                             ${chip.label}
                         </button>`
-                        : html`<span
-                            key=${chip.key}
-                            class="session-chip"
-                            data-part="session-chip"
-                            title=${chip.title}
-                        >
-                            ${chip.label}
-                        </span>`,
+                        : chip.more
+                          ? html`<button
+                                key=${chip.key}
+                                type="button"
+                                class="session-chip more"
+                                data-part="session-chip"
+                                title=${chip.title}
+                                aria-label=${`${chip.label} more: ${chip.title}`}
+                                onClick=${(event) => {
+                                    event.stopPropagation();
+                                    notify("info", chip.title);
+                                }}
+                            >
+                                ${chip.label}
+                            </button>`
+                          : html`<span
+                                key=${chip.key}
+                                class="session-chip"
+                                data-part="session-chip"
+                                title=${chip.title}
+                                onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
+                                onClick=${(event) => onPick(event, session.id)}
+                                onContextMenu=${(event) => onMenu(event, session.id)}
+                            >
+                                ${chip.label}
+                            </span>`,
                 )}
             </span>`
         }

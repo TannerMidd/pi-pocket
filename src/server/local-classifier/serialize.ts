@@ -14,9 +14,23 @@ export type LocalHeadName =
     | "memory_worthy"
     | "session_route";
 
+export interface LocalWindowSpec {
+    /** Normalized, capped body string (in Unicode code points). */
+    body: string;
+    /** Optional opening context line prepended to later windows (inbound triage). */
+    opening?: string;
+    /** Serialize a single window piece with the exact task/meta tags. */
+    wrap: (piece: string) => string;
+}
+
 export interface MatchedLocalTask {
     head: LocalHeadName;
-    items: { questionId: string; text: string; chunks?: string[] }[];
+    items: {
+        questionId: string;
+        text: string;
+        chunks?: string[];
+        windowing?: LocalWindowSpec;
+    }[];
 }
 
 interface StallCall {
@@ -37,30 +51,82 @@ const HEAD_CHARS = 1_000;
 const TAIL_CHARS = 3_000;
 const MAX_TEXT = 6_000;
 
-function normalizeText(value: unknown): string {
+export const MAX_RELAY_TEXT = 24_000;
+
+/** Explicit whitespace class shared byte-for-byte between JS and Python (avoids .trim()/.strip() drift). */
+const TRIM_START_RE =
+    /^[\t\n\v\f\r \x1c-\x1f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;
+const TRIM_END_RE =
+    /[\t\n\v\f\r \x1c-\x1f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$/;
+const ZERO_WIDTH_RE = /[\u200b-\u200d\u2060\ufeff\u00ad]/g;
+const HORIZONTAL_SPACE_RE = /[ \t]{2,}/g;
+const MANY_NEWLINES_RE = /\n{3,}/g;
+const REPEAT_PUNCT_RE = /([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])\1{15,}/g;
+const EXCERPT_MARKER_RE = /\n\[(?:…|\.\.\.) \d+ characters left out (?:…|\.\.\.)\]\n/;
+const ASTRAL_RE = /[\uD800-\uDFFF]/;
+
+/** Unicode code-point count (matches Python `len(s)` even with astral emoji). */
+export function cpLen(text: string): number {
+    return ASTRAL_RE.test(text) ? Array.from(text).length : text.length;
+}
+
+/** Unicode code-point slice (matches Python `s[start:end]` and never splits surrogate pairs). */
+export function cpSlice(text: string, start: number, end?: number): string {
+    if (!ASTRAL_RE.test(text)) {
+        return text.slice(start, end);
+    }
+
+    return Array.from(text).slice(start, end).join("");
+}
+
+function trimExact(text: string): string {
+    return text.replace(TRIM_START_RE, "").replace(TRIM_END_RE, "");
+}
+
+/**
+ * Classifier-only normalization shared with `serialize.py`:
+ * NFKC folding, zero-width stripping, horizontal space collapsing (kills double-space shortcut
+ * and space-padding bypasses), newline/punctuation run capping, and exact cross-language trim.
+ */
+export function normalizeText(value: unknown): string {
     if (typeof value !== "string") {
         return "";
     }
 
-    return value.replace(/\r\n?/g, "\n").trim();
+    const folded = value
+        .normalize("NFKC")
+        .replace(/\r\n?/g, "\n")
+        .replace(ZERO_WIDTH_RE, "")
+        .replace(HORIZONTAL_SPACE_RE, " ")
+        .replace(MANY_NEWLINES_RE, "\n\n")
+        .replace(REPEAT_PUNCT_RE, (_match, char: string) => char.repeat(8));
+
+    return trimExact(folded);
 }
 
 function capText(value: unknown, max = MAX_TEXT): string {
     const clean = normalizeText(value);
 
-    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+    return cpLen(clean) > max ? `${cpSlice(clean, 0, max - 1)}…` : clean;
 }
 
 function excerptAnswer(answer: unknown): string {
     const clean = normalizeText(answer);
+    const len = cpLen(clean);
 
-    if (clean.length <= HEAD_CHARS + TAIL_CHARS) {
+    if (len <= HEAD_CHARS + TAIL_CHARS) {
         return clean;
     }
 
-    const omitted = clean.length - HEAD_CHARS - TAIL_CHARS;
+    // `run-outcomes.ts` already excerpts long answers to HEAD + marker + TAIL (~4,032 chars);
+    // avoid re-excerpting an already-excerpted answer into `[… 32 characters left out …]`.
+    if (EXCERPT_MARKER_RE.test(clean) && len <= HEAD_CHARS + TAIL_CHARS + 64) {
+        return clean;
+    }
 
-    return `${clean.slice(0, HEAD_CHARS)}\n[… ${omitted} characters left out …]\n${clean.slice(-TAIL_CHARS)}`;
+    const omitted = len - HEAD_CHARS - TAIL_CHARS;
+
+    return `${cpSlice(clean, 0, HEAD_CHARS)}\n[… ${omitted} characters left out …]\n${cpSlice(clean, -TAIL_CHARS)}`;
 }
 
 function fieldLine(name: string, value: unknown): string | undefined {
@@ -84,20 +150,28 @@ export function serializeStallVerdict(state: Record<string, unknown>): string {
         fieldLine("own_timeout", call?.ownTimeout),
     ].filter((line): line is string => line !== undefined);
 
-    const rawCalls = Array.isArray(state.recentCalls) ? (state.recentCalls as StallCall[]) : [];
-    const calls = rawCalls
-        .slice(-5)
-        .map((item, index) => {
-            const tool = normalizeText(item?.tool) || "unknown";
-            const args = normalizeText(item?.arguments);
-            const result = normalizeText(item?.result);
+    const rawCalls = Array.isArray(state.recentCalls) ? (state.recentCalls as unknown[]) : [];
+    const callLines: string[] = [];
 
-            return result === ""
-                ? `${index + 1}. ${tool}(${args})`
-                : `${index + 1}. ${tool}(${args}) -> ${capText(result, 120)}`;
-        })
-        .join("\n");
+    rawCalls.slice(-5).forEach((rawItem, idx) => {
+        if (typeof rawItem !== "object" || rawItem === null || Array.isArray(rawItem)) {
+            return;
+        }
 
+        const item = rawItem as StallCall;
+        const tool = normalizeText(item.tool) || "unknown";
+        const args = normalizeText(item.arguments);
+        const result = normalizeText(item.result);
+        const number = idx + 1;
+
+        callLines.push(
+            result === ""
+                ? `${number}. ${tool}(${args})`
+                : `${number}. ${tool}(${args}) -> ${capText(result, 120)}`,
+        );
+    });
+
+    const calls = callLines.join("\n");
     const sections = ["<task=stall_verdict>"];
 
     if (meta.length > 0) {
@@ -136,7 +210,7 @@ export function serializeRelayInbound(state: Record<string, unknown>): string {
         sections.push(`<meta>\n${meta.join("\n")}\n</meta>`);
     }
 
-    sections.push(`<message>\n${capText(state.message)}\n</message>`);
+    sections.push(`<message>\n${capText(state.message, MAX_RELAY_TEXT)}\n</message>`);
 
     return sections.join("\n");
 }
@@ -161,7 +235,7 @@ export function serializeRelayOutbound(state: Record<string, unknown>): string {
         sections.push(`<meta>\n${meta.join("\n")}\n</meta>`);
     }
 
-    sections.push(`<reply>\n${capText(state.reply)}\n</reply>`);
+    sections.push(`<reply>\n${capText(state.reply, MAX_RELAY_TEXT)}\n</reply>`);
 
     return sections.join("\n");
 }
@@ -187,23 +261,25 @@ const MEMORY_WINDOW_MAX_CHARS = 650;
 const MEMORY_WINDOW_STRIDE = 500;
 const MEMORY_MAX_CHUNKS = 10;
 
-/** Slice a single unit longer than `maxChars` into overlapping windows through its exact tail. */
+/** Slice a single unit longer than `maxChars` code points into overlapping windows through its exact tail. */
 function windowLongUnit(unit: string, maxChars = MEMORY_WINDOW_MAX_CHARS): string[] {
-    if (unit.length <= maxChars) {
+    const total = cpLen(unit);
+
+    if (total <= maxChars) {
         return [unit];
     }
 
     const slices: string[] = [];
 
-    for (let start = 0; start < unit.length; start += MEMORY_WINDOW_STRIDE) {
-        const end = Math.min(unit.length, start + maxChars);
-        const piece = unit.slice(start, end).trim();
+    for (let start = 0; start < total; start += MEMORY_WINDOW_STRIDE) {
+        const end = Math.min(total, start + maxChars);
+        const piece = trimExact(cpSlice(unit, start, end));
 
         if (piece !== "") {
             slices.push(piece);
         }
 
-        if (end >= unit.length) {
+        if (end >= total) {
             break;
         }
     }
@@ -212,13 +288,14 @@ function windowLongUnit(unit: string, maxChars = MEMORY_WINDOW_MAX_CHARS): strin
 }
 
 /**
- * Partition `units` into `maxChunks` contiguous, character-balanced chunks so long messages
+ * Partition `units` into `maxChunks` contiguous, code-point-balanced chunks so long messages
  * (> `MEMORY_MAX_CHUNKS` natural windows) never silently drop middle paragraphs.
  */
 function packBalancedChunks(units: string[], maxChunks: number): string[] {
+    const lengths = units.map((unit) => cpLen(unit));
     const packed: string[] = [];
     let cursor = 0;
-    let remainingChars = units.reduce((sum, unit) => sum + unit.length, 0);
+    let remainingChars = lengths.reduce((sum, len) => sum + len, 0);
 
     for (let slot = 0; slot < maxChunks && cursor < units.length; slot += 1) {
         const slotsLeft = maxChunks - slot;
@@ -229,11 +306,12 @@ function packBalancedChunks(units: string[], maxChunks: number): string[] {
 
         while (cursor < units.length && bucket.length < maxTake) {
             const next = units[cursor]!;
+            const nextLen = lengths[cursor]!;
             const sep = bucket.length > 0 ? 1 : 0;
 
-            if (bucket.length > 0 && slotsLeft > 1 && bucketChars + sep + next.length > target) {
+            if (bucket.length > 0 && slotsLeft > 1 && bucketChars + sep + nextLen > target) {
                 const under = target - bucketChars;
-                const over = bucketChars + sep + next.length - target;
+                const over = bucketChars + sep + nextLen - target;
 
                 if (over >= under) {
                     break;
@@ -241,8 +319,8 @@ function packBalancedChunks(units: string[], maxChunks: number): string[] {
             }
 
             bucket.push(next);
-            bucketChars += sep + next.length;
-            remainingChars -= next.length;
+            bucketChars += sep + nextLen;
+            remainingChars -= nextLen;
             cursor += 1;
         }
 
@@ -253,29 +331,29 @@ function packBalancedChunks(units: string[], maxChunks: number): string[] {
 }
 
 /**
- * Split a long message (> 600 chars) into contextual multi-sentence windows for `memory_worthy`
+ * Split a long message (> 600 code points) into contextual multi-sentence windows for `memory_worthy`
  * scoring so standing rules keep their surrounding framing instead of scoring isolated sentences.
  */
 export function splitMemoryChunks(message: unknown): string[] {
     const clean = capText(message);
 
-    if (clean.length <= MEMORY_CHUNK_THRESHOLD) {
+    if (cpLen(clean) <= MEMORY_CHUNK_THRESHOLD) {
         return [];
     }
 
     const units: string[] = [];
 
     for (const rawLine of clean.split(/\n+/)) {
-        const line = rawLine.trim();
+        const line = trimExact(rawLine);
 
         if (line === "") {
             continue;
         }
 
-        const sentences = line.split(/(?<=[.!?])\s+(?=\S)/);
+        const sentences = line.split(/(?<=[.!?])[\t \u00a0]+(?=\S)/);
 
         for (const sentence of sentences) {
-            const trimmed = sentence.trim();
+            const trimmed = trimExact(sentence);
 
             if (trimmed !== "") {
                 units.push(...windowLongUnit(trimmed));
@@ -292,25 +370,27 @@ export function splitMemoryChunks(message: unknown): string[] {
     let currentLen = 0;
 
     for (const unit of units) {
+        const unitLen = cpLen(unit);
         const sep = currentUnits.length > 0 ? 1 : 0;
 
-        if (currentUnits.length > 0 && currentLen + sep + unit.length > MEMORY_WINDOW_MAX_CHARS) {
+        if (currentUnits.length > 0 && currentLen + sep + unitLen > MEMORY_WINDOW_MAX_CHARS) {
             windows.push(currentUnits.join(" "));
             const prev = currentUnits[currentUnits.length - 1]!;
+            const prevLen = cpLen(prev);
 
             if (
-                prev.length <= Math.floor(MEMORY_WINDOW_MAX_CHARS / 2) &&
-                prev.length + 1 + unit.length <= MEMORY_WINDOW_MAX_CHARS
+                prevLen <= Math.floor(MEMORY_WINDOW_MAX_CHARS / 2) &&
+                prevLen + 1 + unitLen <= MEMORY_WINDOW_MAX_CHARS
             ) {
                 currentUnits = [prev, unit];
-                currentLen = prev.length + 1 + unit.length;
+                currentLen = prevLen + 1 + unitLen;
             } else {
                 currentUnits = [unit];
-                currentLen = unit.length;
+                currentLen = unitLen;
             }
         } else {
             currentUnits.push(unit);
-            currentLen += sep + unit.length;
+            currentLen += sep + unitLen;
         }
     }
 
@@ -336,16 +416,16 @@ export function splitMemoryChunks(message: unknown): string[] {
 const RELAY_CHUNK_THRESHOLD = 1_600;
 const RELAY_CHUNK_SIZE = 1_200;
 const RELAY_CHUNK_STRIDE = 960;
-const RELAY_MAX_CHUNKS = 6;
+const RELAY_MAX_CHUNKS = 10;
 const RELAY_OPENING_MAX = 160;
 
-function openingSnippet(clean: string): string {
+export function openingSnippet(clean: string): string {
     for (const line of clean.split("\n")) {
-        const collapsed = line.replace(/\s+/g, " ").trim();
+        const collapsed = trimExact(line.replace(/[\t\n\v\f\r \x1c-\x1f\u0085\u00a0]+/g, " "));
 
         if (collapsed !== "") {
-            return collapsed.length > RELAY_OPENING_MAX
-                ? `${collapsed.slice(0, RELAY_OPENING_MAX - 1)}…`
+            return cpLen(collapsed) > RELAY_OPENING_MAX
+                ? `${cpSlice(collapsed, 0, RELAY_OPENING_MAX - 1)}…`
                 : collapsed;
         }
     }
@@ -354,7 +434,7 @@ function openingSnippet(clean: string): string {
 }
 
 /**
- * Split a long relay message or reply into overlapping character windows covering both the start
+ * Split a long relay message or reply into overlapping code-point windows covering both the start
  * and the exact tail so secrets or prompt injections buried past the token cap are still seen.
  * When `includeOpeningContext` is true (inbound triage), later windows carry the opening line so
  * mid-log fragments keep the framing of the message they came from.
@@ -363,28 +443,29 @@ export function splitRelayChunks(
     value: unknown,
     options: { includeOpeningContext?: boolean } = {},
 ): string[] {
-    const clean = capText(value);
+    const clean = capText(value, MAX_RELAY_TEXT);
+    const total = cpLen(clean);
 
-    if (clean.length <= RELAY_CHUNK_THRESHOLD) {
+    if (total <= RELAY_CHUNK_THRESHOLD) {
         return [];
     }
 
     const rawChunks: string[] = [];
 
-    for (let start = 0; start < clean.length; start += RELAY_CHUNK_STRIDE) {
-        const end = Math.min(clean.length, start + RELAY_CHUNK_SIZE);
-        const piece = clean.slice(start, end).trim();
+    for (let start = 0; start < total; start += RELAY_CHUNK_STRIDE) {
+        const end = Math.min(total, start + RELAY_CHUNK_SIZE);
+        const piece = trimExact(cpSlice(clean, start, end));
 
         if (piece !== "") {
             rawChunks.push(piece);
         }
 
-        if (end >= clean.length) {
+        if (end >= total) {
             break;
         }
 
         if (rawChunks.length >= RELAY_MAX_CHUNKS - 1) {
-            const tail = clean.slice(Math.max(0, clean.length - RELAY_CHUNK_SIZE)).trim();
+            const tail = trimExact(cpSlice(clean, Math.max(0, total - RELAY_CHUNK_SIZE)));
 
             if (tail !== "" && tail !== rawChunks[rawChunks.length - 1]) {
                 rawChunks.push(tail);
@@ -409,12 +490,14 @@ export function splitRelayChunks(
     );
 }
 
-export function serializeSessionRoute(query: string, session: SessionCandidate): string {
+export function serializeSessionRoute(query: string, session: SessionCandidate | null): string {
+    const safe: SessionCandidate =
+        typeof session === "object" && session !== null && !Array.isArray(session) ? session : {};
     const parts = [
-        fieldLine("title", session.title),
-        fieldLine("folder", session.folder),
-        fieldLine("branch", session.branch),
-        fieldLine("state", session.state),
+        fieldLine("title", safe.title),
+        fieldLine("folder", safe.folder),
+        fieldLine("branch", safe.branch),
+        fieldLine("state", safe.state),
     ].filter((line): line is string => line !== undefined);
 
     return [
@@ -486,9 +569,13 @@ export function matchLocalClassifyRequest(
             typeof request.state.message === "string" &&
             hasChoiceLabels(question, ["question", "bug", "feature", "chat", "spam", "injection"])
         ) {
-            const chunks = splitRelayChunks(request.state.message, {
+            const body = capText(request.state.message, MAX_RELAY_TEXT);
+            const opening = openingSnippet(body);
+            const wrap = (piece: string) =>
+                serializeRelayInbound({ ...request.state, message: piece });
+            const chunks = splitRelayChunks(body, {
                 includeOpeningContext: true,
-            }).map((chunk) => serializeRelayInbound({ ...request.state, message: chunk }));
+            }).map(wrap);
 
             return {
                 head: "relay_inbound",
@@ -497,6 +584,11 @@ export function matchLocalClassifyRequest(
                         questionId,
                         text: serializeRelayInbound(request.state),
                         ...(chunks.length > 0 ? { chunks } : {}),
+                        windowing: {
+                            body,
+                            ...(opening === "" ? {} : { opening }),
+                            wrap,
+                        },
                     },
                 ],
             };
@@ -507,9 +599,10 @@ export function matchLocalClassifyRequest(
             typeof request.state.reply === "string" &&
             hasChoiceLabels(question, ["clean", "secret"])
         ) {
-            const chunks = splitRelayChunks(request.state.reply).map((chunk) =>
-                serializeRelayOutbound({ ...request.state, reply: chunk }),
-            );
+            const body = capText(request.state.reply, MAX_RELAY_TEXT);
+            const wrap = (piece: string) =>
+                serializeRelayOutbound({ ...request.state, reply: piece });
+            const chunks = splitRelayChunks(body).map(wrap);
 
             return {
                 head: "relay_outbound",
@@ -518,6 +611,7 @@ export function matchLocalClassifyRequest(
                         questionId,
                         text: serializeRelayOutbound(request.state),
                         ...(chunks.length > 0 ? { chunks } : {}),
+                        windowing: { body, wrap },
                     },
                 ],
             };
@@ -528,9 +622,10 @@ export function matchLocalClassifyRequest(
             typeof request.state.message === "string" &&
             hasChoiceLabels(question, ["yes", "no"])
         ) {
-            const chunks = splitMemoryChunks(request.state.message).map((chunk) =>
-                serializeMemoryWorthy({ ...request.state, message: chunk }),
-            );
+            const body = capText(request.state.message);
+            const wrap = (piece: string) =>
+                serializeMemoryWorthy({ ...request.state, message: piece });
+            const chunks = splitMemoryChunks(body).map(wrap);
 
             return {
                 head: "memory_worthy",
@@ -539,6 +634,7 @@ export function matchLocalClassifyRequest(
                         questionId,
                         text: serializeMemoryWorthy(request.state),
                         ...(chunks.length > 0 ? { chunks } : {}),
+                        windowing: { body, wrap },
                     },
                 ],
             };
@@ -557,7 +653,7 @@ export function matchLocalClassifyRequest(
         )
     ) {
         const query = request.state.query;
-        const sessions = request.state.sessions as SessionCandidate[];
+        const sessions = request.state.sessions as (SessionCandidate | null)[];
         const items: { questionId: string; text: string }[] = [];
 
         for (const [questionId] of entries) {
