@@ -151,7 +151,7 @@ test(
             "the mic stopped",
         );
         assert.match(await boxText(), expect);
-    t.diagnostic(`heard: ${await boxText()}`);
+        t.diagnostic(`heard: ${await boxText()}`);
 
         assert.deepEqual(await modelTexts(app, session), [], "dictation never sends");
     },
