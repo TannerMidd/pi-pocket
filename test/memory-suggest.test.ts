@@ -202,6 +202,29 @@ test("a failing classifier is silent: no note, the message still goes to the mod
     assert.equal((await app.memory.view(id, owner(app))).lessons.length, before);
 });
 
+test("messages delivered with via (linked sessions, PiP, webhooks) are skipped without calling the classifier", async () => {
+    choice = "yes";
+    confidence = 1;
+    failClassify = false;
+    const id = await newSession(app);
+    const calls = classifyCalls;
+    const { submissionId } = await app.commands.submit(
+        id,
+        owner(app),
+        { text: RULE_MESSAGE, requestId: crypto.randomUUID() },
+        "linked session",
+    );
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    assert.equal(classifyCalls - calls, 0, "no classify call when turn.via is set");
+    assert.deepEqual(
+        (await notes(id)).filter((note) => note.source === "memory-suggest"),
+        [],
+        "no memory-suggest turn note when turn.via is set",
+    );
+});
+
 test("with suggestLessons off, no classify call happens", async () => {
     choice = "yes";
     confidence = 1;

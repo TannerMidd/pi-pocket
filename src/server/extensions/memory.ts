@@ -126,6 +126,12 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                     return undefined;
                 }
 
+                // Messages delivered for the person through PiP, linked sessions, watches, or
+                // webhooks are task briefs or notifications, not the owner stating a standing rule.
+                if (turn.via !== undefined) {
+                    return undefined;
+                }
+
                 const model = classifierFor(host, web.setting("classifyModel"));
 
                 // No classifier chosen: nothing is suggested.
