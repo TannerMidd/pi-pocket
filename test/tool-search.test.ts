@@ -138,26 +138,23 @@ test("a new conversation is offered tool_search, not the tools that wait, and th
     assert.ok(offered.includes("tool_search"));
     assert.ok(offered.includes("artifact"), "tools in common use are offered");
 
-    for (const name of [
-        "browser",
-        "subagent",
-        "background",
-        "schedule",
-        "design_preview",
-        "design_system",
-    ]) {
+    for (const name of ["browser", "subagent", "schedule", "design_preview", "design_system"]) {
         assert.ok(!offered.includes(name), `${name} waits`);
         assert.ok(waiting.includes(name), `${name} can be loaded`);
     }
+
+    assert.ok(offered.includes("background"), "background is offered directly");
+    assert.ok(!waiting.includes("background"), "background does not wait");
 
     await say(app, id, "hello");
 
     // "no section" matches none of the patterns below, so a missing section fails each of them.
     assert.match(sections.deferred_tools ?? "no section", /- browser: /);
-    assert.match(sections.deferred_tools ?? "no section", /- background: /);
+    assert.doesNotMatch(sections.deferred_tools ?? "no section", /- background: /);
+    assert.match(sections.background_tasks ?? "no section", /Use the background tool/);
     assert.match(sections.deferred_tools ?? "no section", /- subagent: /);
 
-    for (const key of ["browser", "subagents", "background_tasks", "design_mode"]) {
+    for (const key of ["browser", "subagents", "design_mode"]) {
         assert.equal(sections[key], undefined, `${key} is not shown while its tool waits`);
     }
 });
