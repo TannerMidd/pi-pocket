@@ -7164,6 +7164,7 @@ pre.diff .del {
     text-overflow: ellipsis;
     pointer-events: auto;
     cursor: pointer;
+    user-select: none;
 }
 
 /* The "+N" that counts the chips past the limit never squeezes. */

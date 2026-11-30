@@ -118,9 +118,9 @@ export function Avatar({ person, size = 24 }) {
           : person.name;
 
     const src = avatarSrc(person);
-    // Initials scale with the circle at every size: two letters need less room than one.
+    // Initials scale with the circle at every size, with a readable floor on small circles; two letters need less room than one.
     const letters = src ? "" : initials(person.name);
-    const font = `;font-size:${Math.round(size * (letters.length > 1 ? 0.4 : 0.5) * 10) / 10}px`;
+    const font = `;font-size:${Math.max(8, Math.round(size * (letters.length > 1 ? 0.4 : 0.5) * 10) / 10)}px`;
 
     return html`<span
         class=${`avatar ${state}`}
