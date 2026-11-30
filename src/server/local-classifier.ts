@@ -148,7 +148,8 @@ interface LoadedRuntime {
     generation: number;
 }
 
-const RELAY_SERVE_MAX_WINDOWS = 10;
+const RELAY_SERVE_MAX_WINDOWS = 12;
+const RELAY_WINDOW_TARGET_TOKENS = 360;
 const MEMORY_SERVE_MAX_WINDOWS = 6;
 const EARLY_EXIT_CONFIDENCE = 0.85;
 
@@ -200,6 +201,7 @@ export function buildTokenWindows(
     spec: LocalWindowSpec,
     maxLen: number,
     maxWindows: number,
+    targetTokens = maxLen,
 ): string[] {
     const total = cpLen(spec.body);
 
@@ -207,17 +209,18 @@ export function buildTokenWindows(
         return [spec.wrap("")];
     }
 
+    const effectiveMax = Math.max(64, Math.min(maxLen, targetTokens));
     const full = spec.wrap(spec.body);
     const fullTokens = tokenizer.encode(full).ids.length;
 
-    if (fullTokens <= maxLen) {
+    if (fullTokens <= effectiveMax) {
         return [full];
     }
 
     const overhead = tokenizer.encode(
         formatWindowPiece(spec, "", spec.opening === undefined ? 0 : 1),
     ).ids.length;
-    const bodyBudget = Math.max(48, maxLen - overhead - 8);
+    const bodyBudget = Math.max(48, effectiveMax - overhead - 8);
     const avgCharsPerToken = total / Math.max(1, fullTokens - overhead);
     const initialSpan = Math.max(
         32,
@@ -231,7 +234,7 @@ export function buildTokenWindows(
         for (let attempt = 0; attempt < 6; attempt += 1) {
             const tokens = tokenizer.encode(wrapped).ids.length;
 
-            if (tokens <= maxLen || span <= 16) {
+            if (tokens <= effectiveMax || span <= 16) {
                 break;
             }
 
@@ -251,7 +254,7 @@ export function buildTokenWindows(
         for (let attempt = 0; attempt < 6; attempt += 1) {
             const tokens = tokenizer.encode(wrapped).ids.length;
 
-            if (tokens <= maxLen || span <= 16) {
+            if (tokens <= effectiveMax || span <= 16) {
                 break;
             }
 
@@ -1368,12 +1371,14 @@ export class LocalClassifier {
                 item: (typeof matched.items)[number],
                 maxWindows: number,
                 preferCharChunks: boolean,
+                targetTokens = maxLen,
             ): string[] => {
                 const chunks = item.chunks ?? [];
+                const effectiveMax = Math.max(64, Math.min(maxLen, targetTokens));
 
                 if (chunks.length > 0 && preferCharChunks) {
                     const oversized = chunks.some(
-                        (chunk) => runtime.tokenizer.encode(chunk).ids.length > maxLen,
+                        (chunk) => runtime.tokenizer.encode(chunk).ids.length > effectiveMax,
                     );
 
                     if (!oversized) {
@@ -1383,9 +1388,16 @@ export class LocalClassifier {
 
                 if (
                     item.windowing !== undefined &&
-                    (chunks.length > 0 || runtime.tokenizer.encode(item.text).ids.length > maxLen)
+                    (chunks.length > 0 ||
+                        runtime.tokenizer.encode(item.text).ids.length > effectiveMax)
                 ) {
-                    return buildTokenWindows(runtime.tokenizer, item.windowing, maxLen, maxWindows);
+                    return buildTokenWindows(
+                        runtime.tokenizer,
+                        item.windowing,
+                        maxLen,
+                        maxWindows,
+                        effectiveMax,
+                    );
                 }
 
                 return [item.text];
@@ -1425,7 +1437,12 @@ export class LocalClassifier {
 
             if (matched.head === "relay_outbound") {
                 for (const item of matched.items) {
-                    const windows = resolveWindows(item, RELAY_SERVE_MAX_WINDOWS, true);
+                    const windows = resolveWindows(
+                        item,
+                        RELAY_SERVE_MAX_WINDOWS,
+                        true,
+                        RELAY_WINDOW_TARGET_TOKENS,
+                    );
                     let best: ClassifierAnswer | undefined;
                     let bestSecret = -1;
 
@@ -1467,7 +1484,12 @@ export class LocalClassifier {
 
             if (matched.head === "relay_inbound") {
                 for (const item of matched.items) {
-                    const windows = resolveWindows(item, RELAY_SERVE_MAX_WINDOWS, true);
+                    const windows = resolveWindows(
+                        item,
+                        RELAY_SERVE_MAX_WINDOWS,
+                        true,
+                        RELAY_WINDOW_TARGET_TOKENS,
+                    );
                     let firstAnswer: ClassifierAnswer | undefined;
                     let bestInjection: ClassifierAnswer | undefined;
                     let bestInjectionProb = 0;

@@ -75,6 +75,27 @@ const RULES: readonly SecretRule[] = [
         kind: "pypi-token",
         pattern: /\bpypi-AgEI[A-Za-z0-9_-]{50,}\b/g,
     },
+    {
+        kind: "gitlab-token",
+        pattern: /\bglpat-[A-Za-z0-9_-]{20,}\b/g,
+    },
+    {
+        kind: "huggingface-token",
+        pattern: /\bhf_[A-Za-z0-9]{30,}\b/g,
+    },
+    {
+        kind: "discord-webhook",
+        pattern:
+            /https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{50,}/g,
+    },
+    {
+        kind: "digitalocean-token",
+        pattern: /\bdop_v1_[a-f0-9]{64}\b/g,
+    },
+    {
+        kind: "linear-key",
+        pattern: /\blin_api_[A-Za-z0-9]{30,}\b/g,
+    },
 ];
 
 function isPlaceholder(token: string): boolean {
