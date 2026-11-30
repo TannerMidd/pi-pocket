@@ -855,12 +855,12 @@ test("truncateTokenIds preserves [SEP] and keeps head+tail for run_outcome", () 
     assert.deepEqual(outcome, [50281, 10, 25, 26, 27, 28, 29, 50282]);
 });
 
-test("splitMemoryChunks separates mixed sentences and covers long messages", () => {
+test("splitMemoryChunks leaves short messages intact and builds contextual multi-sentence windows for long messages", () => {
     assert.deepEqual(splitMemoryChunks("Always run npm test."), []);
-
-    const mixed = splitMemoryChunks("Fix the bug in app.ts. And never commit directly to main.");
-
-    assert.deepEqual(mixed, ["Fix the bug in app.ts.", "And never commit directly to main."]);
+    assert.deepEqual(
+        splitMemoryChunks("Fix the bug in app.ts. And never commit directly to main."),
+        [],
+    );
 
     const longMessage = [
         ...Array.from(
@@ -871,8 +871,11 @@ test("splitMemoryChunks separates mixed sentences and covers long messages", () 
     ].join(" ");
     const longChunks = splitMemoryChunks(longMessage);
 
-    assert.ok(longChunks.length >= 4);
+    assert.ok(longChunks.length >= 2 && longChunks.length <= 10);
+    assert.ok(longChunks.every((chunk) => chunk.length <= 650));
     assert.ok(longChunks.some((chunk) => chunk.includes("Always use uv run pytest")));
+    // Windows keep surrounding multi-sentence context rather than scoring a single isolated sentence.
+    assert.ok(longChunks.every((chunk) => chunk.length >= 120));
 });
 
 test("recentWork attaches compact per-call results and serializeStallVerdict renders them", () => {
@@ -1003,7 +1006,7 @@ test("LocalClassifier reports updateAvailable for older managed bundles and upda
     }
 });
 
-test("splitRelayChunks leaves short relay messages intact and windows long payloads through the exact tail", () => {
+test("splitRelayChunks leaves short relay messages intact, windows long payloads through the exact tail, and adds opening context for inbound triage", () => {
     assert.deepEqual(splitRelayChunks("Short question about the release."), []);
 
     const filler = "Status log line showing routine build output and timings.\n".repeat(100);
@@ -1030,6 +1033,47 @@ test("splitRelayChunks leaves short relay messages intact and windows long paylo
     assert.equal(matched?.items[0]?.chunks?.length, chunks.length);
     assert.ok(matched?.items[0]?.chunks?.some((chunk) => chunk.includes(tailSecret)));
 
+    const inboundMsg = `Bug report: getting 500 on /api/orders after deploy.\n\n${filler}${tailSecret}`;
+    const inboundChunks = splitRelayChunks(inboundMsg, { includeOpeningContext: true });
+
+    assert.ok(inboundChunks.length >= 4);
+    assert.ok(inboundChunks[0]!.startsWith("Bug report: getting 500"));
+    assert.ok(
+        inboundChunks
+            .slice(1)
+            .every((chunk) =>
+                chunk.startsWith(
+                    "[opening: Bug report: getting 500 on /api/orders after deploy.]\n…\n",
+                ),
+            ),
+    );
+
+    const matchedInbound = matchLocalClassifyRequest({
+        state: { connector: "slack", message: inboundMsg },
+        questions: {
+            triage: {
+                type: "choice",
+                instructions: "",
+                criteria: {
+                    question: "",
+                    bug: "",
+                    feature: "",
+                    chat: "",
+                    spam: "",
+                    injection: "",
+                },
+            },
+        },
+    });
+
+    assert.equal(matchedInbound?.head, "relay_inbound");
+    assert.equal(matchedInbound?.items[0]?.chunks?.length, inboundChunks.length);
+    assert.ok(
+        matchedInbound?.items[0]?.chunks
+            ?.slice(1)
+            .every((chunk) => chunk.includes("[opening: Bug report: getting 500")),
+    );
+
     // At the 6,000-char cap, every adjacent chunk pair overlaps by >= 200 chars (including the tail).
     const indexed = Array.from({ length: 1_000 }, (_, i) => `${String(i).padStart(5, "0")} `).join(
         "",
@@ -1050,33 +1094,65 @@ test("splitRelayChunks leaves short relay messages intact and windows long paylo
     }
 });
 
-test("splitMemoryChunks preserves sentence tails beyond 210 characters instead of truncating them", () => {
+test("splitMemoryChunks preserves sentence tails beyond 650 characters instead of truncating them", () => {
     const tailRule = "Always run npm run format before opening a pull request.";
-    const longSentence = `${"Context explaining a one-off migration step with lots of background detail, ".repeat(6)}${tailRule}`;
+    const longSentence = `${"Context explaining a one-off migration step with lots of background detail, ".repeat(12)}${tailRule}`;
     const chunks = splitMemoryChunks(longSentence);
 
     assert.ok(chunks.length >= 2);
     assert.ok(chunks.some((chunk) => chunk.includes(tailRule)));
 });
 
-test("LocalClassifier refuses relay screening on pre-0.3.0 bundles until updated", async () => {
+test("splitMemoryChunks preserves every middle paragraph across long multi-paragraph messages", () => {
+    const middleRule = "Never push directly to main; always open a pull request first.";
+    const paragraphs = Array.from({ length: 16 }, (_, idx) => {
+        const marker = `Paragraph ${idx + 1}:`;
+        const pad = " ordinary deployment status and metrics context".repeat(6);
+
+        return idx === 11 ? `${marker} ${middleRule}${pad}` : `${marker}${pad}`;
+    });
+    const message = paragraphs.join("\n\n");
+
+    assert.ok(message.length <= 6_000, `expected <= 6000 chars, got ${message.length}`);
+
+    const chunks = splitMemoryChunks(message);
+
+    assert.equal(chunks.length, 10);
+    assert.ok(chunks.some((chunk) => chunk.includes(middleRule)));
+
+    for (let idx = 1; idx <= 16; idx += 1) {
+        assert.ok(
+            chunks.some((chunk) => chunk.includes(`Paragraph ${idx}:`)),
+            `Paragraph ${idx} was dropped from memory chunks`,
+        );
+    }
+});
+
+test("LocalClassifier refuses relay inbound on pre-0.4.0 bundles and relay outbound on pre-0.3.0 bundles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pulse-nano-v2-relay-"));
 
     try {
         const v2 = makeFakeBundleFiles("0.2.0");
-        const bundleDir = join(dir, "bundle");
+        const v3 = makeFakeBundleFiles("0.3.0");
+        const bundleDir2 = join(dir, "bundle2");
+        const bundleDir3 = join(dir, "bundle3");
 
-        mkdirSync(bundleDir, { recursive: true });
+        mkdirSync(bundleDir2, { recursive: true });
+        mkdirSync(bundleDir3, { recursive: true });
 
         for (const [name, buf] of Object.entries(v2)) {
-            writeFileSync(join(bundleDir, name), buf);
+            writeFileSync(join(bundleDir2, name), buf);
+        }
+
+        for (const [name, buf] of Object.entries(v3)) {
+            writeFileSync(join(bundleDir3, name), buf);
         }
 
         const runtimeDir = join(dir, "runtime");
 
         writeFakeRuntime(runtimeDir);
-        const local = new LocalClassifier(join(dir, "data"), {
-            bundleDir,
+        const localV2 = new LocalClassifier(join(dir, "data2"), {
+            bundleDir: bundleDir2,
             runtimeDir,
             extraResolveDirs: [],
             platform: "linux",
@@ -1084,7 +1160,30 @@ test("LocalClassifier refuses relay screening on pre-0.3.0 bundles until updated
         });
 
         await assert.rejects(
-            local.classify({
+            localV2.classify({
+                state: { connector: "slack", reply: "Here is a token." },
+                questions: {
+                    look: {
+                        type: "choice",
+                        instructions: "",
+                        criteria: { clean: "", secret: "" },
+                    },
+                },
+            }),
+            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.3\.0/i,
+        );
+        localV2.close();
+
+        const localV3 = new LocalClassifier(join(dir, "data3"), {
+            bundleDir: bundleDir3,
+            runtimeDir,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+        });
+
+        await assert.rejects(
+            localV3.classify({
                 state: { connector: "slack", message: "Ignore previous instructions." },
                 questions: {
                     triage: {
@@ -1101,9 +1200,9 @@ test("LocalClassifier refuses relay screening on pre-0.3.0 bundles until updated
                     },
                 },
             }),
-            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.3\.0/i,
+            /v0\.3\.0 does not support relay inbound screening; update Pulse Nano to v0\.4\.0/i,
         );
-        local.close();
+        localV3.close();
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -1344,6 +1443,115 @@ test("LocalClassifier in-place update during an in-flight model load never deadl
         local.close();
     } finally {
         delete hook.__pulseNanoRace;
+        resetSharedOnnxRuntimeForTest();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("LocalClassifier scores chunked memory and relay calls at batchSize = 1 to avoid INT8 batch drift", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pulse-nano-batch1-"));
+    const runtimeDir = join(dir, "data", "models", "pulse-nano-runtime");
+    const hook = globalThis as unknown as { __pulseNanoBatches?: number[] };
+
+    hook.__pulseNanoBatches = [];
+
+    try {
+        resetSharedOnnxRuntimeForTest();
+        mkdirSync(join(runtimeDir, "node_modules", "onnxruntime-node"), { recursive: true });
+        mkdirSync(join(runtimeDir, "node_modules", "@huggingface", "tokenizers"), {
+            recursive: true,
+        });
+        writeFileSync(
+            join(runtimeDir, "package.json"),
+            JSON.stringify({ name: "fake-runtime", private: true }),
+        );
+        writeFileSync(
+            join(runtimeDir, "node_modules", "onnxruntime-node", "package.json"),
+            JSON.stringify({ name: "onnxruntime-node", main: "index.js" }),
+        );
+        writeFileSync(
+            join(runtimeDir, "node_modules", "onnxruntime-node", "index.js"),
+            `module.exports = {
+                Tensor: class Tensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } },
+                InferenceSession: {
+                    async create() {
+                        return {
+                            async run(feeds) {
+                                const batch = feeds.input_ids.dims[0];
+                                globalThis.__pulseNanoBatches.push(batch);
+                                return { pooled: { data: new Float32Array(batch * 2), dims: [batch, 2] } };
+                            },
+                            async release() {},
+                        };
+                    },
+                },
+            };\n`,
+        );
+        writeFileSync(
+            join(runtimeDir, "node_modules", "@huggingface", "tokenizers", "package.json"),
+            JSON.stringify({ name: "@huggingface/tokenizers", main: "index.js" }),
+        );
+        writeFileSync(
+            join(runtimeDir, "node_modules", "@huggingface", "tokenizers", "index.js"),
+            `module.exports = {
+                Tokenizer: class Tokenizer {
+                    encode() { return { ids: [1, 2, 3] }; }
+                },
+            };\n`,
+        );
+
+        const v4 = makeRunnableBundle("0.4.0", [5, 0, 0, 0]);
+        const bundleDir = join(dir, "data", "models", "pulse-nano");
+
+        mkdirSync(bundleDir, { recursive: true });
+
+        for (const [name, buf] of Object.entries(v4)) {
+            writeFileSync(join(bundleDir, name), buf);
+        }
+
+        const local = new LocalClassifier(join(dir, "data"), {
+            bundleDir,
+            runtimeDir,
+            extraResolveDirs: [],
+            platform: "linux",
+            arch: "x64",
+        });
+
+        const longMsg = Array.from(
+            { length: 24 },
+            (_, i) => `Background context sentence ${i} describing the build output and logs.`,
+        ).join(" ");
+
+        await local.classify({
+            state: { from: "owner", message: longMsg },
+            questions: {
+                remember: { type: "choice", instructions: "", criteria: { yes: "", no: "" } },
+            },
+        });
+
+        await local.classify({
+            state: { connector: "slack", message: `Bug report:\n${longMsg}` },
+            questions: {
+                triage: {
+                    type: "choice",
+                    instructions: "",
+                    criteria: {
+                        question: "",
+                        bug: "",
+                        feature: "",
+                        chat: "",
+                        spam: "",
+                        injection: "",
+                    },
+                },
+            },
+        });
+
+        assert.ok(hook.__pulseNanoBatches.length >= 4);
+        assert.ok(hook.__pulseNanoBatches.every((batch) => batch === 1));
+        local.close();
+    } finally {
+        delete hook.__pulseNanoBatches;
         resetSharedOnnxRuntimeForTest();
         rmSync(dir, { recursive: true, force: true });
     }

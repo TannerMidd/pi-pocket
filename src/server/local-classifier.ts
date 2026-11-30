@@ -41,13 +41,13 @@ export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 
 /** Default release base URL hosting `manifest.json` and the verified bundle files. */
 export const DEFAULT_PULSE_NANO_URL =
-    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.3.0";
+    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.4.0";
 
-/** Pinned manifest digest for the default Pulse Nano v0.3.0 release so the host is a transport, not a trust root. */
+/** Pinned manifest digest for the default Pulse Nano v0.4.0 release so the host is a transport, not a trust root. */
 export const PINNED_PULSE_NANO_MANIFEST = Object.freeze({
-    version: "0.3.0",
+    version: "0.4.0",
     bytes: 914,
-    sha256: "9cf1c2807d51140d32ecb51ab3c958913bc6e0517dfcc7ac9e14488645e53c45",
+    sha256: "7bfe23bf653470b6ad4632e25bc981ff00dbe2bf3a736631398f9c1694c44880",
 });
 
 /** Pinned npm versions installed on demand into `<dataDir>/models/pulse-nano-runtime/`. */
@@ -1184,14 +1184,15 @@ export class LocalClassifier {
         }
 
         if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
+            const minVersion = matched.head === "relay_inbound" ? "0.4.0" : "0.3.0";
             const installed = this.#checkBundle().manifest;
 
             if (
                 installed !== undefined &&
-                (compareReleases(installed.version, "0.3.0") ?? -1) < 0
+                (compareReleases(installed.version, minVersion) ?? -1) < 0
             ) {
                 throw new Error(
-                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${installed.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
+                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${installed.version} does not support ${matched.head === "relay_inbound" ? "relay inbound screening" : "relay screening"}; update Pulse Nano to v${minVersion} in Menu → Providers.`,
                 );
             }
         }
@@ -1199,13 +1200,14 @@ export class LocalClassifier {
         const runtime = await this.#acquireRuntime();
 
         try {
-            if (
-                (matched.head === "relay_inbound" || matched.head === "relay_outbound") &&
-                (compareReleases(runtime.manifest.version, "0.3.0") ?? -1) < 0
-            ) {
-                throw new Error(
-                    `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support relay screening; update Pulse Nano to v0.3.0 in Menu → Providers.`,
-                );
+            if (matched.head === "relay_inbound" || matched.head === "relay_outbound") {
+                const minVersion = matched.head === "relay_inbound" ? "0.4.0" : "0.3.0";
+
+                if ((compareReleases(runtime.manifest.version, minVersion) ?? -1) < 0) {
+                    throw new Error(
+                        `host.classify: ${LOCAL_CLASSIFIER_SPEC} v${runtime.manifest.version} does not support ${matched.head === "relay_inbound" ? "relay inbound screening" : "relay screening"}; update Pulse Nano to v${minVersion} in Menu → Providers.`,
+                    );
+                }
             }
 
             const result: Record<string, ClassifierAnswer> = {};
@@ -1215,16 +1217,13 @@ export class LocalClassifier {
                     const chunks = item.chunks ?? [];
                     const answers: ClassifierAnswer[] = [];
 
-                    // Always score the full message when short; for long messages where chunks cover the
-                    // full text, keep the full pass separate (or skip it past 1,200 chars) so short chunks
-                    // are never right-padded to the full message's 1,024-token length.
-                    if (chunks.length === 0 || item.text.length <= 1_200) {
+                    // Short messages (<= 600 chars) have no chunks and score as a single full pass;
+                    // long messages (> 600 chars) score overlapping contextual windows covering head to tail.
+                    if (chunks.length === 0) {
                         answers.push(
                             ...(await this.#predictBatch(runtime, matched.head, [item.text])),
                         );
-                    }
-
-                    if (chunks.length > 0) {
+                    } else {
                         answers.push(...(await this.#predictBatch(runtime, matched.head, chunks)));
                     }
 
@@ -1352,9 +1351,10 @@ export class LocalClassifier {
             return results as ClassifierAnswer[];
         }
 
-        // Score pairwise ranking candidates individually so dynamic INT8 quantization scaling
-        // never shifts one session's score based on which neighbours share the batch.
-        if (headName === "session_route" && missingTexts.length > 1) {
+        // Score multi-item batches individually at batchSize = 1 so dynamic INT8 quantization
+        // scaling never drifts with batch neighbours and ONNX Runtime's arena stays bounded on long
+        // chunked inputs (session_route candidates and memory/relay windows).
+        if (missingTexts.length > 1) {
             for (let i = 0; i < missingTexts.length; i += 1) {
                 const [answer] = await this.#predictBatch(runtime, headName, [missingTexts[i]!]);
 

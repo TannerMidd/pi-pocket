@@ -8,8 +8,8 @@
             name="description"
             content="How Pi Pocket is built: one Node.js process, one SQLite file through Pi Durable, and a web app with no build step. Architecture, request path, durability rules, state, extensions, and security."
         />
-        <meta name="theme-color" content="#111219" media="(prefers-color-scheme: dark)" />
-        <meta name="theme-color" content="#f7f8fb" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#191614" media="(prefers-color-scheme: dark)" />
+        <meta name="theme-color" content="#fbf8f3" media="(prefers-color-scheme: light)" />
         <link rel="canonical" href="https://tannermidd.github.io/pi-pocket/engineering.html" />
         <link rel="icon" href="icon.svg" type="image/svg+xml" />
         <link rel="preload" href="fonts/Geist.woff2" as="font" type="font/woff2" crossorigin />
@@ -135,7 +135,8 @@
                                     ><span>attribution</span><span>alerts</span><span>spend</span
                                     ><span>schedules</span><span>goals</span><span>shell</span
                                     ><span>memory</span><span>pip</span><span>watches</span
-                                    ><span>hooks</span><span>providers</span>
+                                    ><span>hooks</span><span>providers</span><span>relays</span
+                                    ><span>local classifier</span>
                                 </div>
                             </div>
                             <div class="wire">commits · commit listener</div>
@@ -631,9 +632,9 @@
                         <li>
                             <code>browser.ts</code><span class="kinds">tool · section</span>
                             <p>
-                                A real browser Pi shares with the people in a session: snapshots
-                                with element refs, clicks, typing, screenshots, the console. In plan
-                                mode it may only look.
+                                Chromium shared between Pi and the people in a session: snapshots
+                                with element refs, clicks, typing, screenshots, and console logs. In
+                                plan mode it can only look.
                             </p>
                         </li>
                         <li>
@@ -698,11 +699,62 @@
                                 <code>watch_pr</code> tool. Webhooks need it on.
                             </p>
                         </li>
+                        <li>
+                            <code>agent-teams.ts</code
+                            ><span class="kinds">tools · tasks · web</span>
+                            <p>
+                                Linked child sessions that parents can message, follow, and inspect
+                                as collapse-first trees or in the Family Explorer.
+                            </p>
+                        </li>
+                        <li>
+                            <code>background.ts</code><span class="kinds">tool · web</span>
+                            <p>
+                                Long-running background jobs with tracked attempts, live output
+                                reads, and automatic stop for quiet hung commands.
+                            </p>
+                        </li>
+                        <li>
+                            <code>pocket-relay.ts</code><span class="kinds">connector · web</span>
+                            <p>
+                                Connects Discord, Slack, Telegram, and Matrix from your machine to
+                                Pi sessions without a public server.
+                            </p>
+                        </li>
+                        <li>
+                            <code>relay-triage.ts</code><span class="kinds">hooks</span>
+                            <p>
+                                Optional inbound prompt-injection screening and outbound secret
+                                checks for Relay messages, backed by Pulse Nano or a cloud model.
+                            </p>
+                        </li>
+                        <li>
+                            <code>run-outcomes.ts</code><span class="kinds">hooks</span>
+                            <p>
+                                Labels finished subagent and linked-session reports without changing
+                                their answers, alongside loop detection and
+                                <code>classifier-hub.ts</code>.
+                            </p>
+                        </li>
+                        <li>
+                            <code>tool-search.ts</code><span class="kinds">tool · section</span>
+                            <p>
+                                Keeps the initial prompt lean by loading less common tools on demand
+                                when a task asks for them.
+                            </p>
+                        </li>
+                        <li>
+                            <code>session-cleanup.ts</code><span class="kinds">routes · web</span>
+                            <p>
+                                Removes archived sessions' worktrees, uploads, and schedules, with
+                                optional next-restart SQLite purge and compaction.
+                            </p>
+                        </li>
                     </ol>
                     <p class="note">
                         The owner's own modules in <code>~/.pi-pocket/extensions/</code> load after
-                        these, stay off until turned on, and import the same packages through a
-                        <code>node_modules</code> link.
+                        these, stay off until turned on, and import Pi Pocket's packages by name
+                        through the server's resolve hook.
                     </p>
                 </div>
             </section>
@@ -878,7 +930,7 @@
                                 Tests run the real server against a scripted model: real SQLite,
                                 real git repositories, and restarts by reopening the same data
                                 folder, with the clock moved forward for schedules. Parts of the web
-                                app are tested in a real Chromium.
+                                app are tested in Chromium.
                             </p>
                         </article>
                         <article class="card">

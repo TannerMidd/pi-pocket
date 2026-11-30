@@ -8,17 +8,22 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 <StarlightPage
     frontmatter={{
-        title: "Extend Pi Pocket",
+        title: "Pi Pocket docs",
         description:
-            "Write extensions for Pi Pocket: tools, prompt sections, and hooks for Pi, and pages, buttons, and commands in the app.",
+            "Guides and references for running, theming, connecting relays to, and extending Pi Pocket.",
         template: "splash",
         hero: {
-            tagline: `Give Pi new tools, rules, and checks. Add pages, buttons, and commands to the app. Share what you make in the gallery. For Pi Pocket ${__POCKET_VERSION__}.`,
+            tagline: `Configure Pi Pocket, connect Discord/Slack/Telegram/Matrix relays, build CSS themes, and write live-reloading TypeScript extensions. For Pi Pocket ${__POCKET_VERSION__}.`,
             actions: [
                 {
-                    text: "Read the guide",
+                    text: "Write an extension",
                     link: `${base}/extensions/`,
                     icon: "right-arrow",
+                },
+                {
+                    text: "Feature tour",
+                    link: `${base}/features/`,
+                    variant: "secondary",
                 },
             ],
         },
@@ -26,25 +31,36 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 >
     <CardGrid>
         <Card title="Pick the lightest change" icon="setting">
-            Instructions, AGENTS.md, and skills need no code. Write an extension only when they cannot
-            do the job.
+            Instructions, AGENTS.md, skills, and CSS themes need no server code. Write an extension
+            only when they cannot do the job.
         </Card>
         <Card title="Tools, sections, and hooks" icon="seti:typescript">
             An extension is one TypeScript file in your extensions folder. Pi Pocket loads it again
             when you save it.
         </Card>
-        <Card title="Pages in the app" icon="laptop">
-            Add routes on the server, and a browser module with rail buttons, pages, sheets, and slash
-            commands.
+        <Card title="Pages, buttons, and relays" icon="laptop">
+            Add server routes, rail shortcuts, sheets, slash commands, or chat relays without a
+            build step.
         </Card>
         <Card title="Safe by design" icon="approve-check">
-            A drop-in starts off. Read the security model before you turn one on or share one.
+            Drop-in extensions start off until the owner turns them on. Read the security model
+            before enabling or sharing one.
         </Card>
     </CardGrid>
     <LinkCard
         title="Changes without code"
         description="Instructions, AGENTS.md, skills, and prompt templates"
         href={`${base}/customizing/`}
+    />
+    <LinkCard
+        title="Relay connectors"
+        description="Connect Discord, Slack, Telegram, or Matrix from your machine"
+        href={`${base}/extensions/relay/`}
+    />
+    <LinkCard
+        title="Themes"
+        description="Customize Pocket, Lantern, Omarchy palettes, or your own CSS theme folder"
+        href={`${base}/extensions/themes/`}
     />
     <LinkCard
         title="Security"

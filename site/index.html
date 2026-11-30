@@ -8,8 +8,8 @@
             name="description"
             content="A self-hosted web app for the Pi coding agent. Use it from your phone or any browser, share sessions with other people, and let PiP, its assistant, look after your other sessions. Runs continue after a restart. Built on Pi Durable."
         />
-        <meta name="theme-color" content="#111219" media="(prefers-color-scheme: dark)" />
-        <meta name="theme-color" content="#f7f8fb" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#191614" media="(prefers-color-scheme: dark)" />
+        <meta name="theme-color" content="#fbf8f3" media="(prefers-color-scheme: light)" />
         <link rel="canonical" href="https://tannermidd.github.io/pi-pocket/" />
         <link rel="icon" href="icon.svg" type="image/svg+xml" />
         <link rel="preload" href="fonts/Geist.woff2" as="font" type="font/woff2" crossorigin />
@@ -46,6 +46,7 @@
                 <nav class="nav-links" aria-label="Sections">
                     <a href="#sharing">Sharing</a>
                     <a href="#pip">PiP</a>
+                    <a href="#pulse-nano">Pulse Nano</a>
                     <a href="#features">Features</a>
                     <a href="#security">Security</a>
                     <a href="#get-started">Install</a>
@@ -70,13 +71,13 @@
                 <div class="wrap">
                     <div>
                         <a class="badge" href="https://earendil.com/posts/pi-durable/"
-                            ><b>v0.30.1</b>Built on Pi Durable →</a
+                            ><b>v0.31.2</b>Built on Pi Durable →</a
                         >
                         <h1>Pi, on your phone.<br /><span class="grad">And any browser.</span></h1>
                         <p class="lead">
                             Pi Pocket is a self-hosted web app for the Pi coding agent. Start a run
-                            from anywhere, share it with the people you work with, and let it keep
-                            going when the server restarts.
+                            from anywhere, share it with the people you work with, connect chat
+                            relays, and let work resume when the server restarts.
                         </p>
                         <div class="cta">
                             <a class="btn btn-primary" href="#get-started">Get started</a>
@@ -94,8 +95,8 @@
                         <div class="facts">
                             <span>Self-hosted</span>
                             <span>Uses Pi's sign-ins</span>
+                            <span>On-device Pulse Nano</span>
                             <span>No build step</span>
-                            <span>Runs on Android</span>
                             <span>MIT license</span>
                         </div>
                     </div>
@@ -470,9 +471,9 @@
                         <span class="kicker">Wide screens</span>
                         <h2>Room for everything.</h2>
                         <p>
-                            Your sessions, the conversation with each of Pi's edits, and peek tiles
-                            that show your other sessions at work. Answer an approval right from its
-                            tile.
+                            A labeled navigation rail, Priority and Recent session lists with
+                            collapse-first linked trees, inline edit diffs, and peek tiles that let
+                            you answer approvals right from the side.
                         </p>
                     </div>
                     <figure class="window reveal">
@@ -585,6 +586,87 @@
                 </div>
             </section>
 
+            <!-- Pulse Nano -->
+            <section class="section alt" id="pulse-nano">
+                <div class="wrap split flip">
+                    <div class="split-copy reveal">
+                        <span class="kicker">Local classifier</span>
+                        <h2>Pulse Nano runs on your machine.</h2>
+                        <p>
+                            Install it with one click in <b>Menu → Providers</b> (~123 MB ONNX model
+                            on CPU, no cloud API calls), or point classification at any cloud
+                            provider you already use. With no classifier chosen, nothing runs.
+                        </p>
+                        <ul class="points">
+                            <li>
+                                <b>Memory suggestions and loop watch.</b> Spots standing rules you
+                                type (skipping automated deliveries) and warns when a subagent or
+                                linked session gets stuck repeating edits.
+                            </li>
+                            <li>
+                                <b>Relay triage and run outcomes.</b> Screens messages from unknown
+                                senders for prompt injection, holds replies with leaked secrets, and
+                                labels finished reports without changing their text.
+                            </li>
+                            <li>
+                                <b>Classifier Hub.</b> See every verdict in one sheet, update the
+                                model in place, or turn any check off in Extensions.
+                            </li>
+                        </ul>
+                    </div>
+                    <div
+                        class="panel reveal"
+                        role="img"
+                        aria-label="Pulse Nano v0.4.0 running six local classification tasks on CPU without cloud API calls."
+                    >
+                        <div class="panel-head" aria-hidden="true">
+                            <b>pulse-nano v0.4.0</b><span class="right">local CPU · offline</span>
+                        </div>
+                        <ul class="nano-list" aria-hidden="true">
+                            <li>
+                                <span class="task">memory_worthy</span>
+                                <span class="desc"
+                                    >Suggests lessons when you state a standing rule</span
+                                >
+                                <span class="verdict accent">suggest</span>
+                            </li>
+                            <li>
+                                <span class="task">stall_verdict</span>
+                                <span class="desc">Catches stuck edit-and-test loops</span>
+                                <span class="verdict warn">loop watch</span>
+                            </li>
+                            <li>
+                                <span class="task">run_outcome</span>
+                                <span class="desc">Labels finished subagent and team reports</span>
+                                <span class="verdict ok">completed</span>
+                            </li>
+                            <li>
+                                <span class="task">relay_inbound</span>
+                                <span class="desc"
+                                    >Screens untrusted chat for prompt injection</span
+                                >
+                                <span class="verdict warn">triage</span>
+                            </li>
+                            <li>
+                                <span class="task">relay_outbound</span>
+                                <span class="desc">Holds replies that contain leaked secrets</span>
+                                <span class="verdict warn">hold</span>
+                            </li>
+                            <li>
+                                <span class="task">session_route</span>
+                                <span class="desc">Finds the right session when you ask PiP</span>
+                                <span class="verdict ok">top-1</span>
+                            </li>
+                        </ul>
+                        <div class="panel-foot" aria-hidden="true">
+                            <span>123 MB INT8 ONNX</span>
+                            <span>SHA-256 pinned</span>
+                            <span>1-click in-place updates</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- Features -->
             <section class="section" id="features">
                 <div class="wrap">
@@ -592,8 +674,8 @@
                         <span class="kicker">Features</span>
                         <h2>All of Pi, and then some.</h2>
                         <p>
-                            Pi's tools, models, skills, and prompt templates, with what a browser
-                            and a team add.
+                            Pi's tools, models, skills, and prompt templates, with what a browser,
+                            chat relays, and a team add.
                         </p>
                     </div>
                     <div class="bento">
@@ -630,13 +712,58 @@
                                     aria-hidden="true"
                                 >
                                     <path
+                                        d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                                    />
+                                </svg>
+                            </div>
+                            <h3>Relay</h3>
+                            <p>
+                                Connect Discord, Slack, Telegram, or Matrix from your machine. No
+                                public server needed.
+                            </p>
+                        </article>
+                        <article class="card reveal">
+                            <div class="icon">
+                                <svg
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="1.8"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M6 4v12a2 2 0 0 0 2 2h4" />
+                                    <path d="M6 10h6" />
+                                    <rect x="12" y="7" width="8" height="5" rx="1.5" />
+                                    <rect x="12" y="15" width="8" height="5" rx="1.5" />
+                                </svg>
+                            </div>
+                            <h3>Priority &amp; linked trees</h3>
+                            <p>
+                                Priority sorts by what needs you. Linked families start collapsed
+                                and expand inline with connectors.
+                            </p>
+                        </article>
+                        <article class="card reveal">
+                            <div class="icon">
+                                <svg
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="1.8"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <path
                                         d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
                                     />
                                     <path d="M14 3v5h5M9.5 13h5M12 10.5v5M9.5 18h5" />
                                 </svg>
                             </div>
                             <h3>Files and changes</h3>
-                            <p>Browse the folder, review every change, and switch branches.</p>
+                            <p>Browse the folder, review every diff, and switch branches.</p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -655,7 +782,9 @@
                                 </svg>
                             </div>
                             <h3>Peek tiles</h3>
-                            <p>Other sessions' latest steps, beside the one you are in.</p>
+                            <p>
+                                Other sessions' live steps and approvals beside the one you are in.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -676,7 +805,9 @@
                                 </svg>
                             </div>
                             <h3>A built-in browser</h3>
-                            <p>Pi drives a real Chromium. You watch and click the same page.</p>
+                            <p>
+                                Pi tests pages in Chromium while you watch and click the same page.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -694,8 +825,11 @@
                                     <path d="m3 16.6 9 4.8 9-4.8" />
                                 </svg>
                             </div>
-                            <h3>Artifacts</h3>
-                            <p>HTML, Markdown, and SVG in a sandbox, with every version kept.</p>
+                            <h3>Artifacts &amp; surfaces</h3>
+                            <p>
+                                Versioned HTML, Markdown, SVG, diagrams, and interactive surfaces in
+                                a sandbox.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -714,8 +848,11 @@
                                     <path d="M12 8v4m0 0-5 4.4M12 12l5 4.4" />
                                 </svg>
                             </div>
-                            <h3>Subagents</h3>
-                            <p>Helpers in conversations of their own, on one board.</p>
+                            <h3>Subagents &amp; Agent Teams</h3>
+                            <p>
+                                Focused subagents on one board, or full linked sessions that report
+                                back to their parent.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -734,7 +871,10 @@
                                 </svg>
                             </div>
                             <h3>Memory</h3>
-                            <p>Lessons Pi keeps across sessions, once the owner approves them.</p>
+                            <p>
+                                Project, Everywhere, and Session-scoped lessons that wait for owner
+                                approval.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -820,7 +960,10 @@
                                 </svg>
                             </div>
                             <h3>Themes</h3>
-                            <p>Pocket, Lantern, every Omarchy theme, or your own.</p>
+                            <p>
+                                Pocket (dark &amp; light), Lantern, every Omarchy palette, Follow
+                                desktop, or your own CSS theme folder.
+                            </p>
                         </article>
                         <article class="card reveal">
                             <div class="icon">
@@ -833,11 +976,15 @@
                                     stroke-linejoin="round"
                                     aria-hidden="true"
                                 >
-                                    <path d="m9 18-6-6 6-6M15 6l6 6-6 6" />
+                                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                                    <path d="m7 9 3 3-3 3M13 15h4" />
                                 </svg>
                             </div>
-                            <h3>Skills and prompts</h3>
-                            <p>Pi's skills and saved prompts, as slash commands.</p>
+                            <h3>Background jobs</h3>
+                            <p>
+                                Long commands with tracked attempts, live output, and quiet-command
+                                auto-stop.
+                            </p>
                         </article>
                         <article class="card wide reveal">
                             <div class="icon">
@@ -855,17 +1002,18 @@
                                     />
                                 </svg>
                             </div>
-                            <h3>Extensions</h3>
+                            <h3>Extensions, updates &amp; cleanup</h3>
                             <p>
-                                Pi Pocket's own features are extensions. Drop in your own, or find
-                                reviewed ones in the hub. Each one starts off until the owner turns
-                                it on.
+                                Pi Pocket's own features are extensions. Drop in your own, browse
+                                reviewed ones in the gallery, update in-app, and clean up archived
+                                sessions and SQLite space safely on restart.
                             </p>
                         </article>
                     </div>
                     <p class="note">
-                        Steer or queue, file mentions, shell commands, dictation, find in session,
-                        export, codemode, and more are in the
+                        Reply to a passage, Ask PiP about a selection, steer or queue, file
+                        mentions, shell commands, skills, dictation, find in session, codemode, and
+                        more are in the
                         <a href="https://github.com/TannerMidd/pi-pocket/blob/main/docs/features.md"
                             >feature tour</a
                         >.
@@ -937,7 +1085,7 @@
                         </p>
                         <ul class="points">
                             <li>
-                                <b>Lancet Guard.</b> Once you turn it on, it checks every bash,
+                                <b>Lancet Guard.</b> One-click on-demand setup checks every bash,
                                 write, and edit call. Risky ones wait for someone to allow or deny
                                 them, and the answer survives restarts.
                             </li>
@@ -946,8 +1094,9 @@
                                 Pi, approve, or upload.
                             </li>
                             <li>
-                                <b>Text from outside is data.</b> Webhooks, GitHub events, and what
-                                PiP reads reach Pi marked as data, not instructions.
+                                <b>Text from outside is data.</b> Webhooks, GitHub events, Relay
+                                messages, and what PiP reads reach Pi marked as data. Optional Relay
+                                triage also screens inbound messages and holds leaked secrets.
                             </li>
                             <li>
                                 <b>Sandboxes.</b> Artifacts and the built-in browser cannot reach
@@ -1093,7 +1242,17 @@
                                     aria-selected="true"
                                     aria-controls="cmd-desktop"
                                 >
-                                    macOS &amp; Linux
+                                    npm / CLI
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    id="tab-installers"
+                                    aria-selected="false"
+                                    aria-controls="cmd-installers"
+                                    tabindex="-1"
+                                >
+                                    Desktop &amp; Containers
                                 </button>
                                 <button
                                     type="button"
@@ -1119,6 +1278,19 @@
 <span class="c"># Or try it once: npx pi-pocket</span>
 <span class="c"># To change its code: git clone, npm install, npm start</span></pre>
                         <pre
+                            id="cmd-installers"
+                            role="tabpanel"
+                            aria-labelledby="tab-installers"
+                            tabindex="0"
+                            hidden
+                        ><span class="c"># Windows &amp; macOS installers (bundled Node.js, no admin rights):</span>
+<span class="c"># github.com/TannerMidd/pi-pocket/releases/latest</span>
+<span class="c">#   Windows: Pi-Pocket-Setup-&lt;version&gt;.exe</span>
+<span class="c">#   macOS:   Pi-Pocket-&lt;version&gt;.pkg</span>
+
+<span class="c"># Or run with Nix / Docker:</span>
+<span class="p">$ </span>nix run github:TannerMidd/pi-pocket</pre>
+                        <pre
                             id="cmd-android"
                             role="tabpanel"
                             aria-labelledby="tab-android"
@@ -1134,7 +1306,8 @@
                         <div class="term-foot">
                             While the launcher runs: <kbd>q</kbd> quits, <kbd>r</kbd> restarts the
                             server, <kbd>a</kbd> changes access, <kbd>o</kbd> opens a browser, and
-                            <kbd>s</kbd> shows the QR code. More in the
+                            <kbd>s</kbd> shows the QR code. Desktop, Docker, and systemd guides are
+                            in the <a href="docs/">docs</a> and
                             <a href="https://github.com/TannerMidd/pi-pocket#readme">README</a>.
                         </div>
                     </div>
