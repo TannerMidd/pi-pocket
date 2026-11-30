@@ -478,6 +478,27 @@ test("async session readers report a module error without hiding the list", real
     }
 });
 
+test("chips past the limit show as a +N chip that names them", real, async () => {
+    await inPage(
+        `globalThis.labelsChips.update({ chips: () => Array.from({ length: 8 }, (_, i) => ({ label: "t" + i })) }); return "null"`,
+    );
+    await until(async () => (await chipsOf(first)).length === 7, "six chips and a count");
+    assert.deepEqual(await chipsOf(first), ["t0", "t1", "t2", "t3", "t4", "t5", "+2"]);
+    assert.equal(
+        await inPage<string>(
+            `return JSON.stringify(document.querySelector('.sidebar .session-row[data-id="${first}"] .session-chip.more').title)`,
+        ),
+        "t6, t7",
+    );
+    await inPage(
+        `globalThis.labelsChips.update({ chips: (session) => [{ label: "id" + session.id, run: () => (globalThis.chipRan = session.id) }] }); return "null"`,
+    );
+    await until(
+        async () => (await chipsOf(first)).join() === `id${first}`,
+        "the first chips again",
+    );
+});
+
 test("chips that throw stop their module, and the list draws without them", real, async () => {
     await inPage(
         `globalThis.labelsChips.update({ chips: () => { throw new Error("boom"); } }); return "null"`,

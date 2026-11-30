@@ -2315,7 +2315,10 @@ function cutText(text, max) {
 const cachedChips = new WeakMap();
 let chipsRev = 0;
 
-/** The chips that extensions put on a session's row: `{ key, label, title, run }`, `run` only for one that does something. */
+/**
+ * The chips that extensions put on a session's row: `{ key, label, title, run, more }`, `run` only for one that does
+ * something, `more` only for the "+N" that counts the chips past the limit.
+ */
 export function sessionChips(session) {
     const revision = chipsRev;
     const cached = cachedChips.get(session);
@@ -2331,18 +2334,33 @@ export function sessionChips(session) {
             return [];
         }
 
-        return chips
-            .filter((chip) => typeof chip?.label === "string" && chip.label.trim() !== "")
-            .slice(0, CHIPS_MAX)
-            .map((chip, index) => ({
-                key: `${record.module}:${spec.id}:${index}`,
-                label: cutText(chip.label, CHIP_TEXT),
-                title: typeof chip.title === "string" ? chip.title : chip.label,
-                run:
-                    typeof chip.run === "function"
-                        ? () => activate(record, { id: spec.id, run: chip.run })
-                        : undefined,
-            }));
+        const valid = chips.filter(
+            (chip) => typeof chip?.label === "string" && chip.label.trim() !== "",
+        );
+        const shown = valid.slice(0, CHIPS_MAX).map((chip, index) => ({
+            key: `${record.module}:${spec.id}:${index}`,
+            label: cutText(chip.label, CHIP_TEXT),
+            title: typeof chip.title === "string" ? chip.title : chip.label,
+            run:
+                typeof chip.run === "function"
+                    ? () => activate(record, { id: spec.id, run: chip.run })
+                    : undefined,
+        }));
+
+        // Chips past the limit are counted, so the row never looks complete when it is not.
+        if (valid.length > CHIPS_MAX) {
+            const hidden = valid.slice(CHIPS_MAX);
+
+            shown.push({
+                key: `${record.module}:${spec.id}:more`,
+                label: `+${hidden.length}`,
+                title: hidden.map((chip) => chip.label.trim()).join(", "),
+                run: undefined,
+                more: true,
+            });
+        }
+
+        return shown;
     });
 
     cachedChips.set(session, { revision, chips });

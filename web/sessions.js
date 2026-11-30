@@ -1319,7 +1319,7 @@ function SessionRow({
                         </button>`
                         : html`<span
                             key=${chip.key}
-                            class="session-chip"
+                            class=${chip.more ? "session-chip more" : "session-chip"}
                             data-part="session-chip"
                             title=${chip.title}
                         >

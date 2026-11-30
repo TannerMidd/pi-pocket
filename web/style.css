@@ -7146,7 +7146,9 @@ pre.diff .del {
 }
 
 .session-chip {
-    flex: none;
+    /* Chips squeeze (their text is cut with "…") before the row clips any. */
+    flex: 0 1 auto;
+    min-width: 30px;
     max-width: 100%;
     height: 17px;
     padding: 0 6px;
@@ -7159,6 +7161,11 @@ pre.diff .del {
     line-height: 15px;
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+/* The "+N" that counts the chips past the limit never squeezes. */
+.session-chip.more {
+    flex: none;
 }
 
 button.session-chip {
