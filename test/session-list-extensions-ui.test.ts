@@ -484,12 +484,19 @@ test("chips past the limit show as a +N chip that names them", real, async () =>
     );
     await until(async () => (await chipsOf(first)).length === 7, "six chips and a count");
     assert.deepEqual(await chipsOf(first), ["t0", "t1", "t2", "t3", "t4", "t5", "+2"]);
-    assert.equal(
-        await inPage<string>(
-            `return JSON.stringify(document.querySelector('.sidebar .session-row[data-id="${first}"] .session-chip.more').title)`,
-        ),
-        "t6, t7",
+    const more = await inPage<{ title: string; pointerEvents: string; fits: boolean }>(
+        `const row = document.querySelector('.sidebar .session-row[data-id="${first}"]');
+        const chip = row.querySelector('.session-chip.more');
+        return JSON.stringify({
+            title: chip.title,
+            pointerEvents: getComputedStyle(chip).pointerEvents,
+            fits: chip.getBoundingClientRect().right <= row.getBoundingClientRect().right,
+        })`,
     );
+
+    assert.equal(more.title, "t6, t7");
+    assert.equal(more.pointerEvents, "auto");
+    assert.equal(more.fits, true);
     await inPage(
         `globalThis.labelsChips.update({ chips: (session) => [{ label: "id" + session.id, run: () => (globalThis.chipRan = session.id) }] }); return "null"`,
     );

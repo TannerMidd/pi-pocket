@@ -1322,6 +1322,9 @@ function SessionRow({
                             class=${chip.more ? "session-chip more" : "session-chip"}
                             data-part="session-chip"
                             title=${chip.title}
+                            onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
+                            onClick=${(event) => onPick(event, session.id)}
+                            onContextMenu=${(event) => onMenu(event, session.id)}
                         >
                             ${chip.label}
                         </span>`,

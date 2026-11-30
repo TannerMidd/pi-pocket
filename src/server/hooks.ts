@@ -141,19 +141,26 @@ export function contentOf(post: Post): { raw: string; json?: unknown } {
     }
 }
 
-/** The modes a post may ask for: the same ones a message has, so a webhook can steer the run that is going. */
-const MODES = ["steer", "followUp", "interrupt"] as const;
+/** The modes a post may ask for: a webhook can steer the run that is going or queue after it (never interrupt). */
+const MODES = ["steer", "followUp"] as const;
 
 type Mode = (typeof MODES)[number];
 
 /**
- * How a post asks to land, if it does: `mode` in its JSON body. Without one, it is kept for Pi's next pause, as
- * before. A value that is not a mode is refused, with the reason, so a typo cannot change how a message lands.
+ * How a post asks to land, if it does: a `{ mode, text? }` JSON envelope. Richer JSON payloads from third-party
+ * services (which may carry their own `mode` field) pass through untouched. A bad value in the envelope is refused,
+ * with the reason, so a typo cannot change how a message lands.
  */
 export function askedMode(content: { json?: unknown }): { mode?: Mode; error?: string } {
     const body = content.json;
 
     if (body === undefined || body === null || typeof body !== "object" || Array.isArray(body)) {
+        return {};
+    }
+
+    const keys = Object.keys(body);
+
+    if (!keys.every((key) => key === "mode" || key === "text")) {
         return {};
     }
 
@@ -651,8 +658,8 @@ export class Hooks {
         }
 
         const content = contentOf(post);
-        // Read before the body is used: a post that asks for a mode says so in its JSON, and a bad value is refused.
-        const asked = askedMode(content);
+        // Only a non-GitHub hook's `{ mode, text? }` envelope asks how a post lands; GitHub payloads pass through.
+        const asked = hook.signed === true || event !== undefined ? {} : askedMode(content);
 
         if (asked.error !== undefined) {
             throw new HttpError(400, asked.error);

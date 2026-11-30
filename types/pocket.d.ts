@@ -1140,10 +1140,10 @@ export interface InboxDelivery {
     /** A cap of messages an hour for one source (`bucket`), counted in memory across every caller; at most 600. */
     limit?: { bucket: string; perHour: number };
     /**
-     * How the message lands: `steer` joins the run that is going at its next tool round, `followUp` waits for its end,
-     * and `interrupt` stops it, as Stop does. Without one it is kept for Pi's next pause.
+     * How the message lands: `steer` joins the run that is going at its next tool round, and `followUp` waits for its
+     * end. Without one it is kept for Pi's next pause.
      */
-    mode?: "steer" | "followUp" | "interrupt";
+    mode?: "steer" | "followUp";
 }
 
 /**
