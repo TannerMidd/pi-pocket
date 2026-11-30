@@ -36,6 +36,7 @@ import {
     store,
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
+import { setDictations } from "./voice.js";
 import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
@@ -77,6 +78,7 @@ const KINDS = [
     "sessionFilter",
     "sessionSearch",
     "composerKey",
+    "dictation",
     "fence",
     "mathInline",
     "surfaceComponent",
@@ -759,6 +761,19 @@ function check(kind, spec, module) {
         }
     };
 
+    // A recognizer for the mic: a label for its tooltip, and a function that makes one recognizer per dictation.
+    if (kind === "dictation") {
+        text("label");
+
+        if (typeof spec.recognition !== "function") {
+            throw new Error(
+                `${name} ${spec.id}: give it a recognition function, which makes a recognizer`,
+            );
+        }
+
+        return;
+    }
+
     // A key in the message boxes: only a run, which gets the box.
     if (kind === "composerKey") {
         text("label");
@@ -1345,6 +1360,7 @@ function pocketFor(record) {
         sessionFilter: (spec) => add("sessionFilter", spec),
         sessionSearch: (spec) => add("sessionSearch", spec),
         composerKey: (spec) => add("composerKey", spec),
+        dictation: (spec) => add("dictation", spec),
         fence: (spec) => add("fence", spec),
         mathInline: (spec) => add("mathInline", spec),
         /** How this browser draws a surface component the module registered on the server (`web.surfaceComponent`). */
@@ -1896,6 +1912,13 @@ function added(kind) {
         .flatMap((record) => [...record.adds[kind].values()].map((spec) => ({ record, spec })));
 }
 
+// The recognizers modules give the mic (`voice.js`): the first live one, in the server's order, is used.
+setDictations(() =>
+    added("dictation")
+        .filter(({ record }) => liveRecord(record))
+        .map(({ spec }) => ({ label: spec.label, recognition: () => spec.recognition() })),
+);
+
 // The keys modules give the message boxes (`box-keys.js`), each run as its module: a failure says so in a notice.
 setBoxKeys(() =>
     added("composerKey")
@@ -2141,6 +2164,7 @@ export function moduleEntryPoints(moduleName) {
             ["sessionChips", "Session list"],
             ["status", "Status bar"],
             ["composerKey", "Keyboard shortcuts"],
+            ["dictation", "Dictation"],
         ];
 
         for (const [kind, where] of places) {
