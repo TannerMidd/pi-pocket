@@ -30,6 +30,8 @@ export interface InboxDelivery {
     attributes?: Readonly<Record<string, string>>;
     sender?: { name: string; id?: string; trusted?: boolean };
     limit?: { bucket: string; perHour: number };
+    /** How the message lands: `steer` joins the run that is going, `followUp` waits for its end, `interrupt` stops it. */
+    mode?: "steer" | "followUp" | "interrupt";
 }
 
 /** A label as one line without brackets: the message shows as `[via <label>]`. */
@@ -212,7 +214,11 @@ export class Inbox {
             await app.commands.submit(
                 target,
                 person,
-                { text: inboxText(delivery), requestId: key },
+                {
+                    text: inboxText(delivery),
+                    requestId: key,
+                    ...(delivery.mode === undefined ? {} : { mode: delivery.mode }),
+                },
                 viaLabel(delivery.via),
                 undefined,
                 checkCurrent,
