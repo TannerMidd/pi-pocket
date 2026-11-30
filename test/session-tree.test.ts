@@ -8,7 +8,10 @@ const {
     breadcrumb,
     belongsTo,
     descendantCount,
+    expandFamilyRows,
     familyAttention,
+    folderRoots,
+    INLINE_FAMILY_LIMIT,
     recentRows,
 } = families;
 
@@ -78,4 +81,106 @@ test("a missing parent has no breadcrumb; cycles and deep chains do not lose row
     assert.equal(breadcrumb(index.nodes.get(10000)), "");
     assert.equal(descendantCount(index.nodes.get(0)), 9999);
     assert.match(breadcrumb(index.nodes.get(9999)), /^… › /);
+});
+
+test("expandFamilyRows starts collapsed, draws nested connectors when expanded, caps at INLINE_FAMILY_LIMIT, and respects Folders scope", () => {
+    const sessions = [
+        { ...record(1), cwd: "/a", updatedAt: 100 },
+        { ...record(2, 1), cwd: "/a", updatedAt: 90 },
+        { ...record(3, 1), cwd: "/a", updatedAt: 80 },
+        { ...record(4, 2), cwd: "/a", updatedAt: 70 },
+        { ...record(5, 1), cwd: "/b", updatedAt: 60 },
+    ];
+    const index = familyIndex(sessions);
+    const rootRows = [{ session: sessions[0]! }];
+
+    // Starts collapsed cleanly when `expanded` is empty.
+    const collapsed = expandFamilyRows(rootRows, index, new Set());
+
+    assert.deepEqual(
+        collapsed.map((item: { row: { session: { id: number } } }) => item.row.session.id),
+        [1],
+    );
+
+    // Expanding parent 1 inserts its 3 direct children newest-first with connector branches.
+    const expanded1 = expandFamilyRows(rootRows, index, new Set([1]));
+
+    assert.deepEqual(
+        expanded1.map(
+            (item: { row: { session: { id: number } }; depth: number; branches: boolean[] }) => [
+                item.row.session.id,
+                item.depth,
+                item.branches,
+            ],
+        ),
+        [
+            [1, 0, []],
+            [2, 1, [true]],
+            [3, 1, [true]],
+            [5, 1, [false]],
+        ],
+    );
+
+    // Expanding nested child 2 draws depth-2 connectors under 2 while keeping parent 1's vertical rail alive.
+    const nested = expandFamilyRows(rootRows, index, new Set([1, 2]));
+
+    assert.deepEqual(
+        nested.map(
+            (item: { row: { session: { id: number } }; depth: number; branches: boolean[] }) => [
+                item.row.session.id,
+                item.depth,
+                item.branches,
+            ],
+        ),
+        [
+            [1, 0, []],
+            [2, 1, [true]],
+            [4, 2, [true, false]],
+            [3, 1, [true]],
+            [5, 1, [false]],
+        ],
+    );
+
+    // Folders tab keeps cross-folder child 5 as its own root and only expands same-folder children under 1.
+    const fRoots = folderRoots(sessions, index, []);
+
+    assert.deepEqual(
+        fRoots.map((s: { id: number }) => s.id),
+        [1, 5],
+    );
+    const sameFolderExpanded = expandFamilyRows(rootRows, index, new Set([1]), {
+        sameFolder: true,
+    });
+
+    assert.deepEqual(
+        sameFolderExpanded.map((item: { row: { session: { id: number } } }) => item.row.session.id),
+        [1, 2, 3],
+    );
+
+    // Large family caps inline children at INLINE_FAMILY_LIMIT and appends a "+N more" item with a closing elbow.
+    const many = [
+        record(100),
+        ...Array.from({ length: INLINE_FAMILY_LIMIT + 5 }, (_, i) => ({
+            ...record(200 + i, 100),
+            updatedAt: 500 + i,
+        })),
+    ];
+    const manyIndex = familyIndex(many);
+    const capped = expandFamilyRows([{ session: many[0]! }], manyIndex, new Set([100]));
+
+    assert.equal(capped.length, 1 + INLINE_FAMILY_LIMIT + 1);
+    assert.equal(capped.at(-1).kind, "more");
+    assert.equal(capped.at(-1).count, 5);
+    assert.deepEqual(capped.at(-1).branches, [false]);
+    assert.deepEqual(capped.at(-2).branches, [true]);
+
+    // Recent shortcuts omit a child that is already visible inside an expanded parent.
+    const rCollapsed = recentRows(sessions, index, [], 2, new Set());
+    const rExpanded = recentRows(sessions, index, [], 2, new Set([1]));
+
+    assert.deepEqual(
+        rCollapsed.shortcuts.map((s: { id: number }) => s.id),
+        [2],
+    );
+    assert.deepEqual(rExpanded.shortcuts, []);
 });

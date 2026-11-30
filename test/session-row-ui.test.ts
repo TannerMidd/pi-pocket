@@ -559,7 +559,7 @@ test(
 );
 
 test(
-    "a family opens in the index and only the selected child joins the sidebar",
+    "linked sessions start collapsed, expand and collapse inline with connectors, and reset collapsed on reload",
     real,
     async () => {
         const parent = await newSession(app);
@@ -580,25 +580,49 @@ test(
                 `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
             ),
             true,
+            "children start collapsed on load",
         );
-        await page.click({ selector: row(parent) + " .session-fold" });
-        await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
-            await inPage<number>(
-                'return document.querySelectorAll(".family-explorer .session-row").length',
+            await inPage<string | null>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(row(parent) + " .session-fold")}).getAttribute("aria-expanded"))`,
             ),
-            2,
+            "false",
         );
-        const child = '.family-explorer .session-row[data-id="' + kids[0] + '"] .session';
 
-        await page.click({ selector: child });
-        await page.waitFor({ selector: ".family-context .lead-route" });
+        // Clicking the count button expands linked children inline with connector lines.
+        await page.click({ selector: row(parent) + " .session-fold" });
         await page.waitFor({ selector: row(kids[0]!) });
+        await page.waitFor({ selector: row(kids[1]!) });
+        const connectors = await inPage<{ expanded: string | null; branches: number }>(
+            `return JSON.stringify({
+                expanded: document.querySelector(${JSON.stringify(row(parent) + " .session-fold")}).getAttribute("aria-expanded"),
+                branches: document.querySelectorAll(${JSON.stringify(`${row(kids[0]!)} .session-branches, ${row(kids[1]!)} .session-branches`)}).length,
+            })`,
+        );
+
+        assert.equal(connectors.expanded, "true");
+        assert.equal(connectors.branches, 2, "each expanded child draws its connector line");
+
+        // Clicking again collapses them cleanly.
+        await page.click({ selector: row(parent) + " .session-fold" });
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
+                ),
+            "children collapsed again",
+        );
+
+        // Expand, then reload: starts collapsed cleanly again.
+        await page.click({ selector: row(parent) + " .session-fold" });
+        await page.waitFor({ selector: row(kids[0]!) });
+        await fresh();
         assert.equal(
             await inPage<boolean>(
-                `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[1]!))}))`,
+                `return JSON.stringify(!document.querySelector(${JSON.stringify(row(kids[0]!))}))`,
             ),
             true,
+            "starts collapsed cleanly after reload",
         );
     },
 );
@@ -851,7 +875,7 @@ test(
                 `);
 
                 assert.equal(report.count, "1,234", `${what}: the count shows`);
-                assert.equal(report.label, "Browse 1234 linked sessions", what);
+                assert.equal(report.label, "Expand 1234 linked sessions", what);
                 assert.ok(report.inside, `${what}: the count is inside the row's own line`);
                 assert.equal(report.height, report.plain, `${what}: one line, as a plain row is`);
                 assert.equal(report.second, false, `${what}: no second line`);
@@ -868,9 +892,17 @@ test(
             }
         }
 
-        // A tap on it opens the family's index, as it always has.
+        // A tap expands the first 12 inline with a "+1,222 more" row that opens the full family index.
         await fresh();
         await page.click({ selector: `${row(parent)} .session-fold` });
+        await page.waitFor({ selector: `${list} [data-family-open="more-${parent}"]` });
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(`${list} [data-family-open="more-${parent}"]`)}).textContent.trim())`,
+            ),
+            "+1,222 more",
+        );
+        await page.click({ selector: `${list} [data-family-open="more-${parent}"]` });
         await page.waitFor({ selector: ".family-explorer .session-row" });
         assert.equal(
             await inPage<string>(

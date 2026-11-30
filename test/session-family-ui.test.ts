@@ -156,19 +156,20 @@ for (const mobile of [false, true]) {
             await p.press("Control+b");
         }
 
-        const browse = sidebar + ' [data-family-open="row-' + lead + '"]';
+        const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
+        const more = sidebar + ' [data-family-open="more-' + lead + '"]';
 
-        await wait(p, browse);
+        await wait(p, toggle);
         assert.equal(
             await get(p, `document.querySelectorAll(${q(sidebar + " .session-row")}).length`),
             5,
             "two roots, two shortcuts and the open child",
         );
         await p.press("Tab");
-        await run(p, "document.querySelector(" + q(browse) + ").focus()");
+        await run(p, "document.querySelector(" + q(toggle) + ").focus()");
         assert.equal(
-            await get(p, "document.querySelector(" + q(browse) + ").getAttribute('aria-label')"),
-            "Browse 1391 linked sessions",
+            await get(p, "document.querySelector(" + q(toggle) + ").getAttribute('aria-label')"),
+            "Expand 1391 linked sessions",
         );
         const control = await get<{
             hit: number;
@@ -179,7 +180,7 @@ for (const mobile of [false, true]) {
         }>(
             p,
             `(() => {
-                const btn = document.querySelector(${q(browse)});
+                const btn = document.querySelector(${q(toggle)});
                 const label = btn.querySelector('.family-browse-label');
                 const style = getComputedStyle(label);
                 const hit = btn.getBoundingClientRect();
@@ -209,8 +210,10 @@ for (const mobile of [false, true]) {
             4,
         );
         await enter(p, '[aria-label="Back from session index"]');
-        await wait(p, browse);
-        await enter(p, browse);
+        await wait(p, toggle);
+        await enter(p, toggle);
+        await wait(p, more);
+        await enter(p, more);
         await wait(p, explorer + " .session-row");
         assert.equal(
             await get(p, "document.querySelector('.family-range').textContent"),
@@ -278,7 +281,7 @@ for (const mobile of [false, true]) {
             "Night legend",
         );
         await run(p, "history.back()");
-        await wait(p, browse);
+        await wait(p, toggle);
 
         if (mobile) {
             await p.press("Escape");
