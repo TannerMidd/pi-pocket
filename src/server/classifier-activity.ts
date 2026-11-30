@@ -100,9 +100,13 @@ export async function classifyFor(
 ): Promise<Answers | undefined> {
     const activity = active.get(classify);
     const started = performance.now();
-    const result = await withDeadline(async () => {
+    const result = await withDeadline(async (signal) => {
         try {
-            return { answers: await classify(request) };
+            return {
+                answers: await (
+                    classify as (req: ClassifyRequest, signal?: AbortSignal) => Promise<Answers>
+                )(request, signal),
+            };
         } catch {
             return { answers: undefined };
         }

@@ -17,8 +17,9 @@ import { type ClientRequest, createServer, request as httpRequest, type Server }
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { defang } from "../src/server/fence.ts";
-import { LEFT_OUT, screen } from "../src/server/hooks.ts";
+import { askedMode, LEFT_OUT, screen } from "../src/server/hooks.ts";
 import { createHandler } from "../src/server/http.ts";
 import { hookReads, readingNow } from "../src/server/http/hook-routes.ts";
 
@@ -502,6 +503,171 @@ test("a post that does not go gives its place in the hour back", async () => {
     assert.equal((await post()).status, 202);
     await until(async () => !app.isBusy(id) && (await messages(id)).length === 1, "Pi to answer");
     await app.commands.removeHook(owner(app), hook.id);
+});
+
+test("a post may say how it lands, and its words go alone", async () => {
+    // Only steer and followUp (via deliveries never interrupt); a typo in a mode envelope is refused.
+    for (const mode of ["steer", "followUp"] as const) {
+        assert.deepEqual(askedMode({ json: { text: "x", mode } }), { mode });
+    }
+
+    for (const bad of [null, "interrupt", "Steer", "queue", 1, ["steer"], { mode: "steer" }]) {
+        assert.match(
+            askedMode({ json: { text: "x", mode: bad } }).error ?? "",
+            /mode must be one of/,
+        );
+    }
+
+    assert.deepEqual(askedMode({ json: { text: "x" } }), {});
+    assert.deepEqual(askedMode({}), {});
+    assert.deepEqual(askedMode({ json: "plain text" }), {});
+    // Richer third-party payloads that happen to carry their own `mode` field pass through untouched.
+    assert.deepEqual(
+        askedMode({ json: { id: "cs_123", mode: "payment", status: "complete" } }),
+        {},
+    );
+    assert.deepEqual(askedMode({ json: { text: "paid", mode: "live", id: 1 } }), {});
+
+    const id = await newSession(app);
+    const hook = await app.commands.addHook(owner(app), { target: Number(id), name: "Mode" });
+    const post = (body: object) =>
+        fetch(`${base}${hook.path}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+        });
+
+    assert.equal((await post({ text: "deploy failed", mode: null })).status, 400);
+    assert.equal((await post({ text: "deploy failed", mode: "sideways" })).status, 400);
+    assert.equal((await post({ text: "deploy failed", mode: "interrupt" })).status, 400);
+    await assert.rejects(
+        app.inbox.deliver(id, {
+            by: owner(app).id,
+            via: "test",
+            payload: "bad",
+            key: "bad-mode",
+            mode: "interrupt" as never,
+        }),
+        (error: unknown) =>
+            error instanceof Error &&
+            (error as { status?: number }).status === 400 &&
+            /mode is steer or followUp/.test(error.message),
+    );
+
+    const modes: (string | undefined)[] = [];
+    const submit = app.commands.submit.bind(app.commands);
+
+    app.commands.submit = async (...args) => {
+        modes.push(args[2].mode);
+
+        return await submit(...args);
+    };
+
+    try {
+        assert.equal((await post({ text: "deploy failed on main", mode: "steer" })).status, 202);
+        assert.equal(
+            (await post({ id: "cs_123", mode: "payment", status: "complete" })).status,
+            202,
+        );
+    } finally {
+        app.commands.submit = submit;
+    }
+
+    assert.deepEqual(modes, ["steer", undefined]);
+    await until(async () => !app.isBusy(id) && (await messages(id)).length === 2, "Pi to answer");
+
+    const [steered, thirdParty] = await messages(id);
+
+    // The words, and not the body around them: a message that steers carries no envelope.
+    assert.match(steered ?? "", /deploy failed on main/);
+    assert.equal(/"mode"|\{"text"/.test(steered ?? ""), false);
+    assert.match(thirdParty ?? "", /"mode":"payment"/);
+
+    // GitHub hooks never treat their payload as a mode envelope.
+    const ghHook = await app.commands.addHook(owner(app), {
+        target: Number(id),
+        name: "GH Mode",
+        signed: true,
+    });
+
+    assert.equal((await github(ghHook, "push", { text: "hi", mode: "sideways" })).status, 202);
+    await until(async () => !app.isBusy(id) && (await messages(id)).length === 3, "Pi to answer");
+    await app.commands.removeHook(owner(app), ghHook.id);
+    await app.commands.removeHook(owner(app), hook.id);
+});
+
+test("a webhook with mode steer reaches a busy run after its current tool round", async () => {
+    let calls = 0;
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    const firstTurn = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+    });
+    let startedFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+        startedFirst = resolve;
+    });
+
+    const steerModel = scriptedModel(async (request) => {
+        calls += 1;
+
+        if (calls === 1) {
+            startedFirst();
+            await firstTurn;
+
+            return fauxAssistantMessage([fauxToolCall("read", { path: "package.json" })], {
+                stopReason: "toolUse",
+            });
+        }
+
+        const texts = request.messages
+            .filter((message) => message.role === "user")
+            .map((message) =>
+                typeof message.content === "string"
+                    ? message.content
+                    : message.content
+                          .filter((part) => part.type === "text")
+                          .map((part) => part.text)
+                          .join("\n"),
+            );
+
+        seen.push(texts.join("\n---\n"));
+
+        return fauxAssistantMessage([fauxText("handled")]);
+    });
+    const steerApp = await openApp(steerModel, join(root, "hooks-steer-busy"));
+
+    try {
+        const id = await newSession(steerApp);
+        const hook = await steerApp.commands.addHook(owner(steerApp), {
+            target: Number(id),
+            name: "Deploy",
+        });
+
+        await steerApp.commands.submit(id, owner(steerApp), {
+            text: "start working",
+            requestId: "busy-1",
+        });
+        await firstStarted;
+
+        // While the first turn is still running, steer via webhook.
+        const answer = await steerApp.hooks.deliver(hook.id, {
+            secret: hook.path.split("/").at(-1),
+            headers: { "content-type": "application/json" },
+            body: Buffer.from(JSON.stringify({ text: "deploy failed urgently", mode: "steer" })),
+        });
+
+        assert.equal(answer.status, 202);
+        releaseFirst();
+
+        await until(() => !steerApp.isBusy(id) && calls >= 2, "steered run to finish");
+
+        // The steered webhook joined the active run right after its tool call, inside the second model request.
+        assert.equal(calls, 2);
+        assert.match(seen[0] ?? "", /deploy failed urgently/);
+    } finally {
+        await steerApp.close();
+    }
 });
 
 test("ids from addresses name only real hooks", async () => {

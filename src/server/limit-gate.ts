@@ -32,6 +32,7 @@ import {
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import {
     classify,
+    isGatewayLimit,
     messageStatus,
     type ResponseFacts,
     responseFacts,
@@ -955,7 +956,9 @@ export class LimitGate {
 
     /** The closed shared gate a request for this model meets: its account's first, then its model's. */
     #closed(model: Model<Api>): Gate | undefined {
-        const keys = [this.#accountKey(model.provider), this.#modelKey(model.provider, model.id)];
+        const keys = isGatewayLimit(model.provider, model.id)
+            ? [this.#modelKey(model.provider, model.id)]
+            : [this.#accountKey(model.provider), this.#modelKey(model.provider, model.id)];
 
         for (const key of keys) {
             const gate = this.#gates.get(key);
@@ -1449,7 +1452,7 @@ export class LimitGate {
             }));
 
         try {
-            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, gates }), { mode: 0o600 });
+            writeFileSync(`${file}.tmp`, JSON.stringify({ version: 3, gates }), { mode: 0o600 });
             renameSync(`${file}.tmp`, file);
         } catch (error) {
             this.#deps.log(`Provider limits not saved: ${String(error)}`);
@@ -1475,7 +1478,10 @@ export class LimitGate {
         try {
             const saved = JSON.parse(text) as { version?: unknown; gates?: unknown };
 
-            if ((saved.version !== 1 && saved.version !== 2) || !Array.isArray(saved.gates)) {
+            if (
+                (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
+                !Array.isArray(saved.gates)
+            ) {
                 return;
             }
 
@@ -1488,8 +1494,13 @@ export class LimitGate {
                     saved.version === 1 &&
                     gate?.provider === "anthropic" &&
                     gate.scope === "account";
+                // Before 0.31.3 a gateway usage limit was kept as the whole provider's: one canary finds out again.
+                const gateway =
+                    (saved.version === 1 || saved.version === 2) &&
+                    gate?.scope === "account" &&
+                    isGatewayLimit(gate.provider, gate.modelId);
 
-                if (gate !== undefined && !fable) {
+                if (gate !== undefined && !fable && !gateway) {
                     this.#gates.set(gate.key, gate);
                 }
             }

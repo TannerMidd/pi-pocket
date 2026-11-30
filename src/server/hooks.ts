@@ -141,6 +141,47 @@ export function contentOf(post: Post): { raw: string; json?: unknown } {
     }
 }
 
+/** The modes a post may ask for: a webhook can steer the run that is going or queue after it (never interrupt). */
+const MODES = ["steer", "followUp"] as const;
+
+type Mode = (typeof MODES)[number];
+
+/**
+ * How a post asks to land, if it does: a `{ mode, text? }` JSON envelope. Richer JSON payloads from third-party
+ * services (which may carry their own `mode` field) pass through untouched. A bad value in the envelope is refused,
+ * with the reason, so a typo cannot change how a message lands.
+ */
+export function askedMode(content: { json?: unknown }): { mode?: Mode; error?: string } {
+    const body = content.json;
+
+    if (body === undefined || body === null || typeof body !== "object" || Array.isArray(body)) {
+        return {};
+    }
+
+    const keys = Object.keys(body);
+
+    if (!keys.every((key) => key === "mode" || key === "text")) {
+        return {};
+    }
+
+    const raw = (body as { mode?: unknown }).mode;
+
+    if (raw === undefined) {
+        return {};
+    }
+
+    return MODES.includes(raw as Mode)
+        ? { mode: raw as Mode }
+        : { error: `mode must be one of ${MODES.join(", ")}` };
+}
+
+/** The words a post that asks for a mode carries: its `text`, which stands in place of the whole body. */
+function askedText(content: { json?: unknown }): string | undefined {
+    const text = (content.json as { text?: unknown } | undefined)?.text;
+
+    return typeof text === "string" && text.trim() !== "" ? text : undefined;
+}
+
 function payloadRaw(content: { raw: string; json?: unknown }): string {
     return content.json === undefined ? content.raw : JSON.stringify(trimPayload(content.json));
 }
@@ -617,6 +658,12 @@ export class Hooks {
         }
 
         const content = contentOf(post);
+        // Only a non-GitHub hook's `{ mode, text? }` envelope asks how a post lands; GitHub payloads pass through.
+        const asked = hook.signed === true || event !== undefined ? {} : askedMode(content);
+
+        if (asked.error !== undefined) {
+            throw new HttpError(400, asked.error);
+        }
 
         // What a stranger wrote in an issue, a comment, or a fork's PR is not for Pi, unless the hook's person said
         // anyone: a post they started is dropped, and their words in any other post are left out.
@@ -649,9 +696,13 @@ export class Hooks {
                 instructions: hook.instructions,
                 tag: PAYLOAD_TAG,
                 ...(what === "" ? {} : { attributes: { event: what } }),
-                // Raw: the inbox makes it safe between the tags and cuts it.
-                payload: payloadRaw(content),
+                // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
+                // words alone, so the sender's envelope does not reach the session.
+                payload:
+                    (asked.mode === undefined ? undefined : askedText(content)) ??
+                    payloadRaw(content),
                 key,
+                ...(asked.mode === undefined ? {} : { mode: asked.mode }),
                 limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
             })
             .catch((error: unknown) => {

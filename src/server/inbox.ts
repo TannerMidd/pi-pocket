@@ -30,6 +30,8 @@ export interface InboxDelivery {
     attributes?: Readonly<Record<string, string>>;
     sender?: { name: string; id?: string; trusted?: boolean };
     limit?: { bucket: string; perHour: number };
+    /** How the message lands: `steer` joins the run that is going, `followUp` waits for its end. */
+    mode?: "steer" | "followUp";
 }
 
 /** A label as one line without brackets: the message shows as `[via <label>]`. */
@@ -147,6 +149,10 @@ function check(delivery: InboxDelivery): void {
     ) {
         fail("limit is a bucket name and a whole number of messages an hour");
     }
+
+    if (delivery.mode !== undefined && delivery.mode !== "steer" && delivery.mode !== "followUp") {
+        fail("mode is steer or followUp");
+    }
 }
 
 export class Inbox {
@@ -212,7 +218,11 @@ export class Inbox {
             await app.commands.submit(
                 target,
                 person,
-                { text: inboxText(delivery), requestId: key },
+                {
+                    text: inboxText(delivery),
+                    requestId: key,
+                    ...(delivery.mode === undefined ? {} : { mode: delivery.mode }),
+                },
                 viaLabel(delivery.via),
                 undefined,
                 checkCurrent,
