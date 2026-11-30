@@ -82,16 +82,20 @@ export type ClassifyRuntime = Pick<
 
 /** Run one call with a deadline: its value, or undefined when it failed or ran out of time, so the caller goes on. */
 export async function withDeadline<T>(
-    run: () => Promise<T>,
+    run: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
 ): Promise<T | undefined> {
+    const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
 
     try {
         return await Promise.race([
-            run(),
+            run(controller.signal),
             new Promise<undefined>((resolve) => {
-                timer = setTimeout(() => resolve(undefined), timeoutMs);
+                timer = setTimeout(() => {
+                    controller.abort();
+                    resolve(undefined);
+                }, timeoutMs);
             }),
         ]);
     } catch {
@@ -254,7 +258,10 @@ function classifierOf(models: ClassifyRuntime, spec: string): ClassifierModel<Cl
 
 /** Minimal local classifier runner accepted by `classifyThrough` for `local/pulse-nano`. */
 export interface LocalClassifierRunner {
-    classify(request: ClassifyRequest): Promise<Record<string, ClassifierAnswer>>;
+    classify(
+        request: ClassifyRequest,
+        signal?: AbortSignal,
+    ): Promise<Record<string, ClassifierAnswer>>;
 }
 
 /**
@@ -269,6 +276,7 @@ export async function classifyThrough(
     request: ClassifyRequest,
     shared?: string,
     local?: LocalClassifierRunner,
+    signal?: AbortSignal,
 ): Promise<Record<string, ClassifierAnswer>> {
     checkRequest(request);
 
@@ -285,7 +293,7 @@ export async function classifyThrough(
             );
         }
 
-        return local.classify(request);
+        return local.classify(request, signal);
     }
 
     const model = classifierOf(models, spec);

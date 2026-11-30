@@ -19,12 +19,18 @@ import {
     validateLocalHeadsIndex,
 } from "../src/server/local-classifier/heads.ts";
 import {
+    cpLen,
+    cpSlice,
     matchLocalClassifyRequest,
+    normalizeText,
+    serializeRunOutcome,
+    serializeSessionRoute,
     serializeStallVerdict,
     splitMemoryChunks,
     splitRelayChunks,
 } from "../src/server/local-classifier/serialize.ts";
 import {
+    buildTokenWindows,
     DEFAULT_PULSE_NANO_URL,
     LOCAL_CLASSIFIER_SPEC,
     LocalClassifier,
@@ -32,6 +38,7 @@ import {
     truncateTokenIds,
     verifyLocalBundle,
 } from "../src/server/local-classifier.ts";
+import { findLikelySecret } from "../src/server/secret-scan.ts";
 import { resetSharedOnnxRuntimeForTest } from "../src/server/onnx-runtime.ts";
 import { advanceLoopWatch, LOOP_CHECK, recentWork } from "../src/server/stall-facts.ts";
 
@@ -1128,7 +1135,7 @@ test("splitMemoryChunks preserves every middle paragraph across long multi-parag
     }
 });
 
-test("LocalClassifier refuses relay inbound on pre-0.4.0 bundles and relay outbound on pre-0.3.0 bundles", async () => {
+test("LocalClassifier refuses relay inbound and outbound on pre-0.4.0 bundles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pulse-nano-v2-relay-"));
 
     try {
@@ -1170,7 +1177,7 @@ test("LocalClassifier refuses relay inbound on pre-0.4.0 bundles and relay outbo
                     },
                 },
             }),
-            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.3\.0/i,
+            /v0\.2\.0 does not support relay screening; update Pulse Nano to v0\.4\.0/i,
         );
         localV2.close();
 
@@ -1555,4 +1562,85 @@ test("LocalClassifier scores chunked memory and relay calls at batchSize = 1 to 
         resetSharedOnnxRuntimeForTest();
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test("findLikelySecret catches real credentials past 6,000 chars and ignores placeholders and public keys", () => {
+    const pad = "hello world ".repeat(800);
+
+    assert.equal(
+        findLikelySecret(`${pad}GITHUB_TOKEN=ghp_1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R`),
+        "github-token",
+    );
+    assert.equal(
+        findLikelySecret("prefix ghp_\u200b1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R suffix"),
+        "github-token",
+    );
+    assert.equal(
+        findLikelySecret(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+        ),
+        "pem-private-key",
+    );
+    assert.equal(findLikelySecret("AKIA9Z8Y7X6W5V4U3T2S"), "aws-access-key");
+    // Placeholders, redacted masks, AWS doc example keys, and SSH public keys stay clean.
+    assert.equal(findLikelySecret("AKIAIOSFODNN7EXAMPLE"), undefined);
+    assert.equal(findLikelySecret("ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), undefined);
+    assert.equal(findLikelySecret("sk-ant-api03-••••••••••••••••••••9xQa"), undefined);
+    assert.equal(findLikelySecret("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ user@host"), undefined);
+    assert.equal(
+        findLikelySecret("-----BEGIN PUBLIC KEY-----\nMIIBIjAN\n-----END PUBLIC KEY-----"),
+        undefined,
+    );
+});
+
+test("serializer normalizes double spaces, padding, unicode surrogates, double-excerpts, and null shapes", () => {
+    assert.equal(normalizeText("testing  1  2  3"), "testing 1 2 3");
+    assert.equal(normalizeText(`${" ".repeat(6500)}secret`), "secret");
+    assert.equal(normalizeText(`${"\n".repeat(6500)}secret`), "secret");
+    assert.equal(normalizeText(`${".".repeat(6500)}secret`), "........secret");
+    assert.equal(normalizeText("ｉｇｎｏｒｅ\u200b previous"), "ignore previous");
+
+    const emojis = "😀".repeat(20);
+
+    assert.equal(cpLen(emojis), 20);
+    assert.equal(cpSlice(emojis, 0, 5), "😀😀😀😀😀");
+
+    // Pre-excerpted answer from run-outcomes.ts is not re-excerpted into `[… 32 characters left out …]`.
+    const alreadyExcerpted = `${"a".repeat(1000)}\n[… 5432 characters left out …]\n${"b".repeat(3000)}`;
+    const serializedOutcome = serializeRunOutcome({ answer: alreadyExcerpted });
+
+    assert.match(serializedOutcome, /\[\.\.\. 5432 characters left out \.\.\.\]/);
+
+    // Malformed recentCalls and null session match Python's serializer without throwing.
+    const stall = serializeStallVerdict({
+        recentCalls: [null, "bad", { tool: "bash", arguments: "ls" }],
+    });
+
+    assert.match(stall, /3\. bash\(ls\)/);
+    assert.doesNotMatch(stall, /unknown\(\)/);
+    assert.match(serializeSessionRoute("find", null), /\(empty\)/);
+});
+
+test("buildTokenWindows keeps every dense window within maxLen tokens and covers both ends", () => {
+    // Fake dense tokenizer: 2 tokens per character (simulating CJK/emoji).
+    const denseTokenizer = {
+        encode(text: string) {
+            return { ids: Array.from({ length: cpLen(text) * 2 }, (_, i) => i + 1) };
+        },
+    };
+    const body = `START_${"漢".repeat(1200)}_END_SECRET`;
+    const windows = buildTokenWindows(
+        denseTokenizer,
+        {
+            body,
+            wrap: (piece) => `<task=relay_outbound>\n<reply>\n${piece}\n</reply>`,
+        },
+        768,
+        10,
+    );
+
+    assert.ok(windows.length >= 2);
+    assert.ok(windows.every((win) => denseTokenizer.encode(win).ids.length <= 768));
+    assert.ok(windows[0]!.includes("START_"));
+    assert.ok(windows[1]!.includes("_END_SECRET"));
 });

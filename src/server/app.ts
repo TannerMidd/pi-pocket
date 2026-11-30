@@ -1076,13 +1076,14 @@ export class PocketApp {
             subagentModels: () => this.config.subagentModels,
             modelProblem: (ref, fresh) => this.providers.problem(ref, fresh),
             classifierModel: () => this.config.classifierModel,
-            classify: (request) =>
+            classify: ((request: Parameters<PocketHost["classify"]>[0], signal?: AbortSignal) =>
                 classifyThrough(
                     this.models,
                     request,
                     this.config.classifierModel,
                     this.localClassifier,
-                ),
+                    signal,
+                )) as PocketHost["classify"],
             registerModelProvider: (provider, config) =>
                 this.#registerModelProvider(provider, config),
             registerWorkspaceProvider: (scheme, provider) =>
