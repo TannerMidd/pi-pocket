@@ -352,6 +352,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     await writeFile(
                         join(folder, "manifest.json"),
                         `${JSON.stringify(manifest, null, 2)}\n`,
+                        { mode: 0o600 },
                     );
                 });
             }
