@@ -47,13 +47,13 @@ export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
 
 /** Default release base URL hosting `manifest.json` and the verified bundle files. */
 export const DEFAULT_PULSE_NANO_URL =
-    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.4.0";
+    "https://github.com/TannerMidd/pulse-nano/releases/download/v0.5.0";
 
-/** Pinned manifest digest for the default Pulse Nano v0.4.0 release so the host is a transport, not a trust root. */
+/** Pinned manifest digest for the default Pulse Nano v0.5.0 release so the host is a transport, not a trust root. */
 export const PINNED_PULSE_NANO_MANIFEST = Object.freeze({
-    version: "0.4.0",
-    bytes: 914,
-    sha256: "7bfe23bf653470b6ad4632e25bc981ff00dbe2bf3a736631398f9c1694c44880",
+    version: "0.5.0",
+    bytes: 1028,
+    sha256: "17560b5d96667935ccc43688af54417027f9318471afe818bea325e14efaa719",
 });
 
 /** Pinned npm versions installed on demand into `<dataDir>/models/pulse-nano-runtime/`. */
