@@ -38,6 +38,9 @@ class HushRecognition {
     #stopping = false;
     #aborted = false;
     #ended = false;
+    #capture = undefined;
+    /** Stopped, and the worklet's last samples are in: the next request ends the dictation. */
+    #flushed = false;
     #forget;
 
     constructor(pocket, active) {
@@ -58,8 +61,35 @@ class HushRecognition {
         }
 
         this.#stopping = true;
-        this.#release();
-        this.#send();
+
+        const capture = this.#capture;
+        let done = false;
+
+        // The last words: what the worklet still holds (or nothing, if it does not answer soon), then the end.
+        const end = (last) => {
+            if (!done) {
+                done = true;
+                this.#flushed = true;
+
+                if (last?.length > 0) {
+                    this.#chunks.push(last);
+                    this.#queued += last.length;
+                }
+
+                this.#release();
+                this.#send();
+            }
+        };
+
+        if (capture === undefined || this.#aborted) {
+            end();
+
+            return;
+        }
+
+        capture.port.onmessage = ({ data }) => end(data?.last);
+        capture.port.postMessage("flush");
+        setTimeout(end, 200);
     }
 
     abort() {
@@ -116,6 +146,8 @@ class HushRecognition {
 
         const capture = new AudioWorkletNode(context, "hush-capture", { numberOfOutputs: 0 });
 
+        this.#capture = capture;
+
         capture.port.onmessage = ({ data }) => {
             if (!this.#stopping) {
                 this.#chunks.push(data);
@@ -136,7 +168,7 @@ class HushRecognition {
         this.#sending = true;
 
         try {
-            while (!this.#ended && (this.#queued >= SEND_SAMPLES || this.#stopping)) {
+            while (!this.#ended && (this.#queued >= SEND_SAMPLES || this.#flushed)) {
                 // Up to three seconds a request: the server takes four at most.
                 const taken = [];
                 let count = 0;
@@ -158,7 +190,7 @@ class HushRecognition {
 
                 this.#queued -= count;
 
-                const end = this.#stopping && this.#chunks.length === 0;
+                const end = this.#flushed && this.#chunks.length === 0;
 
                 // Stopped before a word went out: nothing to close.
                 if (end && this.#stream === undefined && samples.length === 0) {

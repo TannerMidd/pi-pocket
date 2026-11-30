@@ -7,11 +7,13 @@
  * `{ id, op: "close", stream }`. Answers: `{ id, final: string[], partial: string }`, or `{ id, error }`. The first
  * line out is `{ ready: true }` once the model is loaded, or `{ fatal }`.
  *
- * Usage: node engine.ts <runtime folder> <model folder>
+ * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
+ *
+ * Usage: node engine.cjs <runtime folder> <model folder>
  */
-import { createRequire } from "node:module";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
+const { createRequire } = require("node:module");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
 
 const RATE = 16_000;
 /** Words still coming are recognised again after this much new audio, or a sixth of the phrase when that is more. */
@@ -21,32 +23,13 @@ const MAX_PHRASE_SECONDS = 20;
 /** The voice detector's window, in samples. */
 const WINDOW = 512;
 
-type Segment = { start: number; samples: Float32Array };
-type Vad = {
-    acceptWaveform(samples: Float32Array): void;
-    isEmpty(): boolean;
-    isDetected(): boolean;
-    front(external?: boolean): Segment;
-    pop(): void;
-    flush(): void;
-};
-type Recognizer = {
-    createStream(): { acceptWaveform(wave: { samples: Float32Array; sampleRate: number }): void };
-    decode(stream: unknown): void;
-    getResult(stream: unknown): { text: string };
-};
-type Sherpa = {
-    OfflineRecognizer: new (config: object) => Recognizer;
-    Vad: new (config: object, bufferSeconds: number) => Vad;
-};
-
-const [runtime, model] = process.argv.slice(2) as [string, string];
-const send = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
-let sherpa: Sherpa;
-let recognizer: Recognizer;
+const [runtime, model] = process.argv.slice(2);
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+let sherpa;
+let recognizer;
 
 try {
-    sherpa = createRequire(join(runtime, "package.json"))("sherpa-onnx-node") as Sherpa;
+    sherpa = createRequire(join(runtime, "package.json"))("sherpa-onnx-node");
     recognizer = new sherpa.OfflineRecognizer({
         featConfig: { sampleRate: RATE, featureDim: 128 },
         modelConfig: {
@@ -68,7 +51,7 @@ try {
     process.exit(1);
 }
 
-function recognise(samples: Float32Array): string {
+function recognise(samples) {
     if (samples.length < RATE / 10) {
         return "";
     }
@@ -106,7 +89,7 @@ class Listening {
     partial = "";
     sinceRecognised = 0;
 
-    hear(samples: Float32Array): { final: string[]; partial: string } {
+    hear(samples) {
         const phrase = new Float32Array(this.phrase.length + samples.length);
 
         phrase.set(this.phrase);
@@ -115,7 +98,7 @@ class Listening {
         this.sinceRecognised += samples.length;
 
         // One window at a time: given more at once, the detector puts the start of a phrase too late.
-        const final: string[] = [];
+        const final = [];
 
         for (let at = 0; at < samples.length; at += WINDOW) {
             this.vad.acceptWaveform(samples.subarray(at, at + WINDOW));
@@ -143,8 +126,8 @@ class Listening {
     }
 
     /** The phrases the detector settled: each recognised once, as a whole. */
-    settled(): string[] {
-        const final: string[] = [];
+    settled() {
+        const final = [];
 
         while (!this.vad.isEmpty()) {
             const segment = this.vad.front(false);
@@ -166,23 +149,23 @@ class Listening {
         return final;
     }
 
-    drop(count: number) {
+    drop(count) {
         const cut = Math.max(0, Math.min(count, this.phrase.length));
 
         this.phrase = this.phrase.slice(cut);
         this.offset += cut;
     }
 
-    end(): { final: string[]; partial: string } {
+    end() {
         this.vad.flush();
 
         return { final: this.settled(), partial: "" };
     }
 }
 
-const streams = new Map<string, Listening>();
+const streams = new Map();
 
-function pcm(base64: unknown): Float32Array {
+function pcm(base64) {
     if (typeof base64 !== "string") {
         throw new Error("pcm is base64 text");
     }
@@ -200,15 +183,10 @@ function pcm(base64: unknown): Float32Array {
 send({ ready: true });
 
 createInterface({ input: process.stdin }).on("line", (line) => {
-    let id: unknown;
+    let id;
 
     try {
-        const request = JSON.parse(line) as {
-            id: unknown;
-            op: string;
-            stream: string;
-            pcm?: string;
-        };
+        const request = JSON.parse(line);
 
         id = request.id;
 

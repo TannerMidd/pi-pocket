@@ -330,9 +330,14 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             return ready;
         }
 
+        // This version is gone (turned off, or replaced): a piece still waiting must not start another engine.
+        if (stop.signal.aborted) {
+            return Promise.reject(new Error("Hush is off."));
+        }
+
         const child = spawn(
             process.execPath,
-            [join(import.meta.dirname, "hush", "engine.ts"), runtime, model],
+            [join(import.meta.dirname, "hush", "engine.cjs"), runtime, model],
             { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
         );
         let buffer = "";
@@ -407,7 +412,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
         const child = engine;
 
-        if (child === undefined) {
+        if (child === undefined || stop.signal.aborted) {
             throw new Error("The speech engine stopped.");
         }
 
