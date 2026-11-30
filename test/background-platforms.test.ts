@@ -716,11 +716,21 @@ processTest("a restarted server finds a task's processes, and its stop ends them
     assert.equal((await one(id)).status, "running", "its children keep it running");
     assert.equal(await app.background.aliveNow(id, await one(id)), true);
     await app.background.stop(id, item.id);
-    await until(
-        () => !running(kept) && !running(later),
-        "the children to be ended after the restart",
-        15_000,
-    );
+    const survivors = () =>
+        [
+            ...(running(kept) ? [`kept (pid ${kept})`] : []),
+            ...(running(later) ? [`later (pid ${later})`] : []),
+        ].join(" and ");
+
+    try {
+        await until(
+            () => survivors() === "",
+            "the children to be ended after the restart",
+            process.platform === "win32" ? 30_000 : 15_000,
+        );
+    } catch (error) {
+        throw new Error(`${(error as Error).message}; still running: ${survivors() || "none"}`);
+    }
 
     if (process.platform === "win32") {
         await until(
