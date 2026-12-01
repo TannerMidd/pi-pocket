@@ -1101,6 +1101,7 @@ export class PocketApp {
             },
             fetchPublic: createPublicFetch(),
             requesterOf: (conversationId) => this.attribution.requesterOf(conversationId),
+            requesterWrote: (conversationId) => this.attribution.requesterWrote(conversationId),
             roleOf: (personId) => this.config.userById(personId)?.role,
             canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
             on: (event, listener) => this.events.on(event, listener),
@@ -3768,6 +3769,10 @@ export class PocketApp {
             return request.requestedBy === user.id
                 ? undefined
                 : "Only the person Pi works for here can answer this.";
+        }
+
+        if (request.ownerOnly === true && user.role !== "owner") {
+            return "Only the owner can allow this call.";
         }
 
         if (this.config.approvalRule !== "others" || user.role === "owner") {

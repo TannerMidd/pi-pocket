@@ -2,8 +2,10 @@
  * Antigravity lets the owner's Pi hand a whole task to Google's Antigravity CLI (`agy`), run headless as a durable
  * background task with the owner's own Antigravity sign-in on this machine; it is off by default, and only the owner
  * can use it. Each run asks the owner first by default, passes Lancet Guard as a background command, shows in Running
- * now, and Pi gets a message when it ends. It needs Background tasks on.
+ * now, and Pi gets a message when it ends. Includes an owner-only Antigravity sheet to pick the model (via `agy
+ * models`) and reasoning effort. It needs Background tasks on.
  */
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, realpath, stat, writeFile } from "node:fs/promises";
@@ -21,6 +23,13 @@ const KEY_PREFIX = "antigravity:";
 /** Under the kernel's limit for one argument (128 KiB), at up to 4 bytes a character. */
 export const MAX_TASK = 30_000;
 
+/** How long `agy models` may run and how much output it may print. */
+const MODELS_TIMEOUT_MS = 15_000;
+const MAX_MODELS_OUTPUT = 256 * 1024;
+/** Cached `agy models` list TTL in memory (cleared on Refresh or when the binary path changes). */
+const MODELS_CACHE_MS = 5 * 60_000;
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+
 /** What each mode adds to `agy`'s command line. Only the owner's setting chooses it; Pi cannot. */
 const MODES: Record<string, string[]> = {
     plan: ["--mode", "plan"],
@@ -30,6 +39,177 @@ const MODES: Record<string, string[]> = {
 };
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+export type AgyModel = {
+    id: string;
+    label: string;
+    orchestrator: boolean;
+};
+
+/** Orchestrator models configure planner/executor effort internally and do not take standalone `--effort`. */
+export function isOrchestratorModel(model: string): boolean {
+    const trimmed = model.trim();
+
+    return (
+        /^gemini-pro-orchestrator(?:$|[-\s(])/i.test(trimmed) ||
+        /^orchestrator(?:$|[-\s(])/i.test(trimmed)
+    );
+}
+
+/** Parse the tabular output of `agy models` (`<slug>  <Label>`) into a deduplicated model list. */
+export function parseAgyModels(output: string): AgyModel[] {
+    const seen = new Set<string>();
+    const models: AgyModel[] = [];
+
+    for (const rawLine of output.replace(ANSI_ESCAPE, "").split("\n")) {
+        // Terminal spinners overwrite the current line with `\r`: keep only what landed after the last `\r`.
+        const finalSegment = rawLine.includes("\r")
+            ? rawLine.slice(rawLine.lastIndexOf("\r") + 1)
+            : rawLine;
+        const line = finalSegment.trim();
+
+        if (line === "" || /^-+$/.test(line) || /^available models\b/i.test(line)) {
+            continue;
+        }
+
+        const match = /^([A-Za-z0-9][A-Za-z0-9._:/-]*)\s{2,}(.+)$/.exec(line);
+
+        if (match === null) {
+            continue;
+        }
+
+        const id = match[1]!;
+        const label = match[2]!.trim();
+
+        if (
+            id.toLowerCase() === "id" ||
+            id.toLowerCase() === "model" ||
+            id.toLowerCase() === "name" ||
+            seen.has(id)
+        ) {
+            continue;
+        }
+
+        seen.add(id);
+        models.push({
+            id,
+            label,
+            orchestrator: isOrchestratorModel(id) || isOrchestratorModel(label),
+        });
+    }
+
+    return models;
+}
+
+/** Discover models via the unmodified `agy models` CLI subcommand (never reads credentials directly). */
+export function listAgyModels(
+    binary: string,
+    signal?: AbortSignal,
+    timeoutMs = MODELS_TIMEOUT_MS,
+): Promise<AgyModel[]> {
+    return new Promise((resolveModels, rejectModels) => {
+        if (signal?.aborted) {
+            rejectModels(new Error("Model lookup was cancelled."));
+
+            return;
+        }
+
+        const child = spawn(binary, ["models"], {
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        let timedOut = false;
+
+        const finish = (fn: () => void) => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            fn();
+        };
+
+        const kill = () => {
+            try {
+                child.kill("SIGTERM");
+            } catch {
+                // Already exited.
+            }
+        };
+
+        const onAbort = () => {
+            kill();
+            finish(() => rejectModels(new Error("Model lookup was cancelled.")));
+        };
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            kill();
+            finish(() =>
+                rejectModels(
+                    new Error(`agy models timed out after ${Math.round(timeoutMs / 1000)}s.`),
+                ),
+            );
+        }, timeoutMs);
+
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        child.stdout.on("data", (chunk: Buffer) => {
+            if (stdout.length < MAX_MODELS_OUTPUT) {
+                stdout += chunk.toString("utf8").slice(0, MAX_MODELS_OUTPUT - stdout.length);
+            }
+        });
+
+        child.stderr.on("data", (chunk: Buffer) => {
+            if (stderr.length < MAX_MODELS_OUTPUT) {
+                stderr += chunk.toString("utf8").slice(0, MAX_MODELS_OUTPUT - stderr.length);
+            }
+        });
+
+        child.once("error", (error) => {
+            finish(() => rejectModels(new Error(`Could not run agy models: ${error.message}`)));
+        });
+
+        child.once("close", (code) => {
+            if (timedOut) {
+                return;
+            }
+
+            if (code !== 0) {
+                const detail = (stderr || stdout)
+                    .replace(ANSI_ESCAPE, "")
+                    .split(/\r?\n/)
+                    .map((line) =>
+                        (line.includes("\r")
+                            ? line.slice(line.lastIndexOf("\r") + 1)
+                            : line
+                        ).trim(),
+                    )
+                    .filter((line) => line !== "")
+                    .slice(-3)
+                    .join(" ");
+
+                finish(() =>
+                    rejectModels(
+                        new Error(
+                            detail !== ""
+                                ? `agy models exited with ${code ?? "a signal"}: ${detail}`
+                                : `agy models exited with ${code ?? "a signal"}.`,
+                        ),
+                    ),
+                );
+
+                return;
+            }
+
+            finish(() => resolveModels(parseAgyModels(stdout)));
+        });
+    });
+}
 
 /** One word for a POSIX shell, in single quotes: nothing in it is expanded. */
 export function shellQuote(word: string): string {
@@ -62,7 +242,9 @@ export function agyCommand(options: AgyOptions): string {
         ...(MODES[options.mode] ?? MODES.plan!),
         ...(options.sandbox ? ["--sandbox"] : []),
         ...(options.model === "" ? [] : ["--model", options.model]),
-        ...(EFFORTS.includes(options.effort) ? ["--effort", options.effort] : []),
+        ...(EFFORTS.includes(options.effort) && !isOrchestratorModel(options.model)
+            ? ["--effort", options.effort]
+            : []),
         ...(options.timeLimitMinutes > 0
             ? ["--print-timeout", `${Math.round(options.timeLimitMinutes)}m`]
             : []),
@@ -226,6 +408,73 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return typeof value === "string" ? value.trim() : "";
     };
 
+    let cachedModels:
+        { setting: string; binary: string; models: AgyModel[]; fetchedAt: number } | undefined;
+
+    web.onDispose(
+        web.onSettings(() => {
+            if (cachedModels !== undefined && text("binary") !== cachedModels.setting) {
+                cachedModels = undefined;
+            }
+        }),
+    );
+
+    web.route(
+        "GET",
+        "models",
+        async ({ query, signal }) => {
+            const setting = text("binary");
+            let binary: string;
+
+            try {
+                binary = await findAgy(setting);
+            } catch (error) {
+                return {
+                    models: [],
+                    binary: "",
+                    fetchedAt: Date.now(),
+                    error: error instanceof Error ? error.message : String(error),
+                };
+            }
+
+            const refresh = query.get("refresh") === "1";
+            const now = Date.now();
+
+            if (
+                !refresh &&
+                cachedModels !== undefined &&
+                cachedModels.setting === setting &&
+                cachedModels.binary === binary &&
+                now - cachedModels.fetchedAt < MODELS_CACHE_MS
+            ) {
+                return {
+                    binary: cachedModels.binary,
+                    models: cachedModels.models,
+                    fetchedAt: cachedModels.fetchedAt,
+                };
+            }
+
+            try {
+                const models = await listAgyModels(binary, signal);
+                const fetchedAt = Date.now();
+
+                cachedModels = { setting, binary, models, fetchedAt };
+
+                return { binary, models, fetchedAt };
+            } catch (error) {
+                return {
+                    models: [],
+                    binary,
+                    fetchedAt: Date.now(),
+                    error: error instanceof Error ? error.message : String(error),
+                };
+            }
+        },
+        { access: "owner" },
+    );
+
+    web.client("antigravity", { access: "owner" });
+
     const tool = defineTool({
         name: "antigravity",
         description: DESCRIPTION,
@@ -343,7 +592,15 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     throw new Error(`Lancet Guard blocked this run: ${judged.decision.reason}.`);
                 }
 
-                const ask = judged?.decision.action === "ask" || web.setting("approve") !== false;
+                // Non-human turns (Relay, webhooks, schedules, watches) always ask the owner, even when approve is off.
+                const humanTurn =
+                    typeof host.requesterWrote === "function"
+                        ? host.requesterWrote(conversationId)
+                        : true;
+                const ask =
+                    judged?.decision.action === "ask" ||
+                    web.setting("approve") !== false ||
+                    !humanTurn;
 
                 if (ask) {
                     const answer =
@@ -357,11 +614,14 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                                     taskId: api.taskId,
                                     callId: api.callId,
                                     tool: "antigravity",
+                                    ownerOnly: true,
                                     subject: `In ${folder}: ${host.text.quoted(task, 400)}`,
                                     reason:
                                         judged?.decision.action === "ask"
                                             ? `Lancet Guard asks: ${judged.decision.reason}`
-                                            : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
+                                            : !humanTurn
+                                              ? `Antigravity acts on its own with the owner's sign-in (mode: ${mode}); automated or relayed turns always ask the owner`
+                                              : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
                                     createdAt: Date.now(),
                                 },
                                 context,

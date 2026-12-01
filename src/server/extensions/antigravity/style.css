@@ -1,0 +1,28 @@
+.agy-sheet {
+    display: grid;
+    gap: 14px;
+}
+
+.agy-sheet p {
+    margin: 0;
+}
+
+.agy-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-row select,
+.agy-row input {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+.agy-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
