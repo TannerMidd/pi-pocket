@@ -357,7 +357,7 @@ export default function setup(pocket) {
             }
             <p class="muted small">
                 ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the
-                CPU, with the Silero voice detector (MIT) — about 67 MB total, reusing the local
+                CPU, with the Silero voice detector (MIT) — about 80 MB total, reusing the local
                 ONNX runtime when Pulse Nano is installed. The model comes from the
                 TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.
             </p>

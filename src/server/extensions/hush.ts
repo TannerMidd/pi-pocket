@@ -2,7 +2,7 @@
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
  * browser and streams to a local speech engine (ONNX Runtime with Useful Sensors' Moonshine Base int8 model and Silero
  * VAD, on the CPU); Set up reuses Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node` and
- * `@huggingface/tokenizers`) and downloads the model (about 67 MB) from the TannerMidd/hush-models release, each file
+ * `@huggingface/tokenizers`) and downloads the model (about 80 MB) from the TannerMidd/hush-models release, each file
  * checked against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no
  * network.
  */
@@ -23,12 +23,12 @@ const TOKENIZERS_PACKAGE = { name: "@huggingface/tokenizers", version: "0.1.3" }
 /** The model's folder in `<dataDir>/models/hush/`. */
 const MODEL_NAME = "moonshine-base-int8";
 /** The release that hosts `manifest.json` and the files it lists: PI_POCKET_HUSH_URL names a mirror. */
-const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.2.0";
+const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.3.0";
 /** The default release's manifest, pinned: its host is a transport, not a trust root. */
 const PINNED_MANIFEST = Object.freeze({
-    version: "0.2.0",
+    version: "0.3.0",
     bytes: 735,
-    sha256: "24fc28d9719a4d05444a4798ee492bbd7e76fb68cbcce5a67d5d51069be33920",
+    sha256: "6d20140ed565b8b3ab5ad500e49e48245eaa257d039a75999451f2bbb4b7cf8f",
 });
 /** The files the engine loads: the manifest must list each. */
 const MODEL_FILES = [
@@ -38,7 +38,7 @@ const MODEL_FILES = [
     "silero_vad.onnx",
 ] as const;
 /** About what the files weigh, for the sheet before the manifest is read. */
-const MODEL_MB = 67;
+const MODEL_MB = 80;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_FILE_BYTES = 512 * 1024 ** 2;
 /** Where `onnxruntime-node` has prebuilt CPU binaries (matches Pulse Nano). */
