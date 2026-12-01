@@ -56,7 +56,7 @@ const MAX_STREAMS = 8;
 /** Pieces of one dictation that may wait for the engine at once. */
 const MAX_WAITING = 4;
 /** The most audio one request carries: 4 seconds of 16 kHz 16-bit mono, in base64. */
-const MAX_PCM = Math.ceil((16_000 * 2 * 4 * 4) / 3);
+const MAX_PCM = 4 * Math.ceil((16_000 * 2 * 4) / 3);
 
 type State = "missing" | "installing" | "ready" | "failed" | "unavailable";
 type Heard = { final: string[]; partial: string };

@@ -189,6 +189,11 @@ test("a dictation goes through the engine: phrases settle as they end, the rest 
     assert.deepEqual(answer.data.final, ["zyzzyva"]);
     assert.equal((await call("Gale", "listen", "POST", { stream, pcm: "" })).status, 404);
 
+    // Four seconds in one piece is the most a piece may hold; more is refused.
+    const four = await call("Gale", "listen", "POST", { pcm: pcm(4, false), end: true });
+
+    assert.equal(four.status, 200, JSON.stringify(four.data));
+
     // Too much audio in one piece is refused.
     assert.equal((await call("Gale", "listen", "POST", { pcm: pcm(5, false) })).status, 400);
 });
