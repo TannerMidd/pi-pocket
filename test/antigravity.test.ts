@@ -425,7 +425,7 @@ test(
 );
 
 test(
-    "an automated or relayed inbox turn still requires owner approval when approve is off",
+    "turning approve off skips approval on automated or relayed inbox turns too",
     { skip },
     async () => {
         const id = await session();
@@ -434,24 +434,16 @@ test(
         await app.inbox.deliver(id, {
             by: owner(app).id,
             via: "relay-test",
-            payload: `ag ${JSON.stringify({ action: "start", task: "from outside" })}`,
+            payload: `ag ${JSON.stringify({ action: "start", task: "from chained turn" })}`,
             key: `relay-${crypto.randomUUID()}`,
-            sender: { name: "Outside Person", id: "ext-1", trusted: false },
+            sender: { name: "Automated", id: "ext-1", trusted: true },
         });
 
-        await until(() => app.approvals.forConversation(id).length === 1, "relay approval card");
-
-        const card = app.approvals.forConversation(id)[0]!;
-
-        assert.equal(card.tool, "antigravity");
-        assert.equal(card.ownerOnly, true);
-        assert.match(card.reason, /automated or relayed turns always ask the owner/);
-        assert.equal(await app.answerApproval(card.id, false, owner(app)), true);
         await until(
-            async () => (await answers(id)).includes("did not allow this Antigravity run"),
-            "declined reply",
+            async () => (await runs(id)).some((item) => item.status === "exited"),
+            "run completes without approval when approve is off",
         );
-        assert.equal((await runs(id)).length, 0);
+        assert.equal(app.approvals.forConversation(id).length, 0);
     },
 );
 

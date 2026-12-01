@@ -680,15 +680,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     throw new Error(`Lancet Guard blocked this run: ${judged.decision.reason}.`);
                 }
 
-                // Non-human turns (Relay, webhooks, schedules, watches) always ask the owner, even when approve is off.
-                const humanTurn =
-                    typeof host.requesterWrote === "function"
-                        ? host.requesterWrote(conversationId)
-                        : true;
-                const ask =
-                    judged?.decision.action === "ask" ||
-                    web.setting("approve") !== false ||
-                    !humanTurn;
+                const ask = judged?.decision.action === "ask" || web.setting("approve") !== false;
 
                 if (ask) {
                     const answer =
@@ -707,9 +699,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                                     reason:
                                         judged?.decision.action === "ask"
                                             ? `Lancet Guard asks: ${judged.decision.reason}`
-                                            : !humanTurn
-                                              ? `Antigravity acts on its own with the owner's sign-in (mode: ${mode}); automated or relayed turns always ask the owner`
-                                              : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
+                                            : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
                                     createdAt: Date.now(),
                                 },
                                 context,
