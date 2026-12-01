@@ -131,9 +131,28 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
             box,
             top,
             recognition: null,
-            /** Stop listening: `drop` throws away what is not settled yet, and anything heard after. */
+            /** A recognizer told to stop that is still finishing its last words, until its `onend`. */
+            stopping: null,
+            /** Throw away the words a stopping recognizer has not delivered yet. */
+            discard() {
+                const stopping = this.stopping;
+
+                if (stopping) {
+                    this.stopping = null;
+                    stopping.onresult = null;
+                    stopping.abort();
+                }
+            },
+            /**
+             * Stop listening: the last words may still arrive, until the recognizer ends. `drop` throws away what is
+             * not settled yet, and anything heard after, also from a recognizer already stopping.
+             */
             stop(drop = false) {
                 const recognition = this.recognition;
+
+                if (drop) {
+                    this.discard();
+                }
 
                 if (!recognition) {
                     return;
@@ -150,6 +169,9 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
                     recognition.onresult = null;
                     recognition.abort();
                 } else {
+                    // Its own words in progress go on arriving for a moment: keep it reachable to be dropped.
+                    this.discard();
+                    this.stopping = recognition;
                     recognition.stop();
                 }
             },
@@ -172,6 +194,8 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
                 }
 
                 current?.stop();
+                // Words still coming from the last dictation would land in this draft.
+                this.discard();
                 current = this;
 
                 recognition.lang = navigator.language || "en-US";
@@ -325,8 +349,17 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
                 };
 
                 recognition.onend = () => {
+                    if (this.stopping === recognition) {
+                        this.stopping = null;
+                    }
+
                     if (this.recognition === recognition) {
-                        this.stop();
+                        this.recognition = null;
+                        setListening(false);
+
+                        if (current === this) {
+                            current = null;
+                        }
                     }
                 };
 

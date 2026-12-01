@@ -170,6 +170,72 @@ test("a phrase still being heard finishes in place around what was typed after i
     unmountAll();
 });
 
+test("a stopped dictation still finishes its words, until sending or a new dictation drops them", () => {
+    const aborted = new WeakSet<object>();
+    const stopped = (recognition: Recognition) => {
+        const original = recognition as unknown as { abort: () => void };
+        const abort = original.abort.bind(recognition);
+
+        original.abort = () => {
+            aborted.add(recognition);
+            abort();
+        };
+
+        return recognition;
+    };
+    const late = (recognition: Recognition, words: string) =>
+        recognition.onresult?.(said([words, true]));
+
+    // Stopped by the mic: the last words still arrive, then the end.
+    const first = dictate("");
+    const one = stopped(recognitions.at(-1)!);
+
+    one.onresult!(said(["one", true]));
+    first.dictation.stop();
+    late(one, "one two");
+    assert.equal(first.box.value, "One two");
+    (one as unknown as { onend: () => void }).onend();
+    unmountAll();
+
+    // Stopped, then sent: the words still in flight never reach the box.
+    const second = dictate("");
+    const two = stopped(recognitions.at(-1)!);
+
+    two.onresult!(said(["draft", true]));
+    second.dictation.stop();
+    second.dictation.stop(true);
+    assert.ok(aborted.has(two), "the stopping recognizer is aborted");
+    second.box.value = "";
+    late(two, "draft and more");
+    assert.equal(second.box.value, "", "nothing lands in the cleared box");
+    unmountAll();
+
+    // Stopped, then the box leaves the page.
+    const third = dictate("");
+    const three = stopped(recognitions.at(-1)!);
+
+    third.dictation.stop();
+    unmountAll();
+    assert.ok(aborted.has(three));
+    late(three, "too late");
+    assert.equal(third.box.value, "");
+
+    // Stopped, then a new dictation in the same box starts: the old words stay out of the new draft.
+    const box = new Box("");
+    const dictation = voice.useDictation({ current: box }, () => {});
+
+    page.activeElement = box;
+    dictation.toggle();
+    const old = stopped(recognitions.at(-1)!);
+
+    dictation.toggle();
+    dictation.toggle();
+    assert.ok(aborted.has(old));
+    late(old, "stale");
+    assert.equal(box.value, "");
+    unmountAll();
+});
+
 test("a module's recognizer takes the browser's place, and says what went wrong in its own words", () => {
     const made: Recognition[] = [];
     const before = recognitions.length;
