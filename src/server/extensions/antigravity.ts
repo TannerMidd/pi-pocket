@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, realpath, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
@@ -561,15 +561,34 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
             const ours = (item: BackgroundTask) => item.key?.startsWith(KEY_PREFIX) === true;
 
+            // A run's conversation id is kept next to its task file once seen: a long run's first log segment goes.
+            const keptDir = join(host.dataDir, "antigravity", String(conversationId));
+            const keptFile = (id: string) => join(keptDir, `${id}.conversation`);
+
             const conversationOfRun = async (id: string) => {
+                const kept = await readFile(keptFile(id), "utf8").catch(() => "");
+
+                if (CONVERSATION_ID.test(kept.trim())) {
+                    return kept.trim().toLowerCase();
+                }
+
                 // A server from before `background.head` (its next start has it): no conversation ids yet.
                 if (typeof background.head !== "function") {
                     return undefined;
                 }
 
                 const head = await background.head(conversationId, id);
+                const found = head === undefined ? undefined : conversationOf(head.text);
 
-                return head === undefined ? undefined : conversationOf(head.text);
+                if (found !== undefined) {
+                    const temporary = `${keptFile(id)}.${crypto.randomUUID()}.tmp`;
+
+                    await mkdir(keptDir, { recursive: true, mode: 0o700 });
+                    await writeFile(temporary, found, { mode: 0o600 });
+                    await rename(temporary, keptFile(id));
+                }
+
+                return found;
             };
 
             const line = async (item: BackgroundTask) => {
