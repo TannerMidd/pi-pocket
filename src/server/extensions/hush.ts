@@ -235,6 +235,47 @@ function hasRuntime(dir: string): boolean {
     }
 }
 
+/**
+ * Fill a folder beside `target`, then put it in the place of `target` at once: a setup cut off leaves nothing half done.
+ * The old `target` waits aside until the new one is in place, and comes back if the swap fails.
+ */
+export async function swapIn(target: string, fill: (folder: string) => Promise<void>) {
+    const suffix = `${process.pid}-${Date.now()}`;
+    const staging = `${target}.staging-${suffix}`;
+    const retired = `${target}.replaced-${suffix}`;
+    let aside = false;
+
+    mkdirSync(staging, { recursive: true, mode: 0o700 });
+
+    try {
+        await fill(staging);
+
+        if (existsSync(target)) {
+            renameSync(target, retired);
+            aside = true;
+        }
+
+        renameSync(staging, target);
+    } catch (error) {
+        if (aside && !existsSync(target)) {
+            try {
+                renameSync(retired, target);
+                aside = false;
+            } catch {
+                // The old folder stays where it is, beside the target.
+            }
+        }
+
+        throw error;
+    } finally {
+        rmSync(staging, { recursive: true, force: true });
+
+        if (aside && existsSync(target)) {
+            rmSync(retired, { recursive: true, force: true });
+        }
+    }
+}
+
 export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     if (web === undefined || typeof host.dataDir !== "string") {
         return;
@@ -330,21 +371,6 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     const changed = () => web.send("status", status());
 
-    /** Into a folder beside `target`, then put in its place at once: a setup cut off leaves nothing half done. */
-    async function staged(target: string, fill: (folder: string) => Promise<void>) {
-        const staging = `${target}.staging-${process.pid}-${Date.now()}`;
-
-        mkdirSync(staging, { recursive: true, mode: 0o700 });
-
-        try {
-            await fill(staging);
-            rmSync(target, { recursive: true, force: true });
-            renameSync(staging, target);
-        } finally {
-            rmSync(staging, { recursive: true, force: true });
-        }
-    }
-
     function setup(): Promise<void> {
         installing ??= (async () => {
             failure = undefined;
@@ -359,7 +385,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             if (activeRuntime() === undefined) {
                 step = `Installing ${ORT_PACKAGE.name} ${ORT_PACKAGE.version}…`;
                 changed();
-                await staged(ownRuntime, async (folder) => {
+                await swapIn(ownRuntime, async (folder) => {
                     const { command, args, shell } = npm();
 
                     await writeFile(
@@ -401,7 +427,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     0,
                 );
 
-                await staged(model, async (folder) => {
+                await swapIn(model, async (folder) => {
                     let done = 0;
                     let told = 0;
 

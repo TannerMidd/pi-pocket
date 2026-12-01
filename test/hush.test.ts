@@ -4,12 +4,24 @@
 // set up, words come back as phrases settle.
 import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
+import { swapIn } from "../src/server/extensions/hush.ts";
 import { fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
@@ -320,5 +332,42 @@ test("nothing heard is written to the data folder", () => {
                 `${file} holds a transcript`,
             );
         }
+    }
+});
+
+test("a replacement folder swaps in whole, and the working one is kept when the swap fails", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "hush-swap-"));
+    const target = join(parent, "model");
+
+    try {
+        mkdirSync(target);
+        writeFileSync(join(target, "file"), "old");
+
+        await swapIn(target, async (folder) => {
+            writeFileSync(join(folder, "file"), "new");
+        });
+        assert.equal(readFileSync(join(target, "file"), "utf8"), "new");
+        assert.deepEqual(readdirSync(parent), ["model"], "no backup or staging folder is left");
+
+        // The replacement is lost before it can be renamed in: the working model stays, and nothing else is left.
+        await assert.rejects(
+            swapIn(target, async (folder) => {
+                rmSync(folder, { recursive: true });
+            }),
+        );
+        assert.equal(readFileSync(join(target, "file"), "utf8"), "new");
+        assert.deepEqual(readdirSync(parent), ["model"]);
+
+        // A replacement that fails to download leaves the working model alone.
+        await assert.rejects(
+            swapIn(target, async () => {
+                throw new Error("offline");
+            }),
+            /offline/,
+        );
+        assert.equal(readFileSync(join(target, "file"), "utf8"), "new");
+        assert.deepEqual(readdirSync(parent), ["model"]);
+    } finally {
+        rmSync(parent, { recursive: true, force: true });
     }
 });
