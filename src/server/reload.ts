@@ -51,6 +51,7 @@ const ORDER = [
     "agent-teams.ts",
     "schedules.ts",
     "background.ts",
+    "antigravity.ts",
     "goals.ts",
     "plan.ts",
     "anthropic-subscription.ts",
@@ -94,6 +95,7 @@ const OFF_BY_DEFAULT = new Set([
     "run-outcomes.ts",
     "gondolin.ts",
     "hush.ts",
+    "antigravity.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -104,6 +106,7 @@ const TITLES: Record<string, string> = {
     "agent-teams.ts": "Agent Teams",
     "schedules.ts": "Scheduled messages",
     "background.ts": "Background tasks",
+    "antigravity.ts": "Antigravity",
     "goals.ts": "Done when",
     "plan.ts": "Plan mode",
     "anthropic-subscription.ts": "Claude subscription billing",
@@ -150,6 +153,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "team",
     "schedule",
     "background",
+    "antigravity",
     "codemode",
     "tool_search",
     "memory",
