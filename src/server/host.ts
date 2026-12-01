@@ -739,6 +739,7 @@ export interface PocketHost {
         BackgroundTasks,
         | "start"
         | "read"
+        | "head"
         | "stop"
         | "stopJob"
         | "controlJob"
