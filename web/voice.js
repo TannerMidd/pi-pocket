@@ -1,6 +1,7 @@
-// Dictation into a message box, with the browser's own speech recognition (the Web Speech API). Words show in the box
-// as they are heard and stay once the browser settles on them; nothing is ever sent by itself. Chrome sends the audio
-// to Google's servers to be recognised; Safari on iOS has it too; Firefox has none, and there the mic does not show.
+// Dictation into a message box, with a module's recognizer (`pocket.dictation`) or the browser's own speech recognition
+// (the Web Speech API). Words show in the box as they are heard and stay once the recognizer settles on them; nothing is
+// ever sent by itself. Chrome sends the audio to Google's servers to be recognised; Safari on iOS has it too; Firefox
+// has none, and there the mic shows only with a module's recognizer.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { notify } from "./store.js";
 import { html, Icon } from "./ui.js";
@@ -8,9 +9,33 @@ import { html, Icon } from "./ui.js";
 /** The browser's recognizer, looked up when used (so a page can stand one in), or undefined where there is none. */
 const Recognizer = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
 
+/** What modules added (`pocket.dictation`), first in the server's order first: set by `extension-ui.js`, once. */
+let provided = () => [];
+
+export function setDictations(list) {
+    provided = list;
+}
+
+/** The recognizer a module gives, `{ label, recognition }`, or undefined: the browser's own is used then. */
+const fromModule = () => provided()[0];
+
+/** A new recognizer: the module's, else the browser's. */
+const recognizer = () => {
+    const module = fromModule();
+
+    if (module) {
+        return module.recognition();
+    }
+
+    const Recognition = Recognizer();
+
+    return new Recognition();
+};
+
 /** Whether the mic can work here: a recognizer, and a page browsers give the microphone to (https, or this machine). */
 export const voiceAvailable = () =>
-    globalThis.isSecureContext !== false && typeof Recognizer() === "function";
+    globalThis.isSecureContext !== false &&
+    (fromModule() !== undefined || typeof Recognizer() === "function");
 
 /** What each of the recognizer's errors means for the person; those not here are named as they are. */
 const ERRORS = {
@@ -130,17 +155,24 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
             },
             start() {
                 const element = box.current;
-                const Recognition = Recognizer();
 
                 // A read-only box's words are not to change (a send on its way holds them).
-                if (!element || element.readOnly || typeof Recognition !== "function") {
+                if (!element || element.readOnly || !voiceAvailable()) {
+                    return;
+                }
+
+                let recognition;
+
+                try {
+                    recognition = recognizer();
+                } catch (error) {
+                    notify("error", `Dictation did not start: ${error?.message ?? error}`);
+
                     return;
                 }
 
                 current?.stop();
                 current = this;
-
-                const recognition = new Recognition();
 
                 recognition.lang = navigator.language || "en-US";
                 recognition.continuous = true;
@@ -280,10 +312,15 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
 
                 recognition.onerror = (event) => {
                     // Aborted is this app's own doing; no speech for a while ends a quiet dictation, said once.
+                    // A module's recognizer may say why in its own words.
                     if (event.error !== "aborted") {
                         const level = event.error === "no-speech" ? "info" : "error";
+                        const words =
+                            typeof event.message === "string" && event.message !== ""
+                                ? event.message
+                                : ERRORS[event.error];
 
-                        notify(level, ERRORS[event.error] ?? `Dictation stopped: ${event.error}.`);
+                        notify(level, words ?? `Dictation stopped: ${event.error}.`);
                     }
                 };
 
@@ -342,6 +379,12 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
     }
 
     const { listening, toggle } = dictation;
+    const by = fromModule()?.label;
+    const title = listening
+        ? "Listening: tap to stop (Alt+V)"
+        : by
+          ? `Dictate with ${by} (Alt+V)`
+          : "Dictate (Alt+V)";
 
     return html`<button
         type="button"
@@ -349,7 +392,7 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
         data-part=${part}
         aria-label="Dictate"
         aria-pressed=${listening ? "true" : "false"}
-        title=${listening ? "Listening: tap to stop (Alt+V)" : "Dictate (Alt+V)"}
+        title=${title}
         disabled=${disabled}
         onMouseDown=${(event) => event.preventDefault()}
         onClick=${toggle}

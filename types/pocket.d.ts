@@ -2773,6 +2773,112 @@ export interface ComposerKeySpec {
 }
 
 /**
+ * A recognizer for the mic in the message boxes, the session's and PiP's. While a module gives one, dictation uses it
+ * in place of the browser's own speech recognition, and the mic shows in browsers that have none.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationSpec {
+    /**
+     * The recognizer's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, for the mic's tooltip: "Dictate with <label>".
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Makes a new recognizer for one dictation.
+     * @since 0.32.0
+     * @experimental
+     */
+    recognition: () => DictationRecognition;
+}
+
+/**
+ * The part of the Web Speech API's `SpeechRecognition` that dictation uses. The app sets `lang`, `continuous`, and
+ * `interimResults`, sets the handlers, then calls `start`. `stop` ends it and keeps what is heard until `onend`;
+ * `abort` ends it at once.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationRecognition {
+    /**
+     * The language the browser is set to, such as `"en-US"`.
+     * @since 0.32.0
+     * @experimental
+     */
+    lang: string;
+    /**
+     * Always `true`: it listens until it is stopped.
+     * @since 0.32.0
+     * @experimental
+     */
+    continuous: boolean;
+    /**
+     * Always `true`: give results that may still change.
+     * @since 0.32.0
+     * @experimental
+     */
+    interimResults: boolean;
+    /**
+     * Gets all the results so far, each settled (`isFinal`) or not; settled ones come first and do not change.
+     * @since 0.32.0
+     * @experimental
+     */
+    onresult: ((event: DictationResultEvent) => void) | null;
+    /**
+     * Gets an error: a Web Speech API code such as `"not-allowed"` or `"audio-capture"`, and words of its own if it
+     * wants. `"aborted"` shows nothing.
+     * @since 0.32.0
+     * @experimental
+     */
+    onerror: ((event: { error: string; message?: string }) => void) | null;
+    /**
+     * Called once when it stops listening, after the last results.
+     * @since 0.32.0
+     * @experimental
+     */
+    onend: (() => void) | null;
+    /**
+     * Starts listening.
+     * @since 0.32.0
+     * @experimental
+     */
+    start(): void;
+    /**
+     * Stops listening, and gives what is still coming as results before `onend`.
+     * @since 0.32.0
+     * @experimental
+     */
+    stop(): void;
+    /**
+     * Stops at once; results that come later are not used.
+     * @since 0.32.0
+     * @experimental
+     */
+    abort(): void;
+}
+
+/**
+ * The results a recognizer gives: each a list of alternatives, of which the app reads the first.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationResultEvent {
+    /**
+     * All results so far, as `SpeechRecognitionResultList` has them.
+     * @since 0.32.0
+     * @experimental
+     */
+    results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+
+/**
  * A place in the app built from named items: `"topbar"` (the buttons after the session's title), `"status"` (the
  * status line under the message box), `"places"` (the tiles of the places and the menu), `"composer"` (the buttons on
  * the left of the message box's row), or `"reply"` (the actions under Pi's answers).
@@ -3338,6 +3444,12 @@ export interface Pocket {
      * @experimental
      */
     composerKey(spec: ComposerKeySpec): Added<ComposerKeySpec>;
+    /**
+     * Gives the mic a recognizer of the module's, in place of the browser's speech recognition.
+     * @since 0.32.0
+     * @experimental
+     */
+    dictation(spec: DictationSpec): Added<DictationSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

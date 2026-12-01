@@ -73,6 +73,7 @@ const ORDER = [
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
+    "hush.ts",
 ];
 
 /** The built-in modules' names (their files' without `.ts`): a drop-in with one of them is never loaded. */
@@ -92,6 +93,7 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "hush.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -124,6 +126,7 @@ const TITLES: Record<string, string> = {
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
+    "hush.ts": "Hush",
 };
 
 /**

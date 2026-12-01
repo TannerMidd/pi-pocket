@@ -9,7 +9,7 @@ const STUBS: Record<string, string> = {
         export const useRef = (current) => ({ current });
         export const useEffect = (effect) => globalThis.voiceCleanups.push(effect());
     `,
-    "./store.js": `export const notify = () => {};`,
+    "./store.js": `export const notify = (level, words) => globalThis.voiceNotices.push([level, words]);`,
     "./ui.js": `export const html = () => null; export const Icon = () => null;`,
 };
 
@@ -36,11 +36,14 @@ type Voice = {
         options?: { top?: boolean },
     ) => Dictation;
     toggleDictation: () => boolean;
+    voiceAvailable: () => boolean;
+    setDictations: (list: () => { label: string; recognition: () => unknown }[]) => void;
 };
 
 const recognitions: Recognition[] = [];
 
 (globalThis as Record<string, unknown>).voiceCleanups = [];
+(globalThis as Record<string, unknown>).voiceNotices = [];
 (globalThis as Record<string, unknown>).document = {
     activeElement: null,
     hidden: false,
@@ -165,4 +168,76 @@ test("a phrase still being heard finishes in place around what was typed after i
     hear(said(["please fix the login bug", true], ["and add a test", false]));
     assert.equal(box.value, "Please fix the login bug! And add a test");
     unmountAll();
+});
+
+test("a module's recognizer takes the browser's place, and says what went wrong in its own words", () => {
+    const made: Recognition[] = [];
+    const before = recognitions.length;
+    const notices = (globalThis as unknown as { voiceNotices: [string, string][] }).voiceNotices;
+
+    voice.setDictations(() => [
+        {
+            label: "Engine",
+            recognition() {
+                const recognition = {
+                    onresult: null,
+                    onerror: null as ((event: { error: string; message?: string }) => void) | null,
+                    onend: null,
+                    started: false,
+                    start() {
+                        this.started = true;
+                    },
+                    stop() {},
+                    abort() {},
+                };
+
+                made.push(recognition);
+
+                return recognition;
+            },
+        },
+    ]);
+
+    try {
+        const { box } = dictate();
+
+        assert.equal(recognitions.length, before, "the browser's recognizer is not made");
+        assert.equal(made.length, 1);
+        assert.ok(made[0]!.started);
+        made[0]!.onresult!(said(["from the engine", false]));
+        assert.equal(box.value, "From the engine");
+
+        (made[0] as unknown as { onerror: (event: object) => void }).onerror({
+            error: "network",
+            message: "The engine is not running.",
+        });
+        assert.deepEqual(notices.at(-1), ["error", "The engine is not running."]);
+        unmountAll();
+
+        // Without the browser's recognizer, the module's alone makes the mic available.
+        const browser = (globalThis as Record<string, unknown>).SpeechRecognition;
+
+        delete (globalThis as Record<string, unknown>).SpeechRecognition;
+        assert.equal(voice.voiceAvailable(), true);
+        voice.setDictations(() => []);
+        assert.equal(voice.voiceAvailable(), false);
+        (globalThis as Record<string, unknown>).SpeechRecognition = browser;
+
+        // A recognizer that cannot be made says so, and nothing listens.
+        voice.setDictations(() => [
+            {
+                label: "Broken",
+                recognition() {
+                    throw new Error("no engine");
+                },
+            },
+        ]);
+        const broken = dictate();
+
+        assert.equal(broken.box.value, "");
+        assert.deepEqual(notices.at(-1), ["error", "Dictation did not start: no engine"]);
+        unmountAll();
+    } finally {
+        voice.setDictations(() => []);
+    }
 });

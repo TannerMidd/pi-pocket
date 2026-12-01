@@ -1,0 +1,8 @@
+.hush-setup {
+    display: grid;
+    gap: 14px;
+}
+
+.hush-setup p {
+    margin: 0;
+}

@@ -580,6 +580,16 @@ pocket.composerKey({
 });
 ```
 
+### `dictation`
+
+```ts
+dictation(spec: DictationSpec): Added<DictationSpec>;
+```
+
+Since 0.32.0 · Experimental
+
+Gives the mic in the message boxes, the session's and PiP's, a recognizer of the module's: a speech engine on the server, say, in place of the browser's own speech recognition (which Chrome runs on Google's servers). While one is added, the mic, Alt+V, and the **⋯** sheet's Dictate use it, and the mic shows in browsers with no speech recognition of their own, such as Firefox; its tooltip says "Dictate with" and the `label`. When two modules give one, the first in the server's order of modules is used. `remove` gives the mic back to the browser's recognition; a dictation already listening goes on until it stops. The app does the rest as it does with the browser's: words at the caret, the draft, the notices. See [`DictationSpec`](#dictationspec) and [`DictationRecognition`](#dictationrecognition).
+
 ### `fence`
 
 ```ts
@@ -1211,6 +1221,60 @@ Since 0.20.0 · Experimental
 - `keys`: the key, or a list of up to 8 ([limits](limits.md#the-session-list-and-message-boxes)). A key is modifiers and then a character or a named key, joined by `+`: `"Ctrl+W"`, `"Alt+Backspace"`, `"Mod+Shift+K"`. The modifiers are `Ctrl` (or `Control`), `Alt` (or `Option`), `Shift`, `Meta` (or `Cmd` or `Command`), and `Mod`, which is ⌘ on a Mac and Ctrl elsewhere. A key matches only with exactly its modifiers. The named keys are `Backspace`, `Delete` (or `Del`), `Enter` (or `Return`), `Tab`, `Escape` (or `Esc`), `Space`, the arrows (`ArrowUp` or `Up`, `ArrowDown` or `Down`, and so on), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, and `F1` to `F12`. With Alt, a letter or a digit also matches by its place on the keyboard, because Option on a Mac types another character.
 - `label`: what it does, for the Keyboard shortcuts sheet.
 - `run`: runs when the key is pressed in a box, with the box. Return `false` to let the key through, to the box and then the browser. Anything else takes the key: the box does nothing more with it. An async `run` takes it. When `run` throws, the key goes through, and a notice says so, as when it rejects.
+
+### `DictationSpec`
+
+```ts
+interface DictationSpec {
+    id: string;
+    label: string;
+    recognition: () => DictationRecognition;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `id`: the recognizer's id in the module.
+- `label`: its name, for the mic's tooltip.
+- `recognition`: makes a new recognizer for each dictation. When it throws, a notice says that dictation did not start.
+
+### `DictationRecognition`
+
+```ts
+interface DictationRecognition {
+    lang: string;
+    continuous: boolean;
+    interimResults: boolean;
+    onresult: ((event: DictationResultEvent) => void) | null;
+    onerror: ((event: { error: string; message?: string }) => void) | null;
+    onend: (() => void) | null;
+    start(): void;
+    stop(): void;
+    abort(): void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+The part of the Web Speech API's [`SpeechRecognition`](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) that dictation uses, so a module can give an object of its own. The app sets `lang` (the browser's language), `continuous` and `interimResults` (both `true`), and the three handlers, then calls `start`.
+
+- `onresult`: give it every result so far, each time one comes or changes. Settled results (`isFinal`) come first, in order, and do not change; the last ones may change until they settle.
+- `onerror`: give it a Web Speech API code (`"not-allowed"`, `"audio-capture"`, `"no-speech"`, `"network"`) and, if you want, `message`, the words the notice shows. `"aborted"` shows nothing.
+- `onend`: call it once, when it stops listening, after the last results.
+- `stop`: stop listening, settle what is still coming, give it as results, then call `onend`.
+- `abort`: stop at once. Results after it are not used.
+
+### `DictationResultEvent`
+
+```ts
+interface DictationResultEvent {
+    results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `results`: every result so far, as a `SpeechRecognitionResultList` has them: each has `isFinal`, and its first alternative's `transcript`.
 
 ### `ComposerBox`
 
