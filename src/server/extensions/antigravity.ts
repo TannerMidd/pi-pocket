@@ -562,6 +562,11 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             const ours = (item: BackgroundTask) => item.key?.startsWith(KEY_PREFIX) === true;
 
             const conversationOfRun = async (id: string) => {
+                // A server from before `background.head` (its next start has it): no conversation ids yet.
+                if (typeof background.head !== "function") {
+                    return undefined;
+                }
+
                 const head = await background.head(conversationId, id);
 
                 return head === undefined ? undefined : conversationOf(head.text);
