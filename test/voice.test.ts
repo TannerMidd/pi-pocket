@@ -172,6 +172,7 @@ test("a phrase still being heard finishes in place around what was typed after i
 
 test("a stopped dictation still finishes its words, until sending or a new dictation drops them", () => {
     const aborted = new WeakSet<object>();
+
     const stopped = (recognition: Recognition) => {
         const original = recognition as unknown as { abort: () => void };
         const abort = original.abort.bind(recognition);
@@ -183,6 +184,7 @@ test("a stopped dictation still finishes its words, until sending or a new dicta
 
         return recognition;
     };
+
     const late = (recognition: Recognition, words: string) =>
         recognition.onresult?.(said([words, true]));
 
