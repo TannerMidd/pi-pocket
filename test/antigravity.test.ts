@@ -1,0 +1,544 @@
+// Antigravity: off by default, the owner's alone, and a run of a fake `agy` (never the real one) as a background task.
+import {
+    type App,
+    cleanUp,
+    context,
+    lastText,
+    loadTools,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+    work,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import type { User } from "../src/server/config.ts";
+import { BackgroundDoc } from "../src/server/docs.ts";
+import {
+    agyCommand,
+    findAgy,
+    isOrchestratorModel,
+    parseAgyModels,
+    shellQuote,
+} from "../src/server/extensions/antigravity.ts";
+import { createHandler } from "../src/server/http.ts";
+
+const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
+
+/** Pi calls the antigravity tool as the last message asks: `ag <json args>`. */
+const route: FauxResponseStep = async (request) => {
+    const { role, text } = lastText(request as never);
+
+    if (role === "toolResult") {
+        return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
+    }
+
+    const args = /^(?:\[from: [^\]]+\] )?ag (\{.*\})$/s.exec(text)?.[1];
+    const fenced = /<outside-data[^>]*>\s*ag (\{.*\})\s*<\/outside-data>/s.exec(text)?.[1];
+    const matched = args ?? fenced;
+
+    if (matched !== undefined) {
+        return fauxAssistantMessage([fauxToolCall("antigravity", JSON.parse(matched))], {
+            stopReason: "toolUse",
+        });
+    }
+
+    return fauxAssistantMessage([fauxText(`echo: ${text.slice(0, 2000)}`)]);
+};
+
+const fakeDir = join(root, "fake-agy");
+const fake = join(fakeDir, "agy");
+const argvFile = join(fakeDir, "argv");
+const stdinFile = join(fakeDir, "stdin");
+const cwdFile = join(fakeDir, "cwd");
+const modelsCountFile = join(fakeDir, "models-count");
+const modelsFailFile = join(fakeDir, "models-fail");
+
+/** A stand-in for agy: handles `models` and headless runs, recording argv/stdin/cwd, and waits on WAIT. */
+function writeFake(): void {
+    mkdirSync(fakeDir, { recursive: true });
+    writeFileSync(
+        fake,
+        [
+            "#!/bin/sh",
+            'if [ "$1" = "models" ]; then',
+            `  count=0; [ -f ${shellQuote(modelsCountFile)} ] && count=$(cat ${shellQuote(modelsCountFile)})`,
+            `  count=$((count + 1)); printf '%s' "$count" > ${shellQuote(modelsCountFile)}`,
+            `  if [ -f ${shellQuote(modelsFailFile)} ]; then echo "authentication required" >&2; exit 1; fi`,
+            `  printf '\\r⠋ Fetching available models...\\rgemini-4-neon-high             Gemini 4 Neon (High)\\n'`,
+            `  printf 'gemini-pro-orchestrator-neon   Orchestrator (Neon)\\n'`,
+            `  printf 'claude-opus-5-5-high           Claude Opus 5.5 (High)\\n'`,
+            "  exit 0",
+            "fi",
+            `printf '%s\\0' "$@" > ${shellQuote(argvFile)}`,
+            `cat > ${shellQuote(stdinFile)}`,
+            `pwd > ${shellQuote(cwdFile)}`,
+            `echo '{"type":"system","subtype":"init"}'`,
+            `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"fake antigravity done"}]}}'`,
+            `echo '{"type":"result","result":"fake result"}'`,
+            'case "$*" in *WAIT*) exec sleep 300;; esac',
+            "",
+        ].join("\n"),
+    );
+    chmodSync(fake, 0o755);
+}
+
+const argv = () => readFileSync(argvFile, "utf8").split("\0").slice(0, -1);
+
+let app: App;
+let server: Server;
+let baseUrl: string;
+let guest: User;
+let guestToken: string;
+const sessions = new Set<ConversationId>();
+
+before(async () => {
+    writeFake();
+    app = await openApp(scriptedModel(route));
+    app.background.timing = { look: 50, grace: 400, starting: 300, sweep: 60_000 };
+    const added = app.config.addUser("Gale", "guest");
+
+    guest = added.user;
+    guestToken = added.token;
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+});
+
+after(async () => {
+    for (const id of sessions) {
+        for (const item of await app.background.list(id).catch(() => [])) {
+            if (item.status === "running" || item.status === "starting") {
+                await app.background.stop(id, item.id).catch(() => undefined);
+            }
+        }
+    }
+
+    await new Promise<void>((resolve) => server?.close(() => resolve()));
+    await app?.close();
+    cleanUp();
+});
+
+async function cookieFor(token: string): Promise<string> {
+    const response = await fetch(`${baseUrl}/login?token=${encodeURIComponent(token)}`, {
+        redirect: "manual",
+    });
+    const setCookie = response.headers.get("set-cookie") ?? "";
+
+    return setCookie.split(";")[0] ?? "";
+}
+
+async function session(): Promise<ConversationId> {
+    const id = await newSession(app);
+
+    await loadTools(app, id, "antigravity");
+    sessions.add(id);
+
+    return id;
+}
+
+async function say(id: ConversationId, text: string, by: User = owner(app)): Promise<void> {
+    const { submissionId } = await app.commands.submit(id, by, {
+        text,
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+}
+
+async function answers(id: ConversationId): Promise<string> {
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        200,
+        undefined,
+        context,
+    );
+
+    return page.items
+        .filter((entry) => entry.kind === "pi.assistant")
+        .map((entry) => JSON.stringify(entry.model))
+        .join("\n");
+}
+
+async function userTexts(id: ConversationId): Promise<string> {
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        200,
+        undefined,
+        context,
+    );
+
+    return page.items
+        .filter((entry) => entry.kind === "pi.user")
+        .map((entry) => JSON.stringify(entry.model))
+        .join("\n");
+}
+
+const runs = async (id: ConversationId) =>
+    Object.values((await app.harness.snapshot(BackgroundDoc, id, context))?.items ?? {});
+
+const settings = (change: Record<string, unknown>) =>
+    app.setExtensionSettings(owner(app), "antigravity", change);
+
+test("the command line quotes every word and never takes the task as text", () => {
+    const command = agyCommand({
+        binary: "/opt/agy dir/agy",
+        taskFile: "/data/antigravity/1/task.md",
+        folder: "/work/it's here",
+        mode: "plan",
+        model: "",
+        effort: "default",
+        sandbox: true,
+        timeLimitMinutes: 30,
+    });
+
+    assert.equal(
+        command,
+        `cd -- '/work/it'\\''s here' && exec '/opt/agy dir/agy' '--output-format' 'stream-json' '--disable-slash-commands' '--mode' 'plan' '--sandbox' '--print-timeout' '30m' -p "$(cat -- '/data/antigravity/1/task.md')" < /dev/null`,
+    );
+    assert.doesNotMatch(command, /dangerously/);
+
+    const loose = agyCommand({
+        binary: "agy",
+        taskFile: "t",
+        folder: "f",
+        mode: "skip-permissions",
+        model: "gemini-x",
+        effort: "high",
+        sandbox: false,
+        timeLimitMinutes: 0,
+    });
+
+    assert.match(loose, /'--dangerously-skip-permissions'/);
+    assert.match(loose, /'--model' 'gemini-x' '--effort' 'high'/);
+    assert.doesNotMatch(loose, /'--mode'|'--sandbox'|'--print-timeout'/);
+    assert.match(
+        agyCommand({
+            binary: "agy",
+            taskFile: "t",
+            folder: "f",
+            mode: "anything else",
+            model: "",
+            effort: "",
+            sandbox: false,
+            timeLimitMinutes: 0,
+        }),
+        /'--mode' 'plan'/,
+        "an unknown mode is plan",
+    );
+
+    const orch = agyCommand({
+        binary: "agy",
+        taskFile: "t",
+        folder: "f",
+        mode: "plan",
+        model: "gemini-pro-orchestrator-neon",
+        effort: "high",
+        sandbox: true,
+        timeLimitMinutes: 30,
+    });
+
+    assert.match(orch, /'--model' 'gemini-pro-orchestrator-neon'/);
+    assert.doesNotMatch(orch, /'--effort'/);
+    assert.equal(isOrchestratorModel("gemini-pro-orchestrator"), true);
+    assert.equal(isOrchestratorModel("Orchestrator (Carbon)"), true);
+    assert.equal(isOrchestratorModel("gemini-4-neon-high"), false);
+});
+
+test("parseAgyModels strips spinner/ANSI lines, deduplicates, and flags Orchestrator", () => {
+    const raw = [
+        "\r⠋ Fetching available models...\r\u001b[32mgemini-4-neon-high\u001b[0m             Gemini 4 Neon (High)",
+        "gemini-4-neon-high             Gemini 4 Neon (High)",
+        "gemini-pro-orchestrator-neon   Orchestrator (Neon)",
+        "gemini-pro-orchestrator        Orchestrator (Carbon)",
+        "claude-opus-5-5-high           Claude Opus 5.5 (High)",
+        "---",
+        "",
+    ].join("\n");
+
+    assert.deepEqual(parseAgyModels(raw), [
+        { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", orchestrator: false },
+        { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", orchestrator: true },
+        { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", orchestrator: true },
+        { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", orchestrator: false },
+    ]);
+});
+
+test("a missing agy is a clear error", async () => {
+    await assert.rejects(findAgy("", "/nonexistent-a:/nonexistent-b"), /not on the server's PATH/);
+    await assert.rejects(findAgy("/nonexistent/agy"), /not at \/nonexistent\/agy/);
+    await assert.rejects(findAgy("relative/agy"), /must be absolute/);
+    assert.equal(await findAgy("", `/nonexistent:${fakeDir}`), fake);
+});
+
+test("Antigravity is off until the owner turns it on", async () => {
+    const listed = (await app.extensions(owner(app))).modules.find(
+        (module) => module.file === "antigravity.ts",
+    );
+
+    assert.equal(listed?.title, "Antigravity");
+    assert.equal(listed?.enabled, false);
+    await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
+    await settings({ binary: fake, approve: false });
+});
+
+test("only the owner may hand Antigravity a task", { skip }, async () => {
+    const id = await session();
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "do it" })}`, guest);
+    assert.match(await answers(id), /Only the owner can use Antigravity/);
+    assert.equal((await runs(id)).length, 0);
+    await say(id, `ag ${JSON.stringify({ action: "list" })}`, guest);
+    assert.equal((await answers(id)).match(/Only the owner/g)?.length, 2);
+});
+
+test(
+    "a run passes the task as one argument, in plan mode, and Pi hears when it ends",
+    { skip },
+    async () => {
+        const id = await session();
+        const task = `Fix it: $(touch ${join(fakeDir, "pwned")}) \`id\` 'quoted' "double" ; rm -rf x\nline two`;
+
+        mkdirSync(join(work, "sub"), { recursive: true });
+        await say(id, `ag ${JSON.stringify({ action: "start", task, folder: "sub" })}`);
+        assert.match(await answers(id), /Started Antigravity run/);
+        await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
+
+        const args = argv();
+
+        assert.equal(args.at(-1), task, "the task arrives whole, as one argument");
+        assert.equal(args.at(-2), "-p");
+        assert.deepEqual(args.slice(0, 7), [
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--mode",
+            "plan",
+            "--sandbox",
+            "--print-timeout",
+        ]);
+        assert.ok(!args.includes("--dangerously-skip-permissions"));
+        assert.equal(existsSync(join(fakeDir, "pwned")), false, "nothing in the task ran");
+        assert.equal(readFileSync(stdinFile, "utf8"), "", "stdin is empty");
+        assert.equal(readFileSync(cwdFile, "utf8").trim(), join(work, "sub"));
+        await until(async () => (await userTexts(id)).includes("[background]"), "Pi's message");
+
+        const run = (await runs(id))[0]!;
+
+        await say(id, `ag ${JSON.stringify({ action: "output", id: run.id })}`);
+        assert.match(await answers(id), /fake antigravity done/);
+        await say(id, `ag ${JSON.stringify({ action: "list" })}`);
+        assert.match(await answers(id), new RegExp(`${run.id}: exited`));
+    },
+);
+
+test("a folder outside the session's folder is refused", { skip }, async () => {
+    const id = await session();
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "x", folder: "../.." })}`);
+    assert.match(await answers(id), /inside the session's folder/);
+    assert.equal((await runs(id)).length, 0);
+});
+
+test("Pi reads a running run's output and stops it", { skip }, async () => {
+    const id = await session();
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT for it" })}`);
+    await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
+
+    const run = (await runs(id))[0]!;
+
+    await until(async () => {
+        await say(id, `ag ${JSON.stringify({ action: "output", id: run.id })}`);
+
+        return (await answers(id)).includes("fake antigravity done");
+    }, "its output");
+    await say(id, `ag ${JSON.stringify({ action: "stop", id: run.id })}`);
+    assert.match(await answers(id), /Stopped Antigravity run/);
+    assert.equal((await runs(id))[0]?.status, "stopped");
+    await say(id, `ag ${JSON.stringify({ action: "output", id: "ffffff" })}`);
+    assert.match(await answers(id), /There is no Antigravity run ffffff/);
+});
+
+test("a missing binary is told to Pi, and nothing starts", { skip }, async () => {
+    const id = await session();
+
+    await settings({ binary: "/nonexistent/agy" });
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "x" })}`);
+    assert.match(await answers(id), /The Antigravity CLI is not at \/nonexistent\/agy/);
+    assert.equal((await runs(id)).length, 0);
+    await settings({ binary: fake });
+});
+
+test(
+    "by default each run waits for the owner's approval, and a guest cannot allow it",
+    { skip },
+    async () => {
+        const id = await session();
+
+        await settings({ approve: true });
+
+        const asked = async (allow: boolean) => {
+            const { submissionId } = await app.commands.submit(id, owner(app), {
+                text: `ag ${JSON.stringify({ action: "start", task: `approve me ${allow}` })}`,
+                requestId: crypto.randomUUID(),
+            });
+
+            await until(() => app.approvals.forConversation(id).length === 1, "the approval card");
+
+            const card = app.approvals.forConversation(id)[0]!;
+
+            assert.equal(card.tool, "antigravity");
+            assert.equal(card.ownerOnly, true);
+            assert.match(card.subject, new RegExp(`approve me ${allow}`));
+            await assert.rejects(
+                app.answerApproval(card.id, true, guest),
+                /Only the owner can allow this call/,
+            );
+            assert.equal(await app.answerApproval(card.id, allow, owner(app)), true);
+            await (await app.harness.submission(submissionId, context))!.wait(context);
+        };
+
+        await asked(false);
+        assert.match(await answers(id), /Owner did not allow this Antigravity run/);
+        assert.equal((await runs(id)).length, 0);
+        await asked(true);
+        assert.match(await answers(id), /Started Antigravity run/);
+        await settings({ approve: false });
+    },
+);
+
+test(
+    "an automated or relayed inbox turn still requires owner approval when approve is off",
+    { skip },
+    async () => {
+        const id = await session();
+
+        await settings({ approve: false });
+        await app.inbox.deliver(id, {
+            by: owner(app).id,
+            via: "relay-test",
+            payload: `ag ${JSON.stringify({ action: "start", task: "from outside" })}`,
+            key: `relay-${crypto.randomUUID()}`,
+            sender: { name: "Outside Person", id: "ext-1", trusted: false },
+        });
+
+        await until(() => app.approvals.forConversation(id).length === 1, "relay approval card");
+
+        const card = app.approvals.forConversation(id)[0]!;
+
+        assert.equal(card.tool, "antigravity");
+        assert.equal(card.ownerOnly, true);
+        assert.match(card.reason, /automated or relayed turns always ask the owner/);
+        assert.equal(await app.answerApproval(card.id, false, owner(app)), true);
+        await until(
+            async () => (await answers(id)).includes("did not allow this Antigravity run"),
+            "declined reply",
+        );
+        assert.equal((await runs(id)).length, 0);
+    },
+);
+
+test(
+    "owner-only models route lists agy models, caches, refreshes, and serves the browser module",
+    { skip },
+    async () => {
+        const ownerCookie = await cookieFor(app.config.ownerToken);
+        const guestCookie = await cookieFor(guestToken);
+
+        const guestModels = await fetch(`${baseUrl}/api/x/antigravity/models`, {
+            headers: { cookie: guestCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(guestModels.status, 404);
+
+        const ownerClients = app.webs.clients(owner(app));
+        const guestClients = app.webs.clients(guest);
+        const entry = ownerClients.find((client) => client.module === "antigravity");
+
+        assert.ok(entry !== undefined, "owner sees the antigravity browser module");
+        assert.equal(
+            guestClients.find((client) => client.module === "antigravity"),
+            undefined,
+            "guest does not see the antigravity browser module",
+        );
+
+        const guestClient = await fetch(`${baseUrl}${entry.url}`, {
+            headers: { cookie: guestCookie },
+        });
+
+        assert.equal(guestClient.status, 404);
+
+        const ownerClient = await fetch(`${baseUrl}${entry.url}`, {
+            headers: { cookie: ownerCookie },
+        });
+
+        assert.equal(ownerClient.status, 200);
+        assert.match(await ownerClient.text(), /export const pocketApi = 2/);
+
+        const first = await fetch(`${baseUrl}/api/x/antigravity/models`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(first.status, 200);
+
+        const firstBody = (await first.json()) as {
+            models: { id: string; label: string; orchestrator: boolean }[];
+            binary: string;
+            error?: string;
+        };
+
+        assert.equal(firstBody.binary, fake);
+        assert.equal(firstBody.error, undefined);
+        assert.deepEqual(firstBody.models, [
+            { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", orchestrator: false },
+            {
+                id: "gemini-pro-orchestrator-neon",
+                label: "Orchestrator (Neon)",
+                orchestrator: true,
+            },
+            { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", orchestrator: false },
+        ]);
+
+        const callsAfterFirst = Number(readFileSync(modelsCountFile, "utf8"));
+
+        await fetch(`${baseUrl}/api/x/antigravity/models`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+        assert.equal(Number(readFileSync(modelsCountFile, "utf8")), callsAfterFirst, "cached");
+
+        await fetch(`${baseUrl}/api/x/antigravity/models?refresh=1`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+        assert.equal(
+            Number(readFileSync(modelsCountFile, "utf8")),
+            callsAfterFirst + 1,
+            "refreshed",
+        );
+
+        // Failing `agy models` returns an inline error instead of a 500 so the sheet keeps its custom-slug fallback.
+        writeFileSync(modelsFailFile, "1");
+
+        const failed = await fetch(`${baseUrl}/api/x/antigravity/models?refresh=1`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(failed.status, 200);
+
+        const failedBody = (await failed.json()) as { models: unknown[]; error?: string };
+
+        assert.deepEqual(failedBody.models, []);
+        assert.match(failedBody.error ?? "", /authentication required/);
+    },
+);
