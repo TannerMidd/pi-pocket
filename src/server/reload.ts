@@ -70,6 +70,7 @@ const ORDER = [
     "ask-someone.ts",
     "surfaces.ts",
     "updates.ts",
+    "restart.ts",
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
@@ -92,6 +93,7 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "restart.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -121,6 +123,7 @@ const TITLES: Record<string, string> = {
     "ask-someone.ts": "Ask someone",
     "surfaces.ts": "Surfaces",
     "updates.ts": "Pi Pocket updates",
+    "restart.ts": "Restart tool",
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
@@ -169,6 +172,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "design_export",
     "design_system",
     "relay_reply",
+    "restart_server",
 ]);
 
 /** Pi Pocket's own modules, or the owner's from the drop-in folder. */
