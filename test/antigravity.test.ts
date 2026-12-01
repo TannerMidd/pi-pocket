@@ -575,6 +575,62 @@ test("start with resume continues an earlier run's conversation", { skip }, asyn
     assert.equal(readFileSync(convCountFile, "utf8"), conversation, "no new conversation");
 });
 
+test("a run keeps its conversation id after its first log segment is gone", { skip }, async () => {
+    const id = await session();
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "long run" })}`);
+    await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
+
+    const first = (await runs(id))[0]!;
+    const uuid = `00000000-0000-4000-8000-${readFileSync(convCountFile, "utf8").padStart(12, "0")}`;
+
+    await say(id, `ag ${JSON.stringify({ action: "list" })}`);
+    assert.match(await answers(id), new RegExp(`${first.id}: exited.* · conversation ${uuid}`));
+
+    // The oldest log segment is deleted: the start of the output is no longer there.
+    const head = app.background.head;
+
+    app.background.head = async () => undefined;
+
+    try {
+        const sees = async (message: object) => {
+            const before = (await answers(id)).length;
+
+            await say(id, `ag ${JSON.stringify(message)}`);
+
+            const after = await answers(id);
+
+            // The newest answer comes first.
+            return after.slice(0, after.length - before);
+        };
+
+        assert.match(
+            await sees({ action: "list" }),
+            new RegExp(`${first.id}: exited.* · conversation ${uuid}`),
+        );
+        assert.match(
+            await sees({ action: "output", id: first.id }),
+            new RegExp(`conversation ${uuid}`),
+        );
+
+        await say(
+            id,
+            `ag ${JSON.stringify({ action: "start", task: "after the loss", resume: first.id })}`,
+        );
+        assert.match(await answers(id), new RegExp(`continuing conversation ${uuid}`));
+        await until(
+            async () => (await runs(id)).every((run) => run.status === "exited"),
+            "run two",
+        );
+
+        const args = argv();
+
+        assert.equal(args[args.indexOf("--conversation") + 1], uuid);
+    } finally {
+        app.background.head = head;
+    }
+});
+
 test("start with resume takes a conversation id, and refuses anything else", { skip }, async () => {
     const id = await session();
     const uuid = "8e1ad00b-415d-4e4e-908a-4a716af02342";
