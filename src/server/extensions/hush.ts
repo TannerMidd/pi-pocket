@@ -1,55 +1,51 @@
 /**
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
- * browser and streams to a local speech engine (sherpa-onnx with NVIDIA's Parakeet TDT model, on the CPU); Set up
- * installs the engine and downloads the model (about 671 MB) from the TannerMidd/hush-models release, each file checked
- * against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
+ * browser and streams to a local speech engine (ONNX Runtime with Useful Sensors' Moonshine Base int8 model and Silero
+ * VAD, on the CPU); Set up reuses Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node` and
+ * `@huggingface/tokenizers`) and downloads the model (about 67 MB) from the TannerMidd/hush-models release, each file
+ * checked against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no
+ * network.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 // Types only: at run time this module uses nothing of Pi Pocket's but the host and web, as a drop-in would.
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 
-/** The engine's npm package, installed on demand with `--ignore-scripts`; it brings its own prebuilt binaries. */
-const ENGINE = { name: "sherpa-onnx-node", version: "2.0.3" };
+/** Pinned ONNX runtime packages, matching Pulse Nano so an existing install is reused with zero extra download. */
+const ORT_PACKAGE = { name: "onnxruntime-node", version: "1.31.1" };
+const TOKENIZERS_PACKAGE = { name: "@huggingface/tokenizers", version: "0.1.3" };
 /** The model's folder in `<dataDir>/models/hush/`. */
-const MODEL_NAME = "parakeet-tdt-0.6b-v3-int8";
+const MODEL_NAME = "moonshine-base-int8";
 /** The release that hosts `manifest.json` and the files it lists: PI_POCKET_HUSH_URL names a mirror. */
-const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.1.0";
+const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.2.0";
 /** The default release's manifest, pinned: its host is a transport, not a trust root. */
 const PINNED_MANIFEST = Object.freeze({
-    version: "0.1.0",
-    bytes: 847,
-    sha256: "ef82c64d8bccab0a69c7dfa9e194515b1a5c91dba161204834fcd7aa26e7fd4d",
+    version: "0.2.0",
+    bytes: 735,
+    sha256: "24fc28d9719a4d05444a4798ee492bbd7e76fb68cbcce5a67d5d51069be33920",
 });
 /** The files the engine loads: the manifest must list each. */
 const MODEL_FILES = [
-    "encoder.int8.onnx",
-    "decoder.int8.onnx",
-    "joiner.int8.onnx",
-    "tokens.txt",
+    "encoder_model_quantized.onnx",
+    "decoder_model_merged_quantized.onnx",
+    "tokenizer.json",
     "silero_vad.onnx",
-];
+] as const;
 /** About what the files weigh, for the sheet before the manifest is read. */
-const MODEL_MB = 671;
+const MODEL_MB = 67;
 const MAX_MANIFEST_BYTES = 64 * 1024;
-const MAX_FILE_BYTES = 2 * 1024 ** 3;
-/** Where sherpa-onnx has prebuilt binaries. */
-const PLATFORMS = [
-    "linux-x64",
-    "linux-arm64",
-    "darwin-x64",
-    "darwin-arm64",
-    "win32-x64",
-    "win32-arm64",
-];
+const MAX_FILE_BYTES = 512 * 1024 ** 2;
+/** Where `onnxruntime-node` has prebuilt CPU binaries (matches Pulse Nano). */
+const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"];
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 /** The engine stops after this long with nobody dictating, and gives its memory back. */
-const IDLE_MS = 10 * 60_000;
+const IDLE_MS = 3 * 60_000;
 /** A dictation that sends nothing for this long is closed. */
 const STREAM_IDLE_MS = 30_000;
 const MAX_STREAMS = 8;
@@ -91,7 +87,13 @@ function run(
         const child = spawn(command, args, {
             cwd: options.cwd,
             shell: options.shell,
-            env: { ...process.env, NPM_CONFIG_UPDATE_NOTIFIER: "false", NPM_CONFIG_FUND: "false" },
+            env: {
+                ...process.env,
+                ONNXRUNTIME_NODE_INSTALL: "skip",
+                NPM_CONFIG_UPDATE_NOTIFIER: "false",
+                NPM_CONFIG_FUND: "false",
+                NPM_CONFIG_AUDIT: "false",
+            },
             stdio: ["ignore", "pipe", "pipe"],
             signal,
         });
@@ -201,13 +203,38 @@ async function download(
     }
 }
 
+/** Check whether `dir` has a working `onnxruntime-node` + `@huggingface/tokenizers` install. */
+function hasRuntime(dir: string): boolean {
+    const pkg = join(dir, "package.json");
+
+    if (!existsSync(pkg)) {
+        return false;
+    }
+
+    try {
+        if (lstatSync(dir).isSymbolicLink()) {
+            return false;
+        }
+
+        const req = createRequire(pkg);
+
+        req.resolve(ORT_PACKAGE.name);
+        req.resolve(TOKENIZERS_PACKAGE.name);
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     if (web === undefined || typeof host.dataDir !== "string") {
         return;
     }
 
     const home = join(host.dataDir, "models", "hush");
-    const runtime = join(home, "runtime");
+    const ownRuntime = join(home, "runtime");
+    const sharedRuntime = join(host.dataDir, "models", "pulse-nano-runtime");
     const model = join(home, MODEL_NAME);
     const base = (process.env.PI_POCKET_HUSH_URL?.trim() || DEFAULT_MODELS_URL).replace(/\/+$/, "");
     const platform = `${process.platform}-${process.arch}`;
@@ -216,18 +243,10 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     let installing: Promise<void> | undefined;
     let step = "";
 
-    // The engine's prebuilt binary for this machine, which npm picks from the package's optional dependencies.
-    const binary = join(
-        runtime,
-        "node_modules",
-        `sherpa-onnx-${process.platform === "win32" ? "win" : process.platform}-${process.arch}`,
-        "sherpa-onnx.node",
-    );
-    const engineInstalled = () =>
-        existsSync(join(runtime, "node_modules", ENGINE.name, "package.json")) &&
-        existsSync(binary);
-    const installed = () =>
-        engineInstalled() && MODEL_FILES.every((name) => existsSync(join(model, name)));
+    const activeRuntime = (): string | undefined =>
+        hasRuntime(ownRuntime) ? ownRuntime : hasRuntime(sharedRuntime) ? sharedRuntime : undefined;
+    const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
+    const installed = () => activeRuntime() !== undefined && modelInstalled();
 
     const status = (): { state: State; detail: string; model: string; sizeMb: number } => {
         const state: State = !PLATFORMS.includes(platform)
@@ -240,11 +259,14 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                   ? "failed"
                   : "missing";
         const detail = {
-            unavailable: `The speech engine has no build for ${platform}.`,
+            unavailable: `The local ONNX runtime has no build for ${platform}.`,
             installing: step,
             ready: "Set up. Dictation runs on this server.",
             failed: `Setup failed: ${failure}`,
-            missing: `Set up installs ${ENGINE.name} ${ENGINE.version} and downloads the model (about ${MODEL_MB} MB).`,
+            missing:
+                activeRuntime() !== undefined
+                    ? `Set up downloads the Moonshine Base model (about ${MODEL_MB} MB) and reuses the local ONNX runtime.`
+                    : `Set up installs ${ORT_PACKAGE.name} ${ORT_PACKAGE.version} and downloads the Moonshine Base model (about ${MODEL_MB} MB).`,
         }[state];
 
         return { state, detail, model: MODEL_NAME, sizeMb: MODEL_MB };
@@ -278,38 +300,42 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
             const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)]);
 
-            if (!engineInstalled()) {
-                step = `Installing ${ENGINE.name} ${ENGINE.version}…`;
+            if (activeRuntime() === undefined) {
+                step = `Installing ${ORT_PACKAGE.name} ${ORT_PACKAGE.version}…`;
                 changed();
-                await staged(runtime, async (folder) => {
+                await staged(ownRuntime, async (folder) => {
                     const { command, args, shell } = npm();
 
                     await writeFile(
                         join(folder, "package.json"),
-                        JSON.stringify({ name: "pocket-hush", private: true }),
+                        JSON.stringify({ name: "pocket-hush-runtime", private: true }),
                     );
                     await run(
                         command,
                         [
                             ...args,
                             "install",
-                            `${ENGINE.name}@${ENGINE.version}`,
+                            `${ORT_PACKAGE.name}@${ORT_PACKAGE.version}`,
+                            `${TOKENIZERS_PACKAGE.name}@${TOKENIZERS_PACKAGE.version}`,
                             "--save-exact",
                             "--ignore-scripts",
                             "--no-audit",
                             "--no-fund",
+                            "--no-update-notifier",
                         ],
                         { cwd: folder, shell },
                         signal,
                     );
 
-                    if (!existsSync(binary.replace(runtime, folder))) {
-                        throw new Error(`${ENGINE.name} has no prebuilt binary for ${platform}`);
+                    if (!hasRuntime(folder)) {
+                        throw new Error(
+                            `${ORT_PACKAGE.name} or ${TOKENIZERS_PACKAGE.name} could not be resolved after install`,
+                        );
                     }
                 });
             }
 
-            if (!MODEL_FILES.every((name) => existsSync(join(model, name)))) {
+            if (!modelInstalled()) {
                 step = "Reading the model's manifest…";
                 changed();
 
@@ -398,9 +424,15 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             return Promise.reject(new Error("Hush is off."));
         }
 
+        const runtimeDir = activeRuntime();
+
+        if (runtimeDir === undefined) {
+            return Promise.reject(new Error("Hush's ONNX runtime is not installed."));
+        }
+
         const child = spawn(
             process.execPath,
-            [join(import.meta.dirname, "hush", "engine.cjs"), runtime, model],
+            [join(import.meta.dirname, "hush", "engine.cjs"), runtimeDir, model],
             { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
         );
         let buffer = "";

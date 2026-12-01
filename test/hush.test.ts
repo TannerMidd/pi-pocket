@@ -1,15 +1,16 @@
 // Hush, the local dictation module: who may use its routes, and a dictation through its real engine process, with a
-// stand-in for sherpa-onnx (a voice detector that hears any loud sample, and a recognizer that counts what it got),
-// so the test downloads nothing. Before setup, dictation says so; set up, words come back as phrases settle.
+// stand-in for `onnxruntime-node` and `@huggingface/tokenizers` (a Silero VAD stand-in that hears any loud sample,
+// and a Moonshine stand-in that counts what it got), so the test downloads nothing. Before setup, dictation says so;
+// set up, words come back as phrases settle.
 import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
-import { fakeEngine } from "./hush-fake.ts";
+import { fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
 const hush = join(dataDir, "models", "hush");
@@ -20,10 +21,9 @@ const people: Record<string, { token: string }> = {};
 /** A stand-in for the models' release: a manifest and its files, which a test can spoil. */
 const release: Record<string, Buffer> = {};
 const files = [
-    "encoder.int8.onnx",
-    "decoder.int8.onnx",
-    "joiner.int8.onnx",
-    "tokens.txt",
+    "encoder_model_quantized.onnx",
+    "decoder_model_merged_quantized.onnx",
+    "tokenizer.json",
     "silero_vad.onnx",
 ];
 const host = createServer((request, response) => {
@@ -140,24 +140,41 @@ test("Set up downloads each file the manifest lists, and refuses one that does n
         throw new Error("setup did not end");
     };
 
-    const good = release["joiner.int8.onnx"]!;
+    const good = release["tokenizer.json"]!;
 
-    release["joiner.int8.onnx"] = Buffer.from(`model file joiner.int8.onnz`);
+    release["tokenizer.json"] = Buffer.from(`model file tokenizer.jsoz`);
     assert.equal((await call("owner", "setup", "POST", {})).status, 200);
 
     const spoiled = await settled();
 
     assert.equal(spoiled.state, "failed");
-    assert.match(String(spoiled.detail), /joiner\.int8\.onnx does not match its checksum/);
-    assert.ok(!existsSync(join(hush, "parakeet-tdt-0.6b-v3-int8")), "nothing half done is left");
+    assert.match(String(spoiled.detail), /tokenizer\.json does not match its checksum/);
+    assert.ok(!existsSync(join(hush, "moonshine-base-int8")), "nothing half done is left");
 
-    release["joiner.int8.onnx"] = good;
+    release["tokenizer.json"] = good;
     await call("owner", "setup", "POST", {});
     assert.equal((await settled()).state, "ready");
     assert.equal(
-        readFileSync(join(hush, "parakeet-tdt-0.6b-v3-int8", "tokens.txt"), "utf8"),
-        "model file tokens.txt",
+        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
+        "model file tokenizer.json",
     );
+});
+
+test("Hush reuses Pulse Nano's ONNX runtime when present, and Remove leaves it intact", async () => {
+    const sharedRuntime = join(dataDir, "models", "pulse-nano-runtime");
+
+    rmSync(join(hush, "runtime"), { recursive: true, force: true });
+    fakeRuntime(sharedRuntime);
+
+    assert.equal((await call("owner", "status")).data.state, "ready");
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    assert.equal((await call("owner", "status")).data.state, "missing");
+    assert.match(
+        String((await call("owner", "status")).data.detail),
+        /reuses the local ONNX runtime/,
+    );
+    assert.ok(existsSync(join(sharedRuntime, "package.json")), "shared runtime is not deleted");
+    rmSync(sharedRuntime, { recursive: true, force: true });
 });
 
 test("a dictation goes through the engine: phrases settle as they end, the rest when it stops", async () => {

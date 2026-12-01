@@ -356,10 +356,10 @@ export default function setup(pocket) {
                 </div>`
             }
             <p class="muted small">
-                sherpa-onnx (Apache-2.0) runs NVIDIA's Parakeet TDT 0.6B v3 model (CC-BY-4.0), int8,
-                on the CPU, with the Silero voice detector (MIT). It understands English and 24
-                other European languages. The model comes from the TannerMidd/hush-models release on
-                GitHub, checked against pinned SHA-256 sums.
+                ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the
+                CPU, with the Silero voice detector (MIT) — about 67 MB total, reusing the local
+                ONNX runtime when Pulse Nano is installed. The model comes from the
+                TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.
             </p>
         </div>`;
     }
