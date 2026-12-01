@@ -2064,6 +2064,35 @@ export class BackgroundTasks {
     }
 
     /**
+     * The start of a task's output, whole lines only, up to `bytes`. It moves nothing: where Pi reads next stays as it
+     * is. For what comes first in a stream, such as an id that a program prints once.
+     */
+    async head(
+        conversationId: ConversationId,
+        id: string,
+        bytes = 32_768,
+    ): Promise<{ item: BackgroundTask; text: string } | undefined> {
+        const item = await this.#stored(conversationId, id);
+
+        if (item === undefined) {
+            return undefined;
+        }
+
+        const settled = this.#settled(conversationId, item, this.#end(conversationId, item));
+        const to = Math.min(settled, bytes);
+        let read = this.#span(conversationId, item, 0, to).bytes;
+
+        if (to < settled || item.status === "running" || item.status === "starting") {
+            read = read.subarray(0, read.lastIndexOf(0x0a) + 1);
+        }
+
+        return {
+            item: await this.#current(conversationId, item),
+            text: this.#clean(conversationId, read.toString()),
+        };
+    }
+
+    /**
      * Where a running task's output can be shown up to: not into half of a character, or half of a value its command
      * hides, which a look could then show in part.
      */

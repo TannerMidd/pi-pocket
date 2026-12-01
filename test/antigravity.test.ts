@@ -25,6 +25,7 @@ import type { User } from "../src/server/config.ts";
 import { BackgroundDoc } from "../src/server/docs.ts";
 import {
     agyCommand,
+    conversationOf,
     findAgy,
     isOrchestratorModel,
     parseAgyModels,
@@ -62,6 +63,7 @@ const stdinFile = join(fakeDir, "stdin");
 const cwdFile = join(fakeDir, "cwd");
 const modelsCountFile = join(fakeDir, "models-count");
 const modelsFailFile = join(fakeDir, "models-fail");
+const convCountFile = join(fakeDir, "conv-count");
 
 /** A stand-in for agy: handles `models` and headless runs, recording argv/stdin/cwd, and waits on WAIT. */
 function writeFake(): void {
@@ -82,6 +84,9 @@ function writeFake(): void {
             `printf '%s\\0' "$@" > ${shellQuote(argvFile)}`,
             `cat > ${shellQuote(stdinFile)}`,
             `pwd > ${shellQuote(cwdFile)}`,
+            `conv=; prev=; for a in "$@"; do [ "$prev" = "--conversation" ] && conv=$a; prev=$a; done`,
+            `if [ -z "$conv" ]; then n=0; [ -f ${shellQuote(convCountFile)} ] && n=$(cat ${shellQuote(convCountFile)}); n=$((n + 1)); printf '%s' "$n" > ${shellQuote(convCountFile)}; conv=$(printf '00000000-0000-4000-8000-%012d' "$n"); fi`,
+            `printf '{"event":"init","conversation_id":"%s","init":{"cwd":"."}}\\n' "$conv"`,
             `echo '{"type":"system","subtype":"init"}'`,
             `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"fake antigravity done"}]}}'`,
             `echo '{"type":"result","result":"fake result"}'`,
@@ -542,3 +547,123 @@ test(
         assert.match(failedBody.error ?? "", /authentication required/);
     },
 );
+
+test("start with resume continues an earlier run's conversation", { skip }, async () => {
+    const id = await session();
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "first round" })}`);
+    await until(async () => (await runs(id))[0]?.status === "exited", "the first run to end");
+
+    const first = (await runs(id))[0]!;
+    const conversation = readFileSync(convCountFile, "utf8");
+    const uuid = `00000000-0000-4000-8000-${conversation.padStart(12, "0")}`;
+
+    assert.ok(!argv().includes("--conversation"), "a fresh run has no --conversation");
+
+    await say(id, `ag ${JSON.stringify({ action: "output", id: first.id })}`);
+    assert.match(await answers(id), new RegExp(`conversation ${uuid}`));
+    assert.match(await answers(id), /start with resume .*continues it/);
+    await say(id, `ag ${JSON.stringify({ action: "list" })}`);
+    assert.match(await answers(id), new RegExp(`${first.id}: exited.* · conversation ${uuid}`));
+    assert.match(await answers(id), /start with resume set to its run id/);
+
+    await say(
+        id,
+        `ag ${JSON.stringify({ action: "start", task: "second round", resume: first.id })}`,
+    );
+    assert.match(await answers(id), new RegExp(`continuing conversation ${uuid}`));
+    await until(async () => (await runs(id)).every((run) => run.status === "exited"), "run two");
+
+    const args = argv();
+    const at = args.indexOf("--conversation");
+
+    assert.ok(at >= 0 && at < args.indexOf("-p"), "--conversation comes before -p");
+    assert.equal(args[at + 1], uuid);
+    assert.equal(args.at(-1), "second round");
+    assert.equal(readFileSync(convCountFile, "utf8"), conversation, "no new conversation");
+});
+
+test("start with resume takes a conversation id, and refuses anything else", { skip }, async () => {
+    const id = await session();
+    const uuid = "8e1ad00b-415d-4e4e-908a-4a716af02342";
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "by uuid", resume: uuid })}`);
+    await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
+
+    const args = argv();
+
+    assert.equal(args[args.indexOf("--conversation") + 1], uuid);
+    assert.ok(args.indexOf("--conversation") < args.indexOf("-p"));
+
+    const before = readFileSync(argvFile);
+    const count = (await runs(id)).length;
+
+    for (const bad of [
+        "$(touch pwned)",
+        `${uuid}; touch pwned`,
+        `${uuid}\n--mode auto`,
+        "--dangerously-skip-permissions",
+        "8e1ad00b-415d-4e4e-908a-4a716af0234",
+        "zzzzzz",
+    ]) {
+        await say(id, `ag ${JSON.stringify({ action: "start", task: "bad", resume: bad })}`);
+        assert.match(await answers(id), /resume must be a run id of this session/);
+    }
+
+    assert.equal((await runs(id)).length, count, "nothing started");
+    assert.deepEqual(readFileSync(argvFile), before, "agy never ran again");
+    assert.equal(existsSync(join(work, "pwned")), false);
+});
+
+test(
+    "resume refuses a run of another session and a task that is not Antigravity's",
+    { skip },
+    async () => {
+        const other = await session();
+        const id = await session();
+
+        // Two runs there, so that the second has an id this session has no task of.
+        for (const task of ["elsewhere", "elsewhere again"]) {
+            await say(other, `ag ${JSON.stringify({ action: "start", task })}`);
+        }
+
+        await until(async () => {
+            const there = await runs(other);
+
+            return there.length === 2 && there.every((run) => run.status === "exited");
+        }, "the other runs to end");
+
+        const foreign = (await runs(other)).find((run) => run.id !== "000001")!;
+        const plain = await app.background.start(id, {
+            command: "echo plain",
+            notify: false,
+            requestedBy: owner(app).id,
+        });
+
+        await until(async () => (await runs(id))[0]?.status === "exited", "the plain task to end");
+
+        const before = readFileSync(argvFile);
+
+        for (const run of [foreign.id, plain.id, "ffffff"]) {
+            await say(id, `ag ${JSON.stringify({ action: "start", task: "no", resume: run })}`);
+            assert.match(await answers(id), new RegExp(`There is no Antigravity run ${run}`));
+        }
+
+        assert.deepEqual(readFileSync(argvFile), before, "agy never ran again");
+        assert.equal((await runs(id)).length, 1, "only the plain task");
+    },
+);
+
+test("conversationOf reads the init event's id, or a step's, and nothing else", () => {
+    const uuid = "8e1ad00b-415d-4e4e-908a-4a716af02342";
+
+    assert.equal(conversationOf(`{"event":"init","conversation_id":"${uuid}","init":{}}\n`), uuid);
+    assert.equal(
+        conversationOf(
+            `noise\n{"event":"step_update","step_update":{"conversation_id":"${uuid}"}}`,
+        ),
+        uuid,
+    );
+    assert.equal(conversationOf('{"event":"init","conversation_id":"not-a-uuid"}'), undefined);
+    assert.equal(conversationOf(""), undefined);
+});
