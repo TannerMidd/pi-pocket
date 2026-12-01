@@ -207,7 +207,7 @@ export default function setup(pocket) {
 
         return html`<div class="agy-sheet">
             <p class="small">
-                Choose the model and reasoning effort passed to your local
+                Choose the model and reasoning effort passed to your local${" "}
                 <span class="mono">agy</span> CLI when Pi delegates a task to Antigravity.
             </p>
             <div class="setting wrap">
