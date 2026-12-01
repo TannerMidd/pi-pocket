@@ -321,7 +321,7 @@ export default function setup(pocket) {
             return html`<${pocket.Loader} label="Hush" />`;
         }
 
-        const { state, detail } = shown;
+        const { state, detail, updateAvailable, latestVersion, updateError } = shown;
 
         return html`<div class="hush-setup">
             <p>
@@ -342,13 +342,31 @@ export default function setup(pocket) {
                                 ${state === "failed" ? "Try again" : "Set up"}
                             </button>`
                           : state === "ready"
-                            ? html`<button class="button small" onClick=${() => act("DELETE")}>
-                                  Remove
-                              </button>`
+                            ? html`<div class="hush-actions">
+                                  ${
+                                      updateAvailable &&
+                                      html`<button
+                                          class="button small primary"
+                                          onClick=${() => act("POST")}
+                                      >
+                                          ${
+                                              latestVersion
+                                                  ? `Update to v${latestVersion}`
+                                                  : "Update model"
+                                          }
+                                      </button>`
+                                  }
+                                  <button class="button small" onClick=${() => act("DELETE")}>
+                                      Remove
+                                  </button>
+                              </div>`
                             : null
                 }
             </div>
-            ${error && html`<div class="error-box small">${error}</div>`}
+            ${
+                (error || updateError) &&
+                html`<div class="error-box small">${error || `Update failed: ${updateError}`}</div>`
+            }
             ${
                 typeof pocket.dictation !== "function" &&
                 html`<div class="error-box small">

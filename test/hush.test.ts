@@ -160,6 +160,83 @@ test("Set up downloads each file the manifest lists, and refuses one that does n
     );
 });
 
+test("Hush advertises an in-place model update, keeps the old model on failure, and swaps atomically on success", async () => {
+    const settled = async () => {
+        for (let tries = 0; tries < 200; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("update did not end");
+    };
+
+    // Previous test installed version "0.0.1" from the mock release, while hush.ts pins a newer version.
+    const beforeUpdate = (await call("owner", "status")).data;
+    const latestVersion = String(beforeUpdate.latestVersion);
+
+    assert.equal(beforeUpdate.state, "ready");
+    assert.equal(beforeUpdate.version, "0.0.1");
+    assert.equal(beforeUpdate.updateAvailable, true);
+    assert.match(String(beforeUpdate.detail), new RegExp(`Update to v${latestVersion} available`));
+
+    // Serve the pinned version, first with a spoiled checksum: old model must remain ready and intact.
+    const updatedTokenizer = Buffer.from(`model file tokenizer.json v${latestVersion}`);
+
+    release["tokenizer.json"] = Buffer.from(`spoiled tokenizer bytes v${latestVersion}`);
+    release["manifest.json"] = Buffer.from(
+        JSON.stringify({
+            schemaVersion: 1,
+            version: latestVersion,
+            files: Object.fromEntries(
+                files.map((name) => {
+                    const bytes = name === "tokenizer.json" ? updatedTokenizer : release[name]!;
+
+                    return [
+                        name,
+                        {
+                            bytes: bytes.length,
+                            sha256: createHash("sha256").update(bytes).digest("hex"),
+                        },
+                    ];
+                }),
+            ),
+        }),
+    );
+
+    assert.equal((await call("owner", "setup", "POST", {})).status, 200);
+
+    const failedUpdate = await settled();
+
+    assert.equal(failedUpdate.state, "ready", "existing model stays ready when update fails");
+    assert.equal(failedUpdate.version, "0.0.1");
+    assert.equal(failedUpdate.updateAvailable, true);
+    assert.match(String(failedUpdate.updateError), /tokenizer\.json does not match its checksum/);
+    assert.equal(
+        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
+        "model file tokenizer.json",
+    );
+
+    // Fix the served file and retry: model updates atomically in place and clears updateAvailable.
+    release["tokenizer.json"] = updatedTokenizer;
+    assert.equal((await call("owner", "setup", "POST", {})).status, 200);
+
+    const updated = await settled();
+
+    assert.equal(updated.state, "ready");
+    assert.equal(updated.version, latestVersion);
+    assert.equal(updated.updateAvailable, undefined);
+    assert.equal(updated.updateError, undefined);
+    assert.equal(
+        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
+        `model file tokenizer.json v${latestVersion}`,
+    );
+});
+
 test("Hush reuses Pulse Nano's ONNX runtime when present, and Remove leaves it intact", async () => {
     const sharedRuntime = join(dataDir, "models", "pulse-nano-runtime");
 

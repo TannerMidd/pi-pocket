@@ -8,7 +8,15 @@
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import {
+    createWriteStream,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+} from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -248,12 +256,45 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
     const installed = () => activeRuntime() !== undefined && modelInstalled();
 
-    const status = (): { state: State; detail: string; model: string; sizeMb: number } => {
+    const installedVersion = (): string | undefined => {
+        const manifestPath = join(model, "manifest.json");
+
+        if (!existsSync(manifestPath)) {
+            return undefined;
+        }
+
+        try {
+            const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: unknown };
+
+            return typeof parsed.version === "string" && parsed.version.trim() !== ""
+                ? parsed.version.trim()
+                : undefined;
+        } catch {
+            return undefined;
+        }
+    };
+
+    const isUpdateAvailable = (): boolean =>
+        modelInstalled() && installedVersion() !== PINNED_MANIFEST.version;
+
+    const status = (): {
+        state: State;
+        detail: string;
+        model: string;
+        sizeMb: number;
+        version?: string;
+        latestVersion: string;
+        updateAvailable?: boolean;
+        updateError?: string;
+    } => {
+        const readyNow = installed();
+        const version = readyNow ? installedVersion() : undefined;
+        const updateAvailable = readyNow && version !== PINNED_MANIFEST.version;
         const state: State = !PLATFORMS.includes(platform)
             ? "unavailable"
             : installing !== undefined
               ? "installing"
-              : installed()
+              : readyNow
                 ? "ready"
                 : failure !== undefined
                   ? "failed"
@@ -261,7 +302,13 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         const detail = {
             unavailable: `The local ONNX runtime has no build for ${platform}.`,
             installing: step,
-            ready: "Set up. Dictation runs on this server.",
+            ready: updateAvailable
+                ? version !== undefined
+                    ? `Set up (v${version}). Update to v${PINNED_MANIFEST.version} available.`
+                    : `Set up. Update to v${PINNED_MANIFEST.version} available.`
+                : version !== undefined
+                  ? `Set up (v${version}). Dictation runs on this server.`
+                  : "Set up. Dictation runs on this server.",
             failed: `Setup failed: ${failure}`,
             missing:
                 activeRuntime() !== undefined
@@ -269,7 +316,16 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     : `Set up installs ${ORT_PACKAGE.name} ${ORT_PACKAGE.version} and downloads the Moonshine Base model (about ${MODEL_MB} MB).`,
         }[state];
 
-        return { state, detail, model: MODEL_NAME, sizeMb: MODEL_MB };
+        return {
+            state,
+            detail,
+            model: MODEL_NAME,
+            sizeMb: MODEL_MB,
+            ...(version === undefined ? {} : { version }),
+            latestVersion: PINNED_MANIFEST.version,
+            ...(updateAvailable ? { updateAvailable: true } : {}),
+            ...(state === "ready" && failure !== undefined ? { updateError: failure } : {}),
+        };
     };
 
     const changed = () => web.send("status", status());
@@ -335,7 +391,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 });
             }
 
-            if (!modelInstalled()) {
+            if (!modelInstalled() || isUpdateAvailable()) {
                 step = "Reading the model's manifest…";
                 changed();
 
@@ -381,6 +437,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                         { mode: 0o600 },
                     );
                 });
+                quit();
             }
         })()
             .catch((error: unknown) => {
