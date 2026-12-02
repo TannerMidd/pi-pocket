@@ -325,6 +325,39 @@ test("pre-tool-use: denies wholesale write and shell overwrite on protected file
         });
 
         assert.equal(allowPatch, null);
+
+        // Quoted targets, fd redirections, and a mention of patch-json.mjs do not escape the check.
+        for (const cmd of [
+            `echo '{}' | tee "runs/milestones.json"`,
+            "echo '{}' | tee -a 'runs/milestones.json'",
+            "echo '{}' > runs/milestones.json # use patch-json.mjs later",
+            "python3 report.py 2> runs/milestones.json",
+            "python3 report.py &> runs/milestones.json",
+            'echo "{}" >"runs/milestones.json"',
+        ]) {
+            const res = runHook("pre-tool-use.mjs", {
+                cwd: ws,
+                workspacePaths: [ws],
+                toolCall: { name: "run_command", args: { CommandLine: cmd } },
+            });
+
+            assert.equal(res?.decision, "deny", `Expected deny for: ${cmd}`);
+        }
+
+        // Text that only prints an example, and a redirection to another stream, pass through.
+        for (const cmd of [
+            'echo "write with: cat x > runs/milestones.json"',
+            "python3 report.py >&2",
+            "python3 report.py 2>&1 | tee runs/report.log",
+        ]) {
+            const res = runHook("pre-tool-use.mjs", {
+                cwd: ws,
+                workspacePaths: [ws],
+                toolCall: { name: "run_command", args: { CommandLine: cmd } },
+            });
+
+            assert.equal(res, null, `Expected passthrough for: ${cmd}`);
+        }
     } finally {
         rmSync(ws, { recursive: true, force: true });
     }
@@ -339,6 +372,9 @@ test("pre-tool-use: denies setsid, nohup ... &, and disown; allows quoted mentio
             "cd /tmp && env FOO=1 setsid ./run.sh",
             "nohup python3 train.py > train.log 2>&1 &",
             "python3 train.py & disown",
+            "/usr/bin/setsid python3 train.py",
+            "/usr/bin/nohup python3 train.py &",
+            "exec /usr/bin/setsid -f ./run.sh",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,
@@ -353,6 +389,7 @@ test("pre-tool-use: denies setsid, nohup ... &, and disown; allows quoted mentio
             'grep -n "setsid" src/server/background.ts',
             "echo 'do not use nohup or disown'",
             "python3 train.py --steps 3 # no setsid here",
+            "nohup python3 train.py --steps 3",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,

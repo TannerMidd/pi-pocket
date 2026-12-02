@@ -20,6 +20,7 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    utimesSync,
     writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -44,6 +45,7 @@ import {
     parseAgyAgents,
     parseAgyModels,
     parseAgyStream,
+    pruneOldSidecars,
     secretKinds,
     shellQuote,
     summarizeAgyEnd,
@@ -1110,6 +1112,15 @@ test("installWorker installs pi-worker once, updates its own copy, and leaves th
 
     assert.equal(await installWorker(agents), "installed");
     assert.ok(existsSync(join(agents, "pi-worker", "agent.md")));
+    assert.ok(
+        existsSync(join(agents, "pi-worker", ".pi-pocket")),
+        "the copy is marked as Pi Pocket's",
+    );
+    assert.deepEqual(
+        readdirSync(root).filter((name) => name.startsWith(".pi-worker-")),
+        [],
+        "no staging folder is left behind",
+    );
     assert.ok(existsSync(join(agents, "pi-worker", "lib", "inbox.mjs")));
     assert.equal(await installWorker(agents), "current");
 
@@ -1123,4 +1134,32 @@ test("installWorker installs pi-worker once, updates its own copy, and leaves th
     writeFileSync(join(mine, "pi-worker", "agent.md"), "the owner's own");
     assert.equal(await installWorker(mine), "foreign");
     assert.equal(readFileSync(join(mine, "pi-worker", "agent.md"), "utf8"), "the owner's own");
+});
+
+test("old steering messages are pruned, new ones and their folders stay", async () => {
+    const base = join(root, "prune-inbox");
+    const conv = join(base, "inbox", "11111111-2222-4333-8444-555555555555");
+    const stale = join(base, "inbox", "22222222-2222-4333-8444-555555555555");
+
+    mkdirSync(join(conv, "delivered"), { recursive: true });
+    mkdirSync(join(stale, "delivered"), { recursive: true });
+    writeFileSync(join(conv, "new.json"), "{}");
+    writeFileSync(join(conv, "delivered", "old.json"), "{}");
+    writeFileSync(join(stale, "delivered", "old.json"), "{}");
+    writeFileSync(join(stale, ".cut.json.x.tmp"), "{}");
+
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+
+    for (const file of [
+        join(conv, "delivered", "old.json"),
+        join(stale, "delivered", "old.json"),
+        join(stale, ".cut.json.x.tmp"),
+    ]) {
+        utimesSync(file, old, old);
+    }
+
+    await pruneOldSidecars(base, Date.now());
+    assert.ok(existsSync(join(conv, "new.json")), "a fresh message stays");
+    assert.ok(!existsSync(join(conv, "delivered", "old.json")), "an old delivered message goes");
+    assert.ok(!existsSync(stale), "a conversation folder left empty goes");
 });

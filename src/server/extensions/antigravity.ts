@@ -18,6 +18,7 @@ import {
     realpath,
     rename,
     rm,
+    rmdir,
     stat,
     unlink,
     writeFile,
@@ -958,7 +959,7 @@ async function folderIn(cwd: string, folder: string | undefined): Promise<string
 }
 
 /** Best-effort sweep of old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
-async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
+export async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
     const sessions = await readdir(baseDir, { withFileTypes: true }).catch(() => []);
 
     for (const entry of sessions) {
@@ -983,6 +984,44 @@ async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
             if (info !== undefined && now - info.mtimeMs > PRUNE_AGE_MS) {
                 await unlink(full).catch(() => undefined);
             }
+        }
+    }
+
+    await pruneInbox(join(baseDir, "inbox"), now);
+}
+
+/**
+ * Old steering messages: queued or delivered ones (and cut-off writes) older than 30 days, and the folders they leave
+ * empty. A run lasts hours, so a message that old belongs to no run that is still working.
+ */
+async function pruneInbox(inbox: string, now: number): Promise<void> {
+    const conversations = await readdir(inbox, { withFileTypes: true }).catch(() => []);
+
+    for (const conversation of conversations) {
+        if (!conversation.isDirectory()) {
+            continue;
+        }
+
+        const dir = join(inbox, conversation.name);
+
+        for (const folder of [join(dir, "delivered"), dir]) {
+            const files = await readdir(folder, { withFileTypes: true }).catch(() => []);
+
+            for (const file of files) {
+                if (!file.isFile() || !/\.(?:json|tmp)$/.test(file.name)) {
+                    continue;
+                }
+
+                const full = join(folder, file.name);
+                const info = await stat(full).catch(() => undefined);
+
+                if (info !== undefined && now - info.mtimeMs > PRUNE_AGE_MS) {
+                    await unlink(full).catch(() => undefined);
+                }
+            }
+
+            // Removes the folder only when nothing is left in it.
+            await rmdir(folder).catch(() => undefined);
         }
     }
 }
@@ -1042,10 +1081,20 @@ export async function installWorker(
         return "current";
     }
 
+    // Built beside the agents folder, marked, then moved in whole: a cut-off install leaves no unmarked pi-worker
+    // folder (which would read as the owner's own), and Antigravity never sees a half-copied agent.
+    const staging = join(dirname(agentsDir), `.${STEER_AGENT}-${crypto.randomUUID()}.tmp`);
+
     await mkdir(agentsDir, { recursive: true });
-    await rm(target, { recursive: true, force: true });
-    await cp(source, target, { recursive: true });
-    await writeFile(join(target, WORKER_MARK), `${want}\n`);
+
+    try {
+        await cp(source, staging, { recursive: true });
+        await writeFile(join(staging, WORKER_MARK), `${want}\n`);
+        await rm(target, { recursive: true, force: true });
+        await rename(staging, target);
+    } finally {
+        await rm(staging, { recursive: true, force: true });
+    }
 
     return "installed";
 }

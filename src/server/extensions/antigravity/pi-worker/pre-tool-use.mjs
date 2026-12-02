@@ -122,184 +122,248 @@ function matchProtectedPath(targetPath, cwd, root, patterns) {
 }
 
 /**
- * Strip single-quoted, double-quoted, and comment text from a shell command so strings like
- * `grep "setsid" file.js` or `echo "nohup"` do not false-positive as daemon launches.
+ * Read a shell command into words and operators, as a POSIX shell would: quoted text stays inside its word (so
+ * `tee "a.json"` names a.json, and `echo "x > y"` redirects nothing), comments are dropped, and a digit before `>`
+ * belongs to the redirection.
  */
-function stripQuotesAndComments(command) {
-    let out = "";
-    let mode = "normal";
+export function shellTokens(command) {
+    const tokens = [];
+    let word = null;
 
-    for (let i = 0; i < command.length; i++) {
+    const push = () => {
+        if (word !== null) {
+            tokens.push({ type: "word", value: word });
+            word = null;
+        }
+    };
+
+    const operator = /^(?:&>>|&>|>>|>\||>&|>|<<|<&|<|&&|\|\||\||;|&|\(|\))/;
+    let i = 0;
+
+    while (i < command.length) {
         const ch = command[i];
 
-        if (mode === "single") {
-            if (ch === "'") {
-                mode = "normal";
-            }
-
-            out += " ";
-            continue;
-        }
-
-        if (mode === "double") {
-            if (ch === "\\" && i + 1 < command.length) {
-                out += "  ";
-                i += 1;
-                continue;
-            }
-
-            if (ch === '"') {
-                mode = "normal";
-            }
-
-            out += " ";
-            continue;
-        }
-
-        if (ch === "\\" && i + 1 < command.length) {
-            out += "  ";
-            i += 1;
-            continue;
-        }
-
         if (ch === "'") {
-            mode = "single";
-            out += " ";
+            const close = command.indexOf("'", i + 1);
+            const stop = close < 0 ? command.length : close;
+
+            word = (word ?? "") + command.slice(i + 1, stop);
+            i = stop + 1;
             continue;
         }
 
         if (ch === '"') {
-            mode = "double";
-            out += " ";
+            let j = i + 1;
+            let text = "";
+
+            while (j < command.length && command[j] !== '"') {
+                if (
+                    command[j] === "\\" &&
+                    j + 1 < command.length &&
+                    '"\\$`'.includes(command[j + 1])
+                ) {
+                    text += command[j + 1];
+                    j += 2;
+                } else {
+                    text += command[j];
+                    j += 1;
+                }
+            }
+
+            word = (word ?? "") + text;
+            i = j + 1;
             continue;
         }
 
-        if (ch === "#" && (i === 0 || /\s/.test(command[i - 1]))) {
+        if (ch === "\\" && i + 1 < command.length) {
+            if (command[i + 1] !== "\n") {
+                word = (word ?? "") + command[i + 1];
+            }
+
+            i += 2;
+            continue;
+        }
+
+        if (ch === "#" && word === null) {
             while (i < command.length && command[i] !== "\n") {
                 i += 1;
             }
 
-            out += "\n";
             continue;
         }
 
-        out += ch;
+        if (ch === " " || ch === "\t") {
+            push();
+            i += 1;
+            continue;
+        }
+
+        if (ch === "\n") {
+            push();
+            tokens.push({ type: "op", value: ";" });
+            i += 1;
+            continue;
+        }
+
+        const match = operator.exec(command.slice(i));
+
+        if (match !== null) {
+            const op = match[0];
+
+            // `2>` and `1>>`: the digits are the redirection's file descriptor, not a word.
+            if ((op[0] === ">" || op[0] === "<") && word !== null && /^\d+$/.test(word)) {
+                word = null;
+            } else {
+                push();
+            }
+
+            tokens.push({ type: "op", value: op });
+            i += op.length;
+            continue;
+        }
+
+        word = (word ?? "") + ch;
+        i += 1;
     }
 
-    return out;
+    push();
+
+    return tokens;
 }
 
-/** Split an unquoted shell string into simple command segments on separators (including background `&`). */
-function splitCommandSegments(unquoted) {
-    // Split on &&, ||, ;, |, newlines, subshell parens, or standalone `&` (not `>&` or `<&`).
-    return unquoted.split(/(?:&&|\|\||(?<![<>])&(?!&)|[;|\n()])/);
-}
+const SEPARATORS = new Set(["&&", "||", "|", ";", "&", "(", ")"]);
+const WRITES = new Set([">", ">>", ">|", "&>", "&>>"]);
+/** Words that run the next word as the command. */
+const WRAPPERS = new Set(["exec", "command", "time", "nice", "sudo", "builtin"]);
 
-/** Return the first executable word of a command segment, skipping env/var assignments. */
-function leadingCommandWord(segment) {
-    const tokens = segment.trim().split(/\s+/).filter(Boolean);
-    let idx = 0;
+const baseName = (word) => word.split("/").pop();
 
-    while (idx < tokens.length) {
-        const tok = tokens[idx];
+/** The simple commands of a command line: words, redirections, and whether `&` runs them in the background. */
+function simpleCommands(command) {
+    const out = [];
+    let current = { words: [], redirects: [], background: false };
+    const tokens = shellTokens(command);
 
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-            idx += 1;
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+
+        if (token.type === "op" && SEPARATORS.has(token.value)) {
+            current.background = token.value === "&";
+            out.push(current);
+            current = { words: [], redirects: [], background: false };
             continue;
         }
 
-        if (tok === "env") {
-            idx += 1;
+        if (token.type === "op") {
+            const next = tokens[i + 1];
 
-            while (
-                idx < tokens.length &&
-                (tokens[idx].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]))
-            ) {
-                if (tokens[idx] === "-u" || tokens[idx] === "-C") {
-                    idx += 2;
-                } else {
-                    idx += 1;
-                }
+            if (next?.type === "word") {
+                current.redirects.push({ op: token.value, target: next.value });
+                i += 1;
             }
 
             continue;
         }
 
-        if (tok === "exec" || tok === "command" || tok === "time") {
-            idx += 1;
+        current.words.push(token.value);
+    }
+
+    out.push(current);
+
+    return out.filter((one) => one.words.length > 0 || one.redirects.length > 0);
+}
+
+/** The command a simple command runs, past assignments and wrappers such as `env` and `exec`, by base name. */
+function commandWord(words) {
+    let i = 0;
+
+    while (i < words.length) {
+        const word = words[i];
+
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+            i += 1;
             continue;
         }
 
-        return tok;
+        const name = baseName(word);
+
+        if (name === "env") {
+            i += 1;
+
+            while (
+                i < words.length &&
+                (words[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))
+            ) {
+                i += words[i] === "-u" || words[i] === "-C" ? 2 : 1;
+            }
+
+            continue;
+        }
+
+        if (WRAPPERS.has(name)) {
+            i += 1;
+
+            while (i < words.length && words[i].startsWith("-")) {
+                i += words[i] === "-n" || words[i] === "-u" ? 2 : 1;
+            }
+
+            continue;
+        }
+
+        return { name, at: i };
     }
 
     return undefined;
 }
 
-/** Detect detached daemon launches (`setsid`, `nohup ... &`, `disown`) at command position. */
-function detectDetachedLaunch(command) {
-    const unquoted = stripQuotesAndComments(command);
-    const segments = splitCommandSegments(unquoted);
+/** Detect detached daemon launches (`setsid`, `nohup ... &`, `disown`) at command position, by base name. */
+export function detectDetachedLaunch(command) {
+    for (const one of simpleCommands(command)) {
+        const found = commandWord(one.words);
 
-    for (const seg of segments) {
-        const word = leadingCommandWord(seg);
-
-        if (word === "setsid") {
-            return "setsid";
+        if (found === undefined) {
+            continue;
         }
 
-        if (word === "disown") {
+        if (found.name === "setsid" || found.name === "daemonize") {
+            return found.name;
+        }
+
+        if (found.name === "disown") {
             return "disown";
         }
 
-        if (word === "nohup") {
-            // Check whether the unquoted command backgrounds a job with standalone `&`.
-            if (/(?:^|[^<>&])&(?!&)/.test(unquoted)) {
-                return "nohup ... &";
-            }
+        if (found.name === "nohup" && one.background) {
+            return "nohup ... &";
         }
     }
 
     return undefined;
 }
 
-/** Detect shell redirection or `tee` overwriting a protected shared file. */
-function detectProtectedShellWrite(command, cwd, root, patterns) {
+/** Detect a redirection or `tee` that overwrites a protected shared file. */
+export function detectProtectedShellWrite(command, cwd, root, patterns) {
     if (patterns.length === 0) {
-        return undefined;
-    }
-
-    // Allow sanctioned invocations of patch-json.mjs.
-    if (/\bpatch-json\.mjs\b/.test(command)) {
         return undefined;
     }
 
     const targets = [];
 
-    // Match `> path`, `>| path`, `>> path`, `1> path` (not `>&2` or `2>/dev/null`).
-    const redirRegex = /(?:^|[^0-9&>])(?:1?>\|?|>>)\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&<>]+))/g;
-    let match;
-
-    while ((match = redirRegex.exec(command)) !== null) {
-        const candidate = match[1] ?? match[2] ?? match[3];
-
-        if (candidate !== undefined && !candidate.startsWith("&")) {
-            targets.push(candidate);
-        }
-    }
-
-    // Match `tee [-a] path` at command position.
-    const unquoted = stripQuotesAndComments(command);
-
-    for (const seg of splitCommandSegments(unquoted)) {
-        const tokens = seg.trim().split(/\s+/).filter(Boolean);
-
-        if (tokens[0] === "tee") {
-            for (const tok of tokens.slice(1)) {
-                if (!tok.startsWith("-")) {
-                    targets.push(tok);
-                }
+    for (const one of simpleCommands(command)) {
+        for (const redirect of one.redirects) {
+            if (redirect.op === ">&" && /^(?:\d+|-)$/.test(redirect.target)) {
+                continue;
             }
+
+            if (WRITES.has(redirect.op) || redirect.op === ">&") {
+                targets.push(redirect.target);
+            }
+        }
+
+        const found = commandWord(one.words);
+
+        if (found?.name === "tee") {
+            targets.push(...one.words.slice(found.at + 1).filter((word) => !word.startsWith("-")));
         }
     }
 
