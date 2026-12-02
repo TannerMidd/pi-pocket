@@ -11,16 +11,20 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import {
     access,
+    cp,
     mkdir,
     readdir,
     readFile,
     realpath,
     rename,
+    rm,
     stat,
     unlink,
     writeFile,
 } from "node:fs/promises";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
     type ConversationId,
@@ -986,6 +990,66 @@ async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
 /** The custom agent whose hooks deliver steering messages (Pi Pocket ships it; see `agy-flow/`). */
 export const STEER_AGENT = "pi-worker";
 
+/** Pi Pocket's copy of the pi-worker agent, and where Antigravity finds custom agents. */
+const WORKER_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "antigravity", STEER_AGENT);
+/** Marks a pi-worker folder that Pi Pocket installed, and may replace with its own copy. */
+const WORKER_MARK = ".pi-pocket";
+
+/** A hash of every file in `dir`, by path: what an installed copy is compared with. */
+async function treeHash(dir: string): Promise<string> {
+    const hash = createHash("sha256");
+
+    const walk = async (at: string) => {
+        const entries = (await readdir(at, { withFileTypes: true })).sort((a, b) =>
+            a.name.localeCompare(b.name),
+        );
+
+        for (const entry of entries) {
+            const full = join(at, entry.name);
+
+            if (entry.isDirectory()) {
+                await walk(full);
+            } else if (entry.isFile() && entry.name !== WORKER_MARK) {
+                hash.update(relative(dir, full))
+                    .update("\0")
+                    .update(await readFile(full));
+            }
+        }
+    };
+
+    await walk(dir);
+
+    return hash.digest("hex");
+}
+
+/**
+ * Install or update the pi-worker custom agent in `agentsDir` (Antigravity's `~/.gemini/config/agents`). A pi-worker
+ * folder that Pi Pocket did not install is left alone: the owner's own agent wins.
+ */
+export async function installWorker(
+    agentsDir: string,
+    source = WORKER_SOURCE,
+): Promise<"installed" | "current" | "foreign"> {
+    const target = join(agentsDir, STEER_AGENT);
+    const want = await treeHash(source);
+    const mark = await readFile(join(target, WORKER_MARK), "utf8").catch(() => undefined);
+
+    if (mark === undefined && (await stat(target).catch(() => undefined)) !== undefined) {
+        return "foreign";
+    }
+
+    if (mark !== undefined && (await treeHash(target)) === want) {
+        return "current";
+    }
+
+    await mkdir(agentsDir, { recursive: true });
+    await rm(target, { recursive: true, force: true });
+    await cp(source, target, { recursive: true });
+    await writeFile(join(target, WORKER_MARK), `${want}\n`);
+
+    return "installed";
+}
+
 /** The longest steering message: one update, not a new task. */
 export const MAX_STEER = 4_000;
 
@@ -1080,6 +1144,14 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             default: 30,
             min: 0,
             max: 1440,
+        },
+        {
+            name: "worker",
+            label: "Pi's worker agent",
+            description:
+                "Install Pi Pocket's pi-worker agent in ~/.gemini/config/agents and use it when Custom agent is empty: strict verification, structured reports, no detached jobs, steer hooks. Its hooks run only in its own runs.",
+            type: "boolean",
+            default: false,
         },
         {
             name: "autoCompact",
@@ -1535,6 +1607,22 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 const limit = web.setting("timeLimitMinutes");
                 const timeLimitMinutes = typeof limit === "number" ? limit : 30;
                 const compact = autoCompactValue(text("autoCompact"));
+                let agent = text("agent");
+
+                if (web.setting("worker") === true && (agent === "" || agent === STEER_AGENT)) {
+                    const installed = await installWorker(
+                        join(homedir(), ".gemini", "config", "agents"),
+                    );
+
+                    if (installed === "foreign" && agent === "") {
+                        throw new Error(
+                            `There is a ${STEER_AGENT} agent in ~/.gemini/config/agents that Pi Pocket did not install, so Pi Pocket leaves it alone. Rename it, or turn off Pi's worker agent in Menu → Extensions → Antigravity.`,
+                        );
+                    }
+
+                    agent = STEER_AGENT;
+                }
+
                 const command = agyCommand({
                     binary,
                     taskFile,
@@ -1542,7 +1630,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     mode,
                     model: text("model"),
                     effort: text("effort"),
-                    agent: text("agent"),
+                    agent,
                     sandbox: web.setting("sandbox") !== false,
                     timeLimitMinutes,
                     conversation,

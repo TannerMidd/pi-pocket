@@ -23,7 +23,9 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -36,6 +38,7 @@ import {
     conversationOf,
     findAgy,
     formatAgyParsed,
+    installWorker,
     isOrchestratorModel,
     modelHasBakedEffort,
     parseAgyAgents,
@@ -1084,4 +1087,40 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
 
     await say(id, `ag ${JSON.stringify({ action: "stop", id: worker.id })}`);
     await settings({ agent: "", approve: true });
+});
+
+const workerDir = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "src/server/extensions/antigravity",
+);
+
+test("the pi-worker agent's hooks and patch-json pass their own checks", () => {
+    const run = spawnSync(process.execPath, [join(workerDir, "pi-worker-check.mjs")], {
+        encoding: "utf8",
+        env: { ...process.env, PI_POCKET_AGY_INBOX: "" },
+    });
+
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /(\d+)\/\1 tests passed/);
+});
+
+test("installWorker installs pi-worker once, updates its own copy, and leaves the owner's alone", async () => {
+    const agents = join(root, "agents-install");
+
+    assert.equal(await installWorker(agents), "installed");
+    assert.ok(existsSync(join(agents, "pi-worker", "agent.md")));
+    assert.ok(existsSync(join(agents, "pi-worker", "lib", "inbox.mjs")));
+    assert.equal(await installWorker(agents), "current");
+
+    writeFileSync(join(agents, "pi-worker", "agent.md"), "changed by hand");
+    assert.equal(await installWorker(agents), "installed", "its own copy is brought up to date");
+    assert.notEqual(readFileSync(join(agents, "pi-worker", "agent.md"), "utf8"), "changed by hand");
+
+    const mine = join(root, "agents-owner");
+
+    mkdirSync(join(mine, "pi-worker"), { recursive: true });
+    writeFileSync(join(mine, "pi-worker", "agent.md"), "the owner's own");
+    assert.equal(await installWorker(mine), "foreign");
+    assert.equal(readFileSync(join(mine, "pi-worker", "agent.md"), "utf8"), "the owner's own");
 });
