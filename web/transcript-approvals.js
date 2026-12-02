@@ -1,0 +1,392 @@
+// The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
+import { useEffect, useState } from "preact/hooks";
+import { personStorage } from "./person-storage.js";
+import { actions, attempt, canSteer, store, viewSynced } from "./store.js";
+import { html, Icon } from "./ui.js";
+
+function AskChoices({ field, chosen, busy, onChange }) {
+    const { picked, other } = chosen;
+
+    const pick = (label) => {
+        const on = picked.includes(label);
+        const next = field.multiple
+            ? on
+                ? picked.filter((each) => each !== label)
+                : [...picked, label]
+            : [label];
+
+        onChange({ picked: next, other: "" });
+    };
+
+    return html`<fieldset class="ask-choices" disabled=${busy}>
+        <legend class="ask-question">
+            ${field.header && html`<span class="ask-header">${field.header}</span>`}
+            <span>${field.label}</span>
+            ${field.multiple && html`<span class="ask-hint">Choose one or more</span>`}
+        </legend>
+        <div class="ask-options">
+            ${field.choices.map(
+                (choice) => html`<button
+                    type="button"
+                    class="ask-option"
+                    key=${choice.label}
+                    aria-pressed=${picked.includes(choice.label)}
+                    onClick=${() => pick(choice.label)}
+                >
+                    <span class="ask-option-label">${choice.label}</span>
+                    ${choice.description && html`<span class="ask-option-text">${choice.description}</span>`}
+                </button>`,
+            )}
+        </div>
+        ${
+            field.other &&
+            html`<input
+                class="ask-other"
+                type="text"
+                aria-label=${`Your own answer to: ${field.label}`}
+                placeholder=${field.placeholder ?? "Or type your own answer"}
+                value=${other}
+                onInput=${(event) => onChange({ picked: [], other: event.currentTarget.value })}
+            />`
+        }
+    </fieldset>`;
+}
+
+function choiceValue(field, { picked, other }) {
+    if (other.trim() !== "") {
+        return other;
+    }
+
+    return field.choices
+        .map((choice) => choice.label)
+        .filter((label) => picked.includes(label))
+        .join("\n");
+}
+
+// Unsent answers belong to this approval, and to the person who may answer it. Another approval, or a
+// form that changed, starts empty rather than showing answers that no longer fit. They are kept by
+// session, each under its approval's id and its call (or the time it asked, with no call): an id is
+// unique only while it waits, so a later ask with the same id is another, but its call asking again,
+// as after a restart, is the same ask.
+const askKey = (conversationId) => `ask.${conversationId}`;
+const askEntry = (approval) => `${approval.id}@${approval.callId ?? approval.createdAt}`;
+
+/**
+ * The approvals waiting in `conversationId` as the server last sent them, or undefined while the tab shows a view it
+ * kept, or another session: a kept view may be old, and list asks that ended or miss one asked meanwhile.
+ */
+const waitingIn = (conversationId) =>
+    viewSynced(conversationId) ? (store.state.view.approvals ?? []) : undefined;
+
+/**
+ * The unsent answers kept for the session of `approval`, with `change` made to its own (`undefined` leaves it, `null`
+ * drops it). With the session's approvals as the server sent them, what belongs to an approval no longer waiting goes,
+ * also one that ended while another session showed; with none, nothing else goes.
+ */
+function keptAsks(approval, change) {
+    let all = {};
+
+    try {
+        const saved = JSON.parse(personStorage.get(askKey(approval.conversationId)) ?? "null");
+
+        all = typeof saved === "object" && saved !== null && !Array.isArray(saved) ? saved : {};
+    } catch {
+        all = {};
+    }
+
+    const waiting = waitingIn(approval.conversationId);
+    const live = waiting && new Set(waiting.map(askEntry));
+    const kept = Object.fromEntries(
+        Object.entries(all).filter(([entry]) => live === undefined || live.has(entry)),
+    );
+
+    if (change === null) {
+        delete kept[askEntry(approval)];
+    } else if (change !== undefined) {
+        kept[askEntry(approval)] = change;
+    }
+
+    if (JSON.stringify(kept) !== JSON.stringify(all)) {
+        const empty = Object.keys(kept).length === 0;
+
+        personStorage.set(askKey(approval.conversationId), empty ? null : JSON.stringify(kept));
+    }
+
+    return kept;
+}
+
+function emptyAsk(field) {
+    return field.choices ? { picked: [], other: "" } : "";
+}
+
+function keptAsk(form, saved) {
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) {
+        return null;
+    }
+
+    const values = {};
+
+    for (const field of form.fields) {
+        const value = saved[field.name];
+
+        if (field.choices) {
+            const picked = Array.isArray(value?.picked) ? value.picked : null;
+            const other = typeof value?.other === "string" ? value.other : null;
+            const labels = new Set(field.choices.map((choice) => choice.label));
+
+            if (
+                picked === null ||
+                other === null ||
+                picked.some((label) => typeof label !== "string" || !labels.has(label)) ||
+                (!field.multiple && picked.length > 1) ||
+                (!field.other && other !== "")
+            ) {
+                return null;
+            }
+
+            values[field.name] = { picked, other };
+        } else if (typeof value === "string") {
+            values[field.name] = value;
+        } else {
+            return null;
+        }
+    }
+
+    return values;
+}
+
+function savedAsk(form, approval) {
+    return keptAsk(form, keptAsks(approval)[askEntry(approval)] ?? null) ?? null;
+}
+
+/** Sent only by that person, and declined by anyone who can steer. Only the `ask` tool passes what is typed on to Pi. */
+function AskCard({ approval }) {
+    const { me, users } = store.state;
+    const form = approval.form;
+    const owner = users?.find?.((each) => each.role === "owner")?.id;
+    const mine = (approval.requestedBy ?? owner) === me?.id;
+    const [values, setValues] = useState(() => {
+        const saved = mine ? savedAsk(form, approval) : null;
+
+        // One that does not fit goes, or it would come back if the form fit it again.
+        if (mine && saved === null) {
+            keptAsks(approval, null);
+        }
+
+        return (
+            saved ?? Object.fromEntries(form.fields.map((field) => [field.name, emptyAsk(field)]))
+        );
+    });
+    const [busy, setBusy] = useState(false);
+    const who =
+        users?.find?.((each) => each.id === approval.requestedBy)?.name ??
+        "the person Pi works for";
+    const typed = Object.fromEntries(
+        form.fields.map((field) => [
+            field.name,
+            field.choices ? choiceValue(field, values[field.name]) : values[field.name],
+        ]),
+    );
+    const ready = form.fields.every((field) => typed[field.name] !== "");
+    // Only a card of plain fields hides what is typed from Pi: the `ask` tool's answers are for Pi.
+    const plain = form.fields.some((field) => !field.choices);
+
+    const change = (next) => {
+        setValues(next);
+
+        // A secret is typed again after a switch or a reload: it never goes to the browser's storage.
+        if (mine) {
+            const kept = form.fields.map((field) => [
+                field.name,
+                field.secret ? "" : next[field.name],
+            ]);
+
+            keptAsks(approval, Object.fromEntries(kept));
+        }
+    };
+
+    // As the server's view of its session comes (also after one this tab kept), asks that ended there go.
+    const synced = viewSynced(approval.conversationId);
+
+    useEffect(() => {
+        if (mine && synced) {
+            keptAsks(approval);
+        }
+    }, [mine, synced]);
+    // The card is shown only while its approval waits. It leaving the server's view of its session (answered elsewhere,
+    // cancelled, or the run stopped) drops what was typed. A switch to another session keeps it.
+    useEffect(
+        () => () => {
+            const waiting = waitingIn(approval.conversationId);
+
+            if (
+                mine &&
+                waiting !== undefined &&
+                !waiting.some((each) => askEntry(each) === askEntry(approval))
+            ) {
+                keptAsks(approval, null);
+            }
+        },
+        [approval.id, mine],
+    );
+
+    const answer = (allow) => {
+        setBusy(true);
+        attempt(() => actions.approve(approval.id, allow, allow ? typed : undefined))
+            // `attempt` gives undefined when the server turned the answer down: what was typed stays, to try again.
+            .then((done) => done !== undefined && keptAsks(approval, null))
+            .finally(() => setBusy(false));
+    };
+
+    return html`<form
+        class="approval ask"
+        data-part="approval"
+        onSubmit=${(event) => {
+            event.preventDefault();
+
+            if (mine && ready && !busy) {
+                answer(true);
+            }
+        }}
+    >
+        <div class="approval-head">
+            <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
+            <div class="approval-title">
+                <span class="approval-ask">${form.title}</span>
+                ${form.text && html`<span class="approval-reason">${form.text}</span>`}
+            </div>
+        </div>
+        ${
+            mine
+                ? html`${form.fields.map((field) =>
+                      field.choices
+                          ? html`<${AskChoices}
+                                key=${field.name}
+                                field=${field}
+                                chosen=${values[field.name]}
+                                busy=${busy}
+                                onChange=${(chosen) => change({ ...values, [field.name]: chosen })}
+                            />`
+                          : html`<label class="ask-field" key=${field.name}>
+                                <span>${field.label}</span>
+                                <input
+                                    type=${field.secret ? "password" : "text"}
+                                    name=${field.name}
+                                    value=${values[field.name]}
+                                    placeholder=${field.placeholder ?? ""}
+                                    autocomplete=${field.autocomplete ?? "off"}
+                                    autocapitalize="off"
+                                    spellcheck="false"
+                                    disabled=${busy}
+                                    onInput=${(event) =>
+                                        change({
+                                            ...values,
+                                            [field.name]: event.currentTarget.value,
+                                        })}
+                                />
+                            </label>`,
+                  )}
+                  ${
+                      plain &&
+                      html`<div class="muted small">
+                          What you type goes to the page or tool that asked. Pi does not see it.
+                      </div>`
+                  }`
+                : html`<div class="muted small">Waiting for ${who} to answer.</div>`
+        }
+        ${
+            canSteer() &&
+            html`<div class="approval-actions">
+                <button type="button" class="button deny" disabled=${busy} onClick=${() => answer(false)}>
+                    Decline
+                </button>
+                ${
+                    mine &&
+                    html`<button type="submit" class="button primary" disabled=${busy || !ready}>
+                        ${form.submit}
+                    </button>`
+                }
+            </div>`
+        }
+    </form>`;
+}
+
+export function AskAnswers({ answers }) {
+    return html`<dl class="ask-answers">
+        ${answers.map(
+            (each, at) => html`<div class="ask-answer" key=${at}>
+                <dt>
+                    <span class="ask-header">${each.header}</span>
+                    <span>${each.question}</span>
+                </dt>
+                <dd>${each.answer}</dd>
+            </div>`,
+        )}
+    </dl>`;
+}
+
+/** What someone did with a call that waited for them: an ask (`host.ask`) is answered or declined. */
+export function decided(decision) {
+    if (decision.ask) {
+        return decision.allow ? "Answered" : "Declined";
+    }
+
+    return decision.allow ? "Allowed" : "Denied";
+}
+
+export function ApprovalCard({ approval }) {
+    if (approval.form) {
+        // One card for each ask: a later one with the same id starts anew.
+        return html`<${AskCard} key=${askEntry(approval)} approval=${approval} />`;
+    }
+
+    const { me, server } = store.state;
+    const [busy, setBusy] = useState(false);
+
+    const answer = (allow) => {
+        setBusy(true);
+        attempt(() => actions.approve(approval.id, allow)).finally(() => setBusy(false));
+    };
+
+    // With approvals that need someone else, a guest cannot allow a call their own message led to (the server checks too).
+    const ownCall =
+        server?.approvalRule === "others" &&
+        me?.role !== "owner" &&
+        approval.requestedBy === me?.id;
+
+    return html`<div class="approval" data-part="approval">
+        <div class="approval-head">
+            <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
+            <div class="approval-title">
+                <span class="approval-ask">Lancet Guard asks before this ${approval.tool} call</span>
+                <span class="approval-reason">${approval.reason}</span>
+            </div>
+        </div>
+        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${approval.subject}</pre>
+        ${
+            !canSteer()
+                ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
+                : html`${
+                      ownCall &&
+                      html`<div class="muted small">
+                          Someone else has to allow this: it came from your message. You can deny it.
+                      </div>`
+                  }
+                <div class="approval-actions">
+                    <button class="button deny" disabled=${busy} onClick=${() => answer(false)}>
+                        Deny
+                    </button>
+                    ${
+                        !ownCall &&
+                        html`<button
+                            class="button primary"
+                            disabled=${busy}
+                            onClick=${() => answer(true)}
+                        >
+                            Allow
+                        </button>`
+                    }
+                </div>`
+        }
+    </div>`;
+}

@@ -1,0 +1,523 @@
+// The transcript's other rows: the actions under Pi's answers (the app's own items of the `reply` slot), a turn that
+// failed and how to recover, dividers, the cards of extensions' commands and of `!` commands (also those still running),
+// and `EntryView`, which draws a stored entry that is not Pi's answer.
+import { useState } from "preact/hooks";
+import { resendable } from "./entry-presentation.js";
+import { fromServer } from "./seen.js";
+import { defineItem, slotItems } from "./slots.js";
+import { actions, attempt, canSteer, collab, discuss, notify, openSheet, store } from "./store.js";
+import { says } from "./turns.js";
+import {
+    copyText,
+    html,
+    Icon,
+    Markdown,
+    plainText,
+    replyText,
+    Spinner,
+    writtenText,
+} from "./ui.js";
+import { clock, settledFor } from "./transcript-shared.js";
+import { UserEntry } from "./transcript-messages.js";
+
+// ─── Pi's words ───────────────────────────────────────────────────────────────────────
+
+// The actions under Pi's answers, after its reactions: the app's own items of the `reply` slot (slots.js), which a
+// person can hide and reorder in Appearance, with extensions' before More, which stays last. Each gets the answer
+// (`entry`, its `text`), whether it is pinned, and the reaction picker's state.
+defineItem("reply", {
+    id: "core:time",
+    label: "Message time",
+    order: 0,
+    render: ({ entry }) => {
+        if (!entry.at) {
+            return null;
+        }
+
+        const at = new Date(fromServer(entry.at));
+
+        return html`<time class="muted" dateTime=${at.toISOString()} title=${at.toLocaleString()}>
+            ${clock(entry.at)}
+        </time>`;
+    },
+});
+defineItem("reply", {
+    id: "core:react",
+    label: "React",
+    order: 100,
+    render: ({ picking, setPicking, react }) =>
+        html`<span class="reaction-host answer-tool">
+            <button
+                class="reaction add"
+                aria-label="React"
+                title="React"
+                onClick=${() => setPicking(!picking)}
+            >
+                ☺+
+            </button>
+            ${
+                picking &&
+                html`<span class="reaction-picker">
+                    ${(store.state.server?.reactions ?? []).map(
+                        (emoji) => html`<button onClick=${() => react(emoji)}>${emoji}</button>`,
+                    )}
+                </span>`
+            }
+        </span>`,
+});
+defineItem("reply", {
+    id: "core:discuss",
+    label: "Discuss",
+    order: 200,
+    render: ({ entry, text }) =>
+        html`<button
+            class="answer-tool"
+            onClick=${() => discuss(entry.id, plainText(text).replace(/\s+/g, " ").slice(0, 280))}
+        >
+            Discuss
+        </button>`,
+});
+defineItem("reply", {
+    id: "core:pin",
+    label: "Pin",
+    order: 300,
+    render: ({ entry, pinned }) =>
+        html`<button
+            class="answer-tool"
+            onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
+        >
+            ${pinned ? html`<${Icon} name="pin" size=${12} /> Pinned` : "Pin"}
+        </button>`,
+});
+defineItem("reply", {
+    id: "core:copy",
+    label: "Copy",
+    order: 400,
+    render: ({ text }) =>
+        html`<button
+            class="answer-tool"
+            onClick=${() =>
+                copyText(text).then(
+                    () => notify("info", "Copied."),
+                    () => notify("error", "Could not copy."),
+                )}
+        >
+            Copy
+        </button>`,
+});
+defineItem("reply", {
+    id: "core:more",
+    label: "More",
+    order: 1000,
+    fixed: true,
+    render: ({ entry }) =>
+        html`<button
+            class="answer-tool"
+            title="Fork, retry"
+            onClick=${() => openSheet({ type: "message", entryId: entry.id })}
+        >
+            More
+        </button>`,
+});
+
+/** Under Pi's answers: the message time, reactions, and ways to talk about it with the people here. */
+function AnswerActions({ entry }) {
+    const { view, me, users, server } = store.state;
+    const [picking, setPicking] = useState(false);
+    const reactions = view.reactions?.[entry.id] ?? {};
+    const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);
+    const text = replyText(entry);
+    const names = (ids) =>
+        ids
+            .map((id) =>
+                id === me?.id ? "you" : (users.find((user) => user.id === id)?.name ?? "someone"),
+            )
+            .join(", ");
+
+    const react = (emoji) => {
+        setPicking(false);
+        attempt(() => actions.react(entry.id, emoji));
+    };
+
+    return html`<div class=${`answer-actions ${picking ? "picking" : ""}`} data-part="reply-actions">
+        ${Object.entries(reactions).map(
+            ([emoji, ids]) =>
+                html`<button
+                    class=${`reaction ${ids.includes(me?.id) ? "mine" : ""}`}
+                    title=${`${emoji} ${names(ids)}`}
+                    onClick=${() => react(emoji)}
+                >
+                    ${emoji} <span>${ids.length}</span>
+                </button>`,
+        )}
+        ${slotItems("reply", { entry, text, pinned, picking, setPicking, react }).map(({ node }) => node)}
+    </div>`;
+}
+
+const CONTEXT_ERROR =
+    /context|token limit|too long|maximum context|max_tokens|prompt is too long|exceeds.*limit/i;
+const AUTH_ERROR =
+    /auth|api[_ ]?key|unauthoriz|forbidden|\b401\b|\b403\b|sign[- ]?in|credential|invalid.*key/i;
+
+/** The last resendable user message text in the active context, for Retry on a failed turn. */
+function lastPromptText() {
+    const { view } = store.state;
+
+    for (let index = view.order.length - 1; index >= 0; index--) {
+        const entry = view.entries.get(view.order[index]);
+
+        if (entry?.kind === "user" && resendable(entry)) {
+            const text = writtenText(entry).trim();
+
+            if (text !== "") {
+                return text;
+            }
+        }
+    }
+
+    return null;
+}
+
+/** Compact inline recovery buttons on the latest stopped or failed turn. */
+export function TurnRecovery({ kind, errorText = "" }) {
+    const { view, me } = store.state;
+    const [working, setWorking] = useState(false);
+    const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
+
+    if (!canSteer() || view.live?.busy || blocked) {
+        return null;
+    }
+
+    const run = async (action) => {
+        if (working) {
+            return;
+        }
+
+        setWorking(true);
+        await attempt(action);
+        setWorking(false);
+    };
+
+    if (kind === "stopped") {
+        return html`<div class="turn-recovery" data-part="turn-recovery">
+            <button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.submit("Continue", [], "followUp"))}
+            >
+                Continue
+            </button>
+        </div>`;
+    }
+
+    const retryText = lastPromptText();
+    const wantsCompact = CONTEXT_ERROR.test(errorText);
+    const wantsProviders = AUTH_ERROR.test(errorText);
+
+    return html`<div class="turn-recovery" data-part="turn-recovery">
+        ${
+            retryText !== null &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.submit(retryText, [], "followUp"))}
+            >
+                Retry
+            </button>`
+        }
+        <button
+            type="button"
+            class="button small"
+            disabled=${working}
+            onClick=${() => openSheet({ type: "model" })}
+        >
+            Switch model
+        </button>
+        ${
+            wantsCompact &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => void run(() => actions.compact())}
+            >
+                Compact
+            </button>`
+        }
+        ${
+            wantsProviders &&
+            html`<button
+                type="button"
+                class="button small"
+                disabled=${working}
+                onClick=${() => openSheet({ type: "providers" })}
+            >
+                Providers
+            </button>`
+        }
+    </div>`;
+}
+
+/** How one of Pi's answers ended, under its last words: a failed request, a stop, or the answer's actions. */
+function AnswerEnd({ entry, latest = false, busy = false }) {
+    // A final answer (not a step between tool calls) with something to say gets reactions and the discuss row.
+    const answer = collab() && entry.stopReason !== "toolUse" && entry.blocks.some(says);
+    const errorText = entry.error ?? "The model request failed.";
+
+    return html`${
+        entry.stopReason === "error" &&
+        html`<div class="error-box">
+            <div>${errorText}</div>
+            ${latest && !busy && html`<${TurnRecovery} kind="error" errorText=${errorText} />`}
+        </div>`
+    }
+    ${
+        entry.stopReason === "aborted" &&
+        html`<div class="stopped-end">
+            <span class="muted small">Stopped.</span>
+            ${latest && !busy && html`<${TurnRecovery} kind="stopped" />`}
+        </div>`
+    }
+    ${answer && html`<${AnswerActions} entry=${entry} />`}`;
+}
+
+/** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
+export function Reply({ item, conversationId, latest = false, busy = false }) {
+    const [fresh] = useState(() => settledFor !== null && settledFor === conversationId);
+    const { entry, blocks } = item;
+
+    return html`<div
+        class=${`reply ${fresh ? "enter" : ""}`}
+        data-part="reply"
+        id=${item.anchor ? `entry-${entry.id}` : undefined}
+    >
+        ${blocks.map(({ block, growing }, index) => {
+            // The block still growing changes on every update: caching each version would only push out finished ones.
+            return html`<${Markdown}
+                key=${index}
+                text=${block.text}
+                class=${growing ? "streaming" : ""}
+                cache=${!growing}
+            />`;
+        })}
+        ${item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
+    </div>`;
+}
+
+function Divider({ entry }) {
+    const [open, setOpen] = useState(false);
+
+    // A session continued from Pi in the terminal: what is above is Pi's, from that session's file.
+    if (entry.kind === "fromPi") {
+        return html`<div class="divider">
+            <span>Continued from Pi in the terminal</span>
+            <div class="muted small mono">${entry.file}</div>
+        </div>`;
+    }
+
+    if (entry.kind === "reset") {
+        return html`<div class="divider">
+            <span>New context</span>
+            ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
+        </div>`;
+    }
+
+    return html`<div class="divider">
+        <button class="link" onClick=${() => setOpen(!open)}>
+            Context compacted ${open ? "▾" : "▸"}
+        </button>
+        ${open && html`<div class="divider-body"><${Markdown} text=${entry.summary} /></div>`}
+    </div>`;
+}
+
+/** How a command someone ran ended, when that is worth saying. */
+const SHELL_ENDS = {
+    timeout: "timed out",
+    failed: "could not run",
+    interrupted: "cut off by a restart",
+    stopped: "stopped",
+};
+
+/** How many of a command's last lines show before "Show all". */
+const SHELL_LINES = 12;
+
+/**
+ * What a command printed, as a card: a `!` command's, or an extension command's card. A long output shows its last lines
+ * until opened, and one the server cut short loads in full on a tap.
+ */
+function OutputCard({ entry, command, meta, failed = false, longCommand = false, copy = false }) {
+    const [open, setOpen] = useState(false);
+    const [full, setFull] = useState(null);
+    const output = (full ?? entry.output).replace(/\s+$/, "");
+    const lines = output.split("\n");
+    const long = lines.length > SHELL_LINES;
+    const whole = async () =>
+        full ?? (entry.truncated ? (await actions.fullEntry(entry.id)).output : entry.output);
+
+    return html`<div class="shell-row" id=${`entry-${entry.id}`}>
+        <div class=${`shell-card ${failed ? "failed" : ""} ${open ? "open" : ""}`}>
+            <div class="shell-head">
+                <span class="mono shell-command">${command}</span>
+                <span class="muted small">${meta}</span>
+            </div>
+            ${
+                output !== "" &&
+                html`<pre class="output">
+                    ${long && !open ? `…\n${lines.slice(-SHELL_LINES).join("\n")}` : output}
+                </pre>`
+            }
+            ${
+                (long || longCommand) &&
+                html`<button class="link small" onClick=${() => setOpen(!open)}>
+                    ${open ? "Show less" : long ? `Show all ${lines.length} lines` : "Show all"}
+                </button>`
+            }
+            ${
+                entry.truncated &&
+                full === null &&
+                html`<button
+                    class="link small"
+                    onClick=${() =>
+                        attempt(async () => {
+                            setFull(await whole());
+                            setOpen(true);
+                        })}
+                >
+                    Load everything
+                </button>`
+            }
+            ${
+                copy &&
+                html`<button
+                    class="link small"
+                    onClick=${() =>
+                        attempt(async () => {
+                            const text = await whole();
+
+                            setFull(text);
+                            await copyText(text);
+                            notify("info", "Copied the output.");
+                        })}
+                >
+                    Copy output
+                </button>`
+            }
+        </div>
+    </div>`;
+}
+
+/** An extension command's card: text for the people here, never in Pi's context. */
+function CommandEntry({ entry }) {
+    return html`<${OutputCard}
+        entry=${entry}
+        command=${`/${entry.command}`}
+        meta=${`${entry.name} · not shown to Pi${entry.clipped ? " · only the end is kept" : ""}`}
+        copy=${true}
+    />`;
+}
+
+/** A command someone ran with `!` (or `!!`, which Pi does not see): what it printed, and how it ended. */
+function ShellEntry({ entry }) {
+    // A long command (a paste in it, say) shows its first lines until opened.
+    const longCommand = entry.command.split("\n").length > 3 || entry.command.length > 240;
+    const end =
+        entry.status === "done"
+            ? entry.code === 0
+                ? ""
+                : `exit ${entry.code}`
+            : SHELL_ENDS[entry.status];
+
+    return html`<${OutputCard}
+        entry=${entry}
+        command=${`$ ${entry.command}`}
+        meta=${`${entry.name}${end ? ` · ${end}` : ""}${entry.context ? "" : " · not shown to Pi"}`}
+        failed=${Boolean(end)}
+        longCommand=${longCommand}
+        copy=${true}
+    />`;
+}
+
+/** Something a person did that Pi was told about, such as undoing a file. */
+function NoteEntry({ entry }) {
+    return html`<div class="note-line" id=${`entry-${entry.id}`}>
+        ${entry.name} ${entry.text}. <span class="muted">Pi was told.</span>
+    </div>`;
+}
+
+/** An extension's note for Pi (`host.annotateTurns`), never the person's words. */
+function TurnNoteEntry({ entry }) {
+    const [open, setOpen] = useState(false);
+
+    return html`<div class="note-line turn-note" id=${`entry-${entry.id}`}>
+        <span class="muted">Note for Pi from ${entry.source}:</span>
+        <button
+            class=${`turn-note-text${open ? " open" : ""}`}
+            aria-expanded=${open}
+            onClick=${() => setOpen(!open)}
+        >
+            ${entry.text}
+        </button>
+    </div>`;
+}
+
+/** How long a `!` command's row may wait for its entry: past the server's limit for a command, something went wrong. */
+export const PENDING_MS = 11 * 60_000;
+
+/** `!` commands this tab started that have no entry yet: still running, or waiting for Pi to finish its turn. */
+export function PendingShells({ conversationId, rows }) {
+    const pending = store.state.pendingShells.filter(
+        (each) =>
+            each.conversationId === conversationId &&
+            Date.now() - each.at < PENDING_MS &&
+            !rows.some((row) => row.kind === "shell" && row.taskId === each.taskId),
+    );
+
+    return pending.map(
+        (each) => html`<div class="shell-row pending" key=${each.taskId}>
+            <div class="shell-card">
+                <div class="shell-head">
+                    <span class="mono shell-command">$ ${each.command}</span>
+                    <span class="muted small"><${Spinner} /> running</span>
+                    <button
+                        class="link small"
+                        onClick=${() => attempt(() => actions.stopShell(each.taskId))}
+                    >
+                        Stop
+                    </button>
+                </div>
+            </div>
+        </div>`,
+    );
+}
+
+export function EntryView({ entry }) {
+    const { view, users } = store.state;
+
+    if (entry.kind === "shell") {
+        return html`<${ShellEntry} entry=${entry} />`;
+    }
+
+    if (entry.kind === "command") {
+        return html`<${CommandEntry} entry=${entry} />`;
+    }
+
+    if (entry.kind === "note") {
+        return html`<${NoteEntry} entry=${entry} />`;
+    }
+
+    if (entry.kind === "turnNote") {
+        return html`<${TurnNoteEntry} entry=${entry} />`;
+    }
+
+    if (entry.kind === "user") {
+        return html`<${UserEntry} entry=${entry} view=${view} users=${users} />`;
+    }
+
+    if (entry.kind === "compaction" || entry.kind === "reset" || entry.kind === "fromPi") {
+        return html`<${Divider} entry=${entry} />`;
+    }
+
+    return null;
+}
