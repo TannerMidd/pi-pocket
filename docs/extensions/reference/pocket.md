@@ -238,7 +238,7 @@ formatAgo(at: number): string;
 
 Since 0.32.0 · Experimental
 
-How long ago `at` was, in milliseconds since the epoch, in words: "just now" under a minute, then "5 minutes ago", "3 hours ago" under 48 hours, and "2 days ago". A time in the future is "just now".
+How long ago `at` was, in milliseconds since the epoch, in words, rounded to the nearest unit: "just now" under 30 seconds, then "5 minutes ago", "3 hours ago" until the hours round to 48, and "2 days ago". A time in the future is "just now".
 
 ### `formatDuration`
 
