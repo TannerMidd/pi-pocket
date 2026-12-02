@@ -1086,6 +1086,22 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
         JSON.parse(readFileSync(join(dir, queued[0]!), "utf8")).message,
         "Use public names.",
     );
+    assert.deepEqual(readdirSync(join(dir, "claimed")), queued, "each message is claimed once");
+
+    // A long run's first log lines are gone: its agent and conversation still come from what was kept.
+    const head = app.background.head;
+
+    app.background.head = async () => undefined;
+
+    try {
+        await say(
+            id,
+            `ag ${JSON.stringify({ action: "steer", id: worker.id, message: "Second." })}`,
+        );
+        assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, 2);
+    } finally {
+        app.background.head = head;
+    }
 
     await say(id, `ag ${JSON.stringify({ action: "stop", id: worker.id })}`);
     await settings({ agent: "", approve: true });

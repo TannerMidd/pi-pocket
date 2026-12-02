@@ -976,10 +976,7 @@ export async function pruneOldSidecars(baseDir: string, now: number): Promise<vo
         const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
 
         for (const file of files) {
-            if (
-                !file.isFile() ||
-                (!file.name.endsWith(".md") && !file.name.endsWith(".conversation"))
-            ) {
+            if (!file.isFile() || !/\.(?:md|conversation|agent|unfinished)$/.test(file.name)) {
                 continue;
             }
 
@@ -1009,7 +1006,7 @@ async function pruneInbox(inbox: string, now: number): Promise<void> {
 
         const dir = join(inbox, conversation.name);
 
-        for (const folder of [join(dir, "delivered"), dir]) {
+        for (const folder of [join(dir, "delivered"), join(dir, "claimed"), dir]) {
             const files = await readdir(folder, { withFileTypes: true }).catch(() => []);
 
             for (const file of files) {
@@ -1256,6 +1253,14 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
     const keptFileFor = (conversationId: ConversationId, id: string) =>
         join(host.dataDir, "antigravity", String(conversationId), `${id}.conversation`);
+
+    const agentFileFor = (conversationId: ConversationId, id: string) =>
+        join(host.dataDir, "antigravity", String(conversationId), `${id}.agent`);
+
+    /** The custom agent a run started with: kept at its start, since its log's first lines can go before it ends. */
+    const agentOfRun = async (conversationId: ConversationId, id: string) =>
+        (await readFile(agentFileFor(conversationId, id), "utf8").catch(() => "")).trim() ||
+        undefined;
 
     const unfinishedFileFor = (conversationId: ConversationId, id: string) =>
         join(host.dataDir, "antigravity", String(conversationId), `${id}.unfinished`);
@@ -1811,6 +1816,15 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     context.abortSignal,
                 );
 
+                if (agent !== "") {
+                    const agentFile = agentFileFor(conversationId, item.id);
+                    const temporary = `${agentFile}.${crypto.randomUUID()}.tmp`;
+
+                    await mkdir(dirname(agentFile), { recursive: true, mode: 0o700 });
+                    await writeFile(temporary, agent, { mode: 0o600 });
+                    await rename(temporary, agentFile);
+                }
+
                 if (item.status === "starting") {
                     return reply(
                         `A restart cut off the start of Antigravity run ${item.id}. It is not started again. Check with list.`,
@@ -1864,8 +1878,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ? await background.head(conversationId, item.id, 131_072)
                         : undefined;
                 const parsed = head === undefined ? undefined : parseAgyStream(head.text);
+                // Kept beside the run, so a long run can still be steered once its log's first lines are gone.
                 const agyConversation =
-                    parsed?.conversationId ?? (await conversationOfRun(conversationId, item.id));
+                    (await conversationOfRun(conversationId, item.id)) ?? parsed?.conversationId;
 
                 if (agyConversation === undefined) {
                     throw new Error(
@@ -1873,7 +1888,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     );
                 }
 
-                if (parsed?.agent !== STEER_AGENT) {
+                if (
+                    (parsed?.agent ?? (await agentOfRun(conversationId, item.id))) !== STEER_AGENT
+                ) {
                     throw new Error(
                         `Antigravity run ${item.id} does not run the ${STEER_AGENT} agent, whose hooks deliver steering messages. Wait for it to end and resume it, or set Custom agent to ${STEER_AGENT} for the next run.`,
                     );
@@ -1929,15 +1946,43 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     `${Date.now()}-${createHash("sha256").update(`${api.taskId}:${api.callId}`).digest("hex").slice(0, 12)}.json`,
                     context,
                 );
-                const delivered = await stat(join(dir, "delivered", name)).catch(() => undefined);
 
-                if (delivered !== undefined) {
-                    return reply(`Antigravity run ${item.id} already has this message.`);
+                // One claim per message, made before it is queued: a call run again queues it only when it is neither
+                // queued nor delivered. Checked in that order, because the hook only moves a file from the queue to
+                // `delivered/`, and only this call writes it.
+                await mkdir(join(dir, "claimed"), { recursive: true, mode: 0o700 });
+
+                const claimed = await writeFile(join(dir, "claimed", name), "", {
+                    flag: "wx",
+                    mode: 0o600,
+                }).then(
+                    () => true,
+                    (error: NodeJS.ErrnoException) => {
+                        if (error.code === "EEXIST") {
+                            return false;
+                        }
+
+                        throw error;
+                    },
+                );
+
+                if (!claimed) {
+                    const exists = (path: string) =>
+                        stat(path).then(
+                            () => true,
+                            () => false,
+                        );
+
+                    if (
+                        (await exists(join(dir, name))) ||
+                        (await exists(join(dir, "delivered", name)))
+                    ) {
+                        return reply(`Antigravity run ${item.id} already has this message.`);
+                    }
                 }
 
                 const temporary = join(dir, `.${name}.${crypto.randomUUID()}.tmp`);
 
-                await mkdir(dir, { recursive: true, mode: 0o700 });
                 await writeFile(
                     temporary,
                     JSON.stringify({ ts: Date.now(), from: "Pi (owner-approved)", message }),
