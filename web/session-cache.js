@@ -1,6 +1,6 @@
 /**
  * Sessions this browser keeps on the device (IndexedDB), for every tab of it: a session opened before shows at once after
- * a reload, a tab the system closed, or a restart of the server that runs the same code. `store.js` decides what goes in
+ * a reload, a tab the system closed, or a restart of the server that runs the same code. `view-cache.js` decides what goes in
  * and checks what comes out (whose it is, which code made it, whether the person may still see it); the server checks
  * the rest (`have`). Every call here may fail (a private window, storage that is full or refused): the cache is only
  * ever a head start, so a failure counts as nothing kept.
@@ -83,7 +83,7 @@ const result = (request) =>
     });
 
 /**
- * Keep a session's view: `record` is `{ view, place, seen }` as `store.js` keeps it in memory, `info` is
+ * Keep a session's view: `record` is `{ view, place, seen }` as `view-cache.js` keeps it in memory, `info` is
  * `{ owner, build, size }`. Then drop the sessions used longest ago until what is kept fits in `limit` (JSON characters,
  * as `size` counts them).
  */
