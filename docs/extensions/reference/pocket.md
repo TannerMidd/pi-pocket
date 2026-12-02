@@ -226,6 +226,30 @@ Since 0.14.0 · Stable
 
 The app's on and off switch. See [`SwitchProps`](#switchprops).
 
+## Times
+
+The app's words for times, so that a module says them as the rest of the app does.
+
+### `formatAgo`
+
+```ts
+formatAgo(at: number): string;
+```
+
+Since 0.32.0 · Experimental
+
+How long ago `at` was, in milliseconds since the epoch, in words: "just now" under a minute, then "5 minutes ago", "3 hours ago" under 48 hours, and "2 days ago". A time in the future is "just now".
+
+### `formatDuration`
+
+```ts
+formatDuration(ms: number): string;
+```
+
+Since 0.32.0 · Experimental
+
+A span of `ms` milliseconds, short, as the app shows how long work takes: "18s" under a minute, "2m 04s" under an hour, then "1h 02m". It rounds to the second, and a span below 0 is "0s".
+
 ## Who and where
 
 ### `me`

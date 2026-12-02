@@ -1017,6 +1017,42 @@ export function formatTokens(count) {
     return String(count);
 }
 
+/** How long ago `at` (ms) was, in words: "just now", "5 minutes ago", "3 hours ago", "2 days ago". */
+export function formatAgo(at) {
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+
+    if (minutes < 1) {
+        return "just now";
+    }
+
+    if (minutes < 60) {
+        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+    }
+
+    const hours = Math.round(minutes / 60);
+
+    if (hours < 48) {
+        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    }
+
+    return `${Math.round(hours / 24)} days ago`;
+}
+
+/** A span of time (ms), short: "18s", "2m 04s", "1h 02m". */
+export function formatDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+
+    if (seconds < 60) {
+        return `${seconds}s`;
+    }
+
+    if (seconds < 3600) {
+        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+    }
+
+    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
+}
+
 export function formatBytes(bytes) {
     if (bytes < 1024) {
         return `${bytes} B`;

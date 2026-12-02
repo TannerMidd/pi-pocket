@@ -33,27 +33,6 @@ const STATUSES = {
     "timed-out": { label: "Timed out", tone: "warn" },
 };
 
-/** "5 minutes ago", "3 hours ago", "2 days ago". */
-function ago(at) {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    if (hours < 48) {
-        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    }
-
-    return `${Math.round(hours / 24)} days ago`;
-}
-
 const when = (at) => new Date(at).toLocaleString();
 
 /** "1.2 s", "3 s". */
@@ -187,7 +166,9 @@ export default function setup(pocket) {
                                                   STATUSES[entry.status]?.tone ?? "",
                                                   STATUSES[entry.status]?.label ?? entry.status,
                                               )}
-                                              <span class="muted small">${ago(entry.at)}</span>
+                                              <span class="muted small"
+                                                  >${pocket.formatAgo(entry.at)}</span
+                                              >
                                               <span class="muted small"
                                                   >${took(entry.elapsedMs)}</span
                                               >

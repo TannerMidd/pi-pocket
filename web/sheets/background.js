@@ -1,7 +1,7 @@
 // Background: what the session's commands print as they run, one task at a time.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, canSteer, closeSheet, notify, store } from "../store.js";
-import { html, Icon, Loader, Sheet, Spinner } from "../ui.js";
+import { formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
 const LIST_EVERY_MS = 3000;
@@ -32,11 +32,7 @@ function taskTone(task) {
 
 /** How long a task ran, in words: while it runs, so far. */
 function took(task) {
-    const seconds = Math.max(0, Math.round(((task.endedAt ?? Date.now()) - task.startedAt) / 1000));
-
-    return seconds < 60
-        ? `${seconds}s`
-        : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+    return formatDuration((task.endedAt ?? Date.now()) - task.startedAt);
 }
 
 const stamp = (at) => new Date(at).toLocaleString();

@@ -34,27 +34,6 @@ const INSTALLED = {
     npx: "run with npx",
 };
 
-/** "5 minutes ago", "3 hours ago", "2 days ago". */
-function ago(at) {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    if (hours < 48) {
-        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    }
-
-    return `${Math.round(hours / 24)} days ago`;
-}
-
 const isBeta = (version) => typeof version === "string" && version.includes("-");
 
 const named = (release) =>
@@ -319,7 +298,7 @@ export default function setup(pocket) {
                                             ? "No release found."
                                             : "Not checked since the server started."
                               }
-                              ${current.checkedAt ? ` Last look ${ago(current.checkedAt)}.` : ""}
+                              ${current.checkedAt ? ` Last look ${pocket.formatAgo(current.checkedAt)}.` : ""}
                           </div>`
                 }
                 ${current.error && html`<div class="error-box">${current.error}</div>`}
@@ -331,7 +310,9 @@ export default function setup(pocket) {
             ${
                 current.last &&
                 html`<div class=${`updates-card ${current.last.ok ? "" : "updates-warn"}`}>
-                    <div class="updates-label">Last update · ${ago(current.last.at)}</div>
+                    <div class="updates-label">
+                        Last update · ${pocket.formatAgo(current.last.at)}
+                    </div>
                     <div>${current.last.message}</div>
                     ${
                         !current.last.ok &&
@@ -371,7 +352,7 @@ export default function setup(pocket) {
                         latest.publishedAt &&
                         !Number.isNaN(Date.parse(latest.publishedAt)) &&
                         html`<div class="muted small">
-                            Released ${ago(Date.parse(latest.publishedAt))}
+                            Released ${pocket.formatAgo(Date.parse(latest.publishedAt))}
                         </div>`
                     }
                     ${
