@@ -372,6 +372,7 @@ test(
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: ".pane .composer textarea" }));
+
         // A click that lands while the top bar draws again (a browser module that loads late) can be lost: click
         // again until the menu is open, never while it is.
         for (let tries = 0; tries < 4 && (await where()).sheet !== "menu"; tries++) {
