@@ -14,7 +14,14 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -979,8 +986,16 @@ test(
                 return after.slice(0, after.length - before);
             };
 
+            const kept = () =>
+                readdirSync(join(app.dataDir, "antigravity", String(id))).some((name) =>
+                    name.endsWith(".unfinished"),
+                );
+
             assert.doesNotMatch(await sees({ action: "output", id: run.id }), /the split answer/);
+            // The unfinished line waits on disk, so a restart in between loses nothing.
+            assert.ok(kept(), "the unfinished line is kept");
             assert.match(await sees({ action: "output", id: run.id }), /the split answer/);
+            assert.ok(!kept(), "a line read whole is not kept");
         } finally {
             app.background.read = read;
             await app.background.stop(id, run.id);
