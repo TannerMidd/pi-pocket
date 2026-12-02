@@ -372,7 +372,15 @@ test(
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: ".pane .composer textarea" }));
-        await page.click({ selector: '.topbar [aria-label="Menu"]' });
+        // A click that lands while the top bar draws again (a browser module that loads late) can be lost: click
+        // again until the menu is open, never while it is.
+        for (let tries = 0; tries < 4 && (await where()).sheet !== "menu"; tries++) {
+            await page.click({ selector: '.topbar [aria-label="Menu"]' });
+            await until(async () => (await where()).sheet === "menu", "the menu", 2_000).catch(
+                () => undefined,
+            );
+        }
+
         await reach({ sheet: "menu" }, "the menu");
 
         try {
