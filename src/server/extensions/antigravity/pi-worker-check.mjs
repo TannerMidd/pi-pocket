@@ -358,6 +358,10 @@ test("pre-tool-use: denies wholesale write and shell overwrite on protected file
             "cd runs && echo '{}' > notes.json",
             "(cd runs && make) && echo '{}' > milestones.json",
             "python3 report.py 2>/dev/null > /tmp/report.txt",
+            "echo x > 'app/blog/[slug]/page.tsx'",
+            'echo x | tee "app/[id]/route.ts"',
+            "echo x > app/\\[slug\\]/page.tsx",
+            "cd 'app/[slug]' && echo x > page.tsx",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,

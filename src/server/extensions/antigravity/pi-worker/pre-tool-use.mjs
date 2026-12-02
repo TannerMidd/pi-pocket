@@ -129,11 +129,15 @@ function matchProtectedPath(targetPath, cwd, root, patterns) {
 export function shellTokens(command) {
     const tokens = [];
     let word = null;
+    // Whether the shell expands something in the word: an unquoted `*?[`, a leading `~`, or `$` and a backquote
+    // outside single quotes. Quoted or escaped, they are literal (`'app/[slug]/page.tsx'`).
+    let expands = false;
 
     const push = () => {
         if (word !== null) {
-            tokens.push({ type: "word", value: word });
+            tokens.push({ type: "word", value: word, expands });
             word = null;
+            expands = false;
         }
     };
 
@@ -165,6 +169,7 @@ export function shellTokens(command) {
                     text += command[j + 1];
                     j += 2;
                 } else {
+                    expands ||= command[j] === "$" || command[j] === "`";
                     text += command[j];
                     j += 1;
                 }
@@ -213,6 +218,7 @@ export function shellTokens(command) {
             // `2>` and `1>>`: the digits are the redirection's file descriptor, not a word.
             if ((op[0] === ">" || op[0] === "<") && word !== null && /^\d+$/.test(word)) {
                 word = null;
+                expands = false;
             } else {
                 push();
             }
@@ -222,6 +228,7 @@ export function shellTokens(command) {
             continue;
         }
 
+        expands ||= "$`*?[".includes(ch) || (ch === "~" && word === null);
         word = (word ?? "") + ch;
         i += 1;
     }
@@ -243,7 +250,7 @@ function simpleCommands(command) {
     const out = [];
     // How deep in `( … )` subshells a command is: a `cd` inside one ends with it.
     let depth = 0;
-    let current = { words: [], redirects: [], background: false, depth };
+    let current = { words: [], expands: [], redirects: [], background: false, depth };
     // The commands of the pipeline being read: `&` at its end backgrounds all of them.
     let pipeline = [];
     const tokens = shellTokens(command);
@@ -259,7 +266,7 @@ function simpleCommands(command) {
             }
 
             pipeline.push(current);
-            current = { words: [], redirects: [], background: false, depth };
+            current = { words: [], expands: [], redirects: [], background: false, depth };
 
             if (token.value !== "|") {
                 for (const one of pipeline) {
@@ -277,7 +284,11 @@ function simpleCommands(command) {
             const next = tokens[i + 1];
 
             if (next?.type === "word") {
-                current.redirects.push({ op: token.value, target: next.value });
+                current.redirects.push({
+                    op: token.value,
+                    target: next.value,
+                    expands: next.expands,
+                });
                 i += 1;
             }
 
@@ -285,6 +296,7 @@ function simpleCommands(command) {
         }
 
         current.words.push(token.value);
+        current.expands.push(token.expands);
     }
 
     out.push(...pipeline, current);
@@ -360,9 +372,6 @@ export function detectDetachedLaunch(command) {
     return undefined;
 }
 
-/** Whether a shell word's path cannot be known before it runs: variables, substitutions, `~`, globs. */
-const UNKNOWABLE = /[$`~*?[]/;
-
 /**
  * Detect a redirection or `tee` that overwrites a protected shared file. Targets resolve against the folder the
  * command is in at that point: `cd` and `pushd` move it, and a `cd` inside `( … )` ends with the subshell. A target
@@ -395,18 +404,22 @@ export function detectProtectedShellWrite(command, cwd, root, patterns) {
             }
 
             if (WRITES.has(redirect.op) || redirect.op === ">&") {
-                targets.push(redirect.target);
+                targets.push({ path: redirect.target, expands: redirect.expands });
             }
         }
 
         const found = commandWord(one.words);
 
         if (found?.name === "tee") {
-            targets.push(...one.words.slice(found.at + 1).filter((word) => !word.startsWith("-")));
+            for (let w = found.at + 1; w < one.words.length; w++) {
+                if (!one.words[w].startsWith("-")) {
+                    targets.push({ path: one.words[w], expands: one.expands[w] });
+                }
+            }
         }
 
-        for (const target of targets) {
-            if (UNKNOWABLE.test(target) || (here === undefined && !isAbsolute(target))) {
+        for (const { path: target, expands } of targets) {
+            if (expands || (here === undefined && !isAbsolute(target))) {
                 return { unknown: target };
             }
 
@@ -423,10 +436,11 @@ export function detectProtectedShellWrite(command, cwd, root, patterns) {
         }
 
         if (found?.name === "cd" || found?.name === "pushd") {
-            const to = one.words.slice(found.at + 1).find((word) => !word.startsWith("-"));
+            const at = one.words.findIndex((word, w) => w > found.at && !word.startsWith("-"));
+            const to = at < 0 ? undefined : one.words[at];
 
             folders[one.depth] =
-                to === undefined || UNKNOWABLE.test(to) || (here === undefined && !isAbsolute(to))
+                to === undefined || one.expands[at] || (here === undefined && !isAbsolute(to))
                     ? undefined
                     : resolve(here ?? "/", to);
         } else if (found?.name === "popd") {
