@@ -13,6 +13,7 @@ import {
     readFileSync,
     rmSync,
     statSync,
+    symlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
-import { swapIn } from "../src/server/extensions/hush.ts";
+import { fetchKeepingHttps, swapIn } from "../src/server/extensions/hush.ts";
 import { fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
@@ -369,5 +370,125 @@ test("a replacement folder swaps in whole, and the working one is kept when the 
         assert.deepEqual(readdirSync(parent), ["model"]);
     } finally {
         rmSync(parent, { recursive: true, force: true });
+    }
+});
+
+test("a folder that is a symbolic link is never replaced", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "hush-swap-link-"));
+    const real = join(parent, "real");
+    const target = join(parent, "model");
+
+    try {
+        mkdirSync(real);
+        writeFileSync(join(real, "file"), "old");
+        symlinkSync(real, target, "dir");
+
+        await assert.rejects(
+            swapIn(target, async (folder) => {
+                writeFileSync(join(folder, "file"), "new");
+            }),
+            /symbolic link/,
+        );
+        assert.ok(lstatSync(target).isSymbolicLink());
+        assert.equal(readFileSync(join(real, "file"), "utf8"), "old");
+        assert.deepEqual(readdirSync(parent).sort(), ["model", "real"]);
+    } finally {
+        rmSync(parent, { recursive: true, force: true });
+    }
+});
+
+/** A stand-in `fetch` that answers from a table of URLs: a string is a redirect's `Location`, else a body. */
+function fakeFetch(routes: Record<string, string | { body: string }>) {
+    const asked: string[] = [];
+    const fetchImpl = (async (input: URL | string, init?: RequestInit) => {
+        const url = String(input);
+
+        assert.equal(init?.redirect, "manual");
+        asked.push(url);
+
+        const route = routes[url];
+
+        if (route === undefined) {
+            return new Response("missing", { status: 404 });
+        }
+
+        return typeof route === "string"
+            ? new Response(null, { status: 302, headers: { location: route } })
+            : new Response(route.body, { status: 200 });
+    }) as typeof fetch;
+
+    return { asked, fetchImpl };
+}
+
+test("a download from HTTPS never passes through plain HTTP, even when it ends on HTTPS", async () => {
+    const signal = new AbortController().signal;
+    const downgrade = fakeFetch({
+        "https://mirror.example/manifest.json": "http://mirror.example/manifest.json",
+        "http://mirror.example/manifest.json": "https://cdn.example/manifest.json",
+        "https://cdn.example/manifest.json": { body: "{}" },
+    });
+
+    await assert.rejects(
+        fetchKeepingHttps("https://mirror.example/manifest.json", signal, downgrade.fetchImpl),
+        /redirected off HTTPS/,
+    );
+    assert.deepEqual(downgrade.asked, ["https://mirror.example/manifest.json"]);
+
+    const relative = fakeFetch({
+        "https://mirror.example/v1/file": "../v2/file",
+        "https://mirror.example/v2/file": "https://cdn.example/file",
+        "https://cdn.example/file": { body: "ok" },
+    });
+    const answer = await fetchKeepingHttps(
+        "https://mirror.example/v1/file",
+        signal,
+        relative.fetchImpl,
+    );
+
+    assert.equal(await answer.text(), "ok");
+    assert.equal(relative.asked.length, 3);
+
+    const other = fakeFetch({ "http://mirror.example/file": "file:///etc/passwd" });
+
+    await assert.rejects(
+        fetchKeepingHttps("http://mirror.example/file", signal, other.fetchImpl),
+        /redirected off HTTPS/,
+    );
+
+    const loop = fakeFetch({ "https://mirror.example/file": "https://mirror.example/file" });
+
+    await assert.rejects(
+        fetchKeepingHttps("https://mirror.example/file", signal, loop.fetchImpl),
+        /more than 5 redirects/,
+    );
+    assert.equal(loop.asked.length, 6);
+});
+
+test("a download follows a plain HTTP mirror's redirects with the real fetch", async () => {
+    const server = createServer((request, response) => {
+        if (request.url === "/old/file") {
+            response.writeHead(301, { location: "/new/file" });
+            response.end();
+        } else if (request.url === "/new/file") {
+            response.end("moved");
+        } else {
+            response.writeHead(404);
+            response.end();
+        }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    try {
+        const { port } = server.address() as { port: number };
+        const answer = await fetchKeepingHttps(
+            `http://127.0.0.1:${port}/old/file`,
+            new AbortController().signal,
+        );
+
+        assert.equal(answer.status, 200);
+        assert.equal(await answer.text(), "moved");
+    } finally {
+        await new Promise((resolve) => server.close(resolve));
     }
 });
