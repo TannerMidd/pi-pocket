@@ -62,6 +62,24 @@ const MAX_WAITING = 4;
 /** The most audio one request carries: 4 seconds of 16 kHz 16-bit mono, in base64. */
 const MAX_PCM = 4 * Math.ceil((16_000 * 2 * 4) / 3);
 
+/**
+ * The engine's environment. On Linux, glibc's allocator gets two arenas, not one for each thread, and gives large
+ * blocks and free memory at the top of the heap back to the OS past 1 MB: the engine's idle and peak memory are lower,
+ * and its output is the same. Other systems ignore these variables, so they get none.
+ */
+function engineEnv(): NodeJS.ProcessEnv {
+    if (process.platform !== "linux") {
+        return process.env;
+    }
+
+    return {
+        ...process.env,
+        MALLOC_ARENA_MAX: "2",
+        MALLOC_MMAP_THRESHOLD_: "1048576",
+        MALLOC_TRIM_THRESHOLD_: "1048576",
+    };
+}
+
 type State = "missing" | "installing" | "ready" | "failed" | "unavailable";
 type Heard = { final: string[]; partial: string };
 type Pending = { resolve: (answer: Heard) => void; reject: (error: Error) => void };
@@ -567,8 +585,13 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
         const child = spawn(
             process.execPath,
-            [join(import.meta.dirname, "hush", "engine.cjs"), runtimeDir, model],
-            { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+            [
+                join(import.meta.dirname, "hush", "engine.cjs"),
+                runtimeDir,
+                model,
+                join(home, "cache"),
+            ],
+            { env: engineEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
         );
         let buffer = "";
         let said = "";
