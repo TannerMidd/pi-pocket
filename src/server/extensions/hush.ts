@@ -91,17 +91,24 @@ function run(
     options: { cwd: string; shell: boolean },
     signal: AbortSignal,
 ) {
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ONNXRUNTIME_NODE_INSTALL: "skip",
+        NPM_CONFIG_UPDATE_NOTIFIER: "false",
+        NPM_CONFIG_FUND: "false",
+        NPM_CONFIG_AUDIT: "false",
+    };
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+
+    // This Node's own folder first: npm then runs on the same `node`.
+    env[pathKey] =
+        `${dirname(process.execPath)}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
+
     return new Promise<void>((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: options.cwd,
             shell: options.shell,
-            env: {
-                ...process.env,
-                ONNXRUNTIME_NODE_INSTALL: "skip",
-                NPM_CONFIG_UPDATE_NOTIFIER: "false",
-                NPM_CONFIG_FUND: "false",
-                NPM_CONFIG_AUDIT: "false",
-            },
+            env,
             stdio: ["ignore", "pipe", "pipe"],
             signal,
         });
@@ -126,9 +133,50 @@ type Manifest = { version: string; files: Record<string, { bytes: number; sha256
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
+/** Redirects one download may follow. */
+const MAX_REDIRECTS = 5;
+
+/**
+ * Fetch `url` and follow its redirects by hand: no hop may leave HTTPS once on it, nor go to anything but HTTP(S),
+ * so an HTTPS release cannot pass through plain HTTP on its way to the file.
+ */
+export async function fetchKeepingHttps(
+    url: string,
+    signal: AbortSignal,
+    fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+    let current = new URL(url);
+
+    for (let hop = 0; ; hop += 1) {
+        const response = await fetchImpl(current, { signal, redirect: "manual" });
+        const location = response.headers.get("location");
+
+        if (response.status < 300 || response.status >= 400 || location === null) {
+            return response;
+        }
+
+        await response.body?.cancel();
+
+        if (hop >= MAX_REDIRECTS) {
+            throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
+        }
+
+        const next = new URL(location, current);
+
+        if (
+            (next.protocol !== "https:" && next.protocol !== "http:") ||
+            (current.protocol === "https:" && next.protocol !== "https:")
+        ) {
+            throw new Error(`${url}: the download was redirected off HTTPS`);
+        }
+
+        current = next;
+    }
+}
+
 /** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 async function readManifest(base: string, signal: AbortSignal): Promise<Manifest> {
-    const response = await fetch(`${base}/manifest.json`, { signal, redirect: "follow" });
+    const response = await fetchKeepingHttps(`${base}/manifest.json`, signal);
 
     if (!response.ok) {
         throw new Error(`manifest.json: the download answered ${response.status}`);
@@ -184,7 +232,7 @@ async function download(
     signal: AbortSignal,
     got: (bytes: number) => void,
 ) {
-    const response = await fetch(`${base}/${name}`, { signal, redirect: "follow" });
+    const response = await fetchKeepingHttps(`${base}/${name}`, signal);
 
     if (!response.ok || response.body === null) {
         throw new Error(`${name}: the download answered ${response.status}`);
@@ -251,6 +299,10 @@ export async function swapIn(target: string, fill: (folder: string) => Promise<v
         await fill(staging);
 
         if (existsSync(target)) {
+            if (lstatSync(target).isSymbolicLink()) {
+                throw new Error(`${target} is a symbolic link; refusing to replace it`);
+            }
+
             renameSync(target, retired);
             aside = true;
         }
