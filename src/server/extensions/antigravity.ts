@@ -1006,7 +1006,7 @@ async function pruneInbox(inbox: string, now: number): Promise<void> {
 
         const dir = join(inbox, conversation.name);
 
-        for (const folder of [join(dir, "delivered"), join(dir, "claimed"), dir]) {
+        for (const folder of [join(dir, "delivered"), dir]) {
             const files = await readdir(folder, { withFileTypes: true }).catch(() => []);
 
             for (const file of files) {
@@ -1734,6 +1734,10 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     agent = STEER_AGENT;
                 }
 
+                // The agent this call chose, kept: a call run again finds the run it started, and saves its agent, not
+                // the one the setting names now.
+                agent = await api.memo("antigravity.start.agent", agent, context);
+
                 const command = agyCommand({
                     binary,
                     taskFile,
@@ -1947,38 +1951,19 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     context,
                 );
 
-                // One claim per message, made before it is queued: a call run again queues it only when it is neither
-                // queued nor delivered. Checked in that order, because the hook only moves a file from the queue to
-                // `delivered/`, and only this call writes it.
-                await mkdir(join(dir, "claimed"), { recursive: true, mode: 0o700 });
+                // Queued only when it is neither queued nor delivered, so a call run again never queues it twice. Checked in that
+                // order: the hook only moves a file from the queue to `delivered/`, and only this call writes it.
+                const exists = (path: string) =>
+                    stat(path).then(
+                        () => true,
+                        () => false,
+                    );
 
-                const claimed = await writeFile(join(dir, "claimed", name), "", {
-                    flag: "wx",
-                    mode: 0o600,
-                }).then(
-                    () => true,
-                    (error: NodeJS.ErrnoException) => {
-                        if (error.code === "EEXIST") {
-                            return false;
-                        }
-
-                        throw error;
-                    },
-                );
-
-                if (!claimed) {
-                    const exists = (path: string) =>
-                        stat(path).then(
-                            () => true,
-                            () => false,
-                        );
-
-                    if (
-                        (await exists(join(dir, name))) ||
-                        (await exists(join(dir, "delivered", name)))
-                    ) {
-                        return reply(`Antigravity run ${item.id} already has this message.`);
-                    }
+                if (
+                    (await exists(join(dir, name))) ||
+                    (await exists(join(dir, "delivered", name)))
+                ) {
+                    return reply(`Antigravity run ${item.id} already has this message.`);
                 }
 
                 const temporary = join(dir, `.${name}.${crypto.randomUUID()}.tmp`);
