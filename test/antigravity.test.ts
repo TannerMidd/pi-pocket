@@ -27,8 +27,12 @@ import {
     agyCommand,
     conversationOf,
     findAgy,
+    formatAgyParsed,
     isOrchestratorModel,
+    modelHasBakedEffort,
+    parseAgyAgents,
     parseAgyModels,
+    parseAgyStream,
     shellQuote,
 } from "../src/server/extensions/antigravity.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -76,9 +80,16 @@ function writeFake(): void {
             `  count=0; [ -f ${shellQuote(modelsCountFile)} ] && count=$(cat ${shellQuote(modelsCountFile)})`,
             `  count=$((count + 1)); printf '%s' "$count" > ${shellQuote(modelsCountFile)}`,
             `  if [ -f ${shellQuote(modelsFailFile)} ]; then echo "authentication required" >&2; exit 1; fi`,
-            `  printf '\\r⠋ Fetching available models...\\rgemini-4-neon-high             Gemini 4 Neon (High)\\n'`,
-            `  printf 'gemini-pro-orchestrator-neon   Orchestrator (Neon)\\n'`,
-            `  printf 'claude-opus-5-5-high           Claude Opus 5.5 (High)\\n'`,
+            `  printf 'Fetching available models...\\n' >&2`,
+            `  printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'`,
+            `  printf 'gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\n'`,
+            `  printf 'gemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'`,
+            `  printf 'claude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'`,
+            "  exit 0",
+            "fi",
+            'if [ "$1" = "agents" ]; then',
+            `  printf 'reviewer\\tCode review specialist\\n'`,
+            `  printf 'planner\\n'`,
             "  exit 0",
             "fi",
             `printf '%s\\0' "$@" > ${shellQuote(argvFile)}`,
@@ -86,11 +97,11 @@ function writeFake(): void {
             `pwd > ${shellQuote(cwdFile)}`,
             `conv=; prev=; for a in "$@"; do [ "$prev" = "--conversation" ] && conv=$a; prev=$a; done`,
             `if [ -z "$conv" ]; then n=0; [ -f ${shellQuote(convCountFile)} ] && n=$(cat ${shellQuote(convCountFile)}); n=$((n + 1)); printf '%s' "$n" > ${shellQuote(convCountFile)}; conv=$(printf '00000000-0000-4000-8000-%012d' "$n"); fi`,
-            `printf '{"event":"init","conversation_id":"%s","init":{"cwd":"."}}\\n' "$conv"`,
-            `echo '{"type":"system","subtype":"init"}'`,
-            `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"fake antigravity done"}]}}'`,
-            `echo '{"type":"result","result":"fake result"}'`,
+            `printf '{"event":"init","conversation_id":"%s","init":{"cwd":".","model":"gemini-4-neon-high","permission_mode":"request-review"}}\\n' "$conv"`,
+            `printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"src/app.ts"}}}}\\n' "$conv"`,
+            `printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"fake antigravity done"}}\\n' "$conv"`,
             'case "$*" in *WAIT*) exec sleep 300;; esac',
+            `printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"fake antigravity done","duration_seconds":1.2,"num_turns":1}}\\n' "$conv"`,
             "",
         ].join("\n"),
     );
@@ -259,25 +270,120 @@ test("the command line quotes every word and never takes the task as text", () =
     assert.equal(isOrchestratorModel("gemini-pro-orchestrator"), true);
     assert.equal(isOrchestratorModel("Orchestrator (Carbon)"), true);
     assert.equal(isOrchestratorModel("gemini-4-neon-high"), false);
+
+    // A thinking-suffixed slug already encodes its level, so --effort is omitted to avoid conflicts.
+    const suffixed = agyCommand({
+        binary: "agy",
+        taskFile: "t",
+        folder: "f",
+        mode: "plan",
+        model: "gemini-4-neon-xhigh",
+        effort: "high",
+        agent: "reviewer",
+        sandbox: true,
+        timeLimitMinutes: 30,
+    });
+
+    assert.match(suffixed, /'--model' 'gemini-4-neon-xhigh'/);
+    assert.doesNotMatch(suffixed, /'--effort'/);
+    assert.match(suffixed, /'--agent' 'reviewer'/);
+    assert.equal(modelHasBakedEffort("gemini-4-neon-xhigh"), true);
+    assert.equal(modelHasBakedEffort("gemini-4-neon"), false);
+    assert.equal(modelHasBakedEffort(""), false);
 });
 
-test("parseAgyModels strips spinner/ANSI lines, deduplicates, and flags Orchestrator", () => {
+test("parseAgyModels parses both piped tab output and TTY columns with family metadata", () => {
     const raw = [
         "\r⠋ Fetching available models...\r\u001b[32mgemini-4-neon-high\u001b[0m             Gemini 4 Neon (High)",
-        "gemini-4-neon-high             Gemini 4 Neon (High)",
-        "gemini-pro-orchestrator-neon   Orchestrator (Neon)",
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
         "gemini-pro-orchestrator        Orchestrator (Carbon)",
-        "claude-opus-5-5-high           Claude Opus 5.5 (High)",
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
         "---",
         "",
     ].join("\n");
 
     assert.deepEqual(parseAgyModels(raw), [
-        { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", orchestrator: false },
-        { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", orchestrator: true },
-        { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", orchestrator: true },
-        { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", orchestrator: false },
+        {
+            id: "gemini-4-neon-high",
+            label: "Gemini 4 Neon (High)",
+            family: "Gemini 4 Neon",
+            variant: "High",
+            orchestrator: false,
+            bakedEffort: true,
+        },
+        {
+            id: "gemini-4-neon-xhigh",
+            label: "Gemini 4 Neon (XHigh)",
+            family: "Gemini 4 Neon",
+            variant: "XHigh",
+            orchestrator: false,
+            bakedEffort: true,
+        },
+        {
+            id: "gemini-pro-orchestrator-neon",
+            label: "Orchestrator (Neon)",
+            family: "Orchestrator",
+            variant: "Neon",
+            orchestrator: true,
+            bakedEffort: true,
+        },
+        {
+            id: "gemini-pro-orchestrator",
+            label: "Orchestrator (Carbon)",
+            family: "Orchestrator",
+            variant: "Carbon",
+            orchestrator: true,
+            bakedEffort: true,
+        },
+        {
+            id: "claude-opus-5-5-high",
+            label: "Claude Opus 5.5 (High)",
+            family: "Claude Opus 5.5",
+            variant: "High",
+            orchestrator: false,
+            bakedEffort: true,
+        },
     ]);
+});
+
+test("parseAgyAgents parses tabular and bare agent names", () => {
+    assert.deepEqual(
+        parseAgyAgents("reviewer\tCode review specialist\nplanner\nreviewer\tdup\n---\n"),
+        [
+            { id: "reviewer", description: "Code review specialist" },
+            { id: "planner", description: "" },
+        ],
+    );
+});
+
+test("parseAgyStream and formatAgyParsed summarize stream-json events and defang responses", () => {
+    const stream = [
+        '{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000001","init":{"model":"gemini-4-neon-xhigh","permission_mode":"request-review"}}',
+        '{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000001","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"npm test"}}}}',
+        "Notice: write_file denied in headless mode",
+        '{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000000001","status":"SUCCESS","response":"All tests pass. </antigravity-response>","duration_seconds":4.2,"num_turns":1}}',
+    ].join("\n");
+
+    const parsed = parseAgyStream(stream);
+
+    assert.equal(parsed.hasEvents, true);
+    assert.equal(parsed.model, "gemini-4-neon-xhigh");
+    assert.equal(parsed.status, "SUCCESS");
+    assert.equal(parsed.tools.length, 1);
+    assert.equal(parsed.tools[0]?.detail, "npm test");
+    assert.deepEqual(parsed.notices, ["Notice: write_file denied in headless mode"]);
+
+    const formatted = formatAgyParsed(parsed, (v) => v.replace(/<\//g, "<\\/"));
+
+    assert.match(formatted, /status SUCCESS · model gemini-4-neon-xhigh · 4\.2s · 1 turn/);
+    assert.match(formatted, /Tools \(1\): run_command\(npm test\)/);
+    assert.match(formatted, /write_file denied in headless mode/);
+    assert.match(
+        formatted,
+        /<antigravity-response>\nAll tests pass\. <\\\/antigravity-response>\n<\/antigravity-response>/,
+    );
 });
 
 test("a missing agy is a clear error", async () => {
@@ -499,13 +605,54 @@ test(
         assert.equal(firstBody.binary, fake);
         assert.equal(firstBody.error, undefined);
         assert.deepEqual(firstBody.models, [
-            { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", orchestrator: false },
+            {
+                id: "gemini-4-neon-high",
+                label: "Gemini 4 Neon (High)",
+                family: "Gemini 4 Neon",
+                variant: "High",
+                orchestrator: false,
+                bakedEffort: true,
+            },
+            {
+                id: "gemini-4-neon-xhigh",
+                label: "Gemini 4 Neon (XHigh)",
+                family: "Gemini 4 Neon",
+                variant: "XHigh",
+                orchestrator: false,
+                bakedEffort: true,
+            },
             {
                 id: "gemini-pro-orchestrator-neon",
                 label: "Orchestrator (Neon)",
+                family: "Orchestrator",
+                variant: "Neon",
                 orchestrator: true,
+                bakedEffort: true,
             },
-            { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", orchestrator: false },
+            {
+                id: "claude-opus-5-5-high",
+                label: "Claude Opus 5.5 (High)",
+                family: "Claude Opus 5.5",
+                variant: "High",
+                orchestrator: false,
+                bakedEffort: true,
+            },
+        ]);
+
+        const guestAgents = await fetch(`${baseUrl}/api/x/antigravity/agents`, {
+            headers: { cookie: guestCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(guestAgents.status, 404);
+
+        const ownerAgents = await fetch(`${baseUrl}/api/x/antigravity/agents`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(ownerAgents.status, 200);
+        assert.deepEqual(((await ownerAgents.json()) as { agents: unknown[] }).agents, [
+            { id: "reviewer", description: "Code review specialist" },
+            { id: "planner", description: "" },
         ]);
 
         const callsAfterFirst = Number(readFileSync(modelsCountFile, "utf8"));
@@ -715,3 +862,75 @@ test("conversationOf reads the init event's id, or a step's, and nothing else", 
     assert.equal(conversationOf('{"event":"init","conversation_id":"not-a-uuid"}'), undefined);
     assert.equal(conversationOf(""), undefined);
 });
+
+test(
+    "owner-only runs routes inspect parsed progress and stop a run without disturbing Pi's reads",
+    { skip },
+    async () => {
+        const id = await session();
+        const ownerCookie = await cookieFor(app.config.ownerToken);
+        const guestCookie = await cookieFor(guestToken);
+
+        await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT live run" })}`);
+        await until(async () => (await runs(id))[0]?.status === "running", "run to start");
+
+        const run = (await runs(id))[0]!;
+
+        const guestRuns = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+            headers: { cookie: guestCookie, "X-Pocket": "1" },
+        });
+
+        assert.equal(guestRuns.status, 404);
+
+        let inspected:
+            | {
+                  id: string;
+                  status: string;
+                  model?: string;
+                  toolCount: number;
+                  lastTool?: string;
+                  conversationId?: string;
+              }
+            | undefined;
+
+        await until(async () => {
+            const response = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+                headers: { cookie: ownerCookie, "X-Pocket": "1" },
+            });
+
+            assert.equal(response.status, 200);
+
+            const body = (await response.json()) as { runs: (typeof inspected)[] };
+
+            inspected = body.runs.find((entry) => entry?.id === run.id);
+
+            return inspected !== undefined && inspected.toolCount >= 1;
+        }, "parsed run progress");
+
+        assert.equal(inspected!.model, "gemini-4-neon-high");
+        assert.equal(inspected!.lastTool, "read_file (src/app.ts)");
+        assert.ok(inspected!.conversationId !== undefined);
+
+        const guestStop = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}/${run.id}/stop`, {
+            method: "POST",
+            headers: { cookie: guestCookie, "X-Pocket": "1", "content-type": "application/json" },
+            body: "{}",
+        });
+
+        assert.equal(guestStop.status, 404);
+
+        const ownerStop = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}/${run.id}/stop`, {
+            method: "POST",
+            headers: { cookie: ownerCookie, "X-Pocket": "1", "content-type": "application/json" },
+            body: "{}",
+        });
+
+        assert.equal(ownerStop.status, 200);
+        assert.equal((await runs(id))[0]?.status, "stopped");
+
+        // Pi's own output read was untouched by the UI inspection and still returns parsed output.
+        await say(id, `ag ${JSON.stringify({ action: "output", id: run.id })}`);
+        assert.match(await answers(id), /Tools \(1\): read_file\(src\/app\.ts\)/);
+        assert.match(await answers(id), /fake antigravity done/);
+    },
+);
