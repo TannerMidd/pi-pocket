@@ -40,6 +40,8 @@ import { setDictations } from "./voice.js";
 import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
+    formatAgo,
+    formatDuration,
     html,
     Icon,
     iconPath,
@@ -1107,6 +1109,9 @@ function pocketFor(record) {
         Loader,
         Markdown,
         Switch,
+        // Times in the app's words, so a module says them as the rest of the app does.
+        formatAgo,
+        formatDuration,
         /** Who uses this tab. */
         me: () => {
             tick(record);

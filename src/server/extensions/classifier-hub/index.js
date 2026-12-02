@@ -33,31 +33,14 @@ const STATUSES = {
     "timed-out": { label: "Timed out", tone: "warn" },
 };
 
-/** "5 minutes ago", "3 hours ago", "2 days ago". */
-function ago(at) {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    if (hours < 48) {
-        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    }
-
-    return `${Math.round(hours / 24)} days ago`;
-}
-
 const when = (at) => new Date(at).toLocaleString();
 
 /** "1.2 s", "3 s". */
 const took = (ms) => (ms >= 10_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 1000).toFixed(1)} s`);
+
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -187,7 +170,9 @@ export default function setup(pocket) {
                                                   STATUSES[entry.status]?.tone ?? "",
                                                   STATUSES[entry.status]?.label ?? entry.status,
                                               )}
-                                              <span class="muted small">${ago(entry.at)}</span>
+                                              <span class="muted small"
+                                                  >${agoOf(pocket, entry.at)}</span
+                                              >
                                               <span class="muted small"
                                                   >${took(entry.elapsedMs)}</span
                                               >

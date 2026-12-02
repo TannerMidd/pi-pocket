@@ -34,6 +34,7 @@ import {
     actions,
     attempt,
     canSteer,
+    closeSheet,
     collab,
     drafts,
     insertIntoComposer,
@@ -53,7 +54,6 @@ import { ComposerRow } from "./composer-more.js";
 import { defineItem, slotItems } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
 import { TrustBar } from "./trust.js";
-import { closeSheet } from "./store.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
 import { prefs } from "./theme.js";
 import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.js";

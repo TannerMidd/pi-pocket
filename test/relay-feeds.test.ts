@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import http from "../src/server/extensions/pocket-relay/connectors/http.ts";
-import rss, { parseFeed } from "../src/server/extensions/pocket-relay/connectors/rss.ts";
+import rss, {
+    parseFeed,
+    readCapped,
+    retryAfterOf,
+} from "../src/server/extensions/pocket-relay/connectors/rss.ts";
 import {
     type RelayContext,
     type RelayError,
@@ -363,4 +367,49 @@ test("the headers of the http connector take several lines", () => {
 
     assert.equal(lines.length, 2);
     assert.ok(lines.every((field) => field.multiline === true));
+});
+
+test("a capped read lets go of the body: read to its end, or cut off past the cap", async () => {
+    const whole = new Response("a small answer");
+
+    assert.equal(await readCapped(whole), "a small answer");
+    assert.equal(whole.body?.locked, false, "the reader is released at the end");
+
+    let cancelled = 0;
+    let sent = 0;
+    const endless = new Response(
+        new ReadableStream<Uint8Array>({
+            pull(controller) {
+                sent++;
+                controller.enqueue(new Uint8Array(64));
+            },
+            cancel() {
+                cancelled++;
+
+                throw new Error("a cancel that fails");
+            },
+        }),
+    );
+
+    await assert.rejects(readCapped(endless, 1000), /The answer is too large/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cancelled, 1, "the rest is not read");
+    assert.equal(endless.body?.locked, false);
+    assert.ok(sent < 40, `read ${sent} chunks past the cap`);
+});
+
+test("both feed connectors read Retry-After as seconds or as a date", () => {
+    const after = (value?: string) =>
+        retryAfterOf(
+            new Response(null, { headers: value === undefined ? {} : { "retry-after": value } }),
+        );
+
+    assert.equal(after("7"), 7000);
+    assert.equal(after("0"), 1000);
+    assert.equal(after(), 60_000);
+    assert.equal(after("soon"), 60_000);
+
+    const date = after(new Date(Date.now() + 30_000).toUTCString());
+
+    assert.ok(date > 25_000 && date <= 30_000, `${date} ms`);
 });

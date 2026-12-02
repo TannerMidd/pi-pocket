@@ -7,15 +7,17 @@
 import { obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { PrWatch } from "../docs.ts";
-import { quoted } from "../fence.ts";
 import type { PocketHost } from "../host.ts";
 import { endedText, MAX_SENT, TRIGGERS_EXTENSION, WATCH_VIA } from "../watches.ts";
 import { literal } from "../tool-schema.ts";
 
 const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
-/** A watch in a line, as Pi reads it: a note with no failed look says why it waits. */
-export function describeWatch(watch: PrWatch): string {
+/**
+ * A watch in a line, as Pi reads it: a note with no failed look says why it waits. The title is anyone's: `quoted`
+ * (`host.text.quoted`) marks it as data.
+ */
+export function describeWatch(watch: PrWatch, quoted: PocketHost["text"]["quoted"]): string {
     const head = `PR #${watch.number} ${quoted(watch.title)} (${watch.url})`;
 
     if (watch.status !== "watching") {
@@ -38,6 +40,7 @@ export function describeWatch(watch: PrWatch): string {
 }
 
 export default function createTriggers(host: PocketHost) {
+    const { quoted } = host.text;
     const watchPr = defineTool({
         name: "watch_pr",
         description:
@@ -63,7 +66,9 @@ export default function createTriggers(host: PocketHost) {
                 const watch = await host.watches.get(api.conversationId);
 
                 return reply(
-                    watch === undefined ? "No pull request is watched here." : describeWatch(watch),
+                    watch === undefined
+                        ? "No pull request is watched here."
+                        : describeWatch(watch, quoted),
                 );
             }
 

@@ -3376,9 +3376,6 @@ export const toggleBoard = (which = "subagents") =>
             : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
     );
 
-/** Open the Running now board, or close it. */
-export const toggleRunning = () => toggleBoard("running");
-
 /** The folded sidebar's sessions, numbered like Waybar's workspaces. */
 function RailTiles() {
     const conversationId = markedOpen();

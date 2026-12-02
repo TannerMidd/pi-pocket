@@ -35,13 +35,13 @@ const GUIDE = `Use the team tool for work that needs a session of its own: a lon
 
 /**
  * Which model a linked session gets: the owner's list of models for subagents is the only choice while it has any, each
- * on a line with the facts that help choose.
+ * on a line with the facts that help choose, and why Pi may not use it now (as the subagent section says it).
  */
-function models(
+async function models(
     host: PocketHost,
     own: { provider: string; modelId: string } | undefined,
     shown: boolean,
-): string {
+): Promise<string> {
     // A server older than the list has none.
     const allowed = typeof host.subagentModels === "function" ? host.subagentModels() : [];
     const mine = own === undefined ? undefined : `${own.provider}/${own.modelId}`;
@@ -53,12 +53,24 @@ function models(
     // The subagent section, when the agent has that tool, already lists these models with their facts.
     const lines = shown
         ? []
-        : allowed.map((spec) =>
-              modelLine(
-                  spec,
-                  typeof host.modelInfo === "function" ? host.modelInfo(spec) : undefined,
-                  spec === mine,
-              ),
+        : await Promise.all(
+              allowed.map(async (spec) => {
+                  const slash = spec.indexOf("/");
+                  const problem =
+                      slash > 0 && typeof host.modelProblem === "function"
+                          ? await host.modelProblem(
+                                { provider: spec.slice(0, slash), modelId: spec.slice(slash + 1) },
+                                false,
+                            )
+                          : undefined;
+
+                  return modelLine(
+                      spec,
+                      typeof host.modelInfo === "function" ? host.modelInfo(spec) : undefined,
+                      spec === mine,
+                      problem,
+                  );
+              }),
           );
     const left =
         mine !== undefined && allowed.includes(mine)
@@ -865,8 +877,8 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         sections: [
             section(
                 "agent-teams",
-                ({ agent }) =>
-                    `${GUIDE}\n${models(
+                async ({ agent }) =>
+                    `${GUIDE}\n${await models(
                         host,
                         agent.model,
                         // Whether the subagents section, with its list, shows: offered, or for scripts alone
