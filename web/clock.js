@@ -1,5 +1,5 @@
 // The server's clock as a tab knows it: how far it is ahead of this browser's, from the clocks hellos carry. No DOM
-// here: `store.js` keeps the offset, and `seen.js` turns the server's times into this device's.
+// here: `view-merge.js` keeps the offset, and `seen.js` turns the server's times into this device's.
 
 /** How far this browser's clock and its steady one may part during a request before it counts as changed. */
 const DRIFT_MS = 1000;

@@ -148,7 +148,7 @@ const STOPPED_AGAIN = { status: "unanswered", reason: "aborted" } as unknown as 
 /** How often a reporter looks at a message a Stop held, until it goes again or is dropped. */
 const FOLLOW_MS = 3_000;
 
-/** The request id a message a Stop held goes again under (`commands.ts` `#hold`, `submitInterrupt`). */
+/** The request id a message a Stop held goes again under (`commands/queue.ts` `#hold`, `interrupt`). */
 export function heldRequest(request: string, submission: SubmissionId | number): string {
     return `${request.replace(/(~\d+)+$/, "")}~${String(submission)}`;
 }
