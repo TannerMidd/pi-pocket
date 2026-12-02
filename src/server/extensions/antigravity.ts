@@ -1968,6 +1968,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
                 const temporary = join(dir, `.${name}.${crypto.randomUUID()}.tmp`);
 
+                await mkdir(dir, { recursive: true, mode: 0o700 });
+
                 await writeFile(
                     temporary,
                     JSON.stringify({ ts: Date.now(), from: "Pi (owner-approved)", message }),
