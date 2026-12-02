@@ -242,15 +242,26 @@ const baseName = (word) => word.split("/").pop();
 function simpleCommands(command) {
     const out = [];
     let current = { words: [], redirects: [], background: false };
+    // The commands of the pipeline being read: `&` at its end backgrounds all of them.
+    let pipeline = [];
     const tokens = shellTokens(command);
 
     for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i];
 
         if (token.type === "op" && SEPARATORS.has(token.value)) {
-            current.background = token.value === "&";
-            out.push(current);
+            pipeline.push(current);
             current = { words: [], redirects: [], background: false };
+
+            if (token.value !== "|") {
+                for (const one of pipeline) {
+                    one.background = token.value === "&";
+                }
+
+                out.push(...pipeline);
+                pipeline = [];
+            }
+
             continue;
         }
 
@@ -268,7 +279,7 @@ function simpleCommands(command) {
         current.words.push(token.value);
     }
 
-    out.push(current);
+    out.push(...pipeline, current);
 
     return out.filter((one) => one.words.length > 0 || one.redirects.length > 0);
 }

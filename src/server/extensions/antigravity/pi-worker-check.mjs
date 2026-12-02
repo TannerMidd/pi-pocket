@@ -374,6 +374,8 @@ test("pre-tool-use: denies setsid, nohup ... &, and disown; allows quoted mentio
             "python3 train.py & disown",
             "/usr/bin/setsid python3 train.py",
             "/usr/bin/nohup python3 train.py &",
+            "nohup python3 train.py | tee train.log &",
+            "nohup python3 train.py 2>&1 | grep -v warn | tee train.log &",
             "exec /usr/bin/setsid -f ./run.sh",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
@@ -390,6 +392,8 @@ test("pre-tool-use: denies setsid, nohup ... &, and disown; allows quoted mentio
             "echo 'do not use nohup or disown'",
             "python3 train.py --steps 3 # no setsid here",
             "nohup python3 train.py --steps 3",
+            "nohup python3 train.py --steps 3 | tee smoke.log",
+            "nohup python3 train.py --steps 3 | tee smoke.log; sleep 1 &",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,
