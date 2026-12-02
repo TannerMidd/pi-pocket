@@ -7,6 +7,20 @@
     margin: 0;
 }
 
+.agy-section {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.agy-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
 .agy-row {
     display: flex;
     align-items: center;
@@ -16,8 +30,12 @@
 
 .agy-row select,
 .agy-row input {
-    flex: 1 1 220px;
+    flex: 1 1 200px;
     min-width: 0;
+}
+
+.agy-number {
+    width: 96px;
 }
 
 .agy-actions {
@@ -25,4 +43,53 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
+}
+
+.agy-runs {
+    display: grid;
+    gap: 8px;
+}
+
+.agy-run {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+}
+
+.agy-run-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-run-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-badge {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+}
+
+.agy-badge-running {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.agy-badge-ok {
+    color: var(--ok);
+}
+
+.agy-badge-err {
+    color: var(--err);
 }
