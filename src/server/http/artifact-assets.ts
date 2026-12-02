@@ -1,15 +1,8 @@
-/** Bundle path validation, safe MIME types, and sandboxed asset responses. */
+/** Bundle path validation, safe MIME types, the sandbox policy, and signed asset addresses. */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { User } from "../config.ts";
-import { origin } from "../auth.ts";
-import { conversationId } from "./io.ts";
 import { posix } from "node:path";
 import type { PocketApp } from "../app.ts";
-import type { ConversationId } from "@earendil-works/pi-durable";
-import { HttpError } from "../errors.ts";
-import { send } from "./io.ts";
-import { artifactResponse } from "./artifacts.ts";
 
 /** Artifacts must keep an opaque origin, including assets opened in their own tabs. */
 export const ARTIFACT_CSP =
@@ -125,92 +118,4 @@ export const ASSET_TYPES: Readonly<Record<string, string>> = Object.freeze({
 /** The extension, never file bytes or model input, decides the response type. */
 export function assetType(name: string): string {
     return ASSET_TYPES[posix.extname(name).toLowerCase()] ?? "application/octet-stream";
-}
-
-/** A published bundle keeps its existing share token as the sole access capability. */
-export async function publicArtifactBundle(
-    app: PocketApp,
-    request: IncomingMessage,
-    response: ServerResponse,
-    token: string | undefined,
-    name = "",
-    query = new URLSearchParams(),
-): Promise<void> {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-        response.setHeader("allow", "GET, HEAD");
-
-        throw new HttpError(405, "Published artifacts are only read");
-    }
-
-    const published = token === undefined ? undefined : await app.shares.open(token);
-
-    if (published === undefined) {
-        throw new HttpError(404, "No such page");
-    }
-
-    const root = `${origin(request)}/pub/${encodeURIComponent(token!)}/`;
-    const { found, share } = published;
-
-    if (name !== "") {
-        return artifactAssetResponse(
-            app,
-            response,
-            conversationId(share.conversation),
-            share.id,
-            found.version,
-            name,
-            root + name.slice(0, name.lastIndexOf("/") + 1),
-            false,
-        );
-    }
-
-    const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
-
-    return artifactResponse(
-        response,
-        found,
-        query,
-        false,
-        Object.keys(manifest ?? {}).length > 0 ? root : undefined,
-    );
-}
-
-/** Resolve an asset only through the chosen version's manifest, never directly by a global hash. */
-export async function artifactAssetResponse(
-    app: PocketApp,
-    response: ServerResponse,
-    conversation: ConversationId,
-    artifact: string,
-    version: number,
-    name: string,
-    base: string,
-    bridge = true,
-): Promise<void> {
-    if (!assetName(name)) {
-        throw new HttpError(404, "No such asset");
-    }
-
-    const asset = await app.artifactAsset(conversation, artifact, version, name);
-    const type = assetType(name);
-
-    if (type.startsWith("text/html")) {
-        return artifactResponse(
-            response,
-            {
-                meta: { type: "html", title: asset.title },
-                content: asset.bytes.toString("utf8"),
-            },
-            new URLSearchParams(),
-            bridge,
-            base,
-        );
-    }
-
-    return send(response, 200, asset.bytes, type, {
-        "content-security-policy": ARTIFACT_CSP,
-        "x-content-type-options": "nosniff",
-        "referrer-policy": "no-referrer",
-        // Sandboxed pages send an opaque Origin, including module and font requests.
-        "access-control-allow-origin": "*",
-    });
 }

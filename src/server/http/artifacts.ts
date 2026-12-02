@@ -1,9 +1,11 @@
 /**
  * `/a/:conversation/:artifact/:version`: an artifact as its own page, in a sandbox with no way into the app. `/a/frame`:
  * the page that runs HTML from a reply, once someone taps Run, in the same sandbox. A published artifact (`/pub/:token`,
- * `public.ts`) serves the same page, to anyone with its address.
+ * `publicArtifactBundle`) serves the same page, to anyone with its address. A bundle's files come from its manifest
+ * (`artifactAssetResponse`).
  */
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { marked } from "marked";
 import type { PocketApp } from "../app.ts";
 import { origin } from "../auth.ts";
@@ -12,7 +14,7 @@ import type { ArtifactType } from "../docs.ts";
 import { HttpError } from "../errors.ts";
 import { ARTIFACT_INSPECT, withDeck } from "./artifact-inspect.ts";
 import { conversationId, escapeHtml, send } from "./io.ts";
-import { ARTIFACT_CSP, artifactAssetResponse, assetRoot, assetUser } from "./artifact-assets.ts";
+import { ARTIFACT_CSP, assetName, assetRoot, assetType, assetUser } from "./artifact-assets.ts";
 
 /**
  * A Markdown artifact's look, from a few colors: the browser's light or dark by default, the app's theme when the
@@ -344,4 +346,92 @@ export async function artifact(
         true,
         Object.keys(manifest ?? {}).length > 0 ? origin(response.req) + root : undefined,
     );
+}
+
+/** A published bundle keeps its existing share token as the sole access capability. */
+export async function publicArtifactBundle(
+    app: PocketApp,
+    request: IncomingMessage,
+    response: ServerResponse,
+    token: string | undefined,
+    name = "",
+    query = new URLSearchParams(),
+): Promise<void> {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+        response.setHeader("allow", "GET, HEAD");
+
+        throw new HttpError(405, "Published artifacts are only read");
+    }
+
+    const published = token === undefined ? undefined : await app.shares.open(token);
+
+    if (published === undefined) {
+        throw new HttpError(404, "No such page");
+    }
+
+    const root = `${origin(request)}/pub/${encodeURIComponent(token!)}/`;
+    const { found, share } = published;
+
+    if (name !== "") {
+        return artifactAssetResponse(
+            app,
+            response,
+            conversationId(share.conversation),
+            share.id,
+            found.version,
+            name,
+            root + name.slice(0, name.lastIndexOf("/") + 1),
+            false,
+        );
+    }
+
+    const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
+
+    return artifactResponse(
+        response,
+        found,
+        query,
+        false,
+        Object.keys(manifest ?? {}).length > 0 ? root : undefined,
+    );
+}
+
+/** Resolve an asset only through the chosen version's manifest, never directly by a global hash. */
+export async function artifactAssetResponse(
+    app: PocketApp,
+    response: ServerResponse,
+    conversation: ConversationId,
+    artifact: string,
+    version: number,
+    name: string,
+    base: string,
+    bridge = true,
+): Promise<void> {
+    if (!assetName(name)) {
+        throw new HttpError(404, "No such asset");
+    }
+
+    const asset = await app.artifactAsset(conversation, artifact, version, name);
+    const type = assetType(name);
+
+    if (type.startsWith("text/html")) {
+        return artifactResponse(
+            response,
+            {
+                meta: { type: "html", title: asset.title },
+                content: asset.bytes.toString("utf8"),
+            },
+            new URLSearchParams(),
+            bridge,
+            base,
+        );
+    }
+
+    return send(response, 200, asset.bytes, type, {
+        "content-security-policy": ARTIFACT_CSP,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        // Sandboxed pages send an opaque Origin, including module and font requests.
+        "access-control-allow-origin": "*",
+    });
 }
