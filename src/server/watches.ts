@@ -199,18 +199,28 @@ async function counts(
 }
 
 /** A log as Pi reads it best: no colours, timestamps, or `gh`'s job and step columns. */
-function cleanLog(text: string): string {
+export function cleanLog(text: string): string {
     return text
         .split("\n")
         .map((line) =>
             line
                 .replace(/^[^\t]*\t[^\t]*\t/, "")
-                // ANSI colour codes.
-                .replace(/\u001b\[[0-9;]*m/g, "")
+                // ANSI escape codes: colours, and the cursor and erase codes that progress output uses.
+                .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")
                 .replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, ""),
         )
         .join("\n")
         .trim();
+}
+
+/**
+ * Whether GitHub's time `at` is at or after `since`, as instants. GitHub gives whole seconds and `since` has
+ * milliseconds, so a remark in the second the watch began counts.
+ */
+export function atOrAfter(at: string | undefined, since: string): boolean {
+    const time = at === undefined ? Number.NaN : Date.parse(at);
+
+    return time >= Math.floor(Date.parse(since) / 1000) * 1000;
 }
 
 const fence = (name: string, text: string) =>
@@ -603,7 +613,7 @@ export class Watches {
         };
         const login = await this.#login(host);
         const remarks: Remark[] = [];
-        const fresh = (at: string | undefined) => at !== undefined && at >= watch.since;
+        const fresh = (at: string | undefined) => atOrAfter(at, watch.since);
 
         for (const comment of pr.comments ?? []) {
             const body = (comment.body ?? "").trim();
