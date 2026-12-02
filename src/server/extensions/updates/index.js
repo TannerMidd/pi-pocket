@@ -39,6 +39,10 @@ const isBeta = (version) => typeof version === "string" && version.includes("-")
 const named = (release) =>
     release.beta || isBeta(release.version) ? `${release.version} (beta)` : release.version;
 
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
+
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
 
@@ -298,7 +302,7 @@ export default function setup(pocket) {
                                             ? "No release found."
                                             : "Not checked since the server started."
                               }
-                              ${current.checkedAt ? ` Last look ${pocket.formatAgo(current.checkedAt)}.` : ""}
+                              ${current.checkedAt ? ` Last look ${agoOf(pocket, current.checkedAt)}.` : ""}
                           </div>`
                 }
                 ${current.error && html`<div class="error-box">${current.error}</div>`}
@@ -310,9 +314,7 @@ export default function setup(pocket) {
             ${
                 current.last &&
                 html`<div class=${`updates-card ${current.last.ok ? "" : "updates-warn"}`}>
-                    <div class="updates-label">
-                        Last update · ${pocket.formatAgo(current.last.at)}
-                    </div>
+                    <div class="updates-label">Last update · ${agoOf(pocket, current.last.at)}</div>
                     <div>${current.last.message}</div>
                     ${
                         !current.last.ok &&
@@ -352,7 +354,7 @@ export default function setup(pocket) {
                         latest.publishedAt &&
                         !Number.isNaN(Date.parse(latest.publishedAt)) &&
                         html`<div class="muted small">
-                            Released ${pocket.formatAgo(Date.parse(latest.publishedAt))}
+                            Released ${agoOf(pocket, Date.parse(latest.publishedAt))}
                         </div>`
                     }
                     ${
