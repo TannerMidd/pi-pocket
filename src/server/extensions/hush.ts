@@ -133,26 +133,54 @@ type Manifest = { version: string; files: Record<string, { bytes: number; sha256
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
-/** A download from an HTTPS release must not be redirected off HTTPS. */
-function keepHttps(base: string, response: Response, name: string) {
-    if (
-        base.startsWith("https://") &&
-        response.url !== "" &&
-        !response.url.startsWith("https://")
-    ) {
-        throw new Error(`${name}: the download was redirected off HTTPS`);
+/** Redirects one download may follow. */
+const MAX_REDIRECTS = 5;
+
+/**
+ * Fetch `url` and follow its redirects by hand: no hop may leave HTTPS once on it, nor go to anything but HTTP(S),
+ * so an HTTPS release cannot pass through plain HTTP on its way to the file.
+ */
+export async function fetchKeepingHttps(
+    url: string,
+    signal: AbortSignal,
+    fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+    let current = new URL(url);
+
+    for (let hop = 0; ; hop += 1) {
+        const response = await fetchImpl(current, { signal, redirect: "manual" });
+        const location = response.headers.get("location");
+
+        if (response.status < 300 || response.status >= 400 || location === null) {
+            return response;
+        }
+
+        await response.body?.cancel();
+
+        if (hop >= MAX_REDIRECTS) {
+            throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
+        }
+
+        const next = new URL(location, current);
+
+        if (
+            (next.protocol !== "https:" && next.protocol !== "http:") ||
+            (current.protocol === "https:" && next.protocol !== "https:")
+        ) {
+            throw new Error(`${url}: the download was redirected off HTTPS`);
+        }
+
+        current = next;
     }
 }
 
 /** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 async function readManifest(base: string, signal: AbortSignal): Promise<Manifest> {
-    const response = await fetch(`${base}/manifest.json`, { signal, redirect: "follow" });
+    const response = await fetchKeepingHttps(`${base}/manifest.json`, signal);
 
     if (!response.ok) {
         throw new Error(`manifest.json: the download answered ${response.status}`);
     }
-
-    keepHttps(base, response, "manifest.json");
 
     const raw = Buffer.from(await response.arrayBuffer());
 
@@ -204,13 +232,11 @@ async function download(
     signal: AbortSignal,
     got: (bytes: number) => void,
 ) {
-    const response = await fetch(`${base}/${name}`, { signal, redirect: "follow" });
+    const response = await fetchKeepingHttps(`${base}/${name}`, signal);
 
     if (!response.ok || response.body === null) {
         throw new Error(`${name}: the download answered ${response.status}`);
     }
-
-    keepHttps(base, response, name);
 
     const hash = createHash("sha256");
     let size = 0;
