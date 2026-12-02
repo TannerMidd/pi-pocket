@@ -102,6 +102,8 @@ export interface StagedNpmInstall {
     targetIsLink: string;
     /** Throws when the staged install lacks what the caller needs. */
     verify(staging: string): void;
+    /** An `npm-cli.js` to run with this Node in place of the one bundled with it, for tests. */
+    npmCli?: string;
 }
 
 /**
@@ -131,9 +133,10 @@ export async function installStagedNpmPackages(options: StagedNpmInstall): Promi
 
         const bin = dirname(process.execPath);
         const bundledNpmCli =
-            process.platform === "win32"
+            options.npmCli ??
+            (process.platform === "win32"
                 ? join(bin, "node_modules", "npm", "bin", "npm-cli.js")
-                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"));
         const installArgs = [
             "install",
             ...options.packages,
