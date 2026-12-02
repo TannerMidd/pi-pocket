@@ -64,6 +64,10 @@ function startValue(field, values) {
     return value === undefined ? "" : String(value);
 }
 
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
+
 export default function setup(pocket) {
     const { html, useEffect, useRef, useState } = pocket;
 
@@ -214,7 +218,7 @@ export default function setup(pocket) {
             `${status.delivered} delivered`,
             `${status.dropped} dropped`,
             `${status.pending} pending`,
-            ...(status.lastEventAt ? [`last message ${pocket.formatAgo(status.lastEventAt)}`] : []),
+            ...(status.lastEventAt ? [`last message ${agoOf(pocket, status.lastEventAt)}`] : []),
         ].join(" · ");
 
         return html`<div class="relay-status">
@@ -230,7 +234,7 @@ export default function setup(pocket) {
                     ${
                         status.lastErrorAt &&
                         html`<div class="muted small" title=${when(status.lastErrorAt)}>
-                            ${`Last error, ${pocket.formatAgo(status.lastErrorAt)}`}
+                            ${`Last error, ${agoOf(pocket, status.lastErrorAt)}`}
                         </div>`
                     }
                 </div>`
