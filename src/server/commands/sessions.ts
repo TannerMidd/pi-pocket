@@ -1,0 +1,443 @@
+/**
+ * Sessions as people start and change them (`Commands` hands these on): a new session in a folder or a git worktree of
+ * its own, one of Pi's terminal sessions continued here, a rename or an archive, and a session's worktree removed. Also
+ * the model a new session starts with.
+ */
+import { basename, join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
+import type { PocketApp } from "../app.ts";
+import type { User } from "../config.ts";
+import { SessionsDoc } from "../docs.ts";
+import { describe, HttpError, optionalText } from "../errors.ts";
+import { homePath } from "../paths.ts";
+import { writePiSession } from "../pi-sessions.ts";
+import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
+import {
+    createWorktree,
+    discardWorktree,
+    inWorktree,
+    removeWorktree,
+    sourceFolders,
+    type Worktree,
+} from "../worktrees.ts";
+
+const context = BACKGROUND_CONTEXT;
+
+export const MAX_TITLE = 120;
+/** A title as stored: one line, so it cannot pass for more lines where it is quoted (PiP's lists, reports). */
+export const oneLine = (title: string): string =>
+    title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE);
+
+/** Where a new session works: a folder, and the worktree it is in when the session has one of its own. */
+export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
+
+export class SessionCommands {
+    readonly #app: PocketApp;
+
+    constructor(app: PocketApp) {
+        this.#app = app;
+    }
+
+    /** Start a session in a folder; with `worktree`, in a git worktree of its own made from that folder. */
+    async createSession(
+        user: User,
+        request: { cwd?: string; title?: string; worktree?: unknown },
+        {
+            projectDefaults = true,
+            model,
+            thinkingLevel,
+            init,
+        }: {
+            projectDefaults?: boolean;
+            /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
+            model?: ModelRef;
+            thinkingLevel?: ModelThinkingLevel;
+            /** Runs in the commit that makes the session, after its entry is written. */
+            init?: (tx: Tx, id: ConversationId) => Promise<void>;
+        } = {},
+    ): Promise<{ id: ConversationId }> {
+        const app = this.#app;
+
+        app.requireSteer(user);
+
+        if (user.sessions !== undefined) {
+            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
+        }
+
+        const given = optionalText(request.title, "title");
+        const title = (given === undefined ? undefined : oneLine(given)) || undefined;
+        const requested = optionalText(request.cwd, "cwd") ?? app.defaultCwd;
+
+        app.requireWorkspaceOwner(user, requested);
+        const remote = app.workspaceScheme(requested) !== undefined;
+
+        if (remote && request.worktree === true) {
+            throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
+        const folder = await app.resolveCwd(requested);
+        const now = Date.now();
+
+        return this.inPlace(
+            folder,
+            request.worktree === true,
+            title ?? basename(folder),
+            async ({ cwd, worktree }) => {
+                // An internal caller about to apply a person's explicit model keeps its previous starting pair.
+                const initial = this.defaultModel(
+                    undefined,
+                    projectDefaults && model === undefined && !remote ? cwd : undefined,
+                );
+                const conversation = await app.harness.createConversation(
+                    {
+                        ownership: { kind: "ownerless" },
+                        agent: {
+                            cwd,
+                            ...(model !== undefined
+                                ? { model }
+                                : initial.model === undefined
+                                  ? {}
+                                  : { model: initial.model }),
+                            ...(thinkingLevel !== undefined
+                                ? { thinkingLevel }
+                                : initial.thinkingLevel === undefined
+                                  ? {}
+                                  : { thinkingLevel: initial.thinkingLevel }),
+                        },
+                        init: async (tx, id) => {
+                            const sessions = await tx.doc(SessionsDoc);
+
+                            sessions.items[String(id)] = {
+                                cwd,
+                                createdAt: now,
+                                updatedAt: now,
+                                createdBy: user.id,
+                                ...(title === undefined ? {} : { title }),
+                                ...(worktree === undefined ? {} : { worktree }),
+                            };
+                            await init?.(tx, id);
+                        },
+                    },
+                    context,
+                );
+
+                return { id: conversation.id };
+            },
+        );
+    }
+
+    /**
+     * Continue one of Pi's sessions from the terminal here: a new session with its history, in its folder, with its model
+     * when that one is signed in here (`pi-sessions.ts`). The owner's, as Pi's own files are.
+     */
+    async continuePiSession(user: User, path: string): Promise<{ id: ConversationId }> {
+        const app = this.#app;
+        const session = await app.piSessions.read(user, path);
+        let cwd: string;
+
+        try {
+            cwd = app.workspace.checkDirectory(session.cwd);
+        } catch {
+            throw new HttpError(
+                400,
+                `The folder this Pi session worked in is not there anymore: ${session.cwd}`,
+            );
+        }
+
+        const start = this.defaultModel(session);
+        const title = session.title.slice(0, MAX_TITLE);
+        const now = Date.now();
+        const conversation = await app.harness.createConversation(
+            {
+                ownership: { kind: "ownerless" },
+                agent: {
+                    cwd,
+                    ...(start.model === undefined ? {} : { model: start.model }),
+                    ...(start.thinkingLevel === undefined
+                        ? {}
+                        : { thinkingLevel: start.thinkingLevel }),
+                },
+                init: async (tx, id) => {
+                    (await tx.doc(SessionsDoc)).items[String(id)] = {
+                        cwd,
+                        title,
+                        createdAt: now,
+                        updatedAt: now,
+                        createdBy: user.id,
+                        fromPi: { session: session.id, count: session.count },
+                    };
+                    await writePiSession(tx, id, session, {
+                        session: session.id,
+                        title: session.title,
+                        file: path,
+                    });
+                },
+            },
+            context,
+        );
+
+        return { id: conversation.id };
+    }
+
+    #checkWorktree(worktree: Worktree): void {
+        const app = this.#app;
+        const name = basename(worktree.path);
+        const root = app.managedStorage.root("worktrees");
+
+        if (
+            worktree.path !== join(app.dataDir, "worktrees", name) &&
+            worktree.path !== join(root, name)
+        ) {
+            throw new HttpError(409, "That worktree is outside the managed folder.");
+        }
+
+        app.managedStorage.folder("worktrees", name);
+    }
+
+    /**
+     * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
+     * new git worktree made from it, named after `label`. A worktree whose session `create` did not make is discarded.
+     */
+    async inPlace<T>(
+        cwd: string,
+        isolated: boolean,
+        label: string,
+        create: (place: Place) => Promise<T>,
+    ): Promise<T> {
+        if (!isolated) {
+            return create({ cwd, skipped: [] });
+        }
+
+        const storage = this.#app.managedStorage;
+        const made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
+            root: () => storage.root("worktrees"),
+            created: (worktree) => storage.recordWorktree(basename(worktree.path)),
+            check: (worktree) => this.#checkWorktree(worktree),
+        });
+
+        try {
+            return await create(made);
+        } catch (error) {
+            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).catch(
+                (cleanup: unknown) =>
+                    this.#app.log(
+                        `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
+                    ),
+            );
+
+            throw error;
+        }
+    }
+
+    /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
+    async removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        await app.requireDriver(id, user);
+        const worktree = app.sessionMeta(id)?.worktree;
+
+        if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
+            throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
+        if (worktree === undefined) {
+            throw new HttpError(404, "This session has no worktree");
+        }
+
+        const inside = (cwd: string) => inWorktree(worktree, cwd);
+
+        // Anything at work there would lose its folder: this session's runs, its subagents', or another session's.
+        if (app.busyConversations().some((busy) => inside(app.cwdOf(busy)))) {
+            throw new HttpError(409, "Pi is working in the worktree: stop it first.");
+        }
+
+        // A fork made without a worktree of its own works in this one.
+        const sharing = app
+            .sessions()
+            .find(
+                (session) =>
+                    session.id !== Number(id) &&
+                    inside(app.cwdOf(session.id as unknown as ConversationId)),
+            );
+
+        if (sharing !== undefined) {
+            throw new HttpError(
+                409,
+                `“${sharing.title ?? "New session"}” works in this worktree too. Move it to another folder first.`,
+            );
+        }
+
+        const back = await sourceFolders(worktree);
+        const moves = app
+            .conversationsOf(id)
+            .filter((each) => inside(app.cwdOf(each)))
+            .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+
+        await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
+
+        // The session and its subagents go back to the folders the worktree came from.
+        for (const move of moves) {
+            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
+        }
+
+        const cwd = app.cwdOf(id);
+
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+            if (meta === undefined) {
+                return;
+            }
+
+            delete meta.worktree;
+            meta.cwd = cwd;
+        }, context);
+        await app.collab.activity(
+            id,
+            user,
+            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
+        );
+    }
+
+    /**
+     * The model a new session starts with, always one a person chose: `prefer` (with its thinking level) when it is
+     * signed in here, or else the owner's default, even when it is not signed in now: the session then shows that, and
+     * its first message fails in sight, where another model would spend on what nobody chose for it. Without an owner's
+     * default, ordinary sessions consult trusted project defaults in their final cwd, then the last picked model (at
+     * its level in Pi's `modelThinkingLevels`, when it has one), then Pi's global default. A no-cwd caller (imports and
+     * PiP itself) keeps the legacy default selection. Never the first model there is: with none chosen, the session
+     * starts without a model, and someone picks one.
+     */
+    defaultModel(
+        prefer?: {
+            model: { provider: string; modelId: string } | null;
+            thinkingLevel: string;
+        },
+        cwd?: string,
+    ): {
+        model?: ModelRef;
+        thinkingLevel?: ModelThinkingLevel;
+    } {
+        const { models, config, settings } = this.#app;
+        const available = models.getAvailableSnapshot();
+        const pick = (provider: string | undefined, id: string | undefined) =>
+            provider === undefined || id === undefined
+                ? undefined
+                : available.find((model) => model.provider === provider && model.id === id);
+        const last = config.lastModel;
+        const preferred = pick(prefer?.model?.provider, prefer?.model?.modelId);
+        const chosen = config.defaultModel;
+        const owners =
+            chosen === undefined ? undefined : models.getModel(chosen.provider, chosen.modelId);
+        const defaults =
+            chosen === undefined && cwd !== undefined ? globalModelSettings(cwd) : settings;
+        const project =
+            chosen === undefined && cwd !== undefined
+                ? projectModelDefault(cwd, defaults, models)
+                : undefined;
+        const lastPicked =
+            chosen === undefined && project === undefined
+                ? pick(last?.provider, last?.modelId)
+                : undefined;
+        // Ordinary sessions must not inherit a different project's settings from the server's starting folder.
+        // Imported sessions and PiP's own conversation keep their existing selection behavior.
+        const global = cwd === undefined ? undefined : defaults.getGlobalSettings();
+        const pis =
+            chosen === undefined && project === undefined && lastPicked === undefined
+                ? pick(
+                      cwd === undefined ? settings.getDefaultProvider() : global?.defaultProvider,
+                      cwd === undefined ? settings.getDefaultModel() : global?.defaultModel,
+                  )
+                : undefined;
+        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis;
+
+        if (model === undefined) {
+            return {};
+        }
+
+        const level = ((preferred !== undefined
+            ? prefer?.thinkingLevel
+            : owners !== undefined
+              ? chosen?.thinkingLevel
+              : project !== undefined
+                ? project.thinkingLevel
+                : lastPicked !== undefined
+                  ? ((cwd === undefined
+                        ? undefined
+                        : rememberedLevel(defaults, lastPicked.provider, lastPicked.id)) ??
+                    last?.thinkingLevel)
+                  : cwd === undefined
+                    ? settings.getDefaultThinkingLevel()
+                    : global?.defaultThinkingLevel) ?? "off") as ModelThinkingLevel;
+
+        return {
+            model: { provider: model.provider, modelId: model.id },
+            thinkingLevel: clampThinkingLevel(model, level),
+        };
+    }
+
+    async updateSession(
+        id: ConversationId,
+        user: User,
+        patch: { title?: string; archived?: boolean },
+    ): Promise<{ repeating: number }> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        app.requireSteer(user);
+        optionalText(patch.title, "title");
+
+        if (patch.archived !== undefined && typeof patch.archived !== "boolean") {
+            throw new HttpError(400, "archived must be true or false");
+        }
+
+        const before = app.sessionMeta(id);
+
+        await app.harness.commit(async (tx) => {
+            const sessions = await tx.doc(SessionsDoc);
+            const meta = sessions.items[String(id)];
+
+            if (meta === undefined) {
+                throw new HttpError(404, "Not a session");
+            }
+
+            // A rename moves the session up the list. Archiving does not: brought back, or undone, it returns to where it was.
+            if (patch.title !== undefined) {
+                meta.title = oneLine(patch.title) || undefined;
+                meta.updatedAt = Date.now();
+            }
+
+            if (patch.archived !== undefined) {
+                meta.archived = patch.archived;
+            }
+        }, context);
+        const title = patch.title === undefined ? undefined : oneLine(patch.title);
+
+        if (title !== undefined && title !== "" && title !== before?.title) {
+            await app.collab.activity(id, user, `renamed the session to “${title}”`);
+        }
+
+        if (patch.archived !== undefined && patch.archived !== (before?.archived === true)) {
+            await app.collab.activity(
+                id,
+                user,
+                patch.archived
+                    ? "archived the session"
+                    : "brought the session back from the archive",
+            );
+        }
+
+        // Archiving leaves its repeating schedules running: the person is told how many.
+        const repeating =
+            patch.archived === true
+                ? (await app.schedules.list(id)).filter(
+                      (item) => item.every !== undefined && item.paused === undefined,
+                  ).length
+                : 0;
+
+        return { repeating };
+    }
+}
