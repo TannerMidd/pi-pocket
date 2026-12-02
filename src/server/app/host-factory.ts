@@ -86,7 +86,6 @@ export function createPocketHost(
         },
         fetchPublic: createPublicFetch(),
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
-        requesterWrote: (conversationId) => app.attribution.requesterWrote(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
         on: (event, listener) => app.events.on(event, listener),

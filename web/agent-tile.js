@@ -2,9 +2,8 @@
 // does this moment, from its own peek (or, until that arrives, what it was asked). Peek tiles nest these in a session's
 // tile; the subagents board shows them under a session's row.
 import { useRef } from "preact/hooks";
-import { nowDoing } from "./agent-now.js";
+import { modelText, nowDoing } from "./agent-now.js";
 import { store } from "./store.js";
-import { modelText } from "./subagents.js";
 import { html } from "./ui.js";
 
 /** Two clicks (or taps) this close together open the subagent, where `onOpen` is given: the board's. */

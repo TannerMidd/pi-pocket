@@ -3273,6 +3273,19 @@ export interface Pocket {
      */
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
+     * How long ago a time (ms since the epoch) was, as the app says it: "just now", "5 minutes ago", "3 hours ago",
+     * "2 days ago".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatAgo(at: number): string;
+    /**
+     * A span of time in ms, short, as the app shows it: "18s", "2m 04s", "1h 02m".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatDuration(ms: number): string;
+    /**
      * The person who uses this tab, or null before sign-in.
      * @since 0.14.0
      */

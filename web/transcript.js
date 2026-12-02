@@ -66,6 +66,7 @@ import {
     clockTime,
     copyText,
     entryImageUrl,
+    formatDuration,
     html,
     Icon,
     Markdown,
@@ -305,21 +306,6 @@ function CodedText({ text }) {
     parts.push(html`<${MentionedText} text=${text.slice(last)} />`);
 
     return parts;
-}
-
-/** A span of time: "18s", "2m 04s", "1h 02m". */
-function span(ms) {
-    const seconds = Math.max(0, Math.round(ms / 1000));
-
-    if (seconds < 60) {
-        return `${seconds}s`;
-    }
-
-    if (seconds < 3600) {
-        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-    }
-
-    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
 }
 
 /** When a message was sent, from the server's time: "10:42" today, "Oct 3 10:42" before. */
@@ -889,7 +875,7 @@ function outcome({ call, result, details, status }) {
             const state = stateOf(agent);
             const took =
                 state !== "working" && agent.askedAt && agent.answeredAt
-                    ? ` ${span(agent.answeredAt - agent.askedAt)}`
+                    ? ` ${formatDuration(agent.answeredAt - agent.askedAt)}`
                     : "";
 
             return { text: `${state}${took}`, tone: state === "failed" ? "err" : "" };
@@ -1517,7 +1503,7 @@ function GroupTime({ id, start, end, live }) {
         return null;
     }
 
-    return html`<span class=${`activity-time ${live ? "live" : ""}`}>${span(until - start)}</span>`;
+    return html`<span class=${`activity-time ${live ? "live" : ""}`}>${formatDuration(until - start)}</span>`;
 }
 
 /**
@@ -3479,12 +3465,12 @@ function LiveLine({ live, approvals, start, entries, conversationId }) {
             limit &&
             !waiting &&
             html`<span class="live-limit" data-part="live-limit">
-                ${limit.probing ? "trying now" : `next try in ${span(fromServer(limit.until) - Date.now())}`}${
+                ${limit.probing ? "trying now" : `next try in ${formatDuration(fromServer(limit.until) - Date.now())}`}${
                     limit.resetAt !== undefined && ` · resets ${clock(limit.resetAt)}`
                 }
             </span>`
         }
-        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${span(Date.now() - start)}</span>`}
+        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`}
         ${
             limit &&
             !waiting &&

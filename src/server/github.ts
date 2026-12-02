@@ -394,3 +394,28 @@ export const mentionsPi = (body: string): boolean => FOR_PI.test(body.replace(QU
 /** A GitHub login as Pi reads it: only what a login may hold (a bot's ends `[bot]`). */
 export const login = (name: string | undefined): string =>
     (name ?? "").replace(/[^\w.[\]-]/g, "").slice(0, 60) || "someone";
+
+/** Who `gh` is signed in as on each host (github.com when none), asked at most hourly: the PR and repository watches'. */
+export class GhViewers {
+    readonly #viewers = new Map<string, { login: string; at: number }>();
+
+    async login(gh: Gh, host: string | undefined, now: number): Promise<string> {
+        const key = host ?? "github.com";
+        let viewer = this.#viewers.get(key);
+
+        if (viewer === undefined || now - viewer.at > 3_600_000) {
+            const login = await gh([
+                "api",
+                ...(host === undefined ? [] : ["--hostname", host]),
+                "user",
+                "--jq",
+                ".login",
+            ]);
+
+            viewer = { login: login.trim(), at: now };
+            this.#viewers.set(key, viewer);
+        }
+
+        return viewer.login;
+    }
+}

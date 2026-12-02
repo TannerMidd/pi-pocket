@@ -302,22 +302,29 @@ export async function readCapped(response: Response, max = MAX_BODY): Promise<st
     const chunks: Uint8Array[] = [];
     let size = 0;
 
-    while (reader !== undefined) {
-        const { done, value } = await reader.read();
+    try {
+        while (reader !== undefined) {
+            const { done, value } = await reader.read();
 
-        if (done) {
-            break;
+            if (done) {
+                break;
+            }
+
+            size += value.byteLength;
+
+            if (size > max) {
+                throw new Error("The answer is too large.");
+            }
+
+            chunks.push(value);
         }
+    } catch (error) {
+        // The rest is not read: the connection ends now, and a cancel that fails changes nothing.
+        reader?.cancel().catch(() => {});
 
-        size += value.byteLength;
-
-        if (size > max) {
-            void reader.cancel();
-
-            throw new Error("The answer is too large.");
-        }
-
-        chunks.push(value);
+        throw error;
+    } finally {
+        reader?.releaseLock();
     }
 
     return Buffer.concat(chunks).toString("utf8");
@@ -327,7 +334,8 @@ export async function readCapped(response: Response, max = MAX_BODY): Promise<st
 export const keyOf = (id: string): string =>
     createHash("sha1").update(id).digest("base64url").slice(0, 16);
 
-function retryAfterOf(response: Response): number {
+/** How long a 429's `Retry-After` asks to wait, in seconds or as a date, in ms: a minute when it says nothing usable. */
+export function retryAfterOf(response: Response): number {
     const header = response.headers.get("retry-after");
     const seconds = header === null ? NaN : Number(header);
 

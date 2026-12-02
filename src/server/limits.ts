@@ -264,8 +264,8 @@ function moment(value: string | number | undefined): number | undefined {
     return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-/** `Retry-After`: seconds, or a date. */
-function retryAfter(headers: Record<string, string>, now: number): number | undefined {
+/** When `Retry-After` (seconds, or a date) or `retry-after-ms` says to try again, or undefined. */
+export function retryAfter(headers: Record<string, string>, now: number): number | undefined {
     const ms = headers["retry-after-ms"];
 
     if (ms !== undefined && Number.isFinite(Number(ms))) {

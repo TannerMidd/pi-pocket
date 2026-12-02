@@ -89,11 +89,12 @@ type Where = {
     path: string;
     layers: number;
     sheet: string | null;
+    section: string | null;
     files: boolean;
     file: string | null;
 };
 
-/** Where the app is: its address, how many layers its history entry stands for, and what is open. */
+/** Where the app is: its address, how many layers its history entry stands for, and what is open (a menu's section too). */
 const where = () =>
     inPage<Where>(`
         const { store } = await import("/store.js");
@@ -102,6 +103,7 @@ const where = () =>
             path: location.pathname,
             layers: history.state?.pocket?.layers ?? 0,
             sheet: store.state.sheet?.type ?? null,
+            section: store.state.sheet?.section ?? null,
             files: document.querySelector(".files-tile:not(.leaving)") !== null,
             file: document.querySelector(".ft-view:not(.leaving) .ft-view-name")?.textContent ?? null,
         });
@@ -425,86 +427,110 @@ test(
             );
         }
 
+        // Narrower than WIDE: the app draws the phone's rail in place of the side rail a moment after the resize.
         await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
-        const landscape = await inPage<{ visible: number; height: number }>(`
-            const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
-                .filter((el) => el.getClientRects().length);
-            return JSON.stringify({
-                visible: buttons.length,
-                height: Math.min(...buttons.map((el) => el.getBoundingClientRect().height)),
-            });
-        `);
+        let landscape = { visible: 0, height: 0 };
+
+        await until(async () => {
+            landscape = await inPage<{ visible: number; height: number }>(`
+                const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
+                    .filter((el) => el.getClientRects().length);
+                return JSON.stringify({
+                    visible: buttons.length,
+                    height: Math.min(...buttons.map((el) => el.getBoundingClientRect().height)),
+                });
+            `);
+
+            return landscape.visible === 4;
+        }, "the phone's rail").catch(() => {});
 
         assert.equal(landscape.visible, 4, "all destinations remain available on a short screen");
         assert.ok(landscape.height >= 44);
 
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
-        await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
-        assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
-        assert.ok(await page.waitFor({ selector: ".nav-menu .menu-row" }));
-        const touch = await inPage<{ brand: number; nav: number; row: number; tile: number }>(`
-            const height = (selector) =>
-                parseFloat(getComputedStyle(document.querySelector(selector)).minHeight);
-            return JSON.stringify({
-                brand: parseFloat(getComputedStyle(document.querySelector(".rail-brand")).height),
-                nav: height(".desktop-rail .rail-place"),
-                row: height(".nav-menu .menu-row"),
-                tile: height(".nav-menu .place"),
-            });
-        `);
+        // The densities below stay in this browser: later tests start from the comfortable one.
+        try {
+            await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
+            await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
+            assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
+            assert.ok(await page.waitFor({ selector: ".nav-menu .menu-row" }));
+            const touch = await inPage<{ brand: number; nav: number; row: number; tile: number }>(`
+                const height = (selector) =>
+                    parseFloat(getComputedStyle(document.querySelector(selector)).minHeight);
+                return JSON.stringify({
+                    brand: parseFloat(getComputedStyle(document.querySelector(".rail-brand")).height),
+                    nav: height(".desktop-rail .rail-place"),
+                    row: height(".nav-menu .menu-row"),
+                    tile: height(".nav-menu .place"),
+                });
+            `);
 
-        assert.equal(touch.brand, 44);
-        assert.equal(touch.nav, 44);
-        assert.equal(touch.row, 44);
-        assert.equal(touch.tile, 44);
-        const targetHeight = (selector: string) =>
-            inPage<number>(
-                `return JSON.stringify(document.querySelector(${JSON.stringify(selector)}).offsetHeight)`,
-            );
+            assert.equal(touch.brand, 44);
+            assert.equal(touch.nav, 44);
+            assert.equal(touch.row, 44);
+            assert.equal(touch.tile, 44);
+            const targetHeight = (selector: string) =>
+                inPage<number>(
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(selector)}).offsetHeight)`,
+                );
 
-        // Read layout size, not a rectangle scaled by the sheet's entrance animation.
-        for (const width of [390, 1024]) {
-            await page.setViewport({ ...VIEWPORTS.tablet, width, height: 844 });
+            // Read layout size, not a rectangle scaled by the sheet's entrance animation.
+            for (const width of [390, 1024]) {
+                await page.setViewport({ ...VIEWPORTS.tablet, width, height: 844 });
 
-            for (const density of ["compact", "tight"]) {
-                await page.evaluate(
-                    `(await import('/theme.js')).setPrefs({density:${JSON.stringify(density)}})`,
-                );
-                assert.ok((await targetHeight(".nav-menu .menu-all")) >= 44, "All places");
-                assert.ok(
-                    (await targetHeight(".nav-menu .sheet-head > .icon-button")) >= 44,
-                    "Close",
-                );
-                await page.evaluate("(await import('/store.js')).openSheet({type:'tools'})");
-                assert.ok(await page.waitFor({ selector: ".grouped-menu .tool-place-row .place" }));
-                assert.ok(
-                    (await targetHeight(".grouped-menu .tool-place-row .place")) >= 44,
-                    "Tools",
-                );
-                await page.evaluate("(await import('/store.js')).openSheet({type:'menu'})");
-                assert.ok(await page.waitFor({ selector: ".nav-menu .menu-all" }));
+                for (const density of ["compact", "tight"]) {
+                    await page.evaluate(
+                        `(await import('/theme.js')).setPrefs({density:${JSON.stringify(density)}})`,
+                    );
+                    assert.ok((await targetHeight(".nav-menu .menu-all")) >= 44, "All places");
+                    assert.ok(
+                        (await targetHeight(".nav-menu .sheet-head > .icon-button")) >= 44,
+                        "Close",
+                    );
+                    await page.evaluate("(await import('/store.js')).openSheet({type:'tools'})");
+                    assert.ok(
+                        await page.waitFor({ selector: ".grouped-menu .tool-place-row .place" }),
+                    );
+                    assert.ok(
+                        (await targetHeight(".grouped-menu .tool-place-row .place")) >= 44,
+                        "Tools",
+                    );
+                    await page.evaluate("(await import('/store.js')).openSheet({type:'menu'})");
+                    assert.ok(await page.waitFor({ selector: ".nav-menu .menu-all" }));
+                }
             }
-        }
 
-        await clickNavigation(page, { row: "App settings" });
-        await reach({ sheet: "menu" }, "App settings");
-        await clickNavigation(page, {
-            selector: ".nav-menu .menu-group .list-item:first-of-type",
-        });
-        await reach({ sheet: "appearance" }, "Appearance");
-        const sheetControls = await inPage<{ back: number; close: number }>(`
-            const size = (selector) => {
-                const style = getComputedStyle(document.querySelector(selector));
-                return Math.min(parseFloat(style.width), parseFloat(style.height));
-            };
-            return JSON.stringify({
-                back: size(".sheet-back"),
-                close: size(".sheet-head > .icon-button"),
+            await clickNavigation(page, { row: "App settings" });
+            // The menu again, at its App settings page: until that draws, the first row is the overview's Rename.
+            await reach({ sheet: "menu", section: "settings" }, "App settings");
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".nav-menu .menu-group .list-item:first-of-type")?.firstElementChild?.textContent === "Appearance")`,
+                    ),
+                "the Appearance row",
+            );
+            await clickNavigation(page, {
+                selector: ".nav-menu .menu-group .list-item:first-of-type",
             });
-        `);
+            await reach({ sheet: "appearance" }, "Appearance");
+            const sheetControls = await inPage<{ back: number; close: number }>(`
+                const size = (selector) => {
+                    const style = getComputedStyle(document.querySelector(selector));
+                    return Math.min(parseFloat(style.width), parseFloat(style.height));
+                };
+                return JSON.stringify({
+                    back: size(".sheet-back"),
+                    close: size(".sheet-head > .icon-button"),
+                });
+            `);
 
-        assert.equal(sheetControls.back, 44);
-        assert.equal(sheetControls.close, 44);
+            assert.equal(sheetControls.back, 44);
+            assert.equal(sheetControls.close, 44);
+        } finally {
+            await page.evaluate(
+                `(await import("/theme.js")).setPrefs({ density: "comfortable" });`,
+            );
+        }
     },
 );
 
@@ -1449,38 +1475,40 @@ test(
             diffed?.(vnode);
         };
 
+        // Rows also draw again for what this probe does not do: a change to a store key that rows read (ROW_KEYS in
+        // sessions.js), such as the extensionsRev that an extension's late status fetch bumps; the minute as it turns
+        // (useMinute); or a session list that the server sends late for an earlier test. Try again after such a change.
+        const rowKeys = ["server", "me", "pinned", "unread", "moving", "conversationId", "over", "chatRead",
+            "chatReads", "peekSeen", "extensionsRev"];
+        const inputs = () => [Math.floor(Date.now() / 60_000), ...rowKeys.map((key) => store.state[key])];
+        let disturbed = true;
+
         try {
-            // An extension's async status fetch can bump extensionsRev right after load and redraw every row; retry if
-            // that unrelated revision changed during the probe.
-            for (let attempt = 0; attempt < 4; attempt++) {
-                const revBefore = store.state.extensionsRev;
-                const sessionsBefore = store.state.sessions;
+            for (let attempt = 0; attempt < 8 && disturbed; attempt++) {
+                const before = inputs();
+                let ours;
 
                 rows = [];
                 store.set((state) => ({ view: { ...state.view } }));
                 await settle();
                 quiet = rows.length;
                 // The same sessions in a new list: no row has anything new to show.
-                store.set((state) => ({ sessions: [...state.sessions] }));
+                ours = [...store.state.sessions];
+                store.set({ sessions: ours });
                 await settle();
                 same = rows.length - quiet;
+                disturbed = store.state.sessions !== ours;
 
                 rows = [];
                 // One session renamed: its row, and no other.
-                store.set((state) => ({
-                    sessions: state.sessions.map((session) =>
-                        session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
-                    ),
-                }));
+                ours = store.state.sessions.map((session) =>
+                    session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
+                );
+                store.set({ sessions: ours });
                 await settle();
                 listed = rows;
-
-                if (store.state.extensionsRev === revBefore) {
-                    break;
-                }
-
-                store.set({ sessions: sessionsBefore });
-                await settle();
+                disturbed ||=
+                    store.state.sessions !== ours || inputs().some((value, at) => !Object.is(value, before[at]));
             }
         } finally {
             options.diffed = diffed;
