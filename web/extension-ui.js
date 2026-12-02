@@ -2563,7 +2563,7 @@ function revisionOf(spec) {
 
 /**
  * The status line's items that extensions added. One that opens or runs something is a button. A narrow line shows
- * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, composer.js).
+ * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, status-line.js).
  */
 function statusItems() {
     return added("status").map(({ record, spec }) => ({
@@ -2588,7 +2588,7 @@ function statusNode(record, spec) {
     const toggles = spec.page !== undefined || spec.panel !== undefined;
     const toggle = () => (open ? closeOf(spec) : activate(record, spec));
 
-    // One that acts is a button; a tap on it does not explain the line (composer.js).
+    // One that acts is a button; a tap on it does not explain the line (status-line.js).
     return html`<${acts ? "button" : "span"}
         type=${acts ? "button" : undefined}
         class=${`ext-status ${spec.tone ?? ""} ${open ? "on" : ""}`}

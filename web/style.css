@@ -5040,7 +5040,7 @@ pre.diff .del {
     display: none;
 }
 
-/* A line too narrow for one row takes shorter forms, one after another, until it fits (`fitStatus`, composer.js). */
+/* A line too narrow for one row takes shorter forms, one after another, until it fits (`fitStatus`, status-line.js). */
 .status-line[data-short~="words"] {
     column-gap: 8px;
 }
