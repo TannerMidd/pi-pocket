@@ -7,16 +7,7 @@
  * and exposes one `judge()` call. The guard's settings file (`~/.pi/lancet-guard.json`) decides whether it is on,
  * shared with Pi.
  */
-import { spawn } from "node:child_process";
-import {
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    readFileSync,
-    renameSync,
-    rmSync,
-    writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -24,12 +15,14 @@ import { pathToFileURL } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 import { describe } from "./errors.ts";
-import { loadSharedOnnxRuntime } from "./onnx-runtime.ts";
+import {
+    installStagedNpmPackages,
+    loadSharedOnnxRuntime,
+    onnxPlatformUnsupportedReason,
+} from "./onnx-runtime.ts";
 
 /** Pinned `specpi-lancet-guard` npm version installed on demand by Menu → Extensions → LANCET Guard. */
 export const LANCET_GUARD_VERSION = "0.7.0";
-
-const INSTALL_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary for
@@ -39,155 +32,36 @@ export function lancetPlatformUnsupportedReason(
     platform: NodeJS.Platform = process.platform,
     arch: string = process.arch,
 ): string | undefined {
-    if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    if (platform === "darwin" && arch === "arm64") {
-        return undefined;
-    }
-
-    if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    return `LANCET Guard's local ONNX runtime has prebuilt CPU binaries for Linux (x64/arm64), macOS Apple Silicon (arm64), and Windows (x64/arm64), not ${platform}/${arch}.`;
+    return onnxPlatformUnsupportedReason("LANCET Guard", platform, arch);
 }
 
 /**
  * Install the pinned `specpi-lancet-guard` package on demand into a private staging directory with
  * `--ignore-scripts`, verify its entry points exist, and atomically swap it into place.
  */
-async function installLancetPackage(installDir: string, signal: AbortSignal): Promise<void> {
-    const parent = dirname(installDir);
-
-    mkdirSync(parent, { recursive: true, mode: 0o700 });
-
-    if (lstatSync(parent).isSymbolicLink()) {
-        throw new Error(
+function installLancetPackage(installDir: string, signal: AbortSignal): Promise<void> {
+    return installStagedNpmPackages({
+        target: installDir,
+        packageName: "pocket-lancet-guard",
+        packages: [`specpi-lancet-guard@${LANCET_GUARD_VERSION}`],
+        signal,
+        failure: `Installing specpi-lancet-guard@${LANCET_GUARD_VERSION}`,
+        parentIsLink:
             "The LANCET Guard models directory is a symbolic link; refusing to install into it.",
-        );
-    }
+        targetIsLink: "The LANCET Guard install path is a symbolic link; refusing to replace it.",
+        verify(staging) {
+            const pkgDir = join(staging, "node_modules", "specpi-lancet-guard");
 
-    const staging = `${installDir}.staging-${process.pid}-${Date.now()}`;
-    let retired: string | undefined;
-
-    try {
-        mkdirSync(staging, { recursive: true, mode: 0o700 });
-        writeFileSync(
-            join(staging, "package.json"),
-            JSON.stringify({ name: "pocket-lancet-guard", private: true }),
-            { flag: "wx", mode: 0o600 },
-        );
-
-        const bin = dirname(process.execPath);
-        const bundledNpmCli =
-            process.platform === "win32"
-                ? join(bin, "node_modules", "npm", "bin", "npm-cli.js")
-                : join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
-        const installArgs = [
-            "install",
-            `specpi-lancet-guard@${LANCET_GUARD_VERSION}`,
-            "--save-exact",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--no-update-notifier",
-        ];
-        const env: NodeJS.ProcessEnv = {
-            ...process.env,
-            ONNXRUNTIME_NODE_INSTALL: "skip",
-            NPM_CONFIG_UPDATE_NOTIFIER: "false",
-            NPM_CONFIG_FUND: "false",
-            NPM_CONFIG_AUDIT: "false",
-        };
-        const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
-
-        env[pathKey] = `${bin}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
-
-        const useBundled = existsSync(bundledNpmCli);
-        const command = useBundled
-            ? process.execPath
-            : process.platform === "win32"
-              ? "npm.cmd"
-              : "npm";
-        const args = useBundled ? [bundledNpmCli, ...installArgs] : installArgs;
-        const combined = AbortSignal.any([signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)]);
-
-        await new Promise<void>((resolveInstall, rejectInstall) => {
-            const child = spawn(command, args, {
-                cwd: staging,
-                env,
-                shell: !useBundled && process.platform === "win32",
-                stdio: ["ignore", "pipe", "pipe"],
-                signal: combined,
-            });
-            let tail = "";
-
-            const collect = (chunk: Buffer) => {
-                tail = (tail + chunk.toString("utf8")).slice(-2000);
-            };
-
-            child.stdout.on("data", collect);
-            child.stderr.on("data", collect);
-            child.once("error", rejectInstall);
-            child.once("close", (code) => {
-                if (code === 0) {
-                    resolveInstall();
-                } else {
-                    rejectInstall(
-                        new Error(
-                            `Installing specpi-lancet-guard@${LANCET_GUARD_VERSION} failed (exit ${code ?? "unknown"})${tail.trim() ? `: ${tail.trim()}` : ""}`,
-                        ),
-                    );
-                }
-            });
-        });
-
-        const pkgDir = join(staging, "node_modules", "specpi-lancet-guard");
-
-        if (
-            !existsSync(join(pkgDir, "src", "gate.ts")) ||
-            !existsSync(join(pkgDir, "src", "model-store.mjs"))
-        ) {
-            throw new Error(
-                `Installed specpi-lancet-guard@${LANCET_GUARD_VERSION} is missing src/gate.ts or src/model-store.mjs.`,
-            );
-        }
-
-        if (existsSync(installDir)) {
-            if (lstatSync(installDir).isSymbolicLink()) {
+            if (
+                !existsSync(join(pkgDir, "src", "gate.ts")) ||
+                !existsSync(join(pkgDir, "src", "model-store.mjs"))
+            ) {
                 throw new Error(
-                    "The LANCET Guard install path is a symbolic link; refusing to replace it.",
+                    `Installed specpi-lancet-guard@${LANCET_GUARD_VERSION} is missing src/gate.ts or src/model-store.mjs.`,
                 );
             }
-
-            retired = `${installDir}.replaced-${process.pid}-${Date.now()}`;
-            renameSync(installDir, retired);
-        }
-
-        renameSync(staging, installDir);
-    } catch (error) {
-        rmSync(staging, { recursive: true, force: true });
-
-        if (retired !== undefined && !existsSync(installDir)) {
-            try {
-                renameSync(retired, installDir);
-            } catch {
-                // Best-effort rollback.
-            }
-        }
-
-        throw error;
-    } finally {
-        if (retired !== undefined && existsSync(retired) && existsSync(installDir)) {
-            try {
-                rmSync(retired, { recursive: true, force: true });
-            } catch {
-                // Best-effort cleanup after successful swap.
-            }
-        }
-    }
+        },
+    });
 }
 
 export type GateDecision =
