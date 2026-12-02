@@ -1163,3 +1163,20 @@ test("old steering messages are pruned, new ones and their folders stay", async 
     assert.ok(!existsSync(join(conv, "delivered", "old.json")), "an old delivered message goes");
     assert.ok(!existsSync(stale), "a conversation folder left empty goes");
 });
+
+test("installWorker runs one install at a time, so runs that start together never race", async () => {
+    const agents = join(root, "agents-race");
+    const results = await Promise.all([
+        installWorker(agents),
+        installWorker(agents),
+        installWorker(agents),
+    ]);
+
+    assert.deepEqual(results, ["installed", "current", "current"]);
+    assert.ok(existsSync(join(agents, "pi-worker", "agent.md")));
+    assert.deepEqual(
+        readdirSync(root).filter((name) => name.startsWith(".pi-worker-")),
+        [],
+        "no staging folder is left behind",
+    );
+});

@@ -1065,9 +1065,31 @@ async function treeHash(dir: string): Promise<string> {
  * Install or update the pi-worker custom agent in `agentsDir` (Antigravity's `~/.gemini/config/agents`). A pi-worker
  * folder that Pi Pocket did not install is left alone: the owner's own agent wins.
  */
-export async function installWorker(
+/** Installs in progress, by target folder: one at a time, so two runs that start together never race. */
+const installing = new Map<string, Promise<unknown>>();
+
+export function installWorker(
     agentsDir: string,
     source = WORKER_SOURCE,
+): Promise<"installed" | "current" | "foreign"> {
+    const target = join(agentsDir, STEER_AGENT);
+    const previous = installing.get(target) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => installOnce(agentsDir, source));
+    const settled = next.catch(() => undefined);
+
+    installing.set(target, settled);
+    void settled.then(() => {
+        if (installing.get(target) === settled) {
+            installing.delete(target);
+        }
+    });
+
+    return next;
+}
+
+async function installOnce(
+    agentsDir: string,
+    source: string,
 ): Promise<"installed" | "current" | "foreign"> {
     const target = join(agentsDir, STEER_AGENT);
     const want = await treeHash(source);

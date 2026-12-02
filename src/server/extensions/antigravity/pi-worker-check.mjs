@@ -334,6 +334,12 @@ test("pre-tool-use: denies wholesale write and shell overwrite on protected file
             "python3 report.py 2> runs/milestones.json",
             "python3 report.py &> runs/milestones.json",
             'echo "{}" >"runs/milestones.json"',
+            "cd runs && printf '{}' > milestones.json",
+            "cd runs; cd ..; cd runs && echo x | tee milestones.json",
+            "pushd runs && echo '{}' > milestones.json",
+            'echo "{}" > "$OUT"',
+            "cd \"$DIR\" && echo '{}' > milestones.json",
+            "echo '{}' > runs/*.json",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,
@@ -349,6 +355,9 @@ test("pre-tool-use: denies wholesale write and shell overwrite on protected file
             'echo "write with: cat x > runs/milestones.json"',
             "python3 report.py >&2",
             "python3 report.py 2>&1 | tee runs/report.log",
+            "cd runs && echo '{}' > notes.json",
+            "(cd runs && make) && echo '{}' > milestones.json",
+            "python3 report.py 2>/dev/null > /tmp/report.txt",
         ]) {
             const res = runHook("pre-tool-use.mjs", {
                 cwd: ws,

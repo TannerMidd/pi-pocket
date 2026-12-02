@@ -241,7 +241,9 @@ const baseName = (word) => word.split("/").pop();
 /** The simple commands of a command line: words, redirections, and whether `&` runs them in the background. */
 function simpleCommands(command) {
     const out = [];
-    let current = { words: [], redirects: [], background: false };
+    // How deep in `( … )` subshells a command is: a `cd` inside one ends with it.
+    let depth = 0;
+    let current = { words: [], redirects: [], background: false, depth };
     // The commands of the pipeline being read: `&` at its end backgrounds all of them.
     let pipeline = [];
     const tokens = shellTokens(command);
@@ -250,8 +252,14 @@ function simpleCommands(command) {
         const token = tokens[i];
 
         if (token.type === "op" && SEPARATORS.has(token.value)) {
+            if (token.value === "(") {
+                depth += 1;
+            } else if (token.value === ")") {
+                depth = Math.max(0, depth - 1);
+            }
+
             pipeline.push(current);
-            current = { words: [], redirects: [], background: false };
+            current = { words: [], redirects: [], background: false, depth };
 
             if (token.value !== "|") {
                 for (const one of pipeline) {
@@ -352,15 +360,35 @@ export function detectDetachedLaunch(command) {
     return undefined;
 }
 
-/** Detect a redirection or `tee` that overwrites a protected shared file. */
+/** Whether a shell word's path cannot be known before it runs: variables, substitutions, `~`, globs. */
+const UNKNOWABLE = /[$`~*?[]/;
+
+/**
+ * Detect a redirection or `tee` that overwrites a protected shared file. Targets resolve against the folder the
+ * command is in at that point: `cd` and `pushd` move it, and a `cd` inside `( … )` ends with the subshell. A target
+ * whose place cannot be known (a variable, `~`, a glob, or a relative path after a `cd` that cannot be followed) is
+ * reported as `unknown`, since it could be a protected file.
+ */
 export function detectProtectedShellWrite(command, cwd, root, patterns) {
     if (patterns.length === 0) {
         return undefined;
     }
 
-    const targets = [];
+    const start = typeof cwd === "string" && cwd.trim() !== "" ? resolve(cwd.trim()) : root;
+    // The folder at each subshell depth; undefined: a `cd` that cannot be followed.
+    const folders = [start];
+    let lastDepth = 0;
 
     for (const one of simpleCommands(command)) {
+        for (let d = lastDepth + 1; d <= one.depth; d++) {
+            folders[d] = folders[d - 1];
+        }
+
+        lastDepth = one.depth;
+
+        const here = folders[one.depth];
+        const targets = [];
+
         for (const redirect of one.redirects) {
             if (redirect.op === ">&" && /^(?:\d+|-)$/.test(redirect.target)) {
                 continue;
@@ -376,13 +404,33 @@ export function detectProtectedShellWrite(command, cwd, root, patterns) {
         if (found?.name === "tee") {
             targets.push(...one.words.slice(found.at + 1).filter((word) => !word.startsWith("-")));
         }
-    }
 
-    for (const target of targets) {
-        const matched = matchProtectedPath(target, cwd, root, patterns);
+        for (const target of targets) {
+            if (UNKNOWABLE.test(target) || (here === undefined && !isAbsolute(target))) {
+                return { unknown: target };
+            }
 
-        if (matched !== undefined) {
-            return matched;
+            const matched = matchProtectedPath(
+                isAbsolute(target) ? target : resolve(here, target),
+                start,
+                root,
+                patterns,
+            );
+
+            if (matched !== undefined) {
+                return { path: matched };
+            }
+        }
+
+        if (found?.name === "cd" || found?.name === "pushd") {
+            const to = one.words.slice(found.at + 1).find((word) => !word.startsWith("-"));
+
+            folders[one.depth] =
+                to === undefined || UNKNOWABLE.test(to) || (here === undefined && !isAbsolute(to))
+                    ? undefined
+                    : resolve(here ?? "/", to);
+        } else if (found?.name === "popd") {
+            folders[one.depth] = undefined;
         }
     }
 
@@ -463,10 +511,19 @@ function main() {
                 ? undefined
                 : detectProtectedShellWrite(command, cwd, protectedCfg.root, patterns);
 
-        if (protectedTarget !== undefined) {
+        if (protectedTarget?.path !== undefined) {
             deny(
-                `Shell redirection/tee targets protected shared file "${protectedTarget}" (.agents/protected-files.json). ` +
+                `Shell redirection/tee targets protected shared file "${protectedTarget.path}" (.agents/protected-files.json). ` +
                     "Do not overwrite it wholesale; use patch-json.mjs to deep-merge while preserving existing keys.",
+            );
+
+            return;
+        }
+
+        if (protectedTarget?.unknown !== undefined) {
+            deny(
+                `This workspace protects shared files (.agents/protected-files.json), and where "${protectedTarget.unknown}" lands cannot be known before the command runs. ` +
+                    "Write to a literal path, relative to the workspace or absolute, with no variables, globs, or untraceable cd.",
             );
 
             return;
