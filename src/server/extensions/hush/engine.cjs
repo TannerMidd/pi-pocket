@@ -37,6 +37,9 @@ const POST_ROLL_FRAMES = 3;
 const BOS_TOKEN_ID = 1;
 const EOS_TOKEN_ID = 2;
 const MAX_DECODE_TOKENS = 256;
+/** Fast speech runs past 6 tokens a second; the repetition guard stops loops long before this budget. */
+const MIN_DECODE_TOKENS = 12;
+const DECODE_TOKENS_PER_SECOND = 9;
 
 const [runtime, model] = process.argv.slice(2);
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -161,7 +164,7 @@ async function recognise(samples) {
     const hidden = encOut.last_hidden_state;
     const maxTokens = Math.min(
         MAX_DECODE_TOKENS,
-        Math.max(8, Math.ceil((samples.length / RATE) * 6)),
+        Math.max(MIN_DECODE_TOKENS, Math.ceil((samples.length / RATE) * DECODE_TOKENS_PER_SECOND)),
     );
     const emptyKv = new ort.Tensor("float32", new Float32Array(0), [1, numHeads, 0, headDim]);
     const past = {};
