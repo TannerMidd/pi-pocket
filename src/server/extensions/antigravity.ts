@@ -43,12 +43,6 @@ const PROGRESS_HEAD_BYTES = 131_072;
 /** How much of a run's recent output the live list reads for its progress. */
 const PROGRESS_RECENT_CHARS = 200_000;
 
-/**
- * The unfinished last line of a running run's last `output`, by conversation and run. A read can end partway through
- * an event, and the place Pi reads from moves past it: the next read starts with it, so no event is lost.
- */
-const unfinished = new Map<string, string>();
-
 /** The key prefix of this module's background tasks: list, output, and stop see only these. */
 const KEY_PREFIX = "antigravity:";
 
@@ -1263,6 +1257,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
     const keptFileFor = (conversationId: ConversationId, id: string) =>
         join(host.dataDir, "antigravity", String(conversationId), `${id}.conversation`);
 
+    const unfinishedFileFor = (conversationId: ConversationId, id: string) =>
+        join(host.dataDir, "antigravity", String(conversationId), `${id}.unfinished`);
+
     const conversationOfRun = async (conversationId: ConversationId, id: string) => {
         const file = keptFileFor(conversationId, id);
         const kept = await readFile(file, "utf8").catch(() => "");
@@ -1981,12 +1978,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 return reply(`There is no Antigravity run ${item.id} in this session.`);
             }
 
-            const key = `${conversationId}:${read.item.id}`;
-            // What a sweep removed or a long read passed over breaks the line: a carried start is no use then.
-            const carried = read.skipped === 0 ? (unfinished.get(key) ?? "") : "";
+            // A read can end partway through an event, and the place Pi reads from moves past it: the unfinished last
+            // line waits in a file, across a restart, and the next read starts with it. Kept by this call, so a call
+            // run again starts with the same line. What a sweep removed or a long read passed over breaks the line.
+            const file = unfinishedFileFor(conversationId, read.item.id);
+            const stored = await readFile(file, "utf8").catch(() => "");
+            const carried = await api.memo<string>(
+                `antigravity.unfinished.${item.id}`,
+                read.skipped === 0 ? stored : "",
+                context,
+            );
             let printed = carried + read.text;
-
-            unfinished.delete(key);
+            let rest = "";
 
             if (
                 args.raw !== true &&
@@ -1994,10 +1997,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             ) {
                 const cut = printed.lastIndexOf("\n") + 1;
 
-                if (cut < printed.length) {
-                    unfinished.set(key, printed.slice(cut));
-                    printed = printed.slice(0, cut);
-                }
+                rest = printed.slice(cut);
+                printed = printed.slice(0, cut);
+            }
+
+            if (rest !== "") {
+                const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+
+                await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+                await writeFile(temporary, rest, { mode: 0o600 });
+                await rename(temporary, file);
+            } else if (stored !== "") {
+                await unlink(file).catch(() => undefined);
             }
 
             const parsed = args.raw === true ? undefined : parseAgyStream(printed);
