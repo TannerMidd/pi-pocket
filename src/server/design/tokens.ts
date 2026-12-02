@@ -20,8 +20,7 @@ import { buildSystem, inferType } from "./tokens-model.ts";
 import { cachedSystem, derived } from "./tokens-cache.ts";
 import { systemSummary as summaryOf } from "./tokens-summary.ts";
 
-export { compileDesignSystem, scaleOf, tailwindNames, type Scale } from "./tokens-compile.ts";
-export { DESIGN_DIR };
+export { compileDesignSystem, tailwindNames } from "./tokens-compile.ts";
 
 export class DesignSystemError extends Error {
     problems: SystemProblem[];

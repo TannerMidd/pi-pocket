@@ -55,7 +55,7 @@ import {
 } from "../docs.ts";
 import { describe } from "../errors.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { levelFor, sameModel, THINKING_LEVELS } from "../models.ts";
+import { levelFor, sameModel } from "../models.ts";
 import { modelLine } from "../model-facts.ts";
 import { requestFor, requestPerson } from "../requests.ts";
 import {
@@ -1872,7 +1872,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         ),
         followUp: opt(bool()),
         thinking: opt(
-            StringEnum(THINKING_LEVELS, {
+            StringEnum(host.thinkingLevels, {
                 description:
                     "spawn only: its thinking level; left out, yours. One its model lacks becomes the nearest lower one it has, else its lowest.",
             }),

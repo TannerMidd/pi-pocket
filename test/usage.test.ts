@@ -974,6 +974,38 @@ test("UsageRefresher fetches on demand, deduplicates concurrent calls, enforces 
     assert.equal(seen.length, 4);
 });
 
+test("UsageRefresher honors a Retry-After that is an HTTP date, as the limit gate does", async () => {
+    let now = AT;
+    const store = new UsageStore({ now: () => now, changed: () => {} });
+    let calls = 0;
+    const refresher = new UsageRefresher({
+        store,
+        getToken: async () => "ant-tok",
+        fetch: (async () => {
+            calls++;
+
+            return new Response("slow down", {
+                status: 429,
+                headers: { "retry-after": new Date(now + 300_000).toUTCString() },
+            });
+        }) as typeof fetch,
+        now: () => now,
+        cooldownMs: 60_000,
+    });
+
+    assert.deepEqual((await refresher.refresh(["anthropic"])).failed, ["anthropic"]);
+    now += 100_000;
+
+    const waiting = await refresher.refresh(["anthropic"]);
+
+    assert.equal(calls, 1);
+    assert.equal(
+        waiting.cooldownMs,
+        200_000,
+        "five minutes from the 429, not the one-minute cooldown",
+    );
+});
+
 test("model-specific windows only limit matching models, and forget() discards in-flight old-account refreshes", async () => {
     const { providerView } = (await import(new URL("../web/usage.js", import.meta.url).href)) as {
         providerView: (provider: unknown, now: number, modelId?: string) => { state: string };

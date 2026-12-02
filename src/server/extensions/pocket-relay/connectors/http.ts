@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { keyOf, readCapped } from "./rss.ts";
+import { keyOf, readCapped, retryAfterOf } from "./rss.ts";
 import {
     RelayError,
     type RelayConnector,
@@ -229,19 +229,6 @@ function checkUrl(value: string, label: string): string | undefined {
     }
 
     return undefined;
-}
-
-function retryAfterOf(response: Response): number {
-    const header = response.headers.get("retry-after");
-    const seconds = header === null ? NaN : Number(header);
-
-    if (Number.isFinite(seconds)) {
-        return Math.max(1, seconds) * 1000;
-    }
-
-    const date = header === null ? NaN : Date.parse(header);
-
-    return Number.isFinite(date) ? Math.max(1000, date - Date.now()) : 60_000;
 }
 
 // The message never holds a header value or the address.

@@ -4,11 +4,14 @@
 // as tiles have), for how long, whether its report is on its way, Stop, a tap to open it, and × to hide a finished one
 // for everyone until it does something new or someone opens it.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { nowDoing } from "./agent-now.js";
+import { modelText, nowDoing } from "./agent-now.js";
 import { useOnScreen } from "./peeks.js";
 import { fromServer } from "./seen.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
-import { html, Icon, shortModelName, Spinner, timeAgo } from "./ui.js";
+import { formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
+
+// The subagents bar and board name a subagent's model the way a peek tile does (`agent-now.js`).
+export { modelText };
 
 /**
  * When each session's bar was put away, in this browser, as the newest thing its subagents did then (the server's clock,
@@ -96,17 +99,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** How long since `ms`, a time the server took: "45s", "3m 05s", "1h 12m". */
 export function elapsed(ms) {
-    const seconds = Math.max(0, Math.round((Date.now() - fromServer(ms)) / 1000));
-
-    if (seconds < 60) {
-        return `${seconds}s`;
-    }
-
-    if (seconds < 3600) {
-        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-    }
-
-    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
+    return formatDuration(Date.now() - fromServer(ms));
 }
 
 /** The order of the states, in the dots and the rows: waiting, working, trouble, then done. */
@@ -132,19 +125,6 @@ export function ordered(agents) {
                 ? (b.askedAt ?? 0) - (a.askedAt ?? 0)
                 : (b.answeredAt ?? 0) - (a.answeredAt ?? 0)),
     );
-}
-
-/** The model a subagent runs on, and its thinking level but "off", in words: "↗ gpt-6.1-sol · max". */
-export function modelText(agent, { thinking = true } = {}) {
-    const model = agent.runsOn;
-
-    if (!model) {
-        return "";
-    }
-
-    const level = thinking && model.thinking !== "off" ? model.thinking : undefined;
-
-    return `${model.other ? "↗ " : ""}${shortModelName(model.name)}${level ? ` · ${level}` : ""}`;
 }
 
 /**

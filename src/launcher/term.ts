@@ -15,12 +15,6 @@ export const yellow = style("33", "39");
 export const red = style("31", "39");
 export const cyan = style("36", "39");
 
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
-
-export function visibleLength(text: string): number {
-    return text.replace(ANSI, "").length;
-}
-
 export function columns(): number {
     return process.stdout.columns || 80;
 }

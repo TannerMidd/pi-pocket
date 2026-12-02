@@ -607,8 +607,6 @@ export interface PocketHost {
     readonly fetchPublic: FetchPublic;
     /** Who Pi works for in a conversation now: whose message led to its current work. */
     requesterOf(conversationId: ConversationId): string | undefined;
-    /** Internal: whether the newest message in a conversation was written directly by a person (not a relay, schedule, or watch). */
-    requesterWrote?(conversationId: ConversationId): boolean;
     /**
      * The role of a person by id, as core decides it; undefined for an id that is not a person here.
      *

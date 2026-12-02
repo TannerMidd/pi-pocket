@@ -28,26 +28,6 @@ const MEANS = {
     "no-connector": "The part of Pi Pocket for this kind is not loaded.",
 };
 
-function ago(at) {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    if (hours < 48) {
-        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    }
-
-    return `${Math.round(hours / 24)} days ago`;
-}
-
 const when = (at) => new Date(at).toLocaleString();
 
 const idsOf = (text) =>
@@ -83,6 +63,10 @@ function startValue(field, values) {
 
     return value === undefined ? "" : String(value);
 }
+
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
 
 export default function setup(pocket) {
     const { html, useEffect, useRef, useState } = pocket;
@@ -234,7 +218,7 @@ export default function setup(pocket) {
             `${status.delivered} delivered`,
             `${status.dropped} dropped`,
             `${status.pending} pending`,
-            ...(status.lastEventAt ? [`last message ${ago(status.lastEventAt)}`] : []),
+            ...(status.lastEventAt ? [`last message ${agoOf(pocket, status.lastEventAt)}`] : []),
         ].join(" · ");
 
         return html`<div class="relay-status">
@@ -250,7 +234,7 @@ export default function setup(pocket) {
                     ${
                         status.lastErrorAt &&
                         html`<div class="muted small" title=${when(status.lastErrorAt)}>
-                            ${`Last error, ${ago(status.lastErrorAt)}`}
+                            ${`Last error, ${agoOf(pocket, status.lastErrorAt)}`}
                         </div>`
                     }
                 </div>`
