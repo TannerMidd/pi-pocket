@@ -38,6 +38,10 @@ const when = (at) => new Date(at).toLocaleString();
 /** "1.2 s", "3 s". */
 const took = (ms) => (ms >= 10_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 1000).toFixed(1)} s`);
 
+/** `pocket.formatAgo`, or the plain date in a tab opened before it (0.32.0), until that tab reloads. */
+const agoOf = (pocket, at) =>
+    typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
+
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
 
@@ -167,7 +171,7 @@ export default function setup(pocket) {
                                                   STATUSES[entry.status]?.label ?? entry.status,
                                               )}
                                               <span class="muted small"
-                                                  >${pocket.formatAgo(entry.at)}</span
+                                                  >${agoOf(pocket, entry.at)}</span
                                               >
                                               <span class="muted small"
                                                   >${took(entry.elapsedMs)}</span
