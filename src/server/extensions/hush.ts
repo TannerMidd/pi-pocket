@@ -91,17 +91,24 @@ function run(
     options: { cwd: string; shell: boolean },
     signal: AbortSignal,
 ) {
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ONNXRUNTIME_NODE_INSTALL: "skip",
+        NPM_CONFIG_UPDATE_NOTIFIER: "false",
+        NPM_CONFIG_FUND: "false",
+        NPM_CONFIG_AUDIT: "false",
+    };
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+
+    // This Node's own folder first: npm then runs on the same `node`.
+    env[pathKey] =
+        `${dirname(process.execPath)}${process.platform === "win32" ? ";" : ":"}${env[pathKey] ?? ""}`;
+
     return new Promise<void>((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: options.cwd,
             shell: options.shell,
-            env: {
-                ...process.env,
-                ONNXRUNTIME_NODE_INSTALL: "skip",
-                NPM_CONFIG_UPDATE_NOTIFIER: "false",
-                NPM_CONFIG_FUND: "false",
-                NPM_CONFIG_AUDIT: "false",
-            },
+            env,
             stdio: ["ignore", "pipe", "pipe"],
             signal,
         });
@@ -126,6 +133,17 @@ type Manifest = { version: string; files: Record<string, { bytes: number; sha256
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
+/** A download from an HTTPS release must not be redirected off HTTPS. */
+function keepHttps(base: string, response: Response, name: string) {
+    if (
+        base.startsWith("https://") &&
+        response.url !== "" &&
+        !response.url.startsWith("https://")
+    ) {
+        throw new Error(`${name}: the download was redirected off HTTPS`);
+    }
+}
+
 /** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 async function readManifest(base: string, signal: AbortSignal): Promise<Manifest> {
     const response = await fetch(`${base}/manifest.json`, { signal, redirect: "follow" });
@@ -133,6 +151,8 @@ async function readManifest(base: string, signal: AbortSignal): Promise<Manifest
     if (!response.ok) {
         throw new Error(`manifest.json: the download answered ${response.status}`);
     }
+
+    keepHttps(base, response, "manifest.json");
 
     const raw = Buffer.from(await response.arrayBuffer());
 
@@ -189,6 +209,8 @@ async function download(
     if (!response.ok || response.body === null) {
         throw new Error(`${name}: the download answered ${response.status}`);
     }
+
+    keepHttps(base, response, name);
 
     const hash = createHash("sha256");
     let size = 0;
@@ -251,6 +273,10 @@ export async function swapIn(target: string, fill: (folder: string) => Promise<v
         await fill(staging);
 
         if (existsSync(target)) {
+            if (lstatSync(target).isSymbolicLink()) {
+                throw new Error(`${target} is a symbolic link; refusing to replace it`);
+            }
+
             renameSync(target, retired);
             aside = true;
         }

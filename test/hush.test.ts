@@ -13,6 +13,7 @@ import {
     readFileSync,
     rmSync,
     statSync,
+    symlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -367,6 +368,30 @@ test("a replacement folder swaps in whole, and the working one is kept when the 
         );
         assert.equal(readFileSync(join(target, "file"), "utf8"), "new");
         assert.deepEqual(readdirSync(parent), ["model"]);
+    } finally {
+        rmSync(parent, { recursive: true, force: true });
+    }
+});
+
+test("a folder that is a symbolic link is never replaced", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "hush-swap-link-"));
+    const real = join(parent, "real");
+    const target = join(parent, "model");
+
+    try {
+        mkdirSync(real);
+        writeFileSync(join(real, "file"), "old");
+        symlinkSync(real, target, "dir");
+
+        await assert.rejects(
+            swapIn(target, async (folder) => {
+                writeFileSync(join(folder, "file"), "new");
+            }),
+            /symbolic link/,
+        );
+        assert.ok(lstatSync(target).isSymbolicLink());
+        assert.equal(readFileSync(join(real, "file"), "utf8"), "old");
+        assert.deepEqual(readdirSync(parent).sort(), ["model", "real"]);
     } finally {
         rmSync(parent, { recursive: true, force: true });
     }
