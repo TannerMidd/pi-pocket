@@ -20,10 +20,13 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    utimesSync,
     writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -32,15 +35,20 @@ import type { User } from "../src/server/config.ts";
 import { BackgroundDoc } from "../src/server/docs.ts";
 import {
     agyCommand,
+    autoCompactValue,
     conversationOf,
     findAgy,
     formatAgyParsed,
+    installWorker,
     isOrchestratorModel,
     modelHasBakedEffort,
     parseAgyAgents,
     parseAgyModels,
     parseAgyStream,
+    pruneOldSidecars,
+    secretKinds,
     shellQuote,
+    summarizeAgyEnd,
 } from "../src/server/extensions/antigravity.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -75,6 +83,7 @@ const cwdFile = join(fakeDir, "cwd");
 const modelsCountFile = join(fakeDir, "models-count");
 const modelsFailFile = join(fakeDir, "models-fail");
 const convCountFile = join(fakeDir, "conv-count");
+const inboxEnvFile = join(fakeDir, "inbox-env");
 
 /** A stand-in for agy: handles `models` and headless runs, recording argv/stdin/cwd, and waits on WAIT. */
 function writeFake(): void {
@@ -102,9 +111,10 @@ function writeFake(): void {
             `printf '%s\\0' "$@" > ${shellQuote(argvFile)}`,
             `cat > ${shellQuote(stdinFile)}`,
             `pwd > ${shellQuote(cwdFile)}`,
-            `conv=; prev=; for a in "$@"; do [ "$prev" = "--conversation" ] && conv=$a; prev=$a; done`,
+            `conv=; agent=; prev=; for a in "$@"; do [ "$prev" = "--conversation" ] && conv=$a; [ "$prev" = "--agent" ] && agent=$a; prev=$a; done`,
+            `printf '%s' "$PI_POCKET_AGY_INBOX" > ${shellQuote(inboxEnvFile)}`,
             `if [ -z "$conv" ]; then n=0; [ -f ${shellQuote(convCountFile)} ] && n=$(cat ${shellQuote(convCountFile)}); n=$((n + 1)); printf '%s' "$n" > ${shellQuote(convCountFile)}; conv=$(printf '00000000-0000-4000-8000-%012d' "$n"); fi`,
-            `printf '{"event":"init","conversation_id":"%s","init":{"cwd":".","model":"gemini-4-neon-high","permission_mode":"request-review"}}\\n' "$conv"`,
+            `printf '{"event":"init","conversation_id":"%s","init":{"cwd":".","model":"gemini-4-neon-high","agent":"%s","permission_mode":"request-review"}}\\n' "$conv" "$agent"`,
             `printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"src/app.ts"}}}}\\n' "$conv"`,
             `printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"fake antigravity done"}}\\n' "$conv"`,
             'case "$*" in *WAIT*) exec sleep 300;; esac',
@@ -453,6 +463,12 @@ test(
         await until(async () => (await userTexts(id)).includes("[background]"), "Pi's message");
 
         const run = (await runs(id))[0]!;
+        const told = await userTexts(id);
+
+        assert.match(told, /How it ended/, "the end message is the parsed summary");
+        assert.match(told, /status SUCCESS/);
+        assert.match(told, /fake antigravity done/);
+        assert.doesNotMatch(told, /step_update/, "no raw stream-json in the end message");
 
         await say(id, `ag ${JSON.stringify({ action: "output", id: run.id })}`);
         assert.match(await answers(id), /fake antigravity done/);
@@ -942,10 +958,235 @@ test(
     },
 );
 
+test("a result's early end and token usage are parsed, shown, and summarized for the end message", () => {
+    const stream = [
+        '{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"gemini-4-neon-high","agent":"pi-worker"}}',
+        '{"event":"result","result":{"conversation_id":"11111111-2222-4333-8444-555555555555","status":"SUCCESS","response":"half done","num_turns":2,"finished_reason":"print_timeout","usage":{"input_tokens":1200,"output_tokens":300,"thinking_tokens":40,"cache_read_tokens":90000,"total_tokens":1540}}}',
+    ].join("\n");
+    const parsed = parseAgyStream(stream);
+
+    assert.equal(parsed.finishedReason, "print_timeout");
+    assert.deepEqual(parsed.usage, {
+        input: 1200,
+        output: 300,
+        thinking: 40,
+        cacheRead: 90000,
+        total: 1540,
+    });
+    assert.equal(parsed.agent, "pi-worker");
+
+    const shown = formatAgyParsed(parsed);
+
+    assert.match(shown, /^ENDED EARLY \(print_timeout\)/);
+    assert.match(shown, /Tokens: 1,200 in, 300 out, 40 thinking, 90,000 read from cache/);
+
+    const summary = summarizeAgyEnd(stream, "1000000")!;
+
+    assert.match(summary, /ENDED EARLY \(print_timeout\)/);
+    assert.match(summary, /status SUCCESS · 2 turns · conversation 11111111-/);
+    assert.match(summary, /half done/);
+    assert.match(summary, /action output, id 1000000/);
+    assert.equal(summarizeAgyEnd("not json\n{}", "000001"), undefined);
+    assert.equal(
+        summarizeAgyEnd(
+            `{"event":"result","result":{"status":"SUCCESS","response":"${"x".repeat(3000)}"}}`,
+            "000002",
+        )!.split("\n")[1]!.length <= 1501,
+        true,
+        "a long report is cut in the end message",
+    );
+});
+
+test("secretKinds finds keys and tokens, and nothing in ordinary text", () => {
+    assert.deepEqual(secretKinds("Train on LibriSpeech and report the WER."), []);
+    assert.deepEqual(secretKinds(`token hf_${"a".repeat(34)} here`), ["a Hugging Face token"]);
+    assert.deepEqual(secretKinds(`use ghp_${"B".repeat(36)}`), ["a GitHub token"]);
+    assert.deepEqual(secretKinds("-----BEGIN OPENSSH PRIVATE KEY-----"), ["a private key"]);
+    assert.deepEqual(secretKinds(`sk-ant-${"c".repeat(30)}`), ["an API key"]);
+    assert.deepEqual(secretKinds("AKIAABCDEFGHIJKLMNOP"), ["an AWS access key"]);
+});
+
+test("autoCompactValue keeps safe thresholds and refuses ones that make agy fail", () => {
+    assert.equal(autoCompactValue(""), undefined);
+    assert.equal(autoCompactValue("250K"), "250K");
+    assert.equal(autoCompactValue("1.5M"), "1.5M");
+    assert.equal(autoCompactValue("100000"), "100000");
+    assert.equal(autoCompactValue("40%"), "40%");
+    assert.throws(() => autoCompactValue("5000"), /at least 100K/);
+    assert.throws(() => autoCompactValue("10%"), /at least 20%/);
+    assert.throws(() => autoCompactValue("lots"), /not valid/);
+});
+
+test("the environment for agy comes first, through env, quoted", () => {
+    const command = agyCommand({
+        binary: "/bin/agy",
+        taskFile: "/tmp/task.md",
+        folder: "/work",
+        mode: "plan",
+        model: "",
+        effort: "default",
+        sandbox: false,
+        timeLimitMinutes: 0,
+        env: { PI_POCKET_AGY_INBOX: "/data/it's here", "bad name": "x" },
+    });
+
+    assert.match(command, /exec 'env' 'PI_POCKET_AGY_INBOX=\/data\/it'\\''s here' '\/bin\/agy' /);
+    assert.doesNotMatch(command, /bad name/);
+});
+
+test("steer queues an update for a running pi-worker run, and only for one", { skip }, async () => {
+    const id = await session();
+
+    await settings({ approve: false });
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT plain" })}`);
+    await until(async () => (await runs(id))[0]?.status === "running", "the plain run to start");
+
+    const plain = (await runs(id))[0]!;
+
+    await until(async () => {
+        await say(id, `ag ${JSON.stringify({ action: "steer", id: plain.id, message: "hello" })}`);
+
+        return /does not run the pi-worker agent/.test(await answers(id));
+    }, "a refusal for a run without pi-worker");
+    await say(id, `ag ${JSON.stringify({ action: "stop", id: plain.id })}`);
+
+    await settings({ agent: "pi-worker" });
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT worker" })}`);
+    await until(
+        async () => (await runs(id)).some((run) => run.status === "running"),
+        "the pi-worker run to start",
+    );
+
+    const worker = (await runs(id)).find((run) => run.status === "running")!;
+    const inbox = readFileSync(inboxEnvFile, "utf8");
+
+    assert.match(inbox, /antigravity\/inbox$/, "agy gets the inbox folder");
+
+    await say(
+        id,
+        `ag ${JSON.stringify({ action: "steer", id: worker.id, message: `key hf_${"z".repeat(34)}` })}`,
+    );
+    assert.match(await answers(id), /seems to hold a Hugging Face token/);
+
+    await until(async () => {
+        await say(
+            id,
+            `ag ${JSON.stringify({ action: "steer", id: worker.id, message: "Use public names." })}`,
+        );
+
+        return /Queued for Antigravity run/.test(await answers(id));
+    }, "the message to be queued");
+
+    const conversation = readFileSync(convCountFile, "utf8");
+    const dir = join(inbox, `00000000-0000-4000-8000-${conversation.padStart(12, "0")}`);
+    const queued = readdirSync(dir).filter((name) => name.endsWith(".json"));
+
+    assert.equal(queued.length, 1);
+    assert.equal(
+        JSON.parse(readFileSync(join(dir, queued[0]!), "utf8")).message,
+        "Use public names.",
+    );
+
+    await say(id, `ag ${JSON.stringify({ action: "stop", id: worker.id })}`);
+    await settings({ agent: "", approve: true });
+});
+
+const workerDir = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "src/server/extensions/antigravity",
+);
+
+test("the pi-worker agent's hooks and patch-json pass their own checks", () => {
+    const run = spawnSync(process.execPath, [join(workerDir, "pi-worker-check.mjs")], {
+        encoding: "utf8",
+        env: { ...process.env, PI_POCKET_AGY_INBOX: "" },
+    });
+
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /(\d+)\/\1 tests passed/);
+});
+
+test("installWorker installs pi-worker once, updates its own copy, and leaves the owner's alone", async () => {
+    const agents = join(root, "agents-install");
+
+    assert.equal(await installWorker(agents), "installed");
+    assert.ok(existsSync(join(agents, "pi-worker", "agent.md")));
+    assert.ok(
+        existsSync(join(agents, "pi-worker", ".pi-pocket")),
+        "the copy is marked as Pi Pocket's",
+    );
+    assert.deepEqual(
+        readdirSync(root).filter((name) => name.startsWith(".pi-worker-")),
+        [],
+        "no staging folder is left behind",
+    );
+    assert.ok(existsSync(join(agents, "pi-worker", "lib", "inbox.mjs")));
+    assert.equal(await installWorker(agents), "current");
+
+    writeFileSync(join(agents, "pi-worker", "agent.md"), "changed by hand");
+    assert.equal(await installWorker(agents), "installed", "its own copy is brought up to date");
+    assert.notEqual(readFileSync(join(agents, "pi-worker", "agent.md"), "utf8"), "changed by hand");
+
+    const mine = join(root, "agents-owner");
+
+    mkdirSync(join(mine, "pi-worker"), { recursive: true });
+    writeFileSync(join(mine, "pi-worker", "agent.md"), "the owner's own");
+    assert.equal(await installWorker(mine), "foreign");
+    assert.equal(readFileSync(join(mine, "pi-worker", "agent.md"), "utf8"), "the owner's own");
+});
+
+test("old steering messages are pruned, new ones and their folders stay", async () => {
+    const base = join(root, "prune-inbox");
+    const conv = join(base, "inbox", "11111111-2222-4333-8444-555555555555");
+    const stale = join(base, "inbox", "22222222-2222-4333-8444-555555555555");
+
+    mkdirSync(join(conv, "delivered"), { recursive: true });
+    mkdirSync(join(stale, "delivered"), { recursive: true });
+    writeFileSync(join(conv, "new.json"), "{}");
+    writeFileSync(join(conv, "delivered", "old.json"), "{}");
+    writeFileSync(join(stale, "delivered", "old.json"), "{}");
+    writeFileSync(join(stale, ".cut.json.x.tmp"), "{}");
+
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+
+    for (const file of [
+        join(conv, "delivered", "old.json"),
+        join(stale, "delivered", "old.json"),
+        join(stale, ".cut.json.x.tmp"),
+    ]) {
+        utimesSync(file, old, old);
+    }
+
+    await pruneOldSidecars(base, Date.now());
+    assert.ok(existsSync(join(conv, "new.json")), "a fresh message stays");
+    assert.ok(!existsSync(join(conv, "delivered", "old.json")), "an old delivered message goes");
+    assert.ok(!existsSync(stale), "a conversation folder left empty goes");
+});
+
+test("installWorker runs one install at a time, so runs that start together never race", async () => {
+    const agents = join(root, "agents-race");
+    const results = await Promise.all([
+        installWorker(agents),
+        installWorker(agents),
+        installWorker(agents),
+    ]);
+
+    assert.deepEqual(results, ["installed", "current", "current"]);
+    assert.ok(existsSync(join(agents, "pi-worker", "agent.md")));
+    assert.deepEqual(
+        readdirSync(root).filter((name) => name.startsWith(".pi-worker-")),
+        [],
+        "no staging folder is left behind",
+    );
+});
+
 test(
     "an output read that ends partway through an event keeps it for the next read",
     { skip },
     async () => {
+        await settings({ binary: fake, approve: false, agent: "" });
+
         const id = await session();
 
         await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT split read" })}`);
@@ -1004,6 +1245,8 @@ test(
 );
 
 test("the live runs list reads a long run's recent output for its progress", { skip }, async () => {
+    await settings({ binary: fake, approve: false, agent: "" });
+
     const id = await session();
     const ownerCookie = await cookieFor(app.config.ownerToken);
 
