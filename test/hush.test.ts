@@ -16,7 +16,10 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -303,6 +306,86 @@ test("a dictation goes through the engine: phrases settle as they end, the rest 
 
     // Too much audio in one piece is refused.
     assert.equal((await call("Gale", "listen", "POST", { pcm: pcm(5, false) })).status, 400);
+});
+
+test("the engine optimizes each model once into its cache, and works without the cache", async () => {
+    const cache = join(hush, "cache");
+    const optimized = () =>
+        readdirSync(cache)
+            .filter((name) => name.endsWith(".onnx"))
+            .sort();
+
+    // The dictation above started the engine through the module, with the cache beside the model.
+    assert.equal(optimized().length, 3, readdirSync(cache).join(", "));
+    assert.ok(readdirSync(cache).some((name) => /^tokenizer\.[0-9a-f]{16}\.json$/.test(name)));
+    assert.ok(
+        !readdirSync(cache).some((name) => name.includes(".tmp-")),
+        "no temporary file is left",
+    );
+
+    const runtimeDir = join(hush, "runtime");
+    const model = join(hush, "moonshine-base-int8");
+
+    /** Start the engine, dictate one loud second, and give what it heard. */
+    const dictate = async (cacheDir: string) => {
+        const child = spawn(
+            process.execPath,
+            [
+                join("src", "server", "extensions", "hush", "engine.cjs"),
+                runtimeDir,
+                model,
+                cacheDir,
+            ],
+            { stdio: ["pipe", "pipe", "pipe"] },
+        );
+        const lines = createInterface({ input: child.stdout });
+        const answers: Record<string, unknown>[] = [];
+        const next = () =>
+            new Promise<Record<string, unknown>>((resolve) => {
+                lines.once("line", (line) => resolve(JSON.parse(line) as Record<string, unknown>));
+            });
+
+        assert.deepEqual(await next(), { ready: true });
+
+        for (const request of [
+            { id: 1, op: "open", stream: "s" },
+            { id: 2, op: "audio", stream: "s", pcm: pcm(1, true) },
+            { id: 3, op: "close", stream: "s" },
+        ]) {
+            child.stdin.write(`${JSON.stringify(request)}\n`);
+            answers.push(await next());
+        }
+
+        child.stdin.end();
+        await once(child, "exit");
+
+        return answers.at(-1)?.final;
+    };
+
+    // A start that finds the cache uses it, and makes nothing again.
+    const before = optimized().map((name) => statSync(join(cache, name)).mtimeMs);
+
+    assert.deepEqual(await dictate(cache), ["zyzzyva"]);
+    assert.deepEqual(
+        optimized().map((name) => statSync(join(cache, name)).mtimeMs),
+        before,
+    );
+
+    // A damaged cached file is removed: the model loads as before, and the next start makes it again.
+    const decoder = join(cache, optimized()[0]!);
+
+    assert.match(decoder, /decoder_model_merged_quantized\.[0-9a-f]{16}\.onnx$/);
+    writeFileSync(decoder, "damaged");
+    assert.deepEqual(await dictate(cache), ["zyzzyva"]);
+    assert.ok(!existsSync(decoder));
+    assert.deepEqual(await dictate(cache), ["zyzzyva"]);
+    assert.equal(readFileSync(decoder, "utf8"), "optimized decoder_model_merged_quantized.onnx");
+
+    // A cache folder that cannot be made: each model loads as before.
+    const blocked = join(root, "hush-cache-file");
+
+    writeFileSync(blocked, "");
+    assert.deepEqual(await dictate(blocked), ["zyzzyva"]);
 });
 
 test("nothing heard is written to the data folder", () => {

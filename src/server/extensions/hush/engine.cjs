@@ -1,8 +1,10 @@
 /**
  * Hush's speech engine: a child process of the server running Moonshine Base (ONNX INT8) and Silero VAD directly on
- * `onnxruntime-node` + `@huggingface/tokenizers` (the same runtime Pulse Nano uses, with no `sherpa-onnx` dependency).
- * Running in a child process keeps native inference off the main event loop and lets the OS reclaim 100% of its memory
- * once idle. Audio and text stay in memory: nothing is written to disk, and nothing heard goes to a log.
+ * `onnxruntime-node` (the runtime Pulse Nano uses, with no `sherpa-onnx` dependency), with a decode-only tokenizer of
+ * its own built from the model's `tokenizer.json`. Running in a child process keeps native inference off the main event
+ * loop and lets the OS reclaim 100% of its memory once idle. Audio and text stay in memory: nothing heard is written to
+ * disk or to a log. The only files it writes are in its cache folder: each model graph, optimized once per machine, and
+ * the tokenizer's table of pieces.
  *
  * Requests: `{ id, op: "open", stream }`, `{ id, op: "audio", stream, pcm }` (16 kHz mono signed 16-bit PCM, base64),
  * `{ id, op: "close", stream }`. Answers: `{ id, final: string[], partial: string }`, or `{ id, error }`. The first
@@ -10,11 +12,25 @@
  *
  * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
  *
- * Usage: node engine.cjs <runtime folder> <model folder>
+ * Usage: node engine.cjs <runtime folder> <model folder> [cache folder]
+ * The cache folder is `cache` beside the model folder when not given: Hush's setup and updates replace only the model
+ * folder, so they never see it, and Remove deletes it with the rest.
  */
-const { readFileSync } = require("node:fs");
+const { createHash } = require("node:crypto");
+const {
+    closeSync,
+    fsyncSync,
+    mkdirSync,
+    openSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    statSync,
+    unlinkSync,
+    writeFileSync,
+} = require("node:fs");
 const { createRequire } = require("node:module");
-const { join } = require("node:path");
+const { basename, dirname, join } = require("node:path");
 const { createInterface } = require("node:readline");
 
 const RATE = 16_000;
@@ -41,7 +57,15 @@ const MAX_DECODE_TOKENS = 256;
 const MIN_DECODE_TOKENS = 12;
 const DECODE_TOKENS_PER_SECOND = 9;
 
-const [runtime, model] = process.argv.slice(2);
+/** The level of the graph optimization each model gets once, before it is cached: it emits only portable CPU ops. */
+const CACHE_OPTIMIZATION = "extended";
+/** The form of the tokenizer's cached table: a change of it makes the table again. */
+const TABLE_FORMAT = 1;
+/** A temporary file of the cache this old is one a stopped engine left behind. */
+const STALE_TEMP_MS = 10 * 60_000;
+
+const [runtime, model, cacheArgument] = process.argv.slice(2);
+const cacheDir = cacheArgument ?? join(dirname(model), "cache");
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 let ort;
@@ -54,9 +78,121 @@ let numHeads = 8;
 let headDim = 52;
 let falseTensor;
 let trueTensor;
+/** An empty `encoder_hidden_states`: after the first step the decoder reads the encoder's keys and values instead. */
+let noHiddenTensor;
+/** The outputs of a decoder step after the first: the encoder's keys and values do not change, so they stay native. */
+let laterStepFetches;
 
-/** Dispose an ONNX tensor if the runtime supports it (safe for test stand-ins). */
-function dispose(tensor) {
+const utf8 = new TextDecoder();
+
+/** The `clean_up_tokenization` step of `@huggingface/tokenizers`' decode. */
+function cleanUpTokenization(text) {
+    return text
+        .replace(/ \./g, ".")
+        .replace(/ \?/g, "?")
+        .replace(/ !/g, "!")
+        .replace(/ ,/g, ",")
+        .replace(/ ' /g, "'")
+        .replace(/ n't/g, "n't")
+        .replace(/ 'm/g, "'m")
+        .replace(/ 's/g, "'s")
+        .replace(/ 've/g, "'ve")
+        .replace(/ 're/g, "'re");
+}
+
+/**
+ * Decode token ids as `@huggingface/tokenizers` does for Moonshine's tokenizer, with `skip_special_tokens`: drop the
+ * special ids and those past the vocabulary, then Replace("▁", " "), ByteFallback, Fuse, Strip(" ", 1, 0), and the
+ * clean-up. `table` holds each id's piece (`pieces`), the special ids, and the byte of each `<0xHH>` piece.
+ */
+function createTokenizer(table) {
+    const { pieces } = table;
+    const special = new Set(table.specialIds);
+    const bytes = new Map(table.bytes);
+
+    return {
+        decode(ids) {
+            const out = [];
+            const pending = [];
+
+            const flush = () => {
+                if (pending.length > 0) {
+                    out.push(utf8.decode(Uint8Array.from(pending)));
+                    pending.length = 0;
+                }
+            };
+
+            for (const id of ids) {
+                if (special.has(id) || id < 0 || id >= pieces.length) {
+                    continue;
+                }
+
+                const byte = bytes.get(id);
+
+                if (byte === undefined) {
+                    flush();
+                    out.push(pieces[id].replaceAll("▁", " "));
+                } else {
+                    pending.push(byte);
+                }
+            }
+
+            flush();
+
+            const text = out.join("");
+
+            return cleanUpTokenization(text.startsWith(" ") ? text.slice(1) : text);
+        },
+    };
+}
+
+/** The decoder chain `createTokenizer` reproduces: another tokenizer would decode differently, so it is refused. */
+const KNOWN_DECODER = JSON.stringify({
+    type: "Sequence",
+    decoders: [
+        { type: "Replace", pattern: { String: "▁" }, content: " " },
+        { type: "ByteFallback" },
+        { type: "Fuse" },
+        { type: "Strip", content: " ", start: 1, stop: 0 },
+    ],
+});
+
+/** Read the table `createTokenizer` needs out of a `tokenizer.json`. */
+function tokenizerTable(path) {
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+
+    if (raw?.model?.type !== "BPE" || JSON.stringify(raw.decoder) !== KNOWN_DECODER) {
+        throw new Error("tokenizer.json has a decoder Hush does not know");
+    }
+
+    const pieces = [];
+
+    for (const [piece, id] of Object.entries(raw.model.vocab)) {
+        pieces[id] = piece;
+    }
+
+    if (pieces.length !== Object.keys(raw.model.vocab).length || pieces.includes(undefined)) {
+        throw new Error("tokenizer.json has gaps in its vocabulary");
+    }
+
+    const specialIds = (raw.added_tokens ?? [])
+        .filter((token) => token.special === true && token.id < pieces.length)
+        .map((token) => token.id);
+    const bytes = [];
+
+    for (const [id, piece] of pieces.entries()) {
+        const match = /^<0x([0-9A-Fa-f]{2})>$/.exec(piece);
+
+        if (match) {
+            bytes.push([id, Number.parseInt(match[1], 16)]);
+        }
+    }
+
+    return { pieces, specialIds, bytes };
+}
+
+/** Dispose an ONNX tensor whose data the engine still uses elsewhere (safe for test stand-ins). */
+function disposeKeepingData(tensor) {
     if (tensor && typeof tensor.dispose === "function") {
         try {
             tensor.dispose();
@@ -64,6 +200,29 @@ function dispose(tensor) {
             // Already disposed or unmanaged.
         }
     }
+}
+
+/**
+ * Dispose an ONNX tensor and free its data now. `dispose()` does nothing for a CPU tensor, and V8 would keep its
+ * `ArrayBuffer` until a later garbage collection: `transfer(0)` gives the memory back at once.
+ */
+function dispose(tensor) {
+    const buffer = tensor?.data?.buffer;
+
+    if (
+        buffer &&
+        typeof buffer.transfer === "function" &&
+        !buffer.detached &&
+        buffer.byteLength > 0
+    ) {
+        try {
+            buffer.transfer(0);
+        } catch {
+            // A buffer that cannot move keeps its memory until it is collected.
+        }
+    }
+
+    disposeKeepingData(tensor);
 }
 
 /** Detect simple repetition loops (single-token or 2..4-token n-gram repeating 3+ times). */
@@ -130,6 +289,14 @@ function readDecoderShape(session) {
             headDim = meta.shape[3];
         }
     }
+
+    laterStepFetches = ["logits"];
+
+    for (let i = 0; i < numLayers; i++) {
+        laterStepFetches.push(`present.${i}.decoder.key`, `present.${i}.decoder.value`);
+    }
+
+    noHiddenTensor = new ort.Tensor("float32", new Float32Array(0), [1, 0, numHeads * headDim]);
 }
 
 async function recognise(samples) {
@@ -158,10 +325,11 @@ async function recognise(samples) {
     try {
         encOut = await encoderSession.run({ input_values: inputValues });
     } finally {
-        dispose(inputValues);
+        // The samples belong to the caller.
+        disposeKeepingData(inputValues);
     }
 
-    const hidden = encOut.last_hidden_state;
+    let hidden = encOut.last_hidden_state;
     const maxTokens = Math.min(
         MAX_DECODE_TOKENS,
         Math.max(MIN_DECODE_TOKENS, Math.ceil((samples.length / RATE) * DECODE_TOKENS_PER_SECOND)),
@@ -185,14 +353,26 @@ async function recognise(samples) {
             let out;
 
             try {
-                out = await decoderSession.run({
+                // The first step computes the encoder's keys and values from `hidden`; the later steps reuse them, so
+                // they get an empty `hidden` and fetch only the logits and the decoder's own keys and values.
+                const feeds = {
                     input_ids: inputIds,
-                    encoder_hidden_states: hidden,
+                    encoder_hidden_states: step === 0 ? hidden : noHiddenTensor,
                     use_cache_branch: step === 0 ? falseTensor : trueTensor,
                     ...past,
-                });
+                };
+
+                out =
+                    step === 0
+                        ? await decoderSession.run(feeds)
+                        : await decoderSession.run(feeds, laterStepFetches);
             } finally {
                 dispose(inputIds);
+            }
+
+            if (step === 0) {
+                dispose(hidden);
+                hidden = undefined;
             }
 
             const logits = out.logits.data;
@@ -242,9 +422,6 @@ async function recognise(samples) {
                 if (step === 0) {
                     past[ek] = out[`present.${i}.encoder.key`];
                     past[ev] = out[`present.${i}.encoder.value`];
-                } else {
-                    dispose(out[`present.${i}.encoder.key`]);
-                    dispose(out[`present.${i}.encoder.value`]);
                 }
             }
 
@@ -271,7 +448,7 @@ async function recognise(samples) {
         return "";
     }
 
-    return tokenizer.decode(tokens, { skip_special_tokens: true }).trim();
+    return tokenizer.decode(tokens).trim();
 }
 
 /** Voice activity detector running Silero VAD v4 directly on `onnxruntime-node`, 512 samples (32 ms) per frame. */
@@ -317,7 +494,8 @@ class SileroVad {
         try {
             out = await vadSession.run({ x, h: this.h, c: this.c });
         } finally {
-            dispose(x);
+            // The frame stays in the pre-roll or the phrase.
+            disposeKeepingData(x);
         }
 
         const prob = out.prob.data[0];
@@ -525,39 +703,247 @@ function pcm(base64) {
     return samples;
 }
 
+/** A short name for what a cached file was made from: when any part changes, the file is made again. */
+function cacheKey(parts) {
+    return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+}
+
+/** What identifies a model file: its SHA-256 from the manifest when the size there matches, else its own. */
+function sourceKey(name, manifest) {
+    const path = join(model, name);
+    const { size, mtimeMs } = statSync(path);
+    const entry = manifest?.files?.[name];
+    const sha256 =
+        entry?.bytes === size && typeof entry.sha256 === "string"
+            ? entry.sha256
+            : createHash("sha256").update(readFileSync(path)).digest("hex");
+
+    return { name, sha256, size, mtimeMs };
+}
+
+/** Put a finished file in its place in one step, so that an engine reading it never sees half of it. */
+function settle(temp, path) {
+    const fd = openSync(temp, "r+");
+
+    try {
+        fsyncSync(fd);
+    } finally {
+        closeSync(fd);
+    }
+
+    try {
+        renameSync(temp, path);
+    } catch (error) {
+        try {
+            unlinkSync(temp);
+        } catch {
+            // Gone already.
+        }
+
+        // Another engine can have put the same file there first (Windows refuses to replace a file in use).
+        try {
+            statSync(path);
+        } catch {
+            throw error;
+        }
+    }
+}
+
+/** Remove the cached files of `stem` other than `keep`: those of an older model or runtime, and stale temporary ones. */
+function prune(stem, keep) {
+    for (const name of readdirSync(cacheDir)) {
+        if (!name.startsWith(`${stem}.`) || name === keep) {
+            continue;
+        }
+
+        try {
+            if (
+                name.includes(".tmp-") &&
+                Date.now() - statSync(join(cacheDir, name)).mtimeMs < STALE_TEMP_MS
+            ) {
+                continue;
+            }
+
+            unlinkSync(join(cacheDir, name));
+        } catch {
+            // Gone already, or in use: the next start tries again.
+        }
+    }
+}
+
+/**
+ * Load one model. The first time on a machine, the runtime optimizes its graph and writes the result to the cache;
+ * each later start loads that file with no optimization. That skips the work at each load, and its peak of memory.
+ * The cached file gives the same ops as optimizing at load: the output is the same. When the cache cannot be used,
+ * the model loads as it did before the cache, optimized in memory at each load.
+ */
+async function loadModel(name, options, version, manifest) {
+    const source = join(model, name);
+    const stem = basename(name, ".onnx");
+
+    try {
+        const key = cacheKey({
+            source: sourceKey(name, manifest),
+            runtime: version,
+            level: CACHE_OPTIMIZATION,
+            platform: process.platform,
+            arch: process.arch,
+        });
+        const cached = join(cacheDir, `${stem}.${key}.onnx`);
+
+        try {
+            statSync(cached);
+        } catch {
+            const temp = join(cacheDir, `${stem}.${key}.tmp-${process.pid}-${Date.now()}.onnx`);
+
+            try {
+                const session = await ort.InferenceSession.create(source, {
+                    ...options,
+                    graphOptimizationLevel: CACHE_OPTIMIZATION,
+                    optimizedModelFilePath: temp,
+                });
+
+                await session.release();
+                settle(temp, cached);
+            } catch (error) {
+                try {
+                    unlinkSync(temp);
+                } catch {
+                    // Never written.
+                }
+
+                throw error;
+            }
+        }
+
+        try {
+            const session = await ort.InferenceSession.create(cached, {
+                ...options,
+                graphOptimizationLevel: "disabled",
+            });
+
+            prune(stem, basename(cached));
+
+            return session;
+        } catch (error) {
+            // A damaged file is made again at the next start.
+            unlinkSync(cached);
+
+            throw error;
+        }
+    } catch {
+        return ort.InferenceSession.create(source, { ...options, graphOptimizationLevel: "all" });
+    }
+}
+
+/** The tokenizer's table, from the cache when it holds one for this `tokenizer.json`. */
+function loadTokenizer(manifest) {
+    const source = join(model, "tokenizer.json");
+    let cached;
+
+    try {
+        cached = join(
+            cacheDir,
+            `tokenizer.${cacheKey({ source: sourceKey("tokenizer.json", manifest), table: TABLE_FORMAT })}.json`,
+        );
+
+        const table = JSON.parse(readFileSync(cached, "utf8"));
+
+        if (
+            Array.isArray(table.pieces) &&
+            Array.isArray(table.specialIds) &&
+            Array.isArray(table.bytes)
+        ) {
+            return createTokenizer(table);
+        }
+    } catch {
+        // Not made yet, or unreadable: made again below.
+    }
+
+    const table = tokenizerTable(source);
+
+    if (cached !== undefined) {
+        const temp = `${cached}.tmp-${process.pid}-${Date.now()}`;
+
+        try {
+            writeFileSync(temp, JSON.stringify(table), { mode: 0o600 });
+            settle(temp, cached);
+            prune("tokenizer", basename(cached));
+        } catch {
+            // The table works from memory this time.
+        }
+    }
+
+    return createTokenizer(table);
+}
+
+function readManifest() {
+    try {
+        return JSON.parse(readFileSync(join(model, "manifest.json"), "utf8"));
+    } catch {
+        return undefined;
+    }
+}
+
 async function init() {
     try {
         const req = createRequire(join(runtime, "package.json"));
 
         ort = req("onnxruntime-node");
 
-        const { Tokenizer } = req("@huggingface/tokenizers");
+        let version = "unknown";
+
+        try {
+            version = req("onnxruntime-node/package.json").version ?? version;
+        } catch {
+            // Without a version, an update of the runtime is not seen: the model file's key still is.
+        }
+
+        try {
+            mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+        } catch {
+            // Each model then loads without the cache.
+        }
+
+        const manifest = readManifest();
         const threads = Number(process.env.HUSH_THREADS) || 4;
-        const asrOptions = {
-            executionProviders: ["cpu"],
-            intraOpNumThreads: threads,
-            interOpNumThreads: 1,
-            graphOptimizationLevel: "all",
-        };
+        // The voice detector and the encoder use no memory arena: an arena keeps the most each one ever used, and
+        // their buffers grow with the length of the audio. The decoder keeps its arena: its steps are small and many.
         const vadOptions = {
             executionProviders: ["cpu"],
             intraOpNumThreads: 1,
             interOpNumThreads: 1,
+            enableCpuMemArena: false,
+        };
+        const encoderOptions = {
+            executionProviders: ["cpu"],
+            intraOpNumThreads: threads,
+            interOpNumThreads: 1,
+            enableCpuMemArena: false,
+            enableMemPattern: false,
+        };
+        const decoderOptions = {
+            executionProviders: ["cpu"],
+            intraOpNumThreads: threads,
+            interOpNumThreads: 1,
         };
 
-        [vadSession, encoderSession, decoderSession] = await Promise.all([
-            ort.InferenceSession.create(join(model, "silero_vad.onnx"), vadOptions),
-            ort.InferenceSession.create(join(model, "encoder_model_quantized.onnx"), asrOptions),
-            ort.InferenceSession.create(
-                join(model, "decoder_model_merged_quantized.onnx"),
-                asrOptions,
-            ),
-        ]);
-        readDecoderShape(decoderSession);
-        tokenizer = new Tokenizer(
-            JSON.parse(readFileSync(join(model, "tokenizer.json"), "utf8")),
-            {},
+        // One after another: the peaks of memory of the loads do not add up.
+        vadSession = await loadModel("silero_vad.onnx", vadOptions, version, manifest);
+        encoderSession = await loadModel(
+            "encoder_model_quantized.onnx",
+            encoderOptions,
+            version,
+            manifest,
         );
+        decoderSession = await loadModel(
+            "decoder_model_merged_quantized.onnx",
+            decoderOptions,
+            version,
+            manifest,
+        );
+        readDecoderShape(decoderSession);
+        tokenizer = loadTokenizer(manifest);
         falseTensor = new ort.Tensor("bool", [false], [1]);
         trueTensor = new ort.Tensor("bool", [true], [1]);
     } catch (error) {
