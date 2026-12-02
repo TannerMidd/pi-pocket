@@ -934,3 +934,111 @@ test(
         assert.match(await answers(id), /fake antigravity done/);
     },
 );
+
+test(
+    "an output read that ends partway through an event keeps it for the next read",
+    { skip },
+    async () => {
+        const id = await session();
+
+        await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT split read" })}`);
+        await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
+
+        const run = (await runs(id))[0]!;
+        const event =
+            '{"event":"result","result":{"status":"SUCCESS","response":"the split answer","num_turns":1}}\n';
+        const half = Math.floor(event.length / 2);
+        const parts = [
+            '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file"}}\n' +
+                event.slice(0, half),
+            event.slice(half),
+        ];
+        const read = app.background.read;
+
+        app.background.read = async (conversationId, taskId, pin) => {
+            const real = await read.call(app.background, conversationId, taskId, pin);
+
+            return real === undefined
+                ? undefined
+                : {
+                      ...real,
+                      item: { ...real.item, status: "running" },
+                      text: parts.shift() ?? "",
+                      skipped: 0,
+                  };
+        };
+
+        try {
+            const sees = async (message: object) => {
+                const before = (await answers(id)).length;
+
+                await say(id, `ag ${JSON.stringify(message)}`);
+
+                const after = await answers(id);
+
+                return after.slice(0, after.length - before);
+            };
+
+            assert.doesNotMatch(await sees({ action: "output", id: run.id }), /the split answer/);
+            assert.match(await sees({ action: "output", id: run.id }), /the split answer/);
+        } finally {
+            app.background.read = read;
+            await app.background.stop(id, run.id);
+        }
+    },
+);
+
+test("the live runs list reads a long run's recent output for its progress", { skip }, async () => {
+    const id = await session();
+    const ownerCookie = await cookieFor(app.config.ownerToken);
+
+    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT long progress" })}`);
+    await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
+
+    const run = (await runs(id))[0]!;
+    const head = app.background.head;
+    const output = app.background.output;
+
+    // The start of a long run's output: only its init event.
+    app.background.head = async (conversationId, taskId) => {
+        const real = await head.call(app.background, conversationId, taskId);
+
+        return real === undefined
+            ? undefined
+            : {
+                  ...real,
+                  text: '{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000999","init":{"model":"gemini-4-neon-high"}}\n',
+              };
+    };
+
+    // Its recent output, far past the start.
+    app.background.output = async (conversationId, taskId, options) => {
+        const real = await output.call(app.background, conversationId, taskId, options);
+
+        return real === undefined
+            ? undefined
+            : {
+                  ...real,
+                  from: 900_000,
+                  text: '{"event":"step_update","step_update":{"step_index":88,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"make bench"}}}}\n',
+              };
+    };
+
+    try {
+        const response = await fetch(`${baseUrl}/api/x/antigravity/runs/${id}`, {
+            headers: { cookie: ownerCookie, "X-Pocket": "1" },
+        });
+        const body = (await response.json()) as {
+            runs: { id: string; model?: string; lastTool?: string; conversationId?: string }[];
+        };
+        const seen = body.runs.find((entry) => entry.id === run.id);
+
+        assert.equal(seen?.model, "gemini-4-neon-high");
+        assert.equal(seen?.conversationId, "00000000-0000-4000-8000-000000000999");
+        assert.match(seen?.lastTool ?? "", /^run_command/);
+    } finally {
+        app.background.head = head;
+        app.background.output = output;
+        await app.background.stop(id, run.id);
+    }
+});

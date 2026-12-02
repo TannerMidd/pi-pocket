@@ -740,6 +740,7 @@ export interface PocketHost {
         | "start"
         | "read"
         | "head"
+        | "output"
         | "stop"
         | "stopJob"
         | "controlJob"
