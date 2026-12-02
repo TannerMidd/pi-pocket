@@ -85,7 +85,6 @@ type Internal =
     | "memory"
     | "surfaces"
     | "canSteer"
-    | "requesterWrote"
     | "toolNames"
     | "stopToolCall"
     | "waitsForLimit"

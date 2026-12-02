@@ -247,21 +247,6 @@ export async function estimateConversationBytesMap(
     return totals;
 }
 
-/** Estimates stored payload bytes in SQLite for a set of conversation IDs (their entries, tasks, submissions, and docs). */
-export async function estimateConversationBytes(
-    db: NodeSqliteDatabase,
-    conversationIds: readonly number[],
-): Promise<number> {
-    const map = await estimateConversationBytesMap(db, conversationIds);
-    let total = 0;
-
-    for (const bytes of map.values()) {
-        total += bytes;
-    }
-
-    return total;
-}
-
 async function runChunkedDelete(
     tx: { runCounted(sql: string, ...params: unknown[]): Promise<number> },
     sql: string,

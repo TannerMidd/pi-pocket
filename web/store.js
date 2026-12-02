@@ -3502,11 +3502,6 @@ export function closeSheet() {
     store.set({ sheet: null });
 }
 
-/** Show the Running now board in the conversation's place (`running-board.js`), over whatever sheet was open. */
-export function openRunning() {
-    store.set({ board: "running", boardAgents: null, drawer: false, page: null, sheet: null });
-}
-
 // Per-person, per-conversation drafts survive reloads, including the automatic ones after a live edit.
 export const drafts = {
     get: (id) => personStorage.get(`draft.${id ?? "home"}`) ?? "",

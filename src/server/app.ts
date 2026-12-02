@@ -1101,7 +1101,6 @@ export class PocketApp {
             },
             fetchPublic: createPublicFetch(),
             requesterOf: (conversationId) => this.attribution.requesterOf(conversationId),
-            requesterWrote: (conversationId) => this.attribution.requesterWrote(conversationId),
             roleOf: (personId) => this.config.userById(personId)?.role,
             canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
             on: (event, listener) => this.events.on(event, listener),
