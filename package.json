@@ -23,7 +23,8 @@
         "url": "https://github.com/TannerMidd/pi-pocket/issues"
     },
     "bin": {
-        "pi-pocket": "bin/pi-pocket.js"
+        "pi-pocket": "bin/pi-pocket.js",
+        "pocket-tui": "bin/pocket-tui.js"
     },
     "files": [
         "bin/",
@@ -61,6 +62,7 @@
         "@earendil-works/pi-durable": "1.7.0",
         "@earendil-works/pi-mcp": "1.7.0",
         "@earendil-works/pi-schema": "1.7.0",
+        "@earendil-works/pi-tui": "1.7.0",
         "dompurify": "^3.4.17",
         "heic-convert": "^2.1.0",
         "htm": "^3.1.1",

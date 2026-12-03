@@ -1,0 +1,202 @@
+// pocket-tui's client (`src/tui/client.ts`, `src/tui/live.ts`) against a real server: the token in the Authorization
+// header signs it in, its event stream builds the session's view as Pi answers, it sends, stops, and answers calls that
+// wait, and an invite link becomes a token with no server change.
+import {
+    type App,
+    cleanUp,
+    context,
+    loopback,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { createHandler } from "../src/server/http.ts";
+import { ApiError, PocketClient, redeemInvite, tokenOfLoginLink } from "../src/tui/client.ts";
+import { forgetToken, lastServer, savedToken, saveToken } from "../src/tui/credentials.ts";
+import { Live } from "../src/tui/live.ts";
+import { StatusTracker, transcript } from "../src/tui/state.ts";
+import { statSync } from "node:fs";
+
+let app: App;
+let server: Server;
+let base = "";
+let session: ConversationId;
+
+before(async () => {
+    app = await openApp(scriptedModel());
+    server = createServer(
+        createHandler({ app, listen: { host: loopback, port: 0 }, restart() {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, loopback, resolve));
+    base = `http://${loopback}:${(server.address() as { port: number }).port}`;
+    session = await newSession(app);
+});
+
+after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await app?.close();
+    cleanUp();
+});
+
+test("the client signs in with its token, and a wrong token is refused", async () => {
+    const me = await new PocketClient(base, app.config.ownerToken).api<{ user: { role: string } }>(
+        "me",
+    );
+
+    assert.equal(me.user.role, "owner");
+    await assert.rejects(new PocketClient(base, "not-a-token").api("me"), (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        assert.equal(error.status, 401);
+        assert.doesNotMatch(error.message, /not-a-token/, "the token is not in the error");
+
+        return true;
+    });
+});
+
+test("live events build the session, a message sent shows Pi's answer, and the status follows the run", async () => {
+    const live = new Live(new PocketClient(base, app.config.ownerToken));
+    const tracker = new StatusTracker();
+
+    live.open(Number(session));
+
+    try {
+        await until(
+            () => live.state.view !== undefined && live.state.me !== undefined,
+            "the first view",
+        );
+        assert.equal(live.state.me?.role, "owner");
+        assert.ok(live.state.sessions.some((each) => each.id === Number(session)));
+        assert.equal(tracker.status(live.state.view).state, "idle");
+
+        await live.client.submit(Number(session), "hello from a terminal");
+        await until(
+            () =>
+                transcript(live.state.view!, base).some(
+                    (row) => row.kind === "assistant" && row.text.includes("hello from a terminal"),
+                ),
+            "Pi's answer",
+        );
+        // The scripted model answers faster than a view comes: the new answer alone says the run ended.
+        assert.deepEqual(tracker.status(live.state.view), {
+            state: "done",
+            msg: "echo: hello from a terminal",
+        });
+    } finally {
+        live.stop();
+    }
+});
+
+test("a call that waits shows in the view, and the client allows or declines it", async () => {
+    const live = new Live(new PocketClient(base, app.config.ownerToken));
+
+    live.open(Number(session));
+
+    try {
+        await until(() => live.state.view !== undefined, "the first view");
+
+        const ask = (id: string, subject: string) =>
+            app.approvals.request(
+                {
+                    id,
+                    conversationId: session,
+                    taskId: 1 as never,
+                    tool: "bash",
+                    subject,
+                    reason: "risky",
+                    createdAt: Date.now(),
+                },
+                context,
+            );
+
+        const first = ask("tui-1", "rm -rf build");
+
+        await until(
+            () => live.state.view!.approvals.some((each) => each.id === "tui-1"),
+            "the approval",
+        );
+        await live.client.answer("tui-1", true);
+        assert.deepEqual(await first, { allow: true, by: owner(app).name });
+
+        const second = ask("tui/2", "git push");
+
+        await until(
+            () => live.state.view!.approvals.some((each) => each.id === "tui/2"),
+            "the approval",
+        );
+        await live.client.answer("tui/2", false);
+        assert.deepEqual(await second, { allow: false, by: owner(app).name });
+        await until(() => live.state.view!.approvals.length === 0, "no approval left");
+        await assert.rejects(live.client.answer("tui-1", true), { status: 404 });
+    } finally {
+        live.stop();
+    }
+});
+
+test("after a break, the client connects again and gets the whole view", async () => {
+    const live = new Live(new PocketClient(base, app.config.ownerToken));
+    const seen: string[] = [];
+
+    live.onChange = () => {
+        if (seen.at(-1) !== live.state.connection) {
+            seen.push(live.state.connection);
+        }
+    };
+
+    live.open(Number(session));
+
+    try {
+        await until(() => live.state.view !== undefined, "the first view");
+        server.closeAllConnections();
+        await until(() => seen.includes("closed"), "the break");
+        live.state.view = undefined;
+        await until(
+            () => live.state.connection === "open" && live.state.view !== undefined,
+            "the view again",
+        );
+        assert.deepEqual(seen.slice(-3), ["closed", "connecting", "open"]);
+    } finally {
+        live.stop();
+    }
+});
+
+test("an invite link becomes a guest's token, once", async () => {
+    const created = await new PocketClient(base, app.config.ownerToken).api<{ url: string }>(
+        "invite",
+        {
+            role: "guest",
+            session: String(session),
+        },
+    );
+    const link = new URL(created.url.replace(/^https?:\/\/[^/]+/, base));
+    const token = await redeemInvite(link, "Tess");
+    const me = await new PocketClient(base, token).api<{ user: { name: string; role: string } }>(
+        "me",
+    );
+
+    assert.deepEqual([me.user.name, me.user.role], ["Tess", "guest"]);
+    await assert.rejects(redeemInvite(link, "Again"), /expired, or was used/);
+    await assert.rejects(redeemInvite(new URL(`${base}/somewhere`), "x"), /not an invite link/);
+    assert.equal(tokenOfLoginLink(new URL(`${base}/login?token=abc`)), "abc");
+    assert.equal(tokenOfLoginLink(new URL(`${base}/s/1?token=abc`)), undefined);
+});
+
+test("a saved sign-in is in a file only its owner can read", () => {
+    const file = join(root, "tui", "credentials.json");
+
+    saveToken(`${base}/`, "secret-token", file);
+    assert.equal(savedToken(base, file), "secret-token");
+    assert.equal(lastServer(file), base);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(join(root, "tui")).mode & 0o777, 0o700);
+    assert.equal(forgetToken(base, file), true);
+    assert.equal(savedToken(base, file), undefined);
+});
