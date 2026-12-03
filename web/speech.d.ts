@@ -12,4 +12,4 @@ export function setSpeeches(list: () => RegisteredSpeech[]): void;
 export function speechProvider(): RegisteredSpeech | undefined;
 export function speechAvailable(): boolean;
 export function unlockSpeech(): void;
-export function markdownToSpeechText(markdown: string, maxChars?: number): string;
+export function speechText(markdown: string, maxChars?: number): string;

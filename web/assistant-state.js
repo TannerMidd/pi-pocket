@@ -1,25 +1,19 @@
-// Assistant mode state machine: local-only dictation (Hush), PiP turn matching, optional spoken replies, and global
-// shortcut / hold-release safeguards. Leaf module (no Preact or view dependency; never creates import cycles).
+// Assistant mode state machine: local-only dictation (Hush), the turn the server owns (`assistant-turn.js`), optional
+// spoken replies, and global shortcut / hold-release safeguards. Leaf module (no Preact or view dependency; never
+// creates import cycles).
 import { registerAssistantHold } from "./assistant-hold.js";
-import {
-    clearSavedPipDraft,
-    markPipSeen,
-    pipAvailable,
-    savePipDraft,
-    sendToPip,
-    waitForPipView,
-    watchPip,
-} from "./pip.js";
-import { markdownToSpeechText, speechAvailable, speechProvider, unlockSpeech } from "./speech.js";
-import { api, closeSheet, isRow, notify, store } from "./store.js";
+import { askTurn, followTurn, newRequestId, TERMINAL } from "./assistant-turn.js";
+import { clearSavedPipDraft, markPipSeen, pipAvailable, savePipDraft } from "./pip.js";
+import { speechAvailable, speechProvider, speechText, unlockSpeech } from "./speech.js";
+import { closeSheet, notify, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import { dictationErrorText, moduleDictationAvailable, startModuleDictation } from "./voice.js";
 
 /** Maximum continuous hold-to-talk duration before auto-releasing and sending. */
 const MAX_HOLD_MS = 60_000;
-/** How long `sendTurn` waits for PiP's live view before giving up on anchoring (never anchors at 0). */
-const VIEW_WAIT_MS = 2500;
+/** The most characters of PiP's answer said aloud. */
+const SPEECH_CHARS = 2000;
 const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 
 const listeners = new Set();
@@ -51,13 +45,11 @@ const state = {
     activityDone: "",
     /** Error message if sending or PiP's reply failed. */
     error: null,
-    /** True if PiP's reply was aborted. */
+    /** True if PiP's reply was stopped. */
     aborted: false,
-    /** True when the prompt was sent to PiP but its live view never arrived in time to anchor. */
-    viewUnavailable: false,
-    /** True while a prompt is in flight between dictation end and `sendToPip` finishing. */
+    /** True while a prompt is on its way to the server, between dictation end and its first snapshot. */
     sending: false,
-    /** Pending approvals in PiP's view. */
+    /** Approvals this turn's run waits for. */
     approvals: [],
     /** PiP's conversation id for Markdown links and images. */
     pipId: null,
@@ -79,35 +71,17 @@ let activeDictation = null;
 let dictationSeq = 0;
 let dictationHadError = false;
 let holdTimer = null;
-let speechController = null;
-let unwatchPip = null;
-let lastPipView = store.state.pipView;
+/** Bumped by each new turn, close, and hold: work of an older one finds it changed and stops. */
 let turnSeq = 0;
-/** Entry id in `pipView.order` captured right before sending; `null` when unanchored (never falls back to 0). */
-let turnAnchorId = null;
-/** The server's id of this request's message: its inbox item carries it while it waits. */
-let turnSubmission = null;
-/** The entry this request's message became, from the server (`placedEntry`): the reply is the rows after it. */
-let turnEntryId = null;
-/** Whether a lookup of `turnEntryId` is on its way, and the timer of the next one. */
-let turnLookupBusy = false;
-let turnLookupTimer = null;
-let turnPipId = null;
-let turnPrepared = false;
-let turnAckSpoken = false;
-let turnAckReplyCount = 0;
-let turnSpeechStopped = false;
-let pendingFinalSpeech = null;
-let turnComplete = false;
-let turnStartedAt = 0;
-let turnActivities = [];
-let turnDoneCaptured = false;
-let turnPrevEndedAt = undefined;
-/** Debounced `pip` event wait: mark a just-finished Assistant turn seen once `#scheduleSessions` delivers `endedAt`. */
-let pendingPipSeen = null;
-let sending = false;
 /** True when the current hold opened Assistant mode directly from closed, so cancelling closes it again. */
 let openedByHold = false;
+/** Words kept for Retry, with their request id: a Retry of a request whose answer was lost finds the same turn. */
+let pending = null;
+/**
+ * The turn shown: its last snapshot from the server, the poll that follows it, and its speech queue. Everything the view
+ * shows of PiP's answer comes from `snapshot`.
+ */
+let current = null;
 
 /**
  * Format the quiet summary line shown above a streaming or completed answer.
@@ -142,10 +116,7 @@ function sameApprovals(a, b) {
     }
 
     for (let index = 0; index < a.length; index++) {
-        if (
-            a[index] !== b[index] &&
-            (a[index]?.id !== b[index]?.id || a[index]?.tool !== b[index]?.tool)
-        ) {
+        if (a[index]?.id !== b[index]?.id || a[index]?.tool !== b[index]?.tool) {
             return false;
         }
     }
@@ -168,7 +139,6 @@ function sameSnapshot(a, b) {
         a.activityDone === b.activityDone &&
         a.error === b.error &&
         a.aborted === b.aborted &&
-        a.viewUnavailable === b.viewUnavailable &&
         a.sending === b.sending &&
         a.pipId === b.pipId &&
         a.holdSource === b.holdSource &&
@@ -218,23 +188,6 @@ function syncWakeLock() {
         wakeLock = null;
         lock.release().catch(() => {});
     }
-}
-
-/** The last reply that could not be spoken because the browser blocked sound. */
-let replayText = null;
-
-/** Speak the blocked reply again, from the person's tap: the tap is what unlocks sound on a phone. */
-export function replaySpokenReply() {
-    if (replayText === null || state.phase !== "done") {
-        return;
-    }
-
-    const text = replayText;
-
-    replayText = null;
-    state.canReplay = false;
-    unlockSpeech();
-    startSpeech(text, turnSeq, "final");
 }
 
 function emit() {
@@ -308,34 +261,6 @@ function clearHoldTimer() {
     }
 }
 
-function ensureWatchingPip() {
-    if (unwatchPip === null && pipAvailable()) {
-        unwatchPip = watchPip();
-    }
-}
-
-function stopWatchingPip() {
-    if (unwatchPip !== null) {
-        const stop = unwatchPip;
-
-        unwatchPip = null;
-        stop();
-    }
-}
-
-function abortSpeech() {
-    pendingFinalSpeech = null;
-
-    if (speechController !== null) {
-        const controller = speechController;
-
-        speechController = null;
-        controller.abort();
-    }
-
-    setOutputLevel(0, false);
-}
-
 function abortDictation() {
     clearHoldTimer();
     dictationSeq++;
@@ -351,7 +276,24 @@ function abortDictation() {
     setLevel(0);
 }
 
+/** Stop following the turn shown and stop its speech. PiP's work on the server goes on. */
+function endTurn() {
+    turnSeq++;
+
+    if (current !== null) {
+        const ended = current;
+
+        current = null;
+        ended.follow?.close();
+        ended.speech.stop();
+    }
+
+    setOutputLevel(0, false);
+}
+
 function resetTurnDisplay() {
+    endTurn();
+    pending = null;
     state.prompt = "";
     state.answer = "";
     state.streaming = false;
@@ -359,26 +301,10 @@ function resetTurnDisplay() {
     state.activityDone = "";
     state.error = null;
     state.aborted = false;
-    state.viewUnavailable = false;
     state.sending = false;
     state.approvals = [];
     state.answerAnnouncement = "";
     state.canReplay = false;
-    replayText = null;
-    sending = false;
-    turnAnchorId = null;
-    clearTurnMessage();
-    turnPipId = null;
-    turnPrepared = false;
-    turnAckSpoken = false;
-    turnAckReplyCount = 0;
-    turnSpeechStopped = false;
-    pendingFinalSpeech = null;
-    turnComplete = false;
-    turnStartedAt = 0;
-    turnActivities = [];
-    turnDoneCaptured = false;
-    turnPrevEndedAt = undefined;
 }
 
 function openOverlayBase() {
@@ -404,44 +330,29 @@ export const isAssistantOpen = () => state.phase !== "closed";
 /** Whether Assistant mode is enabled in App settings and PiP is available. */
 export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
 
+const NO_HUSH =
+    "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+
 /** Close Assistant mode cleanly at any step. Cancels listening without sending; stops speech; PiP keeps working. */
 export function closeAssistant() {
     if (state.phase === "closed") {
         return;
     }
 
-    turnSeq++;
     openedByHold = false;
     abortDictation();
-    abortSpeech();
-    stopWatchingPip();
+    resetTurnDisplay();
     state.phase = "closed";
     state.settled = "";
     state.interim = "";
     state.stateAnnouncement = "";
-    state.canReplay = false;
-    replayText = null;
-    resetTurnDisplay();
     emit();
 }
 
-/** Stop spoken reply playback while keeping the overlay and answer visible. Stops both acknowledgement and final reply. */
+/** Stop spoken reply playback while keeping the overlay and answer visible. Stops both acknowledgement and answer. */
 export function stopSpeaking() {
-    turnSpeechStopped = true;
-    abortSpeech();
-
-    if (state.phase === "speaking") {
-        if (turnComplete) {
-            state.phase = "done";
-            state.stateAnnouncement = "";
-            setFinishedAnswerAnnouncement();
-        } else {
-            state.phase = "thinking";
-            state.stateAnnouncement = state.activity || "Thinking";
-        }
-
-        emit();
-    }
+    current?.speech.stop();
+    turnChanged();
 }
 
 /** Open Assistant mode from Menu or Launcher (ready state with large hold-to-talk button, or Hush guidance). */
@@ -457,23 +368,18 @@ export function openAssistant() {
     openedByHold = false;
     openOverlayBase();
     abortDictation();
-    abortSpeech();
-    turnSeq++;
+    resetTurnDisplay();
     state.settled = "";
     state.interim = "";
-    resetTurnDisplay();
 
     if (!moduleDictationAvailable()) {
-        stopWatchingPip();
         state.phase = "no-hush";
-        state.stateAnnouncement =
-            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        state.stateAnnouncement = NO_HUSH;
         emit();
 
         return;
     }
 
-    ensureWatchingPip();
     state.phase = "ready";
     state.stateAnnouncement = "Assistant mode ready.";
     emit();
@@ -489,7 +395,7 @@ export function startHold(source) {
     warmSpeech();
 
     // Never abort a dictation that is still listening, settling ("transcribing"), or being sent to PiP.
-    if (state.phase === "listening" || state.phase === "transcribing" || sending) {
+    if (state.phase === "listening" || state.phase === "transcribing" || state.sending) {
         return true;
     }
 
@@ -500,26 +406,19 @@ export function startHold(source) {
     if (!moduleDictationAvailable()) {
         openedByHold = false;
         abortDictation();
-        abortSpeech();
-        stopWatchingPip();
+        resetTurnDisplay();
         state.phase = "no-hush";
         state.holdSource = null;
-        state.stateAnnouncement =
-            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        state.stateAnnouncement = NO_HUSH;
         emit();
 
         return true;
     }
 
     openedByHold = wasClosed;
-    ensureWatchingPip();
-    abortSpeech();
     abortDictation();
-    turnSeq++;
-    state.turnId++;
     resetTurnDisplay();
-    state.canReplay = false;
-    replayText = null;
+    state.turnId++;
 
     const myDictation = ++dictationSeq;
 
@@ -585,6 +484,9 @@ export function startHold(source) {
                 return;
             }
 
+            // The words to send, with their request id: a Retry sends them again under the same id.
+            pending = { text: finalText, requestId: newRequestId() };
+
             if (dictationHadError) {
                 // The words may be cut off: keep them for review, and let Retry send them.
                 savePipDraft(finalText);
@@ -600,7 +502,7 @@ export function startHold(source) {
                 return;
             }
 
-            void sendTurn(finalText);
+            void sendTurn(pending);
         },
     });
 
@@ -667,40 +569,16 @@ export function cancelHold(source) {
     emit();
 }
 
-/** Retry sending the preserved prompt after a failed send. */
+/** Send the kept words again, under their request id, after a failed send or a dictation error. */
 export function retrySend() {
-    if (sending || state.phase !== "error") {
+    if (state.sending || state.phase !== "error" || pending === null) {
         return;
     }
 
-    const text = state.prompt.trim();
-
-    if (text === "") {
-        return;
-    }
-
-    void sendTurn(text, { retrying: true });
+    void sendTurn(pending, { retrying: true });
 }
 
-function setFinishedAnswerAnnouncement() {
-    if (state.answerAnnouncement !== "") {
-        return;
-    }
-
-    if (state.error !== null) {
-        state.answerAnnouncement = state.error;
-    } else if (state.aborted) {
-        state.answerAnnouncement = "Stopped";
-    } else if (state.viewUnavailable) {
-        state.answerAnnouncement = "Sent to PiP. Open PiP to follow the reply.";
-    } else {
-        const plain = markdownToSpeechText(state.answer, 2000);
-
-        if (plain !== "") {
-            state.answerAnnouncement = plain;
-        }
-    }
-}
+// ─── Speech ──────────────────────────────────────────────────────────────────
 
 /** What assistant mode says at once, before PiP has written a word: a model can take many seconds to start. */
 const INSTANT_ACKNOWLEDGEMENTS = [
@@ -712,25 +590,11 @@ const INSTANT_ACKNOWLEDGEMENTS = [
 ];
 let lastInstantAcknowledgement = -1;
 
-/** Speak a short acknowledgement the moment a request is sent, when spoken replies are on. */
-function speakInstantAcknowledgement(myTurn) {
-    if (prefs().assistantSpeak !== true || !speechAvailable()) {
-        return;
-    }
-
-    let index = Math.floor(Math.random() * INSTANT_ACKNOWLEDGEMENTS.length);
-
-    if (index === lastInstantAcknowledgement) {
-        index = (index + 1) % INSTANT_ACKNOWLEDGEMENTS.length;
-    }
-
-    lastInstantAcknowledgement = index;
-    startSpeech(INSTANT_ACKNOWLEDGEMENTS[index], myTurn, "ack");
-}
+const speaks = () => prefs().assistantSpeak === true && speechAvailable();
 
 /** Load the voice while the person still speaks, so the acknowledgement plays as soon as they let go. */
 function warmSpeech() {
-    if (prefs().assistantSpeak !== true || !speechAvailable()) {
+    if (!speaks()) {
         return;
     }
 
@@ -741,14 +605,153 @@ function warmSpeech() {
     }
 }
 
-async function sendTurn(text, { retrying = false } = {}) {
-    const myTurn = ++turnSeq;
+/** A provider's call that must not break the turn when it throws. */
+function prepareSpeech(text, options) {
+    try {
+        speechProvider()?.prepare?.(text, options);
+    } catch (error) {
+        console.error("Speech prepare failed", error);
+    }
+}
+
+/**
+ * One turn's utterances, in order: the instant acknowledgement (`instant`), then PiP's words (`pip`). PiP's words cut
+ * the instant one short. A phone that blocks sound sets `soundBlocked`: nothing more is tried, and PiP's words wait in
+ * `replay` for a tap on Play reply. `onChange` runs when what plays changes.
+ */
+function speechQueue(onChange) {
+    const queue = {
+        items: [],
+        /** The utterance playing, and how to stop it. */
+        playing: null,
+        stopped: false,
+        soundBlocked: false,
+        replay: [],
+        say(text, kind) {
+            if (queue.stopped || text === "") {
+                return;
+            }
+
+            if (queue.soundBlocked) {
+                if (kind === "pip") {
+                    queue.replay.push(text);
+                }
+
+                return;
+            }
+
+            queue.items.push({ text, kind });
+
+            if (queue.playing === null) {
+                next();
+            } else if (kind === "pip" && queue.playing.kind === "instant") {
+                // Cut short: the next starts once its `speak` settled, never during it.
+                queue.playing.controller.abort();
+            } else if (kind === "pip") {
+                prepareSpeech(text, { prefetch: true });
+            }
+        },
+        /** Stop for good: what plays ends, and nothing more is said in this turn. */
+        stop() {
+            queue.stopped = true;
+            queue.items = [];
+            queue.playing?.controller.abort();
+        },
+    };
+
+    const next = () => {
+        const item = queue.items.shift();
+        const provider = speechProvider();
+
+        if (item === undefined || provider === undefined || queue.stopped) {
+            queue.items = [];
+            queue.playing = null;
+            setOutputLevel(0, false);
+            onChange();
+
+            return;
+        }
+
+        const controller = new AbortController();
+        const playing = { ...item, controller };
+
+        queue.playing = playing;
+        setOutputLevel(0, false);
+        onChange();
+
+        const onlevel = (raw) => {
+            const value = Number(raw);
+
+            if (queue.playing === playing && Number.isFinite(value)) {
+                setOutputLevel(Math.max(0, Math.min(1, value)), true);
+            }
+        };
+
+        Promise.resolve()
+            .then(() => provider.speak(item.text, { signal: controller.signal, onlevel }))
+            .then(
+                () => {
+                    if (queue.playing === playing) {
+                        next();
+                    }
+                },
+                (error) => {
+                    if (queue.playing !== playing) {
+                        return;
+                    }
+
+                    const aborted = controller.signal.aborted || error?.name === "AbortError";
+
+                    if (!aborted && /allow sound/i.test(error?.message ?? "")) {
+                        // A phone blocked the sound: keep PiP's words for a tap, and try nothing more.
+                        queue.soundBlocked = true;
+                        queue.replay = [
+                            ...(item.kind === "pip" ? [item.text] : []),
+                            ...queue.items
+                                .filter((each) => each.kind === "pip")
+                                .map((each) => each.text),
+                        ];
+                        queue.items = [];
+                    } else if (!aborted && item.kind === "pip") {
+                        notify("error", `Spoken reply failed: ${error?.message ?? error}`);
+                    }
+
+                    next();
+                },
+            );
+    };
+
+    return queue;
+}
+
+/** Speak the words a blocked phone kept, from the person's tap: the tap is what unlocks sound. */
+export function replaySpokenReply() {
+    if (current === null || !state.canReplay) {
+        return;
+    }
+
+    const { speech } = current;
+    const text = speech.replay.join("\n\n");
+
+    speech.replay = [];
+    speech.soundBlocked = false;
+    unlockSpeech();
+    speech.say(text, "pip");
+    turnChanged();
+}
+
+// ─── The turn ────────────────────────────────────────────────────────────────
+
+async function sendTurn(request, { retrying = false } = {}) {
+    endTurn();
+
+    const myTurn = turnSeq;
 
     openedByHold = false;
-    sending = true;
+    pending = request;
     state.sending = true;
     state.phase = "thinking";
-    state.prompt = text;
+    state.prompt = request.text;
     state.settled = "";
     state.interim = "";
     state.answer = "";
@@ -757,65 +760,31 @@ async function sendTurn(text, { retrying = false } = {}) {
     state.activityDone = "";
     state.error = null;
     state.aborted = false;
-    state.viewUnavailable = false;
     state.approvals = [];
     state.stateAnnouncement = "Thinking";
     state.answerAnnouncement = "";
     state.canReplay = false;
-    replayText = null;
-    turnAnchorId = null;
-    clearTurnMessage();
-    turnPipId = null;
-    turnPrepared = false;
-    turnAckSpoken = false;
-    turnAckReplyCount = 0;
-    turnSpeechStopped = false;
-    pendingFinalSpeech = null;
-    turnComplete = false;
-    turnStartedAt = Date.now();
-    turnActivities = [];
-    turnDoneCaptured = false;
-    turnPrevEndedAt = undefined;
-    pendingPipSeen = null;
     emit();
-    speakInstantAcknowledgement(myTurn);
 
-    const ready = await waitForPipView(VIEW_WAIT_MS);
+    let first;
 
-    if (state.phase === "closed" || turnSeq !== myTurn) {
-        if (turnSeq === myTurn) {
-            sending = false;
-            state.sending = false;
+    try {
+        first = await askTurn(request.text, request.requestId);
+    } catch (error) {
+        if (turnSeq !== myTurn || state.phase === "closed") {
+            return;
         }
 
-        return;
-    }
-
-    // Never anchor at 0 when the view is not ready: only capture an anchor from a genuinely loaded view.
-    if (ready) {
-        turnAnchorId = store.state.pipView.order.at(-1) ?? 0;
-    }
-
-    turnPrevEndedAt = store.state.pip?.endedAt;
-    const sent = await sendToPip(text, { retry: retrying });
-
-    if (state.phase === "closed" || turnSeq !== myTurn) {
-        if (turnSeq === myTurn) {
-            sending = false;
-            state.sending = false;
-        }
-
-        return;
-    }
-
-    sending = false;
-    state.sending = false;
-
-    if (!sent.ok) {
-        // Keep the spoken words in the overlay and in PiP's box so nothing is lost.
-        savePipDraft(text);
+        // Keep the spoken words in the overlay and in PiP's box so nothing is lost; Retry keeps the request id.
+        savePipDraft(request.text);
+        state.sending = false;
         state.phase = "error";
         state.activity = "";
+
+        if (error?.status !== undefined && error.status !== 0) {
+            notify("error", error.message);
+        }
+
         state.error = "Could not send to PiP. Your words are saved in PiP's box.";
         state.stateAnnouncement = state.error;
         emit();
@@ -823,521 +792,236 @@ async function sendTurn(text, { retrying = false } = {}) {
         return;
     }
 
+    if (turnSeq !== myTurn || state.phase === "closed") {
+        return;
+    }
+
     if (retrying) {
-        clearSavedPipDraft(text);
+        clearSavedPipDraft(request.text);
     }
 
-    turnPipId = sent.id;
-    turnSubmission = sent.submission ?? null;
-    state.pipId = sent.id;
-
-    if (!ready) {
-        // Sent to PiP without a live view anchor: never scan history or speak old replies.
-        state.viewUnavailable = true;
-        state.activity = "";
-        state.phase = "done";
-        state.stateAnnouncement = "";
-        setFinishedAnswerAnnouncement();
-        emit();
-
-        return;
-    }
-
-    lastPipView = store.state.pipView;
-    syncFromPipView(store.state, myTurn);
-}
-
-function startSpeech(plainText, myTurn, kind = "final") {
-    const provider = speechProvider();
-
-    if (!provider) {
-        if (turnComplete) {
-            state.phase = "done";
-            state.stateAnnouncement = "";
-            setFinishedAnswerAnnouncement();
-            emit();
-        }
-
-        return;
-    }
-
-    abortSpeech();
-    const controller = new AbortController();
-
-    speechController = controller;
-    setOutputLevel(0, false);
-    state.phase = "speaking";
-    state.stateAnnouncement = "Speaking";
-    emit();
-
-    const onlevel = (raw) => {
-        if (speechController !== controller || state.phase !== "speaking") {
-            return;
-        }
-
-        const value = Number(raw);
-
-        if (!Number.isFinite(value)) {
-            return;
-        }
-
-        setOutputLevel(Math.max(0, Math.min(1, value)), true);
+    pending = null;
+    state.sending = false;
+    current = {
+        snapshot: first,
+        follow: null,
+        speech: speechQueue(turnChanged),
+        startedAt: Date.now(),
+        activities: [],
+        doneCaptured: false,
+        prepared: false,
+        ackHandled: false,
+        endHandled: false,
     };
 
-    Promise.resolve()
-        .then(() => provider.speak(plainText, { signal: controller.signal, onlevel }))
-        .then(
-            () => {
-                if (speechController === controller) {
-                    speechController = null;
-                    setOutputLevel(0, false);
+    // The server took the request: say so at once, unless PiP has already said something (a Retry that found it).
+    if (speaks() && !TERMINAL.has(first.state) && first.speech.ack === undefined) {
+        let index = Math.floor(Math.random() * INSTANT_ACKNOWLEDGEMENTS.length);
 
-                    if (state.phase === "speaking" && turnSeq === myTurn) {
-                        if (kind === "ack" && !turnSpeechStopped) {
-                            const next = pendingFinalSpeech;
+        if (index === lastInstantAcknowledgement) {
+            index = (index + 1) % INSTANT_ACKNOWLEDGEMENTS.length;
+        }
 
-                            pendingFinalSpeech = null;
+        lastInstantAcknowledgement = index;
+        current.speech.say(INSTANT_ACKNOWLEDGEMENTS[index], "instant");
+    }
 
-                            if (next) {
-                                startSpeech(next, myTurn, "final");
+    const shown = current;
 
-                                return;
-                            }
+    applySnapshot(first);
 
-                            if (!turnComplete) {
-                                state.phase = "thinking";
-                                state.stateAnnouncement = state.activity || "Thinking";
-                                emit();
-
-                                return;
-                            }
-                        }
-
-                        state.phase = "done";
-                        state.stateAnnouncement = "";
-                        setFinishedAnswerAnnouncement();
-                        emit();
-                    }
+    if (current === shown && !TERMINAL.has(first.state)) {
+        shown.follow = followTurn(
+            first,
+            (snapshot) => {
+                if (current === shown) {
+                    applySnapshot(snapshot);
                 }
             },
-            (error) => {
-                const wasAborted = controller.signal.aborted || error?.name === "AbortError";
-                const blocked = !wasAborted && /allow sound/i.test(error?.message ?? "");
-                // A phone blocked the sound: keep the reply to play from a tap, rather than lose it.
-                const replay = !blocked ? null : kind === "final" ? plainText : pendingFinalSpeech;
-
-                if (speechController === controller) {
-                    speechController = null;
-                    pendingFinalSpeech = null;
-                    setOutputLevel(0, false);
-
-                    if (state.phase === "speaking" && turnSeq === myTurn) {
-                        if (kind === "ack" && !turnComplete) {
-                            state.phase = "thinking";
-                            state.stateAnnouncement = state.activity || "Thinking";
-                            emit();
-                        } else {
-                            state.phase = "done";
-                            state.stateAnnouncement = "";
-                            setFinishedAnswerAnnouncement();
-                            emit();
-                        }
+            {
+                onStop: (error) => {
+                    if (current === shown) {
+                        applySnapshot({
+                            ...shown.snapshot,
+                            state: "failed",
+                            partial: undefined,
+                            approvals: [],
+                            error: error?.message ?? "PiP no longer has this request.",
+                        });
                     }
-                }
-
-                if (replay && turnSeq === myTurn) {
-                    replayText = replay;
-                    state.canReplay = true;
-                    emit();
-                } else if (!wasAborted && !blocked && kind !== "ack") {
-                    notify("error", `Spoken reply failed: ${error?.message ?? error}`);
-                }
+                },
             },
         );
+    }
 }
 
-function clearTurnMessage() {
-    turnSubmission = null;
-    turnEntryId = null;
-    turnLookupBusy = false;
-    clearTimeout(turnLookupTimer);
-    turnLookupTimer = null;
-}
+/** Show a snapshot of the turn, and say what it adds. */
+function applySnapshot(snapshot) {
+    const turn = current;
 
-/** How long to wait before asking again where this request's message went, while it is not in PiP's queue. */
-const LOOKUP_RETRY_MS = 400;
+    turn.snapshot = snapshot;
 
-/**
- * Ask the server which entry this request's message became. The stored words can differ from those sent (a hidden
- * value, a slash command), so the message is found by its id, never by its text.
- */
-function lookUpTurnEntry(myTurn) {
-    if (turnLookupBusy || turnLookupTimer !== null || turnSubmission === null) {
-        return;
-    }
-
-    const pipId = turnPipId;
-    const submission = turnSubmission;
-
-    turnLookupBusy = true;
-    api(`c/${pipId}/submission/${submission}`)
-        .then(
-            (found) => found?.entry,
-            // A 404: the message is gone, or this server cannot say. Nothing to look for again.
-            (error) => (error?.status === 404 ? null : undefined),
-        )
-        .then((entry) => {
-            if (turnSeq !== myTurn || turnSubmission !== submission) {
-                return;
-            }
-
-            turnLookupBusy = false;
-
-            if (entry === null) {
-                turnSubmission = null;
-
-                return;
-            }
-
-            if (typeof entry === "number") {
-                turnEntryId = entry;
-                syncFromPipView(store.state, myTurn);
-
-                return;
-            }
-
-            // Not placed yet: look again soon, as PiP takes it in.
-            turnLookupTimer = setTimeout(() => {
-                turnLookupTimer = null;
-
-                if (turnSeq === myTurn && turnEntryId === null) {
-                    syncFromPipView(store.state, myTurn);
-                }
-            }, LOOKUP_RETRY_MS);
-        });
-}
-
-function syncFromPipView(appState, expectedTurn = turnSeq) {
-    if (
-        turnPipId === null ||
-        turnAnchorId === null ||
-        expectedTurn !== turnSeq ||
-        turnComplete ||
-        (state.phase !== "thinking" && state.phase !== "speaking" && state.phase !== "done")
-    ) {
-        return;
-    }
-
-    const view = appState.pipView;
-
-    if (view.conversation?.id !== turnPipId) {
-        return;
-    }
-
-    const rowsAfter = view.order
-        .filter((entryId) => entryId > turnAnchorId)
-        .map((entryId) => view.entries.get(entryId))
-        .filter((entry) => entry && isRow(entry));
-    const live = view.live ?? { busy: false };
-    const busy = live.busy === true;
-    const approvals = view.approvals ?? [];
-    // While this request's message waits in PiP's queue, it has no entry yet.
-    const queued = (view.inbox ?? []).some((item) => item.id === turnSubmission);
-    const userIndex =
-        turnEntryId === null ? -1 : rowsAfter.findIndex((entry) => entry.id === turnEntryId);
-
-    if (userIndex === -1 && !queued && turnEntryId === null) {
-        lookUpTurnEntry(expectedTurn);
-    }
-
-    state.approvals = approvals;
-    state.pipId = turnPipId;
-
-    if (userIndex === -1) {
-        state.answer = "";
-        state.streaming = false;
-        state.activity = approvals.length > 0 ? "Needs approval" : "Thinking";
-        emit();
-
-        return;
-    }
-
-    // Only include rows after this request's user entry and before the next user entry of any kind: a report, a
-    // scheduled message, or a webhook starts a turn of its own, and PiP's reply to it is not this answer.
-    const afterUser = rowsAfter.slice(userIndex + 1);
-    const nextPersonOffset = afterUser.findIndex((entry) => entry.kind === "user");
-    const hasNextPerson = nextPersonOffset !== -1;
-    const turnRows = hasNextPerson ? afterUser.slice(0, nextPersonOffset) : afterUser;
-    const liveBlocks = hasNextPerson ? [] : (live.generation?.message?.blocks ?? []);
+    const partial = snapshot.partial ?? [];
     const items = itemsOf(
-        turnRows,
-        liveBlocks.length > 0 ? { kind: "assistant", blocks: liveBlocks } : null,
+        snapshot.rows,
+        partial.length > 0 ? { kind: "assistant", blocks: partial } : null,
     );
     const replies = items.filter((item) => item.type === "reply");
-    const answerText = replies
+    const answer = replies
         .map((item) => item.blocks.map((each) => each.block.text).join("\n\n"))
         .filter((part) => part.trim() !== "")
         .join("\n\n");
-    const speakingNow = liveBlocks.some(says);
-    const lastReply = replies.at(-1);
-    const errorText =
-        lastReply?.entry?.stopReason === "error"
-            ? (lastReply.entry.error ?? "The model request failed.")
-            : null;
-    const abortedReply = lastReply?.entry?.stopReason === "aborted";
+    const working = snapshot.state === "working";
+    const terminal = TERMINAL.has(snapshot.state);
+    const speakingNow = partial.some(says);
     const lastItem = items.at(-1);
     let activity = "";
 
-    if (approvals.length > 0 && !hasNextPerson) {
-        activity = `Waiting for approval: ${approvals[0].tool}`;
-    } else if (busy && !hasNextPerson) {
-        if (lastItem?.type === "activity") {
-            const thinking =
-                lastItem.steps.at(-1)?.streaming && lastItem.steps.at(-1).block.type === "thinking";
+    if (snapshot.approvals.length > 0) {
+        activity = `Waiting for approval: ${snapshot.approvals[0].tool}`;
+    } else if (snapshot.state === "queued") {
+        activity = "Waiting for PiP";
+    } else if (working && lastItem?.type === "activity") {
+        const step = lastItem.steps.at(-1);
 
-            activity = summarize(lastItem.steps, thinking);
-        } else if (!speakingNow) {
-            activity = "Thinking";
-        }
+        activity = summarize(lastItem.steps, step?.streaming && step.block.type === "thinking");
+    } else if (working && !speakingNow) {
+        activity = "Thinking";
     }
 
     if (
-        activity &&
+        activity !== "" &&
         activity !== "Thinking" &&
         activity !== "Thought" &&
+        activity !== "Waiting for PiP" &&
         !activity.startsWith("Waiting for approval") &&
-        !turnActivities.includes(activity) &&
-        turnActivities.length < 3
+        !turn.activities.includes(activity) &&
+        turn.activities.length < 3
     ) {
-        turnActivities.push(activity);
+        turn.activities.push(activity);
     }
 
-    const hasAssistant = turnRows.some((entry) => entry.kind === "assistant");
-    const completed = hasAssistant && (hasNextPerson || (!busy && !queued));
+    if (!turn.doneCaptured && (answer.trim() !== "" || terminal)) {
+        turn.doneCaptured = true;
 
-    if (!turnDoneCaptured && (answerText.trim() !== "" || completed)) {
-        turnDoneCaptured = true;
-        const elapsed = turnStartedAt > 0 ? (Date.now() - turnStartedAt) / 1000 : 0;
-
-        if (turnActivities.length === 0) {
-            const toolSteps = items
+        if (turn.activities.length === 0) {
+            const steps = items
                 .filter((item) => item.type === "activity")
                 .flatMap((item) => item.steps)
                 .filter((step) => step.block.type !== "thinking");
 
-            if (toolSteps.length > 0) {
-                turnActivities.push(summarize(toolSteps, false));
+            if (steps.length > 0) {
+                turn.activities.push(summarize(steps, false));
             }
         }
 
-        state.activityDone = formatActivityDone(turnActivities, elapsed);
+        state.activityDone = formatActivityDone(
+            turn.activities,
+            (Date.now() - turn.startedAt) / 1000,
+        );
     }
 
-    state.answer = answerText;
+    state.pipId = snapshot.pip;
+    state.answer = answer;
     state.streaming =
-        !hasNextPerson &&
-        busy &&
-        (speakingNow || replies.some((item) => item.blocks.some((b) => b.growing)));
+        working && (speakingNow || replies.some((item) => item.blocks.some((b) => b.growing)));
     state.activity = activity;
-    state.error = errorText;
-    state.aborted = abortedReply;
+    state.approvals = snapshot.approvals;
+    state.error = snapshot.error ?? null;
+    state.aborted = snapshot.state === "stopped";
 
-    // When PiP opens a tool-using turn with a short acknowledgement sentence and moves on to tools, speak that first
-    // reply block at once so the user hears feedback while PiP works.
-    const firstReplyIndex = items.findIndex((item) => item.type === "reply");
-    const firstReply = firstReplyIndex >= 0 ? items[firstReplyIndex] : null;
-    const firstReplyComplete =
-        firstReply !== null &&
-        firstReply.blocks.length > 0 &&
-        firstReply.blocks.every((block) => !block.growing);
-    const movedToTools =
-        firstReplyIndex >= 0 &&
-        (firstReply?.entry?.stopReason === "toolUse" ||
-            items
-                .slice(firstReplyIndex + 1)
-                .some(
-                    (item) =>
-                        item.type === "inline" ||
-                        (item.type === "activity" &&
-                            item.steps.some((step) => step.block.type === "toolCall")),
-                ));
+    if (speaks()) {
+        const { speech } = snapshot;
 
-    if (
-        !turnAckSpoken &&
-        !turnSpeechStopped &&
-        !turnComplete &&
-        !completed &&
-        firstReplyComplete &&
-        movedToTools &&
-        prefs().assistantSpeak === true &&
-        speechAvailable() &&
-        errorText === null &&
-        !abortedReply
-    ) {
-        const ackRaw = firstReply.blocks.map((each) => each.block.text).join("\n\n");
-        const ackPlain = markdownToSpeechText(ackRaw, 2000);
+        // Warm a server-backed voice once, as PiP's words begin.
+        if (!turn.prepared && !terminal && answer.trim() !== "") {
+            turn.prepared = true;
+            prepareSpeech(speechText(answer, SPEECH_CHARS));
+        }
 
-        if (ackPlain !== "") {
-            turnAckSpoken = true;
-            turnAckReplyCount = 1;
-            turnPrepared = true;
-            startSpeech(ackPlain, expectedTurn, "ack");
+        if (!turn.ackHandled && !terminal && speech.ack !== undefined) {
+            turn.ackHandled = true;
+            turn.speech.say(speechText(speech.ack, SPEECH_CHARS), "pip");
+        }
 
-            return;
+        if (!turn.endHandled && snapshot.state === "done") {
+            turn.endHandled = true;
+
+            const words = turn.ackHandled
+                ? (speech.rest ?? "")
+                : [speech.ack, speech.rest].filter((part) => part).join("\n\n");
+
+            turn.speech.say(speechText(words, SPEECH_CHARS), "pip");
         }
     }
 
-    // Warm up a server-backed speech provider once when PiP's answer first starts streaming.
-    if (
-        !turnPrepared &&
-        !turnComplete &&
-        !completed &&
-        prefs().assistantSpeak === true &&
-        speechAvailable() &&
-        errorText === null &&
-        !abortedReply &&
-        answerText.trim() !== ""
-    ) {
-        const preview = markdownToSpeechText(answerText, 2000);
-
-        if (preview !== "") {
-            turnPrepared = true;
-            const provider = speechProvider();
-
-            if (typeof provider?.prepare === "function") {
-                try {
-                    provider.prepare(preview);
-                } catch (error) {
-                    console.error("Speech prepare failed", error);
-                }
-            }
-        }
+    if (terminal && snapshot.seenAt !== undefined) {
+        markPipSeen(snapshot.seenAt);
     }
 
-    if (completed && !turnComplete) {
-        turnComplete = true;
+    turnChanged();
+}
 
-        if (!hasNextPerson) {
-            const pip = appState.pip;
-            const endedNow =
-                pip?.id === turnPipId &&
-                !pip.busy &&
-                pip.endedAt !== undefined &&
-                pip.endedAt !== turnPrevEndedAt;
+/** The phase follows the turn and its speech: speaking while an utterance plays, else thinking until the turn ends. */
+function turnChanged() {
+    const turn = current;
 
-            markPipSeen();
+    if (turn === null || !["thinking", "speaking", "done"].includes(state.phase)) {
+        return;
+    }
 
-            if (!endedNow) {
-                pendingPipSeen = {
-                    pipId: turnPipId,
-                    prevEndedAt: turnPrevEndedAt,
-                    completedAt: Date.now(),
-                };
-            }
-        }
+    const terminal = TERMINAL.has(turn.snapshot.state);
+    const phase = turn.speech.playing !== null ? "speaking" : terminal ? "done" : "thinking";
 
-        if (
-            !turnSpeechStopped &&
-            prefs().assistantSpeak === true &&
-            speechAvailable() &&
-            errorText === null &&
-            !abortedReply
-        ) {
-            const unspokenReplies = turnAckSpoken ? replies.slice(turnAckReplyCount) : replies;
-            const unspokenText = unspokenReplies
-                .map((item) => item.blocks.map((each) => each.block.text).join("\n\n"))
-                .filter((part) => part.trim() !== "")
-                .join("\n\n");
-            const plain = markdownToSpeechText(unspokenText, 2000);
+    state.phase = phase;
+    state.canReplay = phase === "done" && turn.speech.replay.length > 0;
 
-            if (plain !== "") {
-                if (speechController !== null) {
-                    pendingFinalSpeech = plain;
-                    const provider = speechProvider();
-
-                    if (typeof provider?.prepare === "function") {
-                        try {
-                            provider.prepare(plain, { prefetch: true });
-                        } catch (error) {
-                            console.error("Speech prefetch failed", error);
-                        }
-                    }
-
-                    emit();
-
-                    return;
-                }
-
-                startSpeech(plain, expectedTurn, "final");
-
-                return;
-            }
-
-            // Nothing new after the acknowledgement: let an in-flight acknowledgement finish and transition to done.
-            if (speechController !== null) {
-                emit();
-
-                return;
-            }
-        }
-
-        if (state.phase === "thinking") {
-            state.phase = "done";
-            state.stateAnnouncement = "";
-        }
-
+    if (phase === "speaking") {
+        state.stateAnnouncement = "Speaking";
+    } else if (phase === "thinking") {
+        state.stateAnnouncement = state.activity || "Thinking";
+    } else {
+        state.stateAnnouncement = "";
         setFinishedAnswerAnnouncement();
     }
 
     emit();
 }
 
-store.subscribe((appState) => {
-    if (pendingPipSeen !== null) {
-        if (Date.now() - pendingPipSeen.completedAt > 5000) {
-            pendingPipSeen = null;
-        } else if (
-            appState.pip?.id === pendingPipSeen.pipId &&
-            !appState.pip.busy &&
-            appState.pip.endedAt !== undefined &&
-            appState.pip.endedAt !== pendingPipSeen.prevEndedAt
-        ) {
-            pendingPipSeen = null;
-            markPipSeen();
-        }
+function setFinishedAnswerAnnouncement() {
+    if (state.answerAnnouncement !== "") {
+        return;
     }
 
-    if (state.phase === "closed") {
-        lastPipView = appState.pipView;
+    if (state.error !== null) {
+        state.answerAnnouncement = state.error;
+    } else if (state.aborted) {
+        state.answerAnnouncement = "Stopped";
+    } else {
+        state.answerAnnouncement = speechText(state.answer, SPEECH_CHARS);
+    }
+}
 
+store.subscribe((appState) => {
+    if (state.phase === "closed") {
         return;
     }
 
     if (appState.server && !pipAvailable()) {
-        lastPipView = appState.pipView;
         closeAssistant();
 
         return;
     }
 
     if (state.phase === "no-hush" && moduleDictationAvailable()) {
-        ensureWatchingPip();
         state.phase = "ready";
         state.stateAnnouncement = "Assistant mode ready.";
         emit();
     } else if (state.phase === "ready" && !moduleDictationAvailable()) {
         state.phase = "no-hush";
-        state.stateAnnouncement =
-            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        state.stateAnnouncement = NO_HUSH;
         emit();
     }
-
-    if (appState.pipView === lastPipView) {
-        return;
-    }
-
-    lastPipView = appState.pipView;
-    syncFromPipView(appState);
 });
 
 if (typeof document !== "undefined") {

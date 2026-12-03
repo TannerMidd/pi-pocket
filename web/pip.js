@@ -134,23 +134,14 @@ const SUGGESTIONS = [
 export const pipAvailable = () => store.state.server?.pip === true;
 
 let seq = 0;
-/** Extra watchers of PiP's live `pipview` stream beside the open panel (such as Assistant mode). */
-let watchers = 0;
 /** The connection the panel's last "open" went to: a new one (a reconnect) is told again. */
 let toldConnection = null;
-/** The connection the server has confirmed `pip: on` for (live `pipview` events are flowing). */
-let subscribedConnection = null;
-/** The connection whose last "open" failed: avoid retrying in a loop until reconnect or a fresh open/watch/retry. */
-let failedConnection = null;
 /** The server's answer to the last "open": PiP's state, with its conversation's id. */
 let opening = null;
 /** PiP's box is to take the focus as it shows, also on a phone (`focusComposer`). */
 let focusWanted = false;
 
-/** Whether anything in this tab wants PiP's live conversation stream. */
-const pipWanted = (state = store.state) => state.pipOpen || watchers > 0;
-
-/** Tell the server whether this tab wants PiP's conversation stream (`pipview` events). */
+/** Tell the server whether this tab wants PiP's conversation stream (`pipview` events), which its panel shows. */
 function tellServer(on) {
     const connection = store.state.streamId;
 
@@ -158,23 +149,9 @@ function tellServer(on) {
         return Promise.resolve(null);
     }
 
-    if (on) {
-        failedConnection = null;
-    } else if (subscribedConnection === connection) {
-        subscribedConnection = null;
-    }
-
     toldConnection = on ? connection : null;
     const asked = api("pip", { connection, on, seq: ++seq }).then(
         (answer) => {
-            if (failedConnection === connection) {
-                failedConnection = null;
-            }
-
-            if (on && toldConnection === connection) {
-                subscribedConnection = connection;
-            }
-
             if (answer.pip) {
                 store.set({ pip: answer.pip });
             }
@@ -183,20 +160,18 @@ function tellServer(on) {
         },
         (error) => {
             if (on) {
-                failedConnection = connection;
-
-                if (subscribedConnection === connection) {
-                    subscribedConnection = null;
-                }
-
                 if (opening === asked) {
                     opening = null;
                 }
 
+                // The server did not take it: nothing to take back. The panel closes, so nothing asks again in a loop;
+                // an open later asks once more.
+                if (toldConnection === connection) {
+                    toldConnection = null;
+                }
+
                 if (store.state.pipOpen) {
                     closePip();
-                } else if (toldConnection === connection) {
-                    toldConnection = null;
                 }
 
                 notify("error", error.message ?? String(error));
@@ -213,87 +188,8 @@ function tellServer(on) {
     return asked;
 }
 
-/**
- * Watch PiP's live `pipview` stream without opening the PiP panel. Returns a cleanup function.
- * Cooperates with `pipOpen` and reconnects so neither closes the other's subscription.
- */
-export function watchPip() {
-    const firstWatcher = watchers === 0 && !store.state.pipOpen;
-
-    watchers++;
-
-    // A fresh user-initiated watch after an earlier closed failure may try once again on this connection.
-    if (firstWatcher && failedConnection === store.state.streamId) {
-        failedConnection = null;
-    }
-
-    if (
-        pipAvailable() &&
-        store.state.streamId &&
-        store.state.streamId !== toldConnection &&
-        store.state.streamId !== failedConnection
-    ) {
-        tellServer(true);
-    }
-
-    let active = true;
-
-    return () => {
-        if (!active) {
-            return;
-        }
-
-        active = false;
-        watchers = Math.max(0, watchers - 1);
-
-        if (!pipWanted() && toldConnection !== null) {
-            tellServer(false);
-        }
-    };
-}
-
-/** Wait until `store.state.pipView` is live and matches this person's PiP conversation, or `timeoutMs` elapses. */
-export async function waitForPipView(timeoutMs = 1500) {
-    if (!pipAvailable()) {
-        return false;
-    }
-
-    const ready = (state) =>
-        state.pip?.id !== undefined &&
-        state.pipView.conversation?.id === state.pip.id &&
-        Boolean(state.streamId) &&
-        state.streamId === subscribedConnection;
-
-    if (ready(store.state)) {
-        return true;
-    }
-
-    if (
-        store.state.streamId &&
-        store.state.streamId !== toldConnection &&
-        store.state.streamId !== failedConnection
-    ) {
-        void tellServer(true);
-    }
-
-    return new Promise((resolve) => {
-        const done = (ok) => {
-            clearTimeout(timer);
-            stop();
-            resolve(ok);
-        };
-
-        const stop = store.subscribe((state) => {
-            if (ready(state)) {
-                done(true);
-            }
-        });
-        const timer = setTimeout(() => done(ready(store.state)), timeoutMs);
-    });
-}
-
 /** Where PiP opens, as Appearance says: `"floating"` (the corner, or a phone's sheet), or `"board"`. */
-export const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
+const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
 
 /**
  * PiP open as a board: its conversation is the route (`showsPip`), in the session's place, with nothing (Running now, an
@@ -371,21 +267,13 @@ store.subscribe((state) => {
         }
     }
 
-    if (!pipWanted(state)) {
+    if (!state.pipOpen) {
         return;
     }
 
     if (state.server && !pipAvailable()) {
-        if (state.pipOpen) {
-            closePip();
-        } else if (toldConnection !== null) {
-            tellServer(false);
-        }
-    } else if (
-        state.streamId &&
-        state.streamId !== toldConnection &&
-        state.streamId !== failedConnection
-    ) {
+        closePip();
+    } else if (state.streamId && state.streamId !== toldConnection) {
         tellServer(true);
     }
 });
@@ -397,9 +285,9 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
     }
 });
 
-/** PiP's answers seen up to now: what the panel or Assistant mode last showed, by the server's clock. */
-export function markPipSeen() {
-    const ended = store.state.pip?.endedAt;
+/** PiP's answers seen up to `at` (an assistant mode turn's end), or up to now: by the server's clock. */
+export function markPipSeen(at) {
+    const ended = typeof at === "number" ? at : store.state.pip?.endedAt;
 
     if (ended !== undefined && ended > Number(localStorage.getItem(SEEN_KEY) ?? 0)) {
         localStorage.setItem(SEEN_KEY, String(ended));
@@ -459,8 +347,8 @@ async function pipConversation() {
     if (id === undefined) {
         id = (await tellServer(true))?.id;
 
-        // Asked only for the id: no panel or watcher shows, so the server sends no view of it.
-        if (!pipWanted()) {
+        // Asked only for the id: no panel shows, so the server sends no view of it.
+        if (!store.state.pipOpen && toldConnection !== null) {
             tellServer(false);
         }
     }
@@ -509,11 +397,6 @@ export function openPip(text) {
 
     if (!pipAvailable()) {
         return Promise.resolve();
-    }
-
-    // An explicit open retries even if an earlier watch failed on this connection.
-    if (failedConnection === store.state.streamId) {
-        failedConnection = null;
     }
 
     // PiP's box takes it as it shows, in either place.
@@ -571,7 +454,7 @@ export function closePip() {
     markPipSeen();
     store.set({ pipOpen: false });
 
-    if (!pipWanted()) {
+    if (toldConnection !== null) {
         tellServer(false);
     }
 }
@@ -682,79 +565,22 @@ export function clearSavedPipDraft(text) {
     }
 }
 
-/**
- * Send a message to PiP through its existing submit path without opening the PiP panel.
- * Returns `{ ok: true, id, submission }` when sent (`submission`: the server's id of this message, which its inbox
- * item carries while it waits), or `{ ok: false }` when PiP is unavailable or sending failed.
- */
-export async function sendToPip(text, { retry = false } = {}) {
-    if (!pipAvailable()) {
-        return { ok: false };
-    }
-
-    const trimmed = String(text ?? "").trim();
-
-    if (trimmed === "") {
-        return { ok: false };
-    }
-
-    if (retry && failedConnection === store.state.streamId) {
-        failedConnection = null;
-    }
-
-    const account = store.state.me?.id;
-    let pip = store.state.pip;
-
-    if (!pip) {
-        const pending =
-            opening ??
-            (store.state.streamId && store.state.streamId !== failedConnection
-                ? tellServer(true)
-                : null);
-
-        pip = (pending ? await pending : null) ?? store.state.pip;
-    }
-
-    if (account !== store.state.me?.id || !pip) {
-        if (account === store.state.me?.id && !pip) {
-            notify("error", "PiP is not ready yet. Try again in a moment.");
-        }
-
-        return { ok: false };
-    }
-
-    const busy =
-        store.state.pipView.conversation?.id === pip.id
-            ? store.state.pipView.live.busy === true
-            : pip.busy === true;
-    const sent = await submit(pip.id, trimmed, busy);
-
-    return sent === undefined
-        ? { ok: false }
-        : { ok: true, id: pip.id, submission: sent.submissionId };
-}
-
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
 async function send(id, text, busy, attachments = [], about = undefined) {
-    return (await submit(id, text, busy, attachments, about)) !== undefined;
-}
-
-/** Send PiP a message: the server's answer (`{ submissionId, requestId }`), or undefined when it did not go. */
-async function submit(id, text, busy, attachments = [], about = undefined) {
     const account = store.state.me?.id;
     const target = id ?? store.state.pip?.id ?? (await opening)?.id;
 
     if (account !== store.state.me?.id || (id !== undefined && store.state.pip?.id !== id)) {
-        return undefined;
+        return false;
     }
 
     if (target === undefined) {
         notify("error", "PiP is not ready yet. Try again in a moment.");
 
-        return undefined;
+        return false;
     }
 
-    return attempt(() =>
+    const sent = await attempt(() =>
         api(`c/${target}/submit`, {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
@@ -764,6 +590,8 @@ async function submit(id, text, busy, attachments = [], about = undefined) {
             ...(busy ? { mode: "steer" } : {}),
         }),
     );
+
+    return sent !== undefined;
 }
 
 /**
@@ -823,10 +651,10 @@ function focusComposer() {
 }
 
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
-export const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
+const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
 
 /** Whether an entry in PiP's conversation is a person's own message (not a report, schedule, webhook, or watch). */
-export function isPipPersonMessage(entry) {
+function isPipPersonMessage(entry) {
     if (entry?.kind !== "user") {
         return false;
     }

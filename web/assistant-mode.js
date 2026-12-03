@@ -112,15 +112,13 @@ function HintContent({ visualState }) {
 
     if (visualState === "error") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd>
-                closes</span
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to try again</span>`;
     }
 
     if (visualState === "done") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd>
-                closes</span
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to follow up</span>`;
     }
 
@@ -148,7 +146,6 @@ function AssistantOverlay({ snap, leaving }) {
         activityDone,
         error,
         aborted,
-        viewUnavailable,
         sending,
         approvals,
         pipId,
@@ -391,7 +388,7 @@ function AssistantOverlay({ snap, leaving }) {
         visualState === "answering" ||
         phase === "speaking" ||
         (phase === "thinking" && hasAnswer) ||
-        (phase === "done" && (hasAnswer || viewUnavailable || aborted || error !== null));
+        (phase === "done" && (hasAnswer || aborted || error !== null));
     const isListening = phase === "listening";
     const isHolding = isListening && snap.holdSource === "pointer";
     const isOpen = entered && !leaving;
@@ -453,7 +450,6 @@ function AssistantOverlay({ snap, leaving }) {
                     }
                     ${
                         showAnswerArea &&
-                        !viewUnavailable &&
                         html`<button
                             type="button"
                             class="assistant-top-action assistant-open-pip"
@@ -572,23 +568,7 @@ function AssistantOverlay({ snap, leaving }) {
                                                       cache=${!streaming}
                                                       conversationId=${pipId}
                                                   />`
-                                                : viewUnavailable
-                                                  ? html`<div class="assistant-notice">
-                                                        <p class="assistant-notice-text">
-                                                            Sent to PiP. Live view isn’t ready yet —
-                                                            open PiP to follow the reply.
-                                                        </p>
-                                                        <div class="assistant-notice-actions">
-                                                            <button
-                                                                type="button"
-                                                                class="button primary assistant-open-pip"
-                                                                onClick=${openInPip}
-                                                            >
-                                                                Open in PiP
-                                                            </button>
-                                                        </div>
-                                                    </div>`
-                                                  : null
+                                                : null
                                         }
                                         ${aborted && html`<p class="assistant-meta">Stopped</p>`}
                                         ${
@@ -599,10 +579,9 @@ function AssistantOverlay({ snap, leaving }) {
                                             approvals.length > 0 &&
                                             html`<div class="assistant-approval" role="status">
                                                 <${Icon} name="shield" size=${14} />
-                                                <span
-                                                    >PiP waits for your approval:
-                                                    ${approvals[0].tool}</span
-                                                >
+                                                <span>
+                                                    PiP waits for your approval: ${approvals[0].tool}
+                                                </span>
                                             </div>`
                                         }
                                     </article>`
