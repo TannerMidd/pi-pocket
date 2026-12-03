@@ -79,7 +79,8 @@ keeps no turn record and no new document.
 `model_error`, `faulted`, `interrupted`, and `restart_limit` use `detail` when it has text (one line, at most 300
 characters); `no_model` says "PiP has no model it can use."; `turn_limit` says "PiP reached its limit of tool rounds.";
 `orphaned` says "PiP's work could not go on after an update."; `nothing_to_answer` says "PiP had nothing to answer.";
-`stale` and `run_failed` say "PiP did not take this message."; any other reason says "PiP did not answer." and the
+`run_failed` says "PiP's earlier work failed before it took this."; `stale` says "PiP did not take this message.";
+any other reason says "PiP did not answer." and the
 reason. It does not reuse `failureText` (cut to 120 characters for the session list, `undefined` outside `FAILED_RUN`)
 or `whyUnanswered` (written for subagent reports).
 
@@ -108,10 +109,13 @@ failed run; a browser that followed the turn live has those rows already and kee
 ### 3.3 A turn stranded in the queue
 
 A `queued` turn with no live run can only be an input that a failed run left queued (section 2). Nothing places it
-until the next message to PiP. The read that sees it withdraws it in its own commit (`harness.abortSubmission`, the same
-step as `pip.ts`), and gives `failed` with the sentence above. If the withdraw answers `already_placed` (a message came
-and placed it meanwhile), the read starts again. Words that were withdrawn stay in the overlay; the person holds to ask
-again, with a new request id.
+until the next message to PiP. The read that sees it withdraws it in one commit of its own, as `RunQueue` does
+(`commands/queue.ts`, the inbox part of its withdraw): it reads the submission and `pi.live` again, and only when the
+submission is still `queued` and `live.run` is still absent, it removes the item from `pi.inbox` and settles the
+submission `unanswered` with reason `run_failed`. Then the read runs again; it and every later read give `failed` with
+`turnFailureText("run_failed")`. When a run started meanwhile, the commit changes nothing and the read runs again.
+`harness.abortSubmission` is not used: it settles `aborted` (which reads as `stopped`) and does not check `live.run`.
+Words that were withdrawn stay in the overlay; the person holds to ask again, with a new request id.
 
 This is the only write a read makes. Without an open poll, a stranded turn waits for the next message to PiP and is
 answered then, as a message from PiP's box is today.
@@ -222,7 +226,7 @@ this turn's `placed` with the next run's partial or entries. The scan projects o
 rows are cached by entry id (entries do not change), so a wake-up during streaming projects only new entries. Pending
 approvals come from `app.approvals` and are kept only when `live.run.inputs` has the turn.
 
-The withdraw of a stranded turn (3.3) is a separate commit after the read; the read then runs again.
+The withdraw of a stranded turn (3.3) is a separate commit after the read, which checks again; the read then runs again.
 
 ### 5.3 Wake-ups, in order
 
@@ -315,7 +319,7 @@ One queue of utterances for each turn, in order:
    and has no `ack` yet. A send that fails says nothing, and a Retry that finds a finished turn says only the answer.
 2. **`ack`**, the first time a snapshot has it and the turn is not terminal. If the instant acknowledgement still
    plays, it is cut first (its `signal` aborts), and `ack` starts when that `speak` has settled.
-3. **The end**, the first time a snapshot is `done`: `rest` when `ack` was spoken, else `[ack, rest]` without empty
+3. **The end**, the first time a snapshot is `done`: `rest` when `ackHandled`, else `[ack, rest]` without empty
    parts, joined by a blank line. It waits for the utterance before it. While a PiP utterance (not the instant one)
    plays, the end is prepared with `prepare(text, { prefetch: true })`.
 
@@ -330,7 +334,8 @@ callback, and a missed callback left "Speaking" stuck. Now no state can stay `sp
 **Sound blocked.** Each turn's queue has a `soundBlocked` flag. When any `speak` of the turn, the instant one too,
 rejects with the provider's "allow sound" error, the flag is set. From then on, the queue calls neither `speak` nor
 `prepare` for that turn. The text of the utterance that failed (unless it was the instant one) and every later PiP
-utterance go to a replay buffer. When the turn is terminal and nothing plays, **Play reply** shows; a tap (which unlocks
+utterance go to a replay buffer. `ackHandled` is set when `ack` is queued or put in the buffer, so step 3 never adds
+`ack` twice. When the turn is terminal and nothing plays, **Play reply** shows; a tap (which unlocks
 sound) speaks the buffer and clears the flag. The provider's own watchdogs (Pippen voice: no audio, a suspended context,
 a stalled stream) stay as they are: they end `speak`, and the phase follows.
 
@@ -516,3 +521,6 @@ anchor, and `pipview` scaffolding in `test/assistant-mode-ui.test.ts`.
 | Note: `afterRun` hooks and `seenAt`                | Stated in 5.4, with a comment at `PIP_EXTENSIONS`.                                                                                   |
 | Note: scans of tool results                        | Adopted: the scan projects only `pi.assistant` entries, cached by id (5.2).                                                          |
 | Slop list                                          | Folded into section 12.                                                                                                              |
+| R2-1. The withdraw reads as stopped, and races     | Adopted: one commit that checks again, removes the inbox item, and settles `run_failed` (3.1, 3.3).                                  |
+| R2-2. Play reply repeats `ack`                     | Adopted: `ackHandled` (6.3).                                                                                                         |
+| R2-3. Guardrails                                   | Applied in the code: paged scans, a bounded cache, one `observeDoc` attach at a time, tight list items, linear HTML stripping.       |
