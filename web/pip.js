@@ -683,6 +683,13 @@ export function clearSavedPipDraft(text) {
 }
 
 /**
+ * The last message `sendToPip` could not confirm, with the request id it went out with. The server may have taken it
+ * and only its answer been lost: a retry of the same words reuses that id, and the server finds the first one
+ * (Pi Durable admits a request id once) instead of sending it twice.
+ */
+let unconfirmed = null;
+
+/**
  * Send a message to PiP through its existing submit path without opening the PiP panel.
  * Returns `{ ok: true, id, submission }` when sent (`submission`: the server's id of this message, which its inbox
  * item carries while it waits), or `{ ok: false }` when PiP is unavailable or sending failed.
@@ -727,7 +734,13 @@ export async function sendToPip(text, { retry = false } = {}) {
         store.state.pipView.conversation?.id === pip.id
             ? store.state.pipView.live.busy === true
             : pip.busy === true;
-    const sent = await submit(pip.id, trimmed, busy);
+    const requestId =
+        retry && unconfirmed?.pip === pip.id && unconfirmed.text === trimmed
+            ? unconfirmed.requestId
+            : uid();
+    const sent = await submit(pip.id, trimmed, busy, [], undefined, requestId);
+
+    unconfirmed = sent === undefined ? { pip: pip.id, text: trimmed, requestId } : null;
 
     return sent === undefined
         ? { ok: false }
@@ -740,7 +753,7 @@ async function send(id, text, busy, attachments = [], about = undefined) {
 }
 
 /** Send PiP a message: the server's answer (`{ submissionId, requestId }`), or undefined when it did not go. */
-async function submit(id, text, busy, attachments = [], about = undefined) {
+async function submit(id, text, busy, attachments = [], about = undefined, requestId = uid()) {
     const account = store.state.me?.id;
     const target = id ?? store.state.pip?.id ?? (await opening)?.id;
 
@@ -759,7 +772,7 @@ async function submit(id, text, busy, attachments = [], about = undefined) {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(about === undefined ? {} : { about }),
-            requestId: uid(),
+            requestId,
             // Words for PiP while it works change what it does now, rather than wait for it.
             ...(busy ? { mode: "steer" } : {}),
         }),

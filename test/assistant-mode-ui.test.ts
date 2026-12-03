@@ -3878,3 +3878,77 @@ test(
         }
     },
 );
+
+test("Retry after a lost answer does not send an accepted request twice", real, async () => {
+    try {
+        pipRequests = [];
+        // The server takes the first request, but its answer never reaches the tab.
+        await inPage(`
+            window.__origFetch = window.fetch;
+            window.__loseNextSubmit = true;
+            window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input?.url ?? "";
+                if (window.__loseNextSubmit && url.includes("/submit")) {
+                    window.__loseNextSubmit = false;
+                    await window.__origFetch(input, init);
+                    throw new TypeError("Failed to fetch");
+                }
+                return window.__origFetch(input, init);
+            };
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+            return "null";
+        `);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+            "listening before the lost answer",
+        );
+        await inPage(`
+            window.fakeDictation.current.emit([["only once please", true]]);
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+            return "null";
+        `);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="error"]') !== null`,
+            "the lost answer shows as a failed send",
+        );
+        // A line break in a template is no space in htm: the hint must read "Esc closes", not "Esccloses".
+        assert.match(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector(".assistant-hint .assistant-desk")?.textContent ?? "")`,
+            ),
+            /to try again · Esc closes$/,
+        );
+        await until(
+            async () => pipRequests.some((text) => text.includes("only once please")),
+            "the server took the first request",
+            20_000,
+        );
+        await inPage(`document.querySelector(".assistant-retry").click(); return "null"`);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: only once please")`,
+            "Retry follows the request the server already took",
+        );
+        assert.match(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector(".assistant-hint .assistant-desk")?.textContent ?? "")`,
+            ),
+            /to follow up · Esc closes$/,
+        );
+        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        assert.equal(
+            pipRequests.filter((text) => text.includes("only once please")).length,
+            1,
+            "PiP got the request once",
+        );
+    } finally {
+        await inPage(`
+            if (window.__origFetch) {
+                window.fetch = window.__origFetch;
+                delete window.__origFetch;
+            }
+            (await import("/assistant-mode.js")).closeAssistant();
+            return "null";
+        `);
+        await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+    }
+});

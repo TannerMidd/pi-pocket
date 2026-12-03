@@ -62,8 +62,9 @@ export function markdownToSpeechText(markdown, maxChars = 2000) {
     text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
     text = text.replace(/!\[([^\]]*)\]\[[^\]]*\]/g, "$1");
 
-    // Replace Markdown links `[text](url)` and `[text][ref]` with their link text.
-    text = text.replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))*(?:\s+"[^"]*")?\)/g, "$1");
+    // Replace Markdown links `[text](url)` and `[text][ref]` with their link text. Each URL character is matched by one
+    // choice only (a plain character, or one balanced `(…)` without spaces), so an unfinished link fails in linear time.
+    text = text.replace(/\[([^\]\n]+)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"\n]*")?\)/g, "$1");
     text = text.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
 
     // Replace inline code backticks while keeping the code text inside.

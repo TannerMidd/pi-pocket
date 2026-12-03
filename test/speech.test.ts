@@ -68,3 +68,28 @@ test("markdownToSpeechText strips Markdown, replaces code blocks and links, and 
     assert.ok(capped.length <= 2000);
     assert.ok(capped.endsWith("…"));
 });
+
+test("markdownToSpeechText reads an unfinished streamed link in linear time, and finished links as their text", () => {
+    const unfinished = [
+        `See [the docs](https://example.com/${"a".repeat(10_000)}`,
+        `[x](${"(".repeat(5_000)}${"a".repeat(5_000)}`,
+        `[x](${"a(b)".repeat(2_500)} `,
+    ];
+
+    for (const text of unfinished) {
+        const started = performance.now();
+
+        markdownToSpeechText(text, 20_000);
+
+        const took = performance.now() - started;
+
+        assert.ok(took < 50, `an unfinished link took ${took.toFixed(1)} ms`);
+    }
+
+    assert.equal(
+        markdownToSpeechText(
+            'Read [the guide](https://x.dev/a_(b)) and [this](http://y "Title") now.',
+        ),
+        "Read the guide and this now.",
+    );
+});

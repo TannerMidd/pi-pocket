@@ -112,15 +112,13 @@ function HintContent({ visualState }) {
 
     if (visualState === "error") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd>
-                closes</span
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to try again</span>`;
     }
 
     if (visualState === "done") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd>
-                closes</span
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to follow up</span>`;
     }
 
@@ -575,8 +573,7 @@ function AssistantOverlay({ snap, leaving }) {
                                                 : viewUnavailable
                                                   ? html`<div class="assistant-notice">
                                                         <p class="assistant-notice-text">
-                                                            Sent to PiP. Live view isn’t ready yet —
-                                                            open PiP to follow the reply.
+                                                            Sent to PiP. Live view isn’t ready yet — open PiP to follow the reply.
                                                         </p>
                                                         <div class="assistant-notice-actions">
                                                             <button
@@ -599,10 +596,9 @@ function AssistantOverlay({ snap, leaving }) {
                                             approvals.length > 0 &&
                                             html`<div class="assistant-approval" role="status">
                                                 <${Icon} name="shield" size=${14} />
-                                                <span
-                                                    >PiP waits for your approval:
-                                                    ${approvals[0].tool}</span
-                                                >
+                                                <span>
+                                                    PiP waits for your approval: ${approvals[0].tool}
+                                                </span>
                                             </div>`
                                         }
                                     </article>`
