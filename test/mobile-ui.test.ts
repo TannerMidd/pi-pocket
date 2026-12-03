@@ -2927,7 +2927,7 @@ test(
         };
 
         const expected = [
-            ["Team total 2 sessions", "$5.00"],
+            ["Team total · Plan the release2 sessions", "$5.00"],
             ["Plan the release", "$2.00"],
             ["Review the release", "$3.00"],
             ["Other work", "$2.00"],
@@ -3022,10 +3022,24 @@ test(
         assert.equal((await state()).controls, "spend-team-9001");
         assert.equal(
             await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".spend-team-total").textContent.includes("Team total · Lead work"))`,
+            ),
+            true,
+            "the collapsed row names the team by its lead",
+        );
+        assert.equal(
+            await inPage<boolean>(
                 `return JSON.stringify(document.querySelector(".spend-team-total").textContent.includes("2 sessions"))`,
             ),
             true,
             "the member count shows",
+        );
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(document.querySelectorAll(".spend-team-total .spend-team-toggle").length)`,
+            ),
+            1,
+            "one button in the heading is the one tab stop",
         );
         await tap(".spend-team-toggle");
         await showing("true", 2, "the toggle shows the members");
@@ -3034,9 +3048,9 @@ test(
         await tap('.limit-edit button[aria-label="Cancel"]');
         await showing("true", 2, "the limit control does not toggle");
 
-        await page.evaluate(`document.querySelector(".spend-team-title").click()`);
+        await page.evaluate(`document.querySelector(".spend-team-name").click()`);
         await showing("false", 0, "the title closes it");
-        await page.evaluate(`document.querySelector(".spend-team-title").click()`);
+        await page.evaluate(`document.querySelector(".spend-team-name").click()`);
         await showing("true", 2, "the title opens it");
 
         await page.navigate(`${base}/`);
@@ -3047,6 +3061,89 @@ test(
         await page.navigate(`${base}/`);
         await open();
         await showing("false", 0, "a closed team stays closed after a reload");
+    },
+);
+
+test(
+    "Spend teams keep separate states, open from the keyboard, store one key, and stay on one line",
+    real,
+    async (t) => {
+        await fresh();
+        const rowsOf = (lead: number, title: string) => [
+            { id: lead, title, spent: 2 },
+            { id: lead + 1, title: `${title} helper`, spent: 3 },
+            { id: lead + 2, title: `${title} reviewer`, spent: 1 },
+        ];
+        const one = rowsOf(9101, "First lead with a rather long title to wrap");
+        const two = rowsOf(9201, "Second lead");
+
+        t.mock.method(app.spend, "summary", () => ({
+            total: 12,
+            people: [],
+            sessions: [...one, ...two],
+            teams: [
+                { lead: 9101, spent: 6, members: one },
+                { lead: 9201, spent: 6, members: two },
+            ],
+        }));
+        const open = () =>
+            page.evaluate(`(await import("/store.js")).openSheet({ type: "spend" })`);
+        const states = () =>
+            inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".spend-team-toggle")].map(b => b.getAttribute("aria-expanded")))`,
+            );
+        const stored = (lead: number) =>
+            inPage<string | null>(
+                `return JSON.stringify((await import("/person-storage.js")).personStorage.get("spend.team.${lead}"))`,
+            );
+        const shows = (expected: string[], what: string) =>
+            until(async () => (await states()).join() === expected.join(), what);
+        const oneLine = () =>
+            inPage<
+                boolean[]
+            >(`return JSON.stringify([...document.querySelectorAll(".spend-team-total")].map(row => {
+                const bottom = row.querySelector("h3").getBoundingClientRect().bottom;
+
+                return [...row.querySelectorAll(".mono, .spend-usage")]
+                    .every(el => el.getBoundingClientRect().top < bottom);
+            }))`);
+
+        await open();
+        await shows(["false", "false"], "both teams start collapsed");
+
+        for (const width of [390, 320]) {
+            await page.setViewport({ ...VIEWPORTS.mobile, width });
+            assert.deepEqual(
+                await oneLine(),
+                [true, true],
+                `the total rows stay on one line at ${width}`,
+            );
+        }
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.evaluate(`document.querySelectorAll(".spend-team-toggle")[1].focus()`);
+        await page.press("Enter");
+        await shows(["false", "true"], "Enter opens only the focused team");
+        assert.equal(await stored(9201), "open", "an open team is stored as open");
+        assert.equal(await stored(9101), null, "a team never opened has no key");
+        await page.press("Space");
+        await shows(["false", "false"], "Space closes it");
+        assert.equal(await stored(9201), null, "closing removes the key");
+        await page.press("Enter");
+        await shows(["false", "true"], "Enter opens it again");
+
+        await tap(
+            'button[aria-label="Change team limit for First lead with a rather long title to wrap"]',
+        );
+        await tap('.limit-edit button[aria-label="Cancel"]');
+        await shows(
+            ["false", "true"],
+            "a limit control used while collapsed does not open the team",
+        );
+
+        await page.navigate(`${base}/`);
+        await open();
+        await shows(["false", "true"], "each team keeps its own state after a reload");
     },
 );
 

@@ -13400,38 +13400,45 @@ textarea.notes {
     padding-inline-start: 24px;
 }
 
-.spend-team-title {
-    cursor: pointer;
-}
-
-.spend-team-title .muted {
-    margin-inline-start: 6px;
-    font-weight: 400;
+.spend-team-members > :not(:first-child) {
+    border-top: 1px solid var(--hair);
 }
 
 .spend-team-toggle {
-    display: inline-flex;
-    flex: none;
+    display: flex;
     align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    margin: -4px 0;
-    padding: 0;
-    border: 0;
+    gap: 6px;
+    width: 100%;
+    min-height: 28px;
     border-radius: var(--r-control);
-    background: none;
+    color: inherit;
+    font-weight: inherit;
+    text-align: start;
+    transition: background-color var(--t-hover) var(--ease-out);
+}
+
+.spend-team-toggle > .chev {
+    flex: none;
     color: var(--muted);
-    cursor: pointer;
 }
 
-.spend-team-toggle:hover {
-    background: var(--hover);
+.spend-team-toggle > .muted {
+    font-weight: 400;
 }
 
+/* Inside the list, which cuts off a ring drawn outside the button. */
 .spend-team-toggle:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
+    outline-offset: -2px;
+}
+
+@media (hover: hover) {
+    .spend-team-toggle:hover {
+        background: var(--hover);
+    }
+}
+
+.spend-team-toggle:active {
+    background: var(--pressed);
 }
 
 .spend-team .grow {
@@ -13486,6 +13493,21 @@ textarea.notes {
     }
     .spend-usage {
         width: 64px;
+    }
+    /* The title gives way, with the count under it, so the bar and the amount stay on its line. */
+    .spend-team-total > .grow {
+        min-width: 0;
+    }
+    .spend-team-toggle {
+        flex-wrap: wrap;
+    }
+    .spend-team-name {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+    .spend-team-toggle > .muted {
+        flex-basis: 100%;
+        padding-inline-start: 20px;
     }
 }
 
@@ -24193,9 +24215,7 @@ button.live-why.open {
     }
 
     .spend-team-toggle {
-        width: 44px;
-        height: 44px;
-        margin: -12px -8px -12px -12px;
+        min-height: 44px;
     }
 
     .spend-change {

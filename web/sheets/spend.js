@@ -125,22 +125,22 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
     };
 
     return html`<section
-        class=${`sheet-list spend-team ${open ? "open" : ""}`}
+        class="sheet-list spend-team"
         aria-label=${`Team led by ${title}`}
     >
         <div class="spend-row spend-team-total">
-            <button
-                type="button"
-                class="spend-team-toggle"
-                aria-expanded=${open ? "true" : "false"}
-                aria-controls=${id}
-                aria-label=${`${open ? "Collapse" : "Expand"} team led by ${title}`}
-                onClick=${toggle}
-            >
-                <${Icon} name="chevron" size=${14} class=${`chev ${open ? "open" : ""}`} />
-            </button>
-            <h3 class="grow spend-team-title" onClick=${toggle}>
-                Team total <span class="muted small">${count}</span>
+            <h3 class="grow">
+                <button
+                    type="button"
+                    class="spend-team-toggle"
+                    aria-expanded=${open ? "true" : "false"}
+                    aria-controls=${id}
+                    onClick=${toggle}
+                >
+                    <${Icon} name="chevron" size=${14} class=${`chev ${open ? "open" : ""}`} />
+                    <span class="spend-team-name">Team total · ${title}</span>
+                    <span class="muted small">${count}</span>
+                </button>
             </h3>
             <${Usage} row=${{ spent: team.spent, budget }} max=${max} />
             <strong class="mono">${money(team.spent)}</strong>
