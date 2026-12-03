@@ -451,3 +451,83 @@ test(
         assert.equal(directError, "Tap to allow sound");
     },
 );
+
+test(
+    "a speech stream that stalls after its first chunk ends playback instead of waiting forever",
+    real,
+    async () => {
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `(await import("/speech.js")).speechProvider()?.label === "Pippen"`,
+            "Pippen speech provider registered after reload",
+        );
+
+        // A running context whose clock moves, and sources that never report their end.
+        await inPage(`
+            window.AudioContext = class RunningAudioContext {
+                constructor() {
+                    this.state = "running";
+                    this.destination = {};
+                    this.started = performance.now();
+                }
+                get currentTime() {
+                    return (performance.now() - this.started) / 1000;
+                }
+                resume() {
+                    return Promise.resolve();
+                }
+                close() {
+                    this.state = "closed";
+                    return Promise.resolve();
+                }
+                createBuffer(_channels, length, sampleRate) {
+                    return { duration: length / sampleRate, copyToChannel() {} };
+                }
+                createBufferSource() {
+                    return {
+                        buffer: null,
+                        onended: null,
+                        connect() {},
+                        start() {},
+                        stop() {},
+                        disconnect() {},
+                    };
+                }
+            };
+            window.webkitAudioContext = window.AudioContext;
+            const realFetch = window.fetch;
+            window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input?.url ?? "";
+                if (!url.includes("/api/x/pippen-voice/speak")) {
+                    return realFetch(input, init);
+                }
+                // One short chunk of audio, then the stream stays open and sends nothing more.
+                const body = new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(new Uint8Array(4800));
+                        init?.signal?.addEventListener("abort", () => {
+                            controller.error(new DOMException("Aborted", "AbortError"));
+                        });
+                    },
+                });
+                return new Response(body, { status: 200, headers: { "x-sample-rate": "24000" } });
+            };
+            return "null";
+        `);
+
+        const result = await inPage<{ outcome: string; ms: number }>(`
+            const { speechProvider } = await import("/speech.js");
+            const t0 = performance.now();
+            const outcome = await Promise.race([
+                speechProvider()
+                    .speak("Stalled stream check.", { signal: new AbortController().signal })
+                    .then(() => "resolved", (error) => "rejected: " + (error?.message ?? error)),
+                new Promise((resolve) => setTimeout(() => resolve("still waiting"), 16000)),
+            ]);
+            return JSON.stringify({ outcome, ms: Math.round(performance.now() - t0) });
+        `);
+
+        assert.equal(result.outcome, "resolved", "a stalled stream must end playback");
+        assert.ok(result.ms >= 7000, `playback waited for the stall timeout, took ${result.ms} ms`);
+    },
+);

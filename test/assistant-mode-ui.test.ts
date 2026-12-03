@@ -3592,3 +3592,125 @@ test(
         }
     },
 );
+
+test(
+    "a dictation error keeps the words for review and sends nothing until Retry",
+    real,
+    async () => {
+        try {
+            pipRequests = [];
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening before the dictation error",
+            );
+            // The microphone is lost partway: Hush reports an error, then ends with the words it has.
+            await inPage(`
+                const rec = window.fakeDictation.current;
+                rec.emit([["half finished words", true]]);
+                rec.onerror?.({ error: "audio-capture", message: "Microphone lost" });
+                rec.onend?.();
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="error"]') !== null`,
+                "overlay shows the error state after a dictation error",
+            );
+
+            const failed = await inPage<{ words: string; hasRetry: boolean; pipDraft: string }>(`
+                const { personStorage } = await import("/person-storage.js");
+                return JSON.stringify({
+                    words: document.querySelector(".assistant-words")?.textContent ?? "",
+                    hasRetry: document.querySelector(".assistant-retry") !== null,
+                    pipDraft: personStorage.get("pip.draft") ?? "",
+                });
+            `);
+
+            assert.equal(failed.words, "half finished words", "the words stay visible");
+            assert.equal(failed.hasRetry, true, "Retry is offered");
+            assert.ok(failed.pipDraft.includes("half finished words"), "words saved in PiP's box");
+            await new Promise<void>((resolve) => setTimeout(resolve, 300));
+            assert.ok(
+                !pipRequests.some((text) => text.includes("half finished words")),
+                "unfinished words must not be sent to PiP",
+            );
+
+            await inPage(`document.querySelector(".assistant-retry").click(); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: half finished words")`,
+                "Retry sends the words",
+            );
+        } finally {
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "Play reply goes away when a new hold starts, and cannot interrupt listening",
+    real,
+    async () => {
+        try {
+            await inPage(`
+                window.fakeSpeech.register();
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.failNext = "Tap to allow sound";
+                (await import("/theme.js")).setPrefs({ assistantSpeak: true });
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for the first turn",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["replay guard check", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-replay") !== null`,
+                "Play reply offered after the sound was blocked",
+            );
+
+            // A follow-up hold: the old reply's button must go, and replaying must not stop listening.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for the follow-up",
+            );
+
+            const during = await inPage<{ replay: boolean; state: string; calls: number }>(`
+                const hasReplay = document.querySelector(".assistant-replay") !== null;
+                (await import("/assistant-state.js")).replaySpokenReply();
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return JSON.stringify({
+                    replay: hasReplay,
+                    state: document.querySelector(".assistant-overlay")?.dataset.state ?? "",
+                    calls: window.fakeSpeech.calls.length,
+                });
+            `);
+
+            assert.equal(during.replay, false, "no Play reply button while listening");
+            assert.equal(during.state, "listening", "replay must not leave the listening phase");
+            assert.equal(during.calls, 1, "nothing is spoken while listening");
+        } finally {
+            await inPage(`
+                (await import("/assistant-mode.js")).closeAssistant();
+                (await import("/theme.js")).setPrefs({ assistantSpeak: false });
+                window.fakeSpeech.failNext = null;
+                window.fakeSpeech.finishers.forEach((finish) => finish());
+                window.fakeSpeech.unregister();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);

@@ -11,6 +11,8 @@ const SUSPENDED_TIMEOUT_MS = 1500;
 const FIRST_AUDIO_TIMEOUT_MS = 20_000;
 /** Once all audio is scheduled, playback must end within this margin of its scheduled end. */
 const END_MARGIN_MS = 3000;
+/** Once audio has started, a stream that sends nothing more for this long is treated as ended. */
+const STALL_TIMEOUT_MS = 8000;
 // Phones grant sound only to some gestures (a release, not a press, on Android), so listen to both.
 const GESTURE_EVENTS = [
     "pointerdown",
@@ -238,6 +240,7 @@ async function playSpokenReply(text, options, runtime) {
     const clockAtStart = ctx.currentTime;
     let gotAudio = false;
     let endTimer = null;
+    let stallTimer = null;
 
     const fail = (message) => {
         if (!stopped) {
@@ -322,6 +325,7 @@ async function playSpokenReply(text, options, runtime) {
         clearTimeout(suspendedTimer);
         clearTimeout(firstAudioTimer);
         clearTimeout(endTimer);
+        clearTimeout(stallTimer);
         runtime.active.delete(stopNow);
 
         if (signal) {
@@ -397,6 +401,17 @@ async function playSpokenReply(text, options, runtime) {
         }
 
         gotAudio = true;
+        // A stream that stalls without closing must not keep the reply "speaking" forever: end it, play what came.
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+            stallTimer = null;
+
+            if (!stopped && !streamDone) {
+                stream.abort();
+                streamDone = true;
+                maybeFinish();
+            }
+        }, STALL_TIMEOUT_MS);
         let combined = bytes;
 
         if (carry !== null) {
@@ -466,6 +481,7 @@ async function playSpokenReply(text, options, runtime) {
             }
 
             streamDone = true;
+            clearTimeout(stallTimer);
             maybeFinish();
         },
         onError: (error) => {

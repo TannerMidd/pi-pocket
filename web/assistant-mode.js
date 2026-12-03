@@ -441,6 +441,7 @@ function AssistantOverlay({ snap, leaving }) {
                 </div>
                 <div class="assistant-top-actions">
                     ${
+                        phase === "done" &&
                         snap.canReplay &&
                         html`<button
                             type="button"

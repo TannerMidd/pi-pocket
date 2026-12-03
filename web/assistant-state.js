@@ -221,7 +221,7 @@ let replayText = null;
 
 /** Speak the blocked reply again, from the person's tap: the tap is what unlocks sound on a phone. */
 export function replaySpokenReply() {
-    if (replayText === null) {
+    if (replayText === null || state.phase !== "done") {
         return;
     }
 
@@ -359,6 +359,8 @@ function resetTurnDisplay() {
     state.sending = false;
     state.approvals = [];
     state.answerAnnouncement = "";
+    state.canReplay = false;
+    replayText = null;
     sending = false;
     turnAnchorId = null;
     turnPrompt = "";
@@ -512,6 +514,8 @@ export function startHold(source) {
     turnSeq++;
     state.turnId++;
     resetTurnDisplay();
+    state.canReplay = false;
+    replayText = null;
 
     const myDictation = ++dictationSeq;
 
@@ -573,6 +577,21 @@ export function startHold(source) {
                 if (!hadError) {
                     notify("info", "Heard nothing.");
                 }
+
+                return;
+            }
+
+            if (dictationHadError) {
+                // The words may be cut off: keep them for review, and let Retry send them.
+                savePipDraft(finalText);
+                state.prompt = finalText;
+                state.settled = "";
+                state.interim = "";
+                state.phase = "error";
+                state.activity = "";
+                state.error = "Dictation failed. Your words are saved in PiP's box.";
+                state.stateAnnouncement = state.error;
+                emit();
 
                 return;
             }
