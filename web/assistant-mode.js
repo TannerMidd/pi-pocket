@@ -1,11 +1,12 @@
-// Assistant mode view: dimmed blurred voice overlay over Pi Pocket, rendered from `assistant-state.js`.
+// Assistant mode view: full-screen "Line" voice surface over a receded Pi Pocket workspace, rendered from
+// `assistant-state.js` with the Canvas 2D waveform in `assistant-line.js`.
 // Leaf module: other modules call into it; it never creates import cycles.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { VoiceLine } from "./assistant-line.js";
 import {
     assistantEnabled,
     closeAssistant,
     getAssistantState,
-    getVoiceLevel,
     handleAssistantBlur,
     handleAssistantKeyDown,
     handleAssistantKeyUp,
@@ -16,13 +17,12 @@ import {
     startHold,
     stopSpeaking,
     subscribeAssistant,
-    subscribeVoiceLevel,
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
 import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
 import { navigate, openSheet } from "./store.js";
 import { motionLevel } from "./theme.js";
-import { html, Icon, Markdown, Spinner, usePresence } from "./ui.js";
+import { APPLE, html, Icon, Markdown, usePresence } from "./ui.js";
 
 export {
     assistantEnabled,
@@ -39,110 +39,108 @@ export {
 };
 
 const touch = matchMedia("(pointer: coarse)").matches;
+const ALT_LABEL = APPLE ? "Option" : "Alt";
 
-const PHASE_LABELS = {
+const VISUAL_LABELS = {
     "no-hush": "Local dictation needed",
-    ready: "Assistant",
+    ready: "Ready",
     listening: "Listening",
-    transcribing: "Transcribing…",
+    transcribing: "Transcribing",
     thinking: "Thinking",
+    answering: "Answering",
     speaking: "Speaking",
-    done: "PiP",
+    done: "Done",
     error: "Could not send",
 };
 
 const NO_HUSH_MESSAGE =
     "Assistant mode listens with Hush, the local dictation. Turn it on in Menu → Extensions.";
 
-/** Smooth voice level with RAF interpolation while listening (honours reduced motion). */
-function useVoiceOrb(phase) {
-    const orbRef = useRef(null);
+function splitWords(text) {
+    const trimmed = String(text ?? "").trim();
 
-    useEffect(() => {
-        const element = orbRef.current;
-
-        if (!element) {
-            return undefined;
-        }
-
-        if (phase !== "listening") {
-            element.style.setProperty("--level", "0");
-
-            return undefined;
-        }
-
-        if (motionLevel() === "reduced") {
-            const apply = (value) => element.style.setProperty("--level", value.toFixed(3));
-
-            apply(getVoiceLevel());
-
-            return subscribeVoiceLevel(apply);
-        }
-
-        let target = getVoiceLevel();
-        let current = 0;
-        let frame = 0;
-
-        const unsubscribe = subscribeVoiceLevel((value) => {
-            target = value;
-        });
-
-        const step = () => {
-            // Fast attack, smooth calm release.
-            const rate = target > current ? 0.35 : 0.14;
-
-            current += (target - current) * rate;
-            target *= 0.96;
-            element.style.setProperty("--level", current.toFixed(3));
-            frame = requestAnimationFrame(step);
-        };
-
-        frame = requestAnimationFrame(step);
-
-        return () => {
-            cancelAnimationFrame(frame);
-            unsubscribe();
-        };
-    }, [phase]);
-
-    return orbRef;
+    return trimmed === "" ? [] : trimmed.split(/\s+/);
 }
 
-function VoiceOrb({ phase }) {
-    const ref = useVoiceOrb(phase);
+/** Word-by-word live question above the line; keeps word indices stable so Hush corrections replace in place. */
+function LiveWords({ settled, interim, turnId }) {
+    const tokens = [
+        ...splitWords(settled).map((text) => ({ text, partial: false })),
+        ...splitWords(interim).map((text) => ({ text, partial: true })),
+    ];
 
-    return html`<div class=${`assistant-orb-wrap state-${phase}`} aria-hidden="true">
-        <div class="assistant-orb" ref=${ref}>
-            <span class="assistant-ring assistant-ring-outer"></span>
-            <span class="assistant-ring assistant-ring-inner"></span>
-            <span class="assistant-core">
-                <span class="assistant-bars">
-                    <span class="assistant-bar"></span>
-                    <span class="assistant-bar"></span>
-                    <span class="assistant-bar"></span>
-                    <span class="assistant-bar"></span>
-                    <span class="assistant-bar"></span>
-                </span>
-            </span>
-        </div>
-    </div>`;
+    return html`<h2 class="assistant-question assistant-words" key=${turnId}>
+        ${tokens.map(
+            (token, index) =>
+                html`${index > 0 ? " " : ""}<span
+                        key=${index}
+                        class=${`assistant-word ${token.partial ? "partial" : ""}`}
+                        >${token.text}</span
+                    >`,
+        )}
+    </h2>`;
+}
+
+function HintContent({ visualState }) {
+    if (visualState === "listening") {
+        return "Release to send";
+    }
+
+    if (visualState === "transcribing") {
+        return "Sending to PiP";
+    }
+
+    if (visualState === "thinking" || visualState === "answering") {
+        return html`<span class="assistant-desk"><kbd>Esc</kbd> closes</span
+            ><span class="assistant-phone">Tap × to close</span>`;
+    }
+
+    if (visualState === "speaking") {
+        return "Hold to interrupt";
+    }
+
+    if (visualState === "ready") {
+        return html`<span class="assistant-desk"
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> or the mic to talk</span
+            ><span class="assistant-phone">Hold to talk</span>`;
+    }
+
+    if (visualState === "error") {
+        return html`<span class="assistant-desk"
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd>
+                closes</span
+            ><span class="assistant-phone">Hold to try again</span>`;
+    }
+
+    if (visualState === "done") {
+        return html`<span class="assistant-desk"
+                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd>
+                closes</span
+            ><span class="assistant-phone">Hold to follow up</span>`;
+    }
+
+    return null;
 }
 
 function AssistantOverlay({ snap, leaving }) {
+    const overlayRef = useRef(null);
     const stageRef = useRef(null);
-    const answerRef = useRef(null);
+    const readingRef = useRef(null);
     const holdRef = useRef(null);
     const extRef = useRef(null);
     const retryRef = useRef(null);
     const pinned = useRef(true);
+    const [entered, setEntered] = useState(() => motionLevel() === "reduced");
     const {
         phase,
+        turnId,
         settled,
         interim,
         prompt,
         answer,
         streaming,
         activity,
+        activityDone,
         error,
         aborted,
         viewUnavailable,
@@ -152,6 +150,17 @@ function AssistantOverlay({ snap, leaving }) {
         stateAnnouncement,
         answerAnnouncement,
     } = snap;
+
+    // Trigger CSS entry transitions on the next animation frame so the stage fades in cleanly behind the receding app.
+    useEffect(() => {
+        if (entered) {
+            return undefined;
+        }
+
+        const frame = requestAnimationFrame(() => setEntered(true));
+
+        return () => cancelAnimationFrame(frame);
+    }, [entered]);
 
     // Move focus into the overlay on open, and restore it cleanly on close.
     useLayoutEffect(() => {
@@ -192,11 +201,19 @@ function AssistantOverlay({ snap, leaving }) {
         }
     }, [phase]);
 
-    // Auto-scroll answer as it streams unless the user scrolled up.
+    // Reset auto-scroll pin on a fresh turn, and follow streaming output unless the user scrolled up.
     useLayoutEffect(() => {
-        const box = answerRef.current;
+        pinned.current = true;
 
-        if (box && pinned.current) {
+        if (readingRef.current) {
+            readingRef.current.scrollTop = 0;
+        }
+    }, [turnId]);
+
+    useLayoutEffect(() => {
+        const box = readingRef.current;
+
+        if (box && pinned.current && answer.trim() !== "") {
             box.scrollTop = box.scrollHeight;
         }
     }, [answer, activity, error]);
@@ -250,6 +267,11 @@ function AssistantOverlay({ snap, leaving }) {
         navigate(session);
     };
 
+    const openInPip = () => {
+        closeAssistant();
+        openPip();
+    };
+
     const holdDisabled = phase === "transcribing" || sending;
 
     const onHoldPointerDown = (event) => {
@@ -291,21 +313,40 @@ function AssistantOverlay({ snap, leaving }) {
         }
     };
 
-    const showAnswerCard = phase === "thinking" || phase === "speaking" || phase === "done";
-    const statusLabel =
-        phase === "thinking" && activity ? activity : (PHASE_LABELS[phase] ?? "Assistant");
-    const listening = phase === "listening";
-    const holding = listening && snap.holdSource === "pointer";
+    const hasAnswer = answer.trim() !== "";
+    const showAnswerArea = phase === "thinking" || phase === "speaking" || phase === "done";
+    const visualState = phase === "thinking" && hasAnswer ? "answering" : phase;
+    const canvasState = leaving ? "exit" : visualState;
+    const isReading =
+        visualState === "answering" ||
+        phase === "speaking" ||
+        (phase === "done" && (hasAnswer || viewUnavailable || aborted || error !== null));
+    const isListening = phase === "listening";
+    const isHolding = isListening && snap.holdSource === "pointer";
+    const isOpen = entered && !leaving;
+    const statusLabel = VISUAL_LABELS[visualState] ?? "Assistant";
+
+    const activeApprovalText =
+        approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
+    const activityText =
+        visualState === "thinking"
+            ? activity || "Thinking"
+            : activeApprovalText || (isReading ? activityDone : "");
+    const activityIsLive = visualState === "thinking" || activeApprovalText !== "";
+    const holdLabel = isListening
+        ? "Release to send"
+        : phase === "speaking"
+          ? "Hold to interrupt"
+          : showAnswerArea
+            ? "Hold to follow up"
+            : "Hold to talk";
 
     return html`<div
-        class=${`assistant-overlay ${leaving ? "leaving" : ""}`}
+        ref=${overlayRef}
+        class=${`assistant-overlay ${isOpen ? "is-open" : ""} ${leaving ? "leaving" : ""} ${isReading ? "is-reading" : ""} ${isListening ? "is-listening" : ""}`}
         data-part="assistant-overlay"
         data-state=${phase}
-        onClick=${(event) => {
-            if (event.target === event.currentTarget) {
-                closeAssistant();
-            }
-        }}
+        data-visual-state=${visualState}
     >
         <section
             class="assistant-stage"
@@ -323,214 +364,263 @@ function AssistantOverlay({ snap, leaving }) {
                 ${answerAnnouncement}
             </div>
 
-            <header class="assistant-head">
-                <span class="assistant-eyebrow">
-                    ${phase === "thinking" && html`<${Spinner} hidden=${true} />`}
-                    <span>${statusLabel}</span>
-                </span>
-                <button
-                    type="button"
-                    class="icon-button assistant-close"
-                    aria-label="Close Assistant mode"
-                    title="Close (Esc)"
-                    onClick=${closeAssistant}
-                >
-                    <${Icon} name="close" size=${18} />
-                </button>
+            <header class="assistant-top">
+                <div class="assistant-who">
+                    <b>PiP</b>
+                    <span class="assistant-state-label">${statusLabel}</span>
+                </div>
+                <div class="assistant-top-actions">
+                    ${
+                        showAnswerArea &&
+                        !viewUnavailable &&
+                        html`<button
+                            type="button"
+                            class="assistant-top-action assistant-open-pip"
+                            onClick=${openInPip}
+                        >
+                            Open in PiP
+                        </button>`
+                    }
+                    <button
+                        type="button"
+                        class="assistant-close"
+                        aria-label="Close Assistant mode"
+                        title="Close (Esc)"
+                        onClick=${closeAssistant}
+                    >
+                        <kbd class="assistant-desk">Esc</kbd>
+                        <${Icon} name="close" size=${16} />
+                    </button>
+                </div>
             </header>
 
-            <${VoiceOrb} phase=${phase} />
+            <div class="assistant-spacer" aria-hidden="true"></div>
+
+            <div class="assistant-col">
+                ${
+                    phase === "no-hush"
+                        ? html`<h2 class="assistant-question">Local dictation needed</h2>`
+                        : phase === "ready"
+                          ? html`<h2 class="assistant-question is-placeholder">
+                                Hold to talk to PiP
+                            </h2>`
+                          : phase === "listening" || phase === "transcribing"
+                            ? html`<${LiveWords}
+                                  settled=${settled}
+                                  interim=${interim}
+                                  turnId=${turnId}
+                              />`
+                            : html`<${LiveWords} settled=${prompt} interim="" turnId=${turnId} />`
+                }
+            </div>
+
+            <${VoiceLine} visualState=${canvasState} overlayRef=${overlayRef} />
+
+            <div
+                class="assistant-reading"
+                ref=${readingRef}
+                onScroll=${(event) => {
+                    const box = event.currentTarget;
+
+                    pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+                }}
+            >
+                <div class="assistant-col">
+                    ${
+                        phase === "no-hush"
+                            ? html`<div class="assistant-notice">
+                                  <p class="assistant-notice-text">${NO_HUSH_MESSAGE}</p>
+                                  <div class="assistant-notice-actions">
+                                      <button
+                                          type="button"
+                                          ref=${extRef}
+                                          class="button primary"
+                                          onClick=${() => {
+                                              closeAssistant();
+                                              openSheet({
+                                                  type: "extension-detail",
+                                                  file: "hush.ts",
+                                                  tab: "installed",
+                                                  origin: "extensions",
+                                              });
+                                          }}
+                                      >
+                                          Open Extensions
+                                      </button>
+                                  </div>
+                              </div>`
+                            : phase === "error"
+                              ? html`<div class="assistant-notice">
+                                    <p class="assistant-activity is-error">
+                                        <span class="assistant-error">${error}</span>
+                                    </p>
+                                    <div class="assistant-notice-actions">
+                                        <button
+                                            type="button"
+                                            ref=${retryRef}
+                                            class="button primary assistant-retry"
+                                            onClick=${retrySend}
+                                        >
+                                            Retry
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="button ghost assistant-open-pip"
+                                            onClick=${openInPip}
+                                        >
+                                            Open in PiP
+                                        </button>
+                                    </div>
+                                </div>`
+                              : showAnswerArea &&
+                                html`<p
+                                        class=${`assistant-activity ${activityText === "" ? "off" : ""} ${activityIsLive ? "" : "done"}`}
+                                    >
+                                        <span class=${activityIsLive ? "shimmer" : ""}
+                                            >${activityText}</span
+                                        >
+                                    </p>
+                                    <article
+                                        class=${`assistant-answer ${streaming ? "is-streaming" : ""}`}
+                                        onClick=${openAnswerLink}
+                                    >
+                                        ${
+                                            hasAnswer
+                                                ? html`<${Markdown}
+                                                      text=${linkPipSessions(answer)}
+                                                      cache=${!streaming}
+                                                      conversationId=${pipId}
+                                                  />`
+                                                : viewUnavailable
+                                                  ? html`<div class="assistant-notice">
+                                                        <p class="assistant-notice-text">
+                                                            Sent to PiP. Live view isn’t ready yet —
+                                                            open PiP to follow the reply.
+                                                        </p>
+                                                        <div class="assistant-notice-actions">
+                                                            <button
+                                                                type="button"
+                                                                class="button primary assistant-open-pip"
+                                                                onClick=${openInPip}
+                                                            >
+                                                                Open in PiP
+                                                            </button>
+                                                        </div>
+                                                    </div>`
+                                                  : null
+                                        }
+                                        ${aborted && html`<p class="assistant-meta">Stopped</p>`}
+                                        ${
+                                            error !== null &&
+                                            html`<p class="assistant-error">${error}</p>`
+                                        }
+                                        ${
+                                            approvals.length > 0 &&
+                                            html`<div class="assistant-approval" role="status">
+                                                <${Icon} name="shield" size=${14} />
+                                                <span
+                                                    >PiP waits for your approval:
+                                                    ${approvals[0].tool}</span
+                                                >
+                                            </div>`
+                                        }
+                                    </article>`
+                    }
+                </div>
+            </div>
 
             ${
-                phase === "no-hush"
-                    ? html`<div class="assistant-card assistant-notice-card">
-                          <p class="assistant-notice-text">${NO_HUSH_MESSAGE}</p>
-                          <div class="assistant-notice-actions">
-                              <button
-                                  type="button"
-                                  ref=${extRef}
-                                  class="button primary"
-                                  onClick=${() => {
-                                      closeAssistant();
-                                      openSheet({
-                                          type: "extension-detail",
-                                          file: "hush.ts",
-                                          tab: "installed",
-                                          origin: "extensions",
-                                      });
-                                  }}
-                              >
-                                  Open Extensions
-                              </button>
-                          </div>
-                      </div>`
-                    : html`${
-                          (phase === "listening" ||
-                              phase === "transcribing" ||
-                              phase === "ready") &&
-                          html`<div class="assistant-transcript">
-                              ${
-                                  settled || interim
-                                      ? html`<p class="assistant-words">
-                                            ${settled && html`<span class="assistant-settled">${settled}</span>`}${settled && interim ? " " : ""}${
-                                                interim &&
-                                                html`<span class="assistant-interim">${interim}</span>`
-                                            }
-                                        </p>`
-                                      : html`<p class="assistant-placeholder">
-                                            ${
-                                                phase === "listening"
-                                                    ? "Speak now…"
-                                                    : phase === "transcribing"
-                                                      ? "Finishing…"
-                                                      : "Press and hold below to talk to PiP"
-                                            }
-                                        </p>`
-                              }
-                          </div>`
-                      }
-                      ${
-                          phase === "error" &&
-                          html`<div class="assistant-card assistant-notice-card">
-                              ${prompt && html`<p class="assistant-words">${prompt}</p>`}
-                              <p class="assistant-error">${error}</p>
-                              <div class="assistant-notice-actions">
-                                  <button
-                                      type="button"
-                                      ref=${retryRef}
-                                      class="button primary assistant-retry"
-                                      onClick=${retrySend}
-                                  >
-                                      Retry
-                                  </button>
-                                  <button
-                                      type="button"
-                                      class="button ghost assistant-open-pip"
-                                      onClick=${() => {
-                                          closeAssistant();
-                                          openPip();
-                                      }}
-                                  >
-                                      Open in PiP
-                                  </button>
-                              </div>
-                          </div>`
-                      }
-                      ${
-                          showAnswerCard &&
-                          html`${prompt && html`<p class="assistant-prompt">${prompt}</p>`}
-                          <div
-                              class="assistant-card assistant-answer"
-                              ref=${answerRef}
-                              onClick=${openAnswerLink}
-                              onScroll=${(event) => {
-                                  const box = event.currentTarget;
-
-                                  pinned.current =
-                                      box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-                              }}
-                          >
-                              ${
-                                  answer.trim() !== ""
-                                      ? html`<${Markdown}
-                                            text=${linkPipSessions(answer)}
-                                            cache=${!streaming}
-                                            conversationId=${pipId}
-                                        />`
-                                      : viewUnavailable
-                                        ? html`<p class="assistant-placeholder">
-                                              Sent to PiP. Live view isn’t ready yet — open PiP to follow the reply.
-                                          </p>`
-                                        : error === null &&
-                                          !aborted &&
-                                          html`<div class="assistant-working">
-                                              <${Spinner} hidden=${true} />
-                                              <span>${activity || "Thinking"}</span>
-                                          </div>`
-                              }
-                              ${aborted && html`<div class="assistant-meta muted">Stopped</div>`}
-                              ${error !== null && html`<div class="assistant-error">${error}</div>`}
-                              ${
-                                  approvals.length > 0 &&
-                                  html`<div class="assistant-approval" role="status">
-                                      <${Icon} name="shield" size=${14} />
-                                      <span>PiP waits for your approval: ${approvals[0].tool}</span>
-                                  </div>`
-                              }
-                          </div>`
-                      }
-                      <div class="assistant-controls">
-                          ${
-                              phase === "speaking" &&
-                              html`<button
-                                  type="button"
-                                  class="button assistant-stop"
-                                  aria-label="Stop speaking"
-                                  onClick=${stopSpeaking}
-                              >
-                                  <${Icon} name="stop" size=${15} />
-                                  <span>Stop</span>
-                              </button>`
-                          }
-                          <button
-                              type="button"
-                              ref=${holdRef}
-                              class=${`assistant-hold ${listening ? "active" : ""} ${holding ? "pressed" : ""}`}
-                              aria-pressed=${listening ? "true" : "false"}
-                              aria-disabled=${holdDisabled ? "true" : undefined}
-                              onPointerDown=${onHoldPointerDown}
-                              onPointerUp=${onHoldPointerEnd}
-                              onPointerCancel=${onHoldPointerEnd}
-                              onLostPointerCapture=${onHoldPointerEnd}
-                              onKeyDown=${onHoldKeyDown}
-                              onKeyUp=${onHoldKeyUp}
-                              onContextMenu=${(event) => event.preventDefault()}
-                          >
-                              <${Icon} name="mic" size=${18} />
-                              <span>
-                                  ${
-                                      listening
-                                          ? "Release to send"
-                                          : showAnswerCard || phase === "error"
-                                            ? "Hold to ask more"
-                                            : "Hold to talk"
-                                  }
-                              </span>
-                          </button>
-                          ${
-                              showAnswerCard &&
-                              html`<button
-                                  type="button"
-                                  class=${`button ${viewUnavailable ? "primary" : "ghost small"} assistant-open-pip`}
-                                  onClick=${() => {
-                                      closeAssistant();
-                                      openPip();
-                                  }}
-                              >
-                                  Open in PiP
-                              </button>`
-                          }
-                      </div>
-                      ${
-                          !touch &&
-                          html`<p class="assistant-hint">
-                              Hold <kbd>Alt</kbd>+<kbd>Space</kbd> or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> · <kbd>Esc</kbd> to close
-                          </p>`
-                      }`
+                phase !== "no-hush" &&
+                html`<footer class="assistant-foot">
+                    <p class="assistant-hint">
+                        <${HintContent} visualState=${visualState} />
+                    </p>
+                    <div class="assistant-foot-controls">
+                        <button
+                            type="button"
+                            ref=${holdRef}
+                            class=${`assistant-hold ${isListening ? "active" : ""} ${isHolding ? "pressed" : ""}`}
+                            aria-label=${holdLabel}
+                            aria-pressed=${isListening ? "true" : "false"}
+                            aria-disabled=${holdDisabled ? "true" : undefined}
+                            onPointerDown=${onHoldPointerDown}
+                            onPointerUp=${onHoldPointerEnd}
+                            onPointerCancel=${onHoldPointerEnd}
+                            onLostPointerCapture=${onHoldPointerEnd}
+                            onKeyDown=${onHoldKeyDown}
+                            onKeyUp=${onHoldKeyUp}
+                            onContextMenu=${(event) => event.preventDefault()}
+                        >
+                            <${Icon} name="mic" size=${22} />
+                        </button>
+                        ${
+                            phase === "speaking" &&
+                            html`<button
+                                type="button"
+                                class="assistant-stop"
+                                aria-label="Stop speaking"
+                                onClick=${stopSpeaking}
+                            >
+                                <${Icon} name="stop" size=${14} />
+                                <span>Stop</span>
+                            </button>`
+                        }
+                    </div>
+                </footer>`
             }
         </section>
     </div>`;
 }
 
-/** Mounted once in App: draws Assistant mode over everything when open, kept briefly to fade out. */
+/** Mounted once in App: recedes the app workspace and draws the full-screen Line surface while open. */
 export function AssistantHost() {
     const [snap, setSnap] = useState(getAssistantState);
 
     useEffect(() => subscribeAssistant(setSnap), []);
 
     const open = snap.phase !== "closed";
-    const [kept, leaving] = usePresence(open ? snap : null, 180);
+    const leaveMs = motionLevel() === "reduced" ? 180 : 420;
+    const [kept, leaving] = usePresence(open ? snap : null, leaveMs);
     const active = open ? snap : kept;
+
+    // Recede the app root while Assistant mode shows, and glide it back in reverse order when closing.
+    useLayoutEffect(() => {
+        const appRoot = document.querySelector('.layout[data-part="app"]');
+
+        if (!appRoot) {
+            return undefined;
+        }
+
+        let restoreTimer = null;
+
+        if (open) {
+            appRoot.classList.remove("assistant-restoring");
+            appRoot.classList.add("assistant-receded");
+        } else if (appRoot.classList.contains("assistant-receded")) {
+            appRoot.classList.remove("assistant-receded");
+            appRoot.classList.add("assistant-restoring");
+            const restoreMs = motionLevel() === "reduced" ? 200 : 480;
+
+            restoreTimer = setTimeout(() => {
+                appRoot.classList.remove("assistant-restoring");
+            }, restoreMs);
+        }
+
+        return () => {
+            if (restoreTimer !== null) {
+                clearTimeout(restoreTimer);
+            }
+        };
+    }, [open]);
+
+    useEffect(
+        () => () => {
+            const appRoot = document.querySelector('.layout[data-part="app"]');
+
+            appRoot?.classList.remove("assistant-receded", "assistant-restoring");
+        },
+        [],
+    );
 
     useBack(open, closeAssistant);
 

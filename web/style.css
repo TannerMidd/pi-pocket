@@ -284,6 +284,8 @@
     --space-y: 1;
     --space-x: 1;
     --leading: 1.65;
+    /* Display type for Assistant mode's live question (35px on phones, 48px on wide screens). */
+    --text-display: 35px;
 
     /* Motion: Omarchy's Hyprland curves, and its speeds in milliseconds. */
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* easeOutQuint */
@@ -343,6 +345,12 @@
     --space-y: 0.45;
     --space-x: 0.7;
     --leading: 1.4;
+}
+
+@media (min-width: 700px) {
+    :root {
+        --text-display: 48px;
+    }
 }
 
 /* Light themes: quieter text and the status colors darken toward the foreground, so they stay readable on light grounds. */
