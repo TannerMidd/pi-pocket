@@ -155,6 +155,12 @@ export async function extensionRoute(
         scope.close();
     }
 
+    if (result instanceof Response) {
+        await sendResponse(response, result, clientCancelled.signal, part.file, user);
+
+        return;
+    }
+
     let text: string | undefined;
 
     try {
@@ -169,6 +175,145 @@ export async function extensionRoute(
     }
 
     send(response, 200, text ?? "{}", "application/json");
+}
+
+function waitForDrain(response: ServerResponse, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || response.destroyed) {
+        return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+        const finish = () => {
+            response.off("drain", finish);
+            response.off("close", finish);
+            signal.removeEventListener("abort", finish);
+            resolve();
+        };
+
+        response.once("drain", finish);
+        response.once("close", finish);
+        signal.addEventListener("abort", finish, { once: true });
+    });
+}
+
+const ALLOWED_STREAM_HEADERS = new Set(["content-type", "content-disposition", "cache-control"]);
+
+function allowedStreamHeader(name: string): boolean {
+    return (
+        ALLOWED_STREAM_HEADERS.has(name) ||
+        (name.startsWith("x-") && name !== "x-content-type-options")
+    );
+}
+
+/** Stream a Web `Response` returned by an extension route handler, stopping promptly if the client disconnects. */
+async function sendResponse(
+    response: ServerResponse,
+    webResponse: Response,
+    signal: AbortSignal,
+    file: string,
+    user: User,
+): Promise<void> {
+    if (signal.aborted || response.destroyed) {
+        await webResponse.body?.cancel().catch(() => {});
+
+        return;
+    }
+
+    if (webResponse.status >= 300 && webResponse.status < 400) {
+        await webResponse.body?.cancel().catch(() => {});
+        failed(
+            response,
+            new Error(`a route cannot return a 3xx redirect response (got ${webResponse.status})`),
+            file,
+            user,
+        );
+
+        return;
+    }
+
+    const status =
+        Number.isInteger(webResponse.status) &&
+        webResponse.status >= 200 &&
+        webResponse.status <= 599
+            ? webResponse.status
+            : 200;
+    const headers: Record<string, string> = {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+    };
+
+    webResponse.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+
+        if (!allowedStreamHeader(lower)) {
+            return;
+        }
+
+        headers[lower] = value;
+    });
+
+    headers["content-type"] ??= "application/octet-stream";
+
+    response.writeHead(status, headers);
+    response.flushHeaders();
+
+    if (webResponse.body === null) {
+        if (!signal.aborted && !response.destroyed) {
+            response.end();
+        }
+
+        return;
+    }
+
+    const reader = webResponse.body.getReader();
+
+    const onAbort = () => {
+        void reader.cancel().catch(() => {});
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+        for (;;) {
+            if (signal.aborted || response.destroyed) {
+                await reader.cancel().catch(() => {});
+
+                return;
+            }
+
+            const { done, value } = await reader.read();
+
+            if (done) {
+                break;
+            }
+
+            if (value === undefined || value.byteLength === 0) {
+                continue;
+            }
+
+            if (signal.aborted || response.destroyed) {
+                await reader.cancel().catch(() => {});
+
+                return;
+            }
+
+            if (!response.write(value)) {
+                await waitForDrain(response, signal);
+            }
+        }
+
+        if (!signal.aborted && !response.destroyed) {
+            response.end();
+        }
+    } catch (error) {
+        if (!signal.aborted && !response.destroyed) {
+            console.error(`Extension ${file} stream failed:`, error);
+            response.destroy();
+        }
+    } finally {
+        signal.removeEventListener("abort", onAbort);
+        reader.releaseLock();
+    }
 }
 
 /**

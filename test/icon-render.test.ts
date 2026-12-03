@@ -239,3 +239,47 @@ test("a client that changes the colors in each request cannot keep the server dr
     // 20 drawings take less than 2 seconds, which allow 16 at most.
     assert.ok(statuses.filter((status) => status === 503).length >= 4, String(statuses));
 });
+
+test("web/manifest.webmanifest includes the Talk to PiP shortcut with valid icons, preserved by manifestFor", async () => {
+    const { manifestFor } = await import("../src/server/http/icon-route.ts");
+    const raw = readFileSync(new URL("../web/manifest.webmanifest", import.meta.url), "utf8");
+    const manifest = JSON.parse(raw) as {
+        shortcuts?: {
+            name: string;
+            url: string;
+            icons?: { src: string; sizes?: string; type?: string }[];
+        }[];
+    };
+
+    const talk = manifest.shortcuts?.find((each) => each.url === "/?assistant=1");
+
+    assert.ok(talk, "manifest defines a /?assistant=1 shortcut");
+    assert.equal(talk.name, "Talk to PiP");
+    assert.ok(Array.isArray(talk.icons) && talk.icons.length >= 1, "shortcut declares icons");
+
+    const pngIcon = talk.icons.find((icon) => icon.type === "image/png");
+    const svgIcon = talk.icons.find((icon) => icon.type === "image/svg+xml");
+
+    assert.ok(pngIcon, "shortcut has a PNG icon");
+    assert.equal(pngIcon.sizes, "96x96");
+    const pngBytes = readFileSync(new URL(`../web${pngIcon.src}`, import.meta.url));
+
+    assert.equal(decode(pngBytes).size, 96, "shortcut PNG icon decodes to 96x96");
+    assert.ok(svgIcon, "shortcut has an SVG icon");
+    const svgText = readFileSync(new URL(`../web${svgIcon.src}`, import.meta.url), "utf8");
+
+    assert.match(svgText, /<svg\b/);
+
+    const request = {
+        headers: { cookie: "pocket_icon=070707.000.b0b0b0.b6b6b6.b9b9b9" },
+    } as never;
+    const themed = JSON.parse(manifestFor(request, raw, dataDir)!) as {
+        shortcuts?: { name: string; url: string }[];
+    };
+
+    assert.deepEqual(
+        themed.shortcuts?.map(({ name, url }) => ({ name, url })),
+        [{ name: "Talk to PiP", url: "/?assistant=1" }],
+        "manifestFor preserves shortcuts when applying theme icon colors",
+    );
+});

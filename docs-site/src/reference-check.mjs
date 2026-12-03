@@ -117,6 +117,8 @@ export const PAGES = {
         "DictationSpec",
         "DictationRecognition",
         "DictationResultEvent",
+        "SpeechSpec",
+        "SpeechOptions",
         "FenceSpec",
         "MathInlineSpec",
         "FenceProps",

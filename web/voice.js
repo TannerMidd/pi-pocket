@@ -32,6 +32,10 @@ const recognizer = () => {
     return new Recognition();
 };
 
+/** Whether a module recognizer (such as Hush) is registered and this page can use the microphone. */
+export const moduleDictationAvailable = () =>
+    globalThis.isSecureContext !== false && fromModule() !== undefined;
+
 /** Whether the mic can work here: a recognizer, and a page browsers give the microphone to (https, or this machine). */
 export const voiceAvailable = () =>
     globalThis.isSecureContext !== false &&
@@ -46,6 +50,15 @@ const ERRORS = {
     network: "Dictation needs the network: the browser recognises speech on its own servers.",
     "language-not-supported": "This browser cannot recognise your language.",
 };
+
+/** Turn a recognizer's error event into human-readable words. */
+export function dictationErrorText(event) {
+    if (typeof event?.message === "string" && event.message !== "") {
+        return event.message;
+    }
+
+    return ERRORS[event?.error] ?? `Dictation stopped: ${event?.error ?? "unknown error"}.`;
+}
 
 /** The dictation that listens now: one at a time, in the whole app. */
 let current = null;
@@ -107,6 +120,38 @@ function join(before, words, after) {
     const head = before + start + said;
 
     return { value: head + end + after, at: head.length };
+}
+
+/**
+ * Read settled and still-coming words from a `SpeechRecognitionEvent.results` list starting at `from`.
+ * Returns the first unsettled index (`first`), the `settled` text, and the `interim` text.
+ */
+function readResults(results, from = 0) {
+    const list = results ?? [];
+    let first = from;
+
+    while (first < list.length && list[first]?.isFinal) {
+        first++;
+    }
+
+    const joinRange = (start, end) => {
+        const words = [];
+
+        for (let index = start; index < end; index++) {
+            const transcript = list[index]?.[0]?.transcript?.trim();
+
+            if (transcript) {
+                words.push(transcript);
+            }
+        }
+
+        return words.join(" ");
+    };
+
+    const settled = joinRange(from, first);
+    const interim = joinRange(first, list.length);
+
+    return { first, settled, interim };
 }
 
 /**
@@ -278,24 +323,7 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
                     }
 
                     // What is settled, then what may still change, from the first result not settled on.
-                    let first = from;
-
-                    while (first < results.length && results[first].isFinal) {
-                        first++;
-                    }
-
-                    const said = (start, end) => {
-                        const words = [];
-
-                        for (let index = start; index < end; index++) {
-                            words.push(results[index][0].transcript.trim());
-                        }
-
-                        return words.filter(Boolean).join(" ");
-                    };
-
-                    const settled = said(from, first);
-                    const coming = said(first, results.length);
+                    const { first, settled, interim: coming } = readResults(results, from);
                     const all = [settled, coming].filter(Boolean).join(" ");
                     const { value, at } = join(base.before, all, base.after);
                     // Where the words still coming start: after the settled ones and a space, or where all start.
@@ -403,6 +431,151 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
         toggle: () => dictation.toggle(),
         stop: (drop) => dictation.stop(drop),
     };
+}
+
+/**
+ * Start a standalone dictation session using ONLY a module recognizer (`pocket.dictation`, e.g. Hush), never the
+ * browser's cloud recognizer. Coordinates with composer dictation (`current`) so only one listens at a time.
+ * Returns `{ stop, abort }`, or null if no module recognizer is available or starting threw.
+ */
+export function startModuleDictation({ onResult, onLevel, onError, onEnd } = {}) {
+    const module = fromModule();
+
+    if (globalThis.isSecureContext === false || !module) {
+        return null;
+    }
+
+    let recognition;
+
+    try {
+        recognition = module.recognition();
+    } catch (error) {
+        onError?.({
+            error: "audio-capture",
+            message: `Dictation did not start: ${error?.message ?? error}`,
+        });
+
+        return null;
+    }
+
+    current?.stop(true);
+
+    let finished = false;
+    let aborted = false;
+    let settled = "";
+    let interim = "";
+
+    const handle = {
+        stop(drop = false) {
+            if (drop) {
+                this.abort();
+
+                return;
+            }
+
+            if (finished) {
+                return;
+            }
+
+            if (current === handle) {
+                current = null;
+            }
+
+            try {
+                recognition.stop();
+            } catch {
+                finish();
+            }
+        },
+        abort() {
+            if (finished) {
+                return;
+            }
+
+            aborted = true;
+            recognition.onresult = null;
+            recognition.onlevel = null;
+
+            if (current === handle) {
+                current = null;
+            }
+
+            try {
+                recognition.abort();
+            } catch {
+                // ignore abort failures
+            }
+
+            finish();
+        },
+    };
+
+    const finish = () => {
+        if (finished) {
+            return;
+        }
+
+        finished = true;
+
+        if (current === handle) {
+            current = null;
+        }
+
+        onLevel?.(0);
+        const text = [settled, interim].filter(Boolean).join(" ").trim();
+
+        onEnd?.({ text, aborted });
+    };
+
+    current = handle;
+    recognition.lang = navigator.language || "en-US";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    recognition.onlevel = (level) => {
+        if (!finished && !aborted && typeof level === "number" && Number.isFinite(level)) {
+            onLevel?.(Math.max(0, Math.min(1, level)));
+        }
+    };
+
+    recognition.onresult = (event) => {
+        if (finished || aborted) {
+            return;
+        }
+
+        const next = readResults(event?.results);
+
+        settled = next.settled;
+        interim = next.interim;
+        onResult?.({ settled, interim, text: [settled, interim].filter(Boolean).join(" ") });
+    };
+
+    recognition.onerror = (event) => {
+        if (!aborted) {
+            onError?.(event);
+        }
+    };
+
+    recognition.onend = () => {
+        finish();
+    };
+
+    try {
+        recognition.start();
+    } catch (error) {
+        if (current === handle) {
+            current = null;
+        }
+
+        onError?.({
+            error: "audio-capture",
+            message: `Dictation did not start: ${error?.message ?? error}`,
+        });
+
+        return null;
+    }
+
+    return handle;
 }
 
 /** The mic: starts dictation, and while it listens, stops it. None where the browser cannot recognise speech. */

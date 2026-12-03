@@ -156,3 +156,54 @@ test(
         assert.deepEqual(await modelTexts(app, session), [], "dictation never sends");
     },
 );
+
+test(
+    "a microphone that iOS ended gives a clear notice instead of listening to nothing",
+    real,
+    async (t) => {
+        await inPage(`
+        window.realGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async () => {
+            const context = new AudioContext();
+            const stream = context.createMediaStreamDestination().stream;
+
+            for (const track of stream.getAudioTracks()) {
+                track.stop();
+            }
+
+            return stream;
+        };
+        return "null";
+    `);
+
+        try {
+            await inPage(`document.querySelector(".composer .mic-button").click(); return "null"`);
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".composer .mic-button")?.getAttribute("aria-pressed") === "true")`,
+                    ),
+                "the mic listening",
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".composer .mic-button")?.getAttribute("aria-pressed") === "false")`,
+                    ),
+                "the mic stopped by itself",
+                10_000,
+            );
+
+            const notices = await inPage<string>(
+                `return JSON.stringify(document.querySelector(".notices")?.textContent ?? "")`,
+            );
+
+            t.diagnostic(`notice: ${notices}`);
+            assert.match(notices, /microphone was turned off/);
+        } finally {
+            await inPage(
+                `navigator.mediaDevices.getUserMedia = window.realGetUserMedia; return "null"`,
+            );
+        }
+    },
+);

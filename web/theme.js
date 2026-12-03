@@ -113,6 +113,10 @@ const DEFAULTS = {
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: [],
+    /** Assistant mode: hold Alt+Space (or Alt+Shift+Space) to talk to PiP in a dimmed voice overlay. On by default. */
+    assistantMode: true,
+    /** Spoken replies in Assistant mode, when a speech extension (`pocket.speech`) is active. Off by default. */
+    assistantSpeak: false,
 };
 
 function readJson(key, fallback) {
@@ -233,8 +237,8 @@ function morph(change) {
         motionLevel() !== "fluid" ||
         typeof document.startViewTransition !== "function" ||
         document.visibilityState !== "visible" ||
-        // The windows would draw over a sheet or the launcher while they move: with one open, change at once.
-        document.querySelector(".overlay, .launcher-overlay")
+        // The windows would draw over a sheet, the launcher, or Assistant mode while they move: change at once.
+        document.querySelector(".overlay, .launcher-overlay, .assistant-overlay")
     ) {
         return false;
     }

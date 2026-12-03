@@ -1,6 +1,16 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    AssistantHost,
+    assistantEnabled,
+    closeAssistant,
+    handleAssistantBlur,
+    handleAssistantKeyDown,
+    handleAssistantKeyUp,
+    isAssistantOpen,
+    openAssistant,
+} from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
@@ -669,8 +679,9 @@ function App() {
         />
         <${QuoteReplyButton} />
         <${LauncherHost} />
-        <${Notices} />
-    </div>`;
+    </div>
+    <${AssistantHost} />
+    <${Notices} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
@@ -745,6 +756,32 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
+        if (event.code === "Space" && (event.altKey || event.getModifierState?.("AltGraph"))) {
+            console.debug(
+                "Assistant shortcut ignored:",
+                !store.state.me ? "not signed in" : "defaultPrevented",
+            );
+        }
+
+        return;
+    }
+
+    // Esc always closes Assistant mode first (cancelling listening or stopping spoken replies).
+    if (event.key === "Escape" && isAssistantOpen()) {
+        event.preventDefault();
+        closeAssistant();
+
+        return;
+    }
+
+    // Assistant mode: hold Alt+Space (or Alt+Shift+Space) everywhere, including text fields and macOS Option+Space.
+    // Also releases a keyboard hold if a later key event arrives without altKey (lost keyup).
+    if (handleAssistantKeyDown(event)) {
+        return;
+    }
+
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc and Alt+Space ran above).
+    if (isAssistantOpen()) {
         return;
     }
 
@@ -964,8 +1001,17 @@ function stopOnSecondEscape() {
 
 const altUp = () => delete document.documentElement.dataset.alt;
 
-addEventListener("keyup", (event) => event.key === "Alt" && altUp());
-addEventListener("blur", altUp);
+addEventListener("keyup", (event) => {
+    handleAssistantKeyUp(event);
+
+    if (event.key === "Alt") {
+        altUp();
+    }
+});
+addEventListener("blur", () => {
+    altUp();
+    handleAssistantBlur();
+});
 
 // The whole tree re-renders from the store; Preact's diff keeps that cheap. Batched per microtask.
 startTheme();
@@ -1038,6 +1084,37 @@ if (new URLSearchParams(location.search).has("pip")) {
             openPip();
         }
     });
+}
+
+// Home-screen shortcut: `/?assistant=1` opens Assistant mode ready (never listening without a gesture), then cleans
+// the parameter from the URL with `history.replaceState`.
+{
+    const params = new URLSearchParams(location.search);
+
+    if (params.has("assistant")) {
+        params.delete("assistant");
+        const nextSearch = params.toString();
+
+        replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
+
+        const openWhenReady = () => {
+            if (store.state.me && store.state.server) {
+                stop();
+
+                if (assistantEnabled()) {
+                    openAssistant();
+                } else if (pipAvailable()) {
+                    notify("info", "Assistant mode is turned off in App settings.");
+                } else {
+                    notify("info", "Assistant mode needs PiP.");
+                }
+            }
+        };
+
+        const stop = store.subscribe(openWhenReady);
+
+        openWhenReady();
+    }
 }
 
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).

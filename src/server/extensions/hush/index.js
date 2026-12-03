@@ -6,6 +6,19 @@ export const pocketApi = 2;
 /** About this much audio goes in one request, and at most one request is on its way at a time. */
 const SEND_SAMPLES = 16_000 / 4;
 const MAX_SAMPLES = 16_000 * 3;
+/** A microphone that sends no samples for this long has stopped (iOS ends it when the phone locks). */
+const SILENT_MIC_MS = 2500;
+
+/** Sets the iOS audio session type (Safari 16.4 and later); does nothing elsewhere. */
+function setAudioSession(type) {
+    try {
+        if (navigator.audioSession && navigator.audioSession.type !== type) {
+            navigator.audioSession.type = type;
+        }
+    } catch {
+        // Not supported here.
+    }
+}
 
 function base64(samples) {
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
@@ -24,6 +37,7 @@ class HushRecognition {
     continuous = true;
     interimResults = true;
     onresult = null;
+    onlevel = null;
     onerror = null;
     onend = null;
 
@@ -76,6 +90,7 @@ class HushRecognition {
                     this.#queued += last.length;
                 }
 
+                this.onlevel?.(0);
                 this.#release();
                 this.#send();
             }
@@ -100,6 +115,10 @@ class HushRecognition {
     async #record() {
         let media;
 
+        // iOS: a spoken reply leaves the session on "playback" (and a phone that locked mid-reply never switched it
+        // back), where the microphone hears nothing. Recording needs "play-and-record"; it goes back to "auto" after.
+        setAudioSession("play-and-record");
+
         try {
             media = await navigator.mediaDevices.getUserMedia({
                 audio: {
@@ -112,6 +131,7 @@ class HushRecognition {
         } catch (error) {
             const blocked = error?.name === "NotAllowedError" || error?.name === "SecurityError";
 
+            setAudioSession("auto");
             this.#fail(blocked ? "not-allowed" : "audio-capture");
 
             return;
@@ -122,12 +142,45 @@ class HushRecognition {
         // Safari starts a context suspended when the permission prompt took the tap.
         context.resume().catch(() => {});
 
+        // A microphone iOS ended (the phone locked) or that gives no samples at all must say so, rather than
+        // listen to nothing until the person lets go.
+        let heard = false;
+        const live = () =>
+            media.getAudioTracks().some((track) => track.readyState === "live" && !track.muted);
+
+        const check = () => {
+            if (this.#stopping) {
+                return;
+            }
+
+            if (!live()) {
+                this.#fail(
+                    "audio-capture",
+                    "The microphone was turned off, as phones do when the screen locks. Start again to turn it back on.",
+                );
+            } else if (!heard) {
+                this.#fail(
+                    "audio-capture",
+                    "The microphone gives no sound. Close the app fully, open it again, and start again.",
+                );
+            }
+        };
+
+        const silentTimer = setTimeout(check, SILENT_MIC_MS);
+
+        for (const track of media.getAudioTracks()) {
+            track.addEventListener("ended", check);
+        }
+
         this.#release = () => {
+            clearTimeout(silentTimer);
+
             for (const track of media.getTracks()) {
                 track.stop();
             }
 
             context.close().catch(() => {});
+            setAudioSession("auto");
 
             this.#release = () => {};
         };
@@ -149,7 +202,24 @@ class HushRecognition {
         this.#capture = capture;
 
         capture.port.onmessage = ({ data }) => {
+            heard = true;
+
             if (!this.#stopping) {
+                if (typeof this.onlevel === "function" && data.length > 0) {
+                    let sum = 0;
+
+                    for (let index = 0; index < data.length; index++) {
+                        const sample = data[index] / 0x8000;
+
+                        sum += sample * sample;
+                    }
+
+                    const rms = Math.sqrt(sum / data.length);
+
+                    // Scale typical speech RMS (~0.01–0.25) into a smooth 0..1 visual level.
+                    this.onlevel(Math.min(1, rms * 4));
+                }
+
                 this.#chunks.push(data);
                 this.#queued += data.length;
                 this.#send();
@@ -251,6 +321,7 @@ class HushRecognition {
     #finish() {
         if (!this.#ended) {
             this.#ended = true;
+            this.onlevel?.(0);
             this.#forget();
             this.onend?.();
         }

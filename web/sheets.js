@@ -147,7 +147,7 @@ let focusRoot = null;
 let lastFocus = null;
 
 addEventListener("focusin", (event) => {
-    if (!event.target.closest?.(".sheet-host, .launcher-overlay")) {
+    if (!event.target.closest?.(".sheet-host, .launcher-overlay, .assistant-overlay")) {
         lastFocus = event.target;
     }
 });

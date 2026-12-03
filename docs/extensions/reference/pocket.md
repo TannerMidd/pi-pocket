@@ -612,7 +612,17 @@ dictation(spec: DictationSpec): Added<DictationSpec>;
 
 Since 0.32.0 · Experimental
 
-Gives the mic in the message boxes, the session's and PiP's, a recognizer of the module's: a speech engine on the server, say, in place of the browser's own speech recognition (which Chrome runs on Google's servers). While one is added, the mic, Alt+V, and the **⋯** sheet's Dictate use it, and the mic shows in browsers with no speech recognition of their own, such as Firefox; its tooltip says "Dictate with" and the `label`. When two modules give one, the first in the server's order of modules is used. `remove` gives the mic back to the browser's recognition; a dictation already listening goes on until it stops. The app does the rest as it does with the browser's: words at the caret, the draft, the notices. See [`DictationSpec`](#dictationspec) and [`DictationRecognition`](#dictationrecognition).
+Gives the mic in the message boxes, the session's and PiP's, a recognizer of the module's: a speech engine on the server, say, in place of the browser's own speech recognition (which Chrome runs on Google's servers). While one is added, the mic, Alt+V, and the **⋯** sheet's Dictate use it, and the mic shows in browsers with no speech recognition of their own, such as Firefox; its tooltip says "Dictate with" and the `label`. Assistant mode also listens exclusively through a module's recognizer. When two modules give one, the first in the server's order of modules is used. `remove` gives the mic back to the browser's recognition; a dictation already listening goes on until it stops. The app does the rest as it does with the browser's: words at the caret, the draft, the notices. See [`DictationSpec`](#dictationspec) and [`DictationRecognition`](#dictationrecognition).
+
+### `speech`
+
+```ts
+speech(spec: SpeechSpec): Added<SpeechSpec>;
+```
+
+Since 0.32.0 · Experimental
+
+Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP answers in Assistant mode, the app calls `prepare(text)` once when PiP's answer first starts streaming (with the plain text so far, so a server-backed speech engine can warm up), and when the answer completes converts the finished answer to plain text (Markdown stripped, fenced code blocks replaced by `(code)`, links replaced by their text, capped at about 2,000 characters) and calls `speak(text, { signal, onlevel })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. A provider may call `onlevel` with a `0`–`1` level about 30 times a second so the waveform follows the voice; without it, the strands move in a gentle synthetic rhythm. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
 
 ### `fence`
 
@@ -1270,6 +1280,7 @@ interface DictationRecognition {
     continuous: boolean;
     interimResults: boolean;
     onresult: ((event: DictationResultEvent) => void) | null;
+    onlevel?: ((level: number) => void) | null;
     onerror: ((event: { error: string; message?: string }) => void) | null;
     onend: (() => void) | null;
     start(): void;
@@ -1280,9 +1291,10 @@ interface DictationRecognition {
 
 Since 0.32.0 · Experimental
 
-The part of the Web Speech API's [`SpeechRecognition`](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) that dictation uses, so a module can give an object of its own. The app sets `lang` (the browser's language), `continuous` and `interimResults` (both `true`), and the three handlers, then calls `start`.
+The part of the Web Speech API's [`SpeechRecognition`](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) that dictation uses, so a module can give an object of its own. The app sets `lang` (the browser's language), `continuous` and `interimResults` (both `true`), and the handlers, then calls `start`.
 
 - `onresult`: give it every result so far, each time one comes or changes. Settled results (`isFinal`) come first, in order, and do not change; the last ones may change until they settle.
+- `onlevel`: optional voice-energy reading from `0` to `1` while listening, so Assistant mode's visual reacts to the microphone without opening a second stream.
 - `onerror`: give it a Web Speech API code (`"not-allowed"`, `"audio-capture"`, `"no-speech"`, `"network"`) and, if you want, `message`, the words the notice shows. `"aborted"` shows nothing.
 - `onend`: call it once, when it stops listening, after the last results.
 - `stop`: stop listening, settle what is still coming, give it as results, then call `onend`.
@@ -1299,6 +1311,40 @@ interface DictationResultEvent {
 Since 0.32.0 · Experimental
 
 - `results`: every result so far, as a `SpeechRecognitionResultList` has them: each has `isFinal`, and its first alternative's `transcript`.
+
+### `SpeechSpec`
+
+```ts
+interface SpeechSpec {
+    id: string;
+    label: string;
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
+    unlock?: () => void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `id`: the provider's id in the module.
+- `label`: its name, shown in App settings beside **Spoken replies**.
+- `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Rejecting with an error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
+- `prepare`: optional hint called once when PiP's answer first starts streaming (with the plain text so far) to warm up a server-backed engine, and called with `{ prefetch: true }` when the rest of a tool-using reply completes while an acknowledgement is still playing so the second part can pre-fetch immediately.
+- `unlock`: optional hook called synchronously inside user gestures (holding to talk or turning **Spoken replies** on) so a Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+
+### `SpeechOptions`
+
+```ts
+interface SpeechOptions {
+    signal: AbortSignal;
+    onlevel?: (level: number) => void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `signal`: aborted when the user stops speech, presses Escape, closes Assistant mode, or starts a follow-up.
+- `onlevel`: optional callback a provider can call with a `0`–`1` output level about 30 times a second so Assistant mode's waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
 
 ### `ComposerBox`
 

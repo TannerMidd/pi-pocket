@@ -1,5 +1,6 @@
 // The menu: what can be done in this session and in the app.
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { assistantEnabled, openAssistant } from "../assistant-mode.js";
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
@@ -28,12 +29,13 @@ import {
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
-import { isPinned, lookLabel, togglePin } from "../theme.js";
+import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
+import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable } from "./branch.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath } from "../ui.js";
+import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -482,6 +484,18 @@ function overview(places) {
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
+            assistantEnabled() &&
+                menuRow(
+                    "Assistant",
+                    () => {
+                        closeSheet();
+                        openAssistant();
+                    },
+                    {
+                        icon: "mic",
+                        hint: touch ? "Hold to talk to PiP" : "Hold Alt+Space or Alt+Shift+Space",
+                    },
+                ),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
                 icon: "palette",
                 next: true,
@@ -655,10 +669,16 @@ function commands() {
     ];
 }
 
+const ASSISTANT_HELP =
+    "Hold Alt+Space or Alt+Shift+Space anywhere (including in text fields; Option+Space on macOS) to talk to PiP with Hush. Some systems (Windows, some Linux window managers) take Alt+Space for the window menu, so a browser tab may never see it.";
+
 function settings() {
     const { me, server } = store.state;
     const embedder = hostMenu();
     const owner = me?.role === "owner";
+    const p = prefs();
+    const speech = speechProvider();
+    const hasSpeech = speechAvailable();
 
     return [
         menuGroup("Preferences", [
@@ -679,6 +699,46 @@ function settings() {
                     "Pi finished, approvals, chat",
                 ),
         ]),
+        pipAvailable() &&
+            menuGroup("Assistant mode", [
+                html`<div class="sheet-list">
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Assistant mode</span>
+                            <span>${ASSISTANT_HELP}</span>
+                        </div>
+                        <${Switch}
+                            on=${p.assistantMode !== false}
+                            label="Assistant mode"
+                            onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
+                        />
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Spoken replies</span>
+                            <span>
+                                ${
+                                    hasSpeech
+                                        ? `Speak PiP's completed replies with ${speech.label}`
+                                        : "Unavailable: no speech extension is active"
+                                }
+                            </span>
+                        </div>
+                        <${Switch}
+                            on=${hasSpeech && p.assistantSpeak === true}
+                            disabled=${!hasSpeech || p.assistantMode === false}
+                            label="Spoken replies"
+                            onChange=${() => {
+                                if (!p.assistantSpeak) {
+                                    unlockSpeech();
+                                }
+
+                                setPrefs({ assistantSpeak: !p.assistantSpeak });
+                            }}
+                        />
+                    </div>
+                </div>`,
+            ]),
         menuGroup("Administration", [
             collab()
                 ? item(

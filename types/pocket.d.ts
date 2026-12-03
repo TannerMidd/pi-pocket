@@ -1552,6 +1552,9 @@ export interface ConversationWebRequest extends WebRequest {
 
 /**
  * Answers a route's requests. The value it returns goes back as JSON (`undefined` as `{}`).
+ * Since 0.32.0 (experimental), a handler can also return a Web `Response` to stream binary or chunked data; only
+ * `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded and `3xx` statuses are
+ * refused with a `500`.
  * @since 0.14.0
  */
 export type WebHandler = (request: WebRequest) => unknown;
@@ -2832,6 +2835,13 @@ export interface DictationRecognition {
      */
     onresult: ((event: DictationResultEvent) => void) | null;
     /**
+     * Optional normalized microphone level (`0` to `1`), called while listening so visuals such as Assistant mode can
+     * react to the voice without opening a second microphone stream.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: ((level: number) => void) | null;
+    /**
      * Gets an error: a Web Speech API code such as `"not-allowed"` or `"audio-capture"`, and words of its own if it
      * wants. `"aborted"` shows nothing.
      * @since 0.32.0
@@ -2876,6 +2886,70 @@ export interface DictationResultEvent {
      * @experimental
      */
     results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+
+/**
+ * A speech provider for Assistant mode's spoken replies. When several modules register one, the first in the server's
+ * order is used.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechSpec {
+    /**
+     * The provider's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, shown in App settings beside Spoken replies.
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Speaks plain text (Markdown stripped, code blocks replaced by `(code)`, capped at about 2,000 characters).
+     * Resolves when playback finishes; aborting `options.signal` must stop playback at once.
+     * @since 0.32.0
+     * @experimental
+     */
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    /**
+     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far) so a
+     * server-backed speech engine can warm up, and with `{ prefetch: true }` when a second spoken part is ready
+     * while an earlier acknowledgement is still playing so playback can continue without a gap.
+     * @since 0.32.0
+     * @experimental
+     */
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
+    /**
+     * Optional hook called synchronously inside user gestures (holding to talk or turning Spoken replies on) so a
+     * Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+     * @since 0.32.0
+     * @experimental
+     */
+    unlock?: () => void;
+}
+
+/**
+ * Options passed to `SpeechSpec.speak`.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechOptions {
+    /**
+     * Aborted when the user clicks Stop, presses Escape, closes Assistant mode, or starts a follow-up.
+     * @since 0.32.0
+     * @experimental
+     */
+    signal: AbortSignal;
+    /**
+     * Optional callback for the spoken output level (`0` to `1`, around 30 times a second) so Assistant mode's
+     * waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: (level: number) => void;
 }
 
 /**
@@ -3463,6 +3537,12 @@ export interface Pocket {
      * @experimental
      */
     dictation(spec: DictationSpec): Added<DictationSpec>;
+    /**
+     * Registers a speech provider for spoken replies in Assistant mode.
+     * @since 0.32.0
+     * @experimental
+     */
+    speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

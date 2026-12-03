@@ -16,6 +16,7 @@ import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
+import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { markRead, setArchived, toggleBoard } from "./sessions.js";
@@ -469,6 +470,14 @@ function actionItems() {
             icon: "pip",
             keys: "Alt A",
             run: () => openPip(),
+        },
+        assistantEnabled() && {
+            label: "Assistant",
+            detail: "talk to PiP by voice with Hush",
+            keywords: "voice assistant mode speak talk hush",
+            icon: "mic",
+            keys: "Alt Space",
+            run: () => openAssistant(),
         },
         {
             label: "Running now",

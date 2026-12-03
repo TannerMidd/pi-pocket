@@ -1,4 +1,5 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
+import { startTouchHold } from "./assistant-hold.js";
 import { extensionRailItems } from "./extension-ui.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
@@ -221,7 +222,18 @@ export function PinnedRailShortcuts({ compact = false, onPick = null }) {
             aria-label=${ariaLabel}
             aria-pressed=${item.toggles ? item.open : undefined}
             onFocus=${scrollFocusedIntoView}
-            onPointerDown=${item.onPointerDown}
+            onPointerDown=${(event) => {
+                item.onPointerDown?.(event);
+
+                if (item.id === "core:pip") {
+                    startTouchHold(event, {
+                        onBeforeStart: () => {
+                            onPick?.();
+                            closeSheet();
+                        },
+                    });
+                }
+            }}
             onClick=${() => {
                 onPick?.();
                 item.onClick();

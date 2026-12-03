@@ -905,8 +905,9 @@ export interface ConversationWebRequest extends WebRequest {
 }
 
 /**
- * What a route answers: a value sent as JSON (undefined sends `{}`). An error made with `web.error` answers with its
- * status and words; any other throw is a 500, whose words only the owner sees.
+ * What a route answers: a value sent as JSON (undefined sends `{}`), or a Web `Response` for binary or streamed
+ * answers. An error made with `web.error` answers with its status and words; any other throw is a 500, whose words
+ * only the owner sees.
  */
 export type WebHandler = (request: WebRequest) => unknown;
 
