@@ -13396,8 +13396,42 @@ textarea.notes {
     margin-top: 10px;
 }
 
-.spend-team > .spend-row:not(.spend-team-total) {
+.spend-team-members > .spend-row {
     padding-inline-start: 24px;
+}
+
+.spend-team-title {
+    cursor: pointer;
+}
+
+.spend-team-title .muted {
+    margin-inline-start: 6px;
+    font-weight: 400;
+}
+
+.spend-team-toggle {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+}
+
+.spend-team-toggle:hover {
+    background: var(--hover);
+}
+
+.spend-team-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
 }
 
 .spend-team .grow {
@@ -24156,6 +24190,12 @@ button.live-why.open {
         min-height: 40px;
         width: 40px;
         height: 40px;
+    }
+
+    .spend-team-toggle {
+        width: 44px;
+        height: 44px;
+        margin: -12px -8px -12px -12px;
     }
 
     .spend-change {

@@ -2927,7 +2927,7 @@ test(
         };
 
         const expected = [
-            ["Team total", "$5.00"],
+            ["Team total 2 sessions", "$5.00"],
             ["Plan the release", "$2.00"],
             ["Review the release", "$3.00"],
             ["Other work", "$2.00"],
@@ -2935,6 +2935,9 @@ test(
 
         await open();
         await until(async () => (await rows()).length > 0, "the spend rows");
+        assert.deepEqual(await rows(), [expected[0], expected[3]], "a team starts collapsed");
+        await tap(".spend-team-toggle");
+        await until(async () => (await rows()).length === 4, "the members");
         assert.deepEqual(await rows(), expected);
         assert.equal(await fits(), true, "the amounts and controls fit on a phone");
         await tap('button[aria-label="Change team limit for Plan the release"]');
@@ -2975,6 +2978,75 @@ test(
         await open();
         await until(async () => (await rows()).length > 0, "the legacy summary");
         assert.deepEqual(await rows(), [["Plan the release", "$5.00"], ...expected.slice(2)]);
+    },
+);
+
+test(
+    "a Spend team opens and closes, remembers it across a reload, and its limit does not toggle it",
+    real,
+    async (t) => {
+        await fresh();
+        const members = [
+            { id: 9001, title: "Lead work", spent: 2 },
+            { id: 9002, title: "Member work", spent: 3 },
+        ];
+
+        t.mock.method(app.spend, "summary", () => ({
+            total: 5,
+            people: [],
+            sessions: members,
+            teams: [{ lead: 9001, spent: 5, members }],
+        }));
+        const open = () =>
+            page.evaluate(`(await import("/store.js")).openSheet({ type: "spend" })`);
+        const state = () =>
+            inPage<{ expanded: string | null; members: number; controls: string | null }>(`
+                const button = document.querySelector(".spend-team-toggle");
+                const panel = document.getElementById(button?.getAttribute("aria-controls") ?? "");
+
+                return JSON.stringify({
+                    expanded: button?.getAttribute("aria-expanded") ?? null,
+                    members: panel?.hidden ? 0 : (panel?.querySelectorAll(".spend-row").length ?? 0),
+                    controls: panel?.id ?? null,
+                });
+            `);
+        const showing = async (expanded: string, members: number, what: string) =>
+            until(async () => {
+                const now = await state();
+
+                return now.expanded === expanded && now.members === members;
+            }, what);
+
+        await open();
+        await showing("false", 0, "a team starts collapsed");
+        assert.equal((await state()).controls, "spend-team-9001");
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".spend-team-total").textContent.includes("2 sessions"))`,
+            ),
+            true,
+            "the member count shows",
+        );
+        await tap(".spend-team-toggle");
+        await showing("true", 2, "the toggle shows the members");
+
+        await tap('button[aria-label="Change team limit for Lead work"]');
+        await tap('.limit-edit button[aria-label="Cancel"]');
+        await showing("true", 2, "the limit control does not toggle");
+
+        await page.evaluate(`document.querySelector(".spend-team-title").click()`);
+        await showing("false", 0, "the title closes it");
+        await page.evaluate(`document.querySelector(".spend-team-title").click()`);
+        await showing("true", 2, "the title opens it");
+
+        await page.navigate(`${base}/`);
+        await open();
+        await showing("true", 2, "an open team stays open after a reload");
+        await tap(".spend-team-toggle");
+        await showing("false", 0, "the toggle closes it");
+        await page.navigate(`${base}/`);
+        await open();
+        await showing("false", 0, "a closed team stays closed after a reload");
     },
 );
 
