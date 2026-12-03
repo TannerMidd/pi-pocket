@@ -38,7 +38,6 @@ type Voice = {
     toggleDictation: () => boolean;
     voiceAvailable: () => boolean;
     moduleDictationAvailable: () => boolean;
-    moduleDictationLabel: () => string | null;
     startModuleDictation: (callbacks?: {
         onResult?: (data: { settled: string; interim: string; text: string }) => void;
         onLevel?: (level: number) => void;
@@ -323,7 +322,6 @@ test("startModuleDictation uses only a module recognizer and forwards levels and
 
     voice.setDictations(() => []);
     assert.equal(voice.moduleDictationAvailable(), false);
-    assert.equal(voice.moduleDictationLabel(), null);
     assert.equal(voice.startModuleDictation(), null);
     assert.equal(recognitions.length, before, "never falls back to browser SpeechRecognition");
 
@@ -368,7 +366,6 @@ test("startModuleDictation uses only a module recognizer and forwards levels and
 
     try {
         assert.equal(voice.moduleDictationAvailable(), true);
-        assert.equal(voice.moduleDictationLabel(), "Hush");
 
         const levels: number[] = [];
         const partials: string[] = [];

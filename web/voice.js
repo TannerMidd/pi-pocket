@@ -36,9 +36,6 @@ const recognizer = () => {
 export const moduleDictationAvailable = () =>
     globalThis.isSecureContext !== false && fromModule() !== undefined;
 
-/** The active module recognizer's label, or null when none is registered. */
-export const moduleDictationLabel = () => fromModule()?.label ?? null;
-
 /** Whether the mic can work here: a recognizer, and a page browsers give the microphone to (https, or this machine). */
 export const voiceAvailable = () =>
     globalThis.isSecureContext !== false &&
@@ -123,6 +120,38 @@ function join(before, words, after) {
     const head = before + start + said;
 
     return { value: head + end + after, at: head.length };
+}
+
+/**
+ * Read settled and still-coming words from a `SpeechRecognitionEvent.results` list starting at `from`.
+ * Returns the first unsettled index (`first`), the `settled` text, and the `interim` text.
+ */
+function readResults(results, from = 0) {
+    const list = results ?? [];
+    let first = from;
+
+    while (first < list.length && list[first]?.isFinal) {
+        first++;
+    }
+
+    const joinRange = (start, end) => {
+        const words = [];
+
+        for (let index = start; index < end; index++) {
+            const transcript = list[index]?.[0]?.transcript?.trim();
+
+            if (transcript) {
+                words.push(transcript);
+            }
+        }
+
+        return words.join(" ");
+    };
+
+    const settled = joinRange(from, first);
+    const interim = joinRange(first, list.length);
+
+    return { first, settled, interim };
 }
 
 /**
@@ -294,24 +323,7 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
                     }
 
                     // What is settled, then what may still change, from the first result not settled on.
-                    let first = from;
-
-                    while (first < results.length && results[first].isFinal) {
-                        first++;
-                    }
-
-                    const said = (start, end) => {
-                        const words = [];
-
-                        for (let index = start; index < end; index++) {
-                            words.push(results[index][0].transcript.trim());
-                        }
-
-                        return words.filter(Boolean).join(" ");
-                    };
-
-                    const settled = said(from, first);
-                    const coming = said(first, results.length);
+                    const { first, settled, interim: coming } = readResults(results, from);
                     const all = [settled, coming].filter(Boolean).join(" ");
                     const { value, at } = join(base.before, all, base.after);
                     // Where the words still coming start: after the settled ones and a space, or where all start.
@@ -531,26 +543,10 @@ export function startModuleDictation({ onResult, onLevel, onError, onEnd } = {})
             return;
         }
 
-        const results = event?.results ?? [];
-        const finals = [];
-        const partials = [];
+        const next = readResults(event?.results);
 
-        for (let index = 0; index < results.length; index++) {
-            const transcript = results[index]?.[0]?.transcript?.trim();
-
-            if (!transcript) {
-                continue;
-            }
-
-            if (results[index].isFinal) {
-                finals.push(transcript);
-            } else {
-                partials.push(transcript);
-            }
-        }
-
-        settled = finals.join(" ");
-        interim = partials.join(" ");
+        settled = next.settled;
+        interim = next.interim;
         onResult?.({ settled, interim, text: [settled, interim].filter(Boolean).join(" ") });
     };
 

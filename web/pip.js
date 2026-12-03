@@ -137,6 +137,8 @@ let seq = 0;
 let watchers = 0;
 /** The connection the panel's last "open" went to: a new one (a reconnect) is told again. */
 let toldConnection = null;
+/** The connection whose last "open" failed: avoid retrying in a loop until reconnect or an explicit open/retry. */
+let failedConnection = null;
 /** The server's answer to the last "open": PiP's state, with its conversation's id. */
 let opening = null;
 /** PiP's box is to take the focus as it shows, also on a phone (`focusComposer`). */
@@ -153,9 +155,17 @@ function tellServer(on) {
         return Promise.resolve(null);
     }
 
+    if (on) {
+        failedConnection = null;
+    }
+
     toldConnection = on ? connection : null;
     const asked = api("pip", { connection, on, seq: ++seq }).then(
         (answer) => {
+            if (failedConnection === connection) {
+                failedConnection = null;
+            }
+
             if (answer.pip) {
                 store.set({ pip: answer.pip });
             }
@@ -164,9 +174,15 @@ function tellServer(on) {
         },
         (error) => {
             if (on) {
+                failedConnection = connection;
+
+                if (opening === asked) {
+                    opening = null;
+                }
+
                 if (store.state.pipOpen) {
                     closePip();
-                } else {
+                } else if (toldConnection === connection) {
                     toldConnection = null;
                 }
 
@@ -191,7 +207,12 @@ function tellServer(on) {
 export function watchPip() {
     watchers++;
 
-    if (pipAvailable() && store.state.streamId && store.state.streamId !== toldConnection) {
+    if (
+        pipAvailable() &&
+        store.state.streamId &&
+        store.state.streamId !== toldConnection &&
+        store.state.streamId !== failedConnection
+    ) {
         tellServer(true);
     }
 
@@ -224,7 +245,11 @@ export async function waitForPipView(timeoutMs = 1500) {
         return true;
     }
 
-    if (store.state.streamId && store.state.streamId !== toldConnection) {
+    if (
+        store.state.streamId &&
+        store.state.streamId !== toldConnection &&
+        store.state.streamId !== failedConnection
+    ) {
         void tellServer(true);
     }
 
@@ -289,7 +314,7 @@ store.subscribe((state) => {
 
     if (board && state.pip?.endedAt !== undefined) {
         // Its conversation in view counts as seen, as the panel does.
-        markSeen();
+        markPipSeen();
     }
 
     const now = pipPlace();
@@ -333,7 +358,11 @@ store.subscribe((state) => {
         } else if (toldConnection !== null) {
             tellServer(false);
         }
-    } else if (state.streamId && state.streamId !== toldConnection) {
+    } else if (
+        state.streamId &&
+        state.streamId !== toldConnection &&
+        state.streamId !== failedConnection
+    ) {
         tellServer(true);
     }
 });
@@ -345,8 +374,8 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
     }
 });
 
-/** PiP's answers seen up to now: what the panel last showed, by the server's clock. */
-function markSeen() {
+/** PiP's answers seen up to now: what the panel or Assistant mode last showed, by the server's clock. */
+export function markPipSeen() {
     const ended = store.state.pip?.endedAt;
 
     if (ended !== undefined && ended > Number(localStorage.getItem(SEEN_KEY) ?? 0)) {
@@ -454,6 +483,11 @@ export function openPip(text) {
         return Promise.resolve();
     }
 
+    // An explicit open retries even if an earlier watch failed on this connection.
+    if (failedConnection === store.state.streamId) {
+        failedConnection = null;
+    }
+
     // PiP's box takes it as it shows, in either place.
     if (text) {
         store.set({ pipDraft: { text, n: (store.state.pipDraft?.n ?? 0) + 1 } });
@@ -506,7 +540,7 @@ export function closePip() {
     }
 
     sessionStorage.removeItem(OPEN_KEY);
-    markSeen();
+    markPipSeen();
     store.set({ pipOpen: false });
 
     if (!pipWanted()) {
@@ -584,11 +618,47 @@ export async function askPipFrom(source, text, send) {
     return { ok: true, sent: await askPip(words) };
 }
 
+/** Put `text` in PiP's box without opening PiP (after what is already there), so failed sends are not lost. */
+export function savePipDraft(text) {
+    const trimmed = String(text ?? "").trim();
+
+    if (trimmed === "") {
+        return;
+    }
+
+    composerDraft.syncText();
+    const existing = composerDraft.state.text.trim();
+
+    if (existing === trimmed || existing.endsWith(`\n\n${trimmed}`)) {
+        return;
+    }
+
+    composerDraft.changeText(existing ? `${existing}\n\n${trimmed}` : trimmed);
+}
+
+/** Remove `text` previously saved by `savePipDraft` if it is still untouched in PiP's box. */
+export function clearSavedPipDraft(text) {
+    const trimmed = String(text ?? "").trim();
+
+    if (trimmed === "") {
+        return;
+    }
+
+    composerDraft.syncText();
+    const existing = composerDraft.state.text.trim();
+
+    if (existing === trimmed) {
+        composerDraft.changeText("");
+    } else if (existing.endsWith(`\n\n${trimmed}`)) {
+        composerDraft.changeText(existing.slice(0, -(trimmed.length + 2)));
+    }
+}
+
 /**
  * Send a message to PiP through its existing submit path without opening the PiP panel.
  * Returns `{ ok: true, id }` when sent, or `{ ok: false }` when PiP is unavailable or sending failed.
  */
-export async function sendToPip(text) {
+export async function sendToPip(text, { retry = false } = {}) {
     if (!pipAvailable()) {
         return { ok: false };
     }
@@ -599,11 +669,21 @@ export async function sendToPip(text) {
         return { ok: false };
     }
 
+    if (retry && failedConnection === store.state.streamId) {
+        failedConnection = null;
+    }
+
     const account = store.state.me?.id;
     let pip = store.state.pip;
 
     if (!pip) {
-        pip = (await (opening ?? tellServer(true))) ?? store.state.pip;
+        const pending =
+            opening ??
+            (store.state.streamId && store.state.streamId !== failedConnection
+                ? tellServer(true)
+                : null);
+
+        pip = (pending ? await pending : null) ?? store.state.pip;
     }
 
     if (account !== store.state.me?.id || !pip) {
@@ -708,12 +788,24 @@ function focusComposer() {
     });
 }
 
-/** Mark PiP's latest answer as seen up to now (exported for Assistant mode). */
-export const markPipSeen = markSeen;
-
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
 export const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
-const written = writtenPipText;
+
+/** Whether an entry in PiP's conversation is a person's own message (not a report, schedule, webhook, or watch). */
+export function isPipPersonMessage(entry) {
+    if (entry?.kind !== "user") {
+        return false;
+    }
+
+    const body = writtenPipText(entry.text ?? "");
+
+    return (
+        !body.startsWith(REPORT) &&
+        !body.startsWith(SCHEDULED) &&
+        !WEBHOOK.test(body) &&
+        !REPO_WATCH.test(body)
+    );
+}
 
 /**
  * PiP's words with bare session addresses (`/s/12`, as reports and tool results write them) made links named after
@@ -733,8 +825,6 @@ export function linkPipSessions(text) {
     });
 }
 
-const linkSessions = linkPipSessions;
-
 /** The session a link in PiP's words opens: `/s/12`, written whole or as an address of this app. */
 export function pipSessionOf(anchor) {
     const href = anchor.getAttribute("href") ?? "";
@@ -744,8 +834,6 @@ export function pipSessionOf(anchor) {
         ? Number(match[1])
         : null;
 }
-
-const sessionOf = pipSessionOf;
 
 // ─── The panel ──────────────────────────────────────────────────────────────
 
@@ -765,7 +853,7 @@ function Report({ text, label = "Report", data = null, outcome, conversationId }
             <${Icon} name="down" size=${13} class="pip-report-fold" />
         </button>
         <${Markdown}
-            text=${linkSessions(text)}
+            text=${linkPipSessions(text)}
             class="pip-report-text"
             conversationId=${conversationId}
         />
@@ -817,7 +905,7 @@ function Item({ item, last, busy, conversationId }) {
         if (entry.kind === "user") {
             // Reports, posts, and scheduled messages whole: what came from outside may hold anything, an attachment
             // heading too, and is read only as the plain data it is.
-            const body = written(entry.text);
+            const body = writtenPipText(entry.text);
 
             if (body.startsWith(REPORT)) {
                 const report = pipReport(body.slice(REPORT.length));
@@ -946,7 +1034,7 @@ function Item({ item, last, busy, conversationId }) {
             ${
                 text.trim() !== "" &&
                 html`<${Markdown}
-                    text=${linkSessions(text)}
+                    text=${linkPipSessions(text)}
                     cache=${!growing}
                     conversationId=${conversationId}
                 />`
@@ -1416,7 +1504,7 @@ function PipPanel({ leaving, scrim }) {
         };
     }, []);
     // What shows now counts as seen.
-    useEffect(markSeen, [pip?.endedAt]);
+    useEffect(markPipSeen, [pip?.endedAt]);
     // Stay at the newest words while they come, unless someone scrolled up to read.
     useLayoutEffect(() => {
         const box = body.current;
@@ -1428,7 +1516,7 @@ function PipPanel({ leaving, scrim }) {
 
     const openLink = (event) => {
         const anchor = event.target.closest?.("a[href]");
-        const session = anchor ? sessionOf(anchor) : null;
+        const session = anchor ? pipSessionOf(anchor) : null;
 
         if (session === null) {
             return;
