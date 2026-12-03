@@ -53,6 +53,7 @@ import {
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
+import { AssistantTurns } from "./assistant-turns.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
 import { Browsers } from "./browser.ts";
@@ -459,6 +460,8 @@ export class PocketApp {
     readonly piSessions = new PiSessions(this);
     /** PiP, the owner's assistant: its conversation, what its tools do, and the follows that report to it. */
     readonly pip = new Pip(this);
+    /** Assistant mode's turns: a request to PiP and its answer, as the server knows them. */
+    readonly assistantTurns = new AssistantTurns(this);
     /** PiP's context kept small: compacted sooner than a session's, with summaries of its own (`pip-compact.ts`). */
     readonly pipCompaction = new PipCompaction(this);
     /** Sessions' watches of their pull requests (`watches.ts`). */
@@ -514,6 +517,11 @@ export class PocketApp {
     readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
+    /**
+     * For each conversation, its last run's end: the time `#endedAt` got, and the submissions settled in the commit that
+     * ended it. Assistant mode marks PiP's answers seen up to that time only for a turn in that list.
+     */
+    readonly #endedBy = new Map<ConversationId, { at: number; settled: ReadonlySet<number> }>();
     /**
      * Conversations whose last run ended because the model or provider failed (not stopped by someone), since this
      * server started: the session list marks them until their next run starts.
@@ -1292,10 +1300,28 @@ export class PocketApp {
         // How each run in this commit stopped, read before the live document ends it: both land here, in either order.
         const failedNow = new Map<ConversationId, string>();
         const abortedNow = new Set<ConversationId>();
+        // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
+        const settledNow = new Map<ConversationId, Set<number>>();
+        const touched = new Set<ConversationId>();
 
         for (const change of publication.changes) {
+            if (change.type === "entry") {
+                touched.add(change.value.conversationId);
+            } else if (change.type === "document" && change.conversationId !== undefined) {
+                touched.add(change.conversationId);
+            }
+
             if (change.type !== "submission") {
                 continue;
+            }
+
+            touched.add(change.value.conversationId);
+
+            if (change.value.status === "done" || change.value.status === "unanswered") {
+                const settled = settledNow.get(change.value.conversationId) ?? new Set<number>();
+
+                settled.add(Number(change.value.id));
+                settledNow.set(change.value.conversationId, settled);
             }
 
             const text = failureText(change.value.status, change.value.reason, change.value.detail);
@@ -1349,7 +1375,7 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "document") {
-                if (this.#documentCommitted(change, failedNow, abortedNow)) {
+                if (this.#documentCommitted(change, failedNow, abortedNow, settledNow)) {
                     sessionsChanged = true;
                 }
             } else if (change.type === "submission") {
@@ -1387,6 +1413,13 @@ export class PocketApp {
         if (sessionsChanged) {
             this.#scheduleSessions();
         }
+
+        // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
+        for (const id of touched) {
+            if (this.#sessions[String(id)]?.pip !== undefined) {
+                this.assistantTurns.notify(id);
+            }
+        }
     }
 
     /**
@@ -1414,6 +1447,7 @@ export class PocketApp {
         change: Extract<DocumentCommitChange, { type: "document" }>,
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
+        settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
     ): boolean {
         const kind = change.record.kind;
         const id = change.conversationId;
@@ -1488,7 +1522,10 @@ export class PocketApp {
                     this.pipCompaction.runEnded(id);
 
                     if (this.#sessions[String(id)] !== undefined) {
-                        this.#endedAt.set(id, Date.now());
+                        const at = Date.now();
+
+                        this.#endedAt.set(id, at);
+                        this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
                     }
                 }
 
@@ -2658,7 +2695,8 @@ export class PocketApp {
             }
         }
 
-        return false;
+        // Assistant mode shows PiP's answer to a turn without its panel.
+        return this.assistantTurns.following(userId, id);
     }
 
     /** Change someone's name: shown at once on their messages, in the people lists, and on their avatar. */
@@ -3452,6 +3490,11 @@ export class PocketApp {
         return this.#endedAt.get(id);
     }
 
+    /** The last run end of a conversation since this server started: its time, and the submissions it settled. */
+    endedBy(id: ConversationId): { at: number; settled: ReadonlySet<number> } | undefined {
+        return this.#endedBy.get(id);
+    }
+
     /**
      * The failure line a session should show after a restart. A run still going clears a line a crash left behind. An
      * idle session takes the line of its run's newest settled input, which the run's own commit stored, and writes a line
@@ -4077,6 +4120,7 @@ export class PocketApp {
             clearTimeout(this.#usageTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
+            this.assistantTurns.close();
             this.surfacePending.close();
             this.themes.close();
             await this.cacheKeeper.close();

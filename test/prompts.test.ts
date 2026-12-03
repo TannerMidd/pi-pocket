@@ -54,13 +54,4 @@ test("a session offers its folder's templates, and sending one sends it filled i
     const sent = page.items.find((entry) => entry.kind === "pi.user");
 
     assert.match(JSON.stringify(sent?.model), /Fix issue 42\. Keep the change small\./);
-
-    // Its sender finds the entry the expanded message became by its id; another conversation has no such message.
-    assert.deepEqual(await app.commands.placedEntry(id, owner(app), Number(submissionId)), {
-        entry: Number(sent?.id),
-    });
-    await assert.rejects(
-        app.commands.placedEntry(await newSession(app), owner(app), Number(submissionId)),
-        /No such message/,
-    );
 });

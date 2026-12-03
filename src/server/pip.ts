@@ -58,7 +58,8 @@ export const PIP_EXTENSION = "pocket-pip";
 export const PIP_NAME = "PiP";
 /**
  * The extensions PiP runs with, in order. Not the system prompt (PiP's extension has its own) nor anything that works
- * on files and commands beyond reading: PiP hands hands-on work to sessions.
+ * on files and commands beyond reading: PiP hands hands-on work to sessions. None has an `afterRun` hook: assistant mode's
+ * `seenAt` needs a run's inputs to settle in the commit that ends the run (`assistant-turns.ts`, `app.ts` `#endedBy`).
  */
 export const PIP_EXTENSIONS = [
     "coding-tools",

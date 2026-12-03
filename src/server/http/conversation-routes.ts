@@ -79,10 +79,6 @@ export async function conversationRoutes(
         return json(response, 200, await app.commands.submit(id, user, body));
     }
 
-    if (third === "submission" && fourth !== undefined && parts.length === 4 && method === "GET") {
-        return json(response, 200, await app.commands.placedEntry(id, user, Number(fourth)));
-    }
-
     if (third === "extension-commands" && fourth === undefined && method === "POST") {
         const body = await readJson<CommandRequest>(request);
         const gone = new AbortController();

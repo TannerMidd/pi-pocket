@@ -38,7 +38,7 @@ import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
-import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
+import { clientKey, ownRequest, requestFor } from "./requests.ts";
 import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
@@ -164,33 +164,6 @@ export class Commands {
         patch: { title?: string; archived?: boolean },
     ): Promise<{ repeating: number }> {
         return this.#sessions.updateSession(id, user, patch);
-    }
-
-    /**
-     * The entry a person's own message became, once Pi took it from the queue (`entry` is missing until then). Only its
-     * sender may ask: anyone else, or a message of another conversation, gets a 404. Assistant mode finds its request's
-     * reply by this, as the words stored can differ from those sent (a hidden value, a slash command).
-     */
-    async placedEntry(
-        id: ConversationId,
-        user: User,
-        submission: number,
-    ): Promise<{ entry?: number }> {
-        const found =
-            Number.isSafeInteger(submission) && submission > 0
-                ? await this.#app.harness.submission(submission as unknown as SubmissionId, context)
-                : undefined;
-        const record = await found?.status(context);
-
-        if (
-            record === undefined ||
-            record.conversationId !== id ||
-            requestPerson(record.requestId)?.userId !== user.id
-        ) {
-            throw new HttpError(404, "No such message");
-        }
-
-        return record.entry === undefined ? {} : { entry: Number(record.entry) };
     }
 
     /**
