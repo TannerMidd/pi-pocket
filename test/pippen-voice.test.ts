@@ -1,6 +1,6 @@
 // Pippen voice: manifest pinning, HTTPS redirect rules, server-side text normalization, access control, streaming
-// PCM16 synthesis with abort/preemption using the fake ONNX runtime, and an optional real-model synthesis check when
-// `PIPPEN_VOICE_TEST_MODELS` points at a downloaded model + runtime directory.
+// PCM16 synthesis with abort/preemption using the fake ONNX runtime, and a real-model synthesis check that runs when
+// the model is already downloaded in a default location (or `PIPPEN_VOICE_TEST_MODELS`) and skips otherwise.
 import { type App, cleanUp, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -14,8 +14,8 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -703,24 +703,118 @@ test("POST speak streams PCM16LE chunks progressively, stops on abort, and preem
     assert.ok(!existsSync(pippenDir));
 });
 
-// ─── Optional real-model test (skipped unless model is already downloaded) ───
+// ─── Optional real-model test (runs when model is present in default location or PIPPEN_VOICE_TEST_MODELS) ───
 
-const realModelsDir = process.env.PIPPEN_VOICE_TEST_MODELS;
-const realModelDir =
-    realModelsDir === undefined ? undefined : join(realModelsDir, PINNED_MANIFEST.version);
-const realRuntimeDir = realModelsDir === undefined ? undefined : join(realModelsDir, "runtime");
-const hasRealModel =
-    realModelDir !== undefined &&
-    realRuntimeDir !== undefined &&
-    existsSync(join(realRuntimeDir, "package.json")) &&
-    MODEL_FILES.every((name) => existsSync(join(realModelDir, name)));
+function findRealRuntime(modelsRoot: string, pippenHome: string): string | undefined {
+    for (const candidate of [
+        join(pippenHome, "runtime"),
+        join(modelsRoot, "hush", "runtime"),
+        join(modelsRoot, "pulse-nano-runtime"),
+    ]) {
+        if (existsSync(join(candidate, "package.json"))) {
+            return candidate;
+        }
+    }
+
+    return undefined;
+}
+
+function resolveRealModelPaths(
+    candidates: readonly string[],
+): { modelDir: string; runtimeDir: string } | undefined {
+    for (const pippenHome of candidates) {
+        if (!pippenHome) {
+            continue;
+        }
+
+        const modelDir = join(pippenHome, PINNED_MANIFEST.version);
+
+        if (!MODEL_FILES.every((name) => existsSync(join(modelDir, name)))) {
+            continue;
+        }
+
+        const runtimeDir = findRealRuntime(dirname(pippenHome), pippenHome);
+
+        if (runtimeDir !== undefined) {
+            return { modelDir, runtimeDir };
+        }
+    }
+
+    return undefined;
+}
+
+test("resolveRealModelPaths detects downloaded models with own or shared runtime and returns undefined when absent", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "pippen-locate-"));
+
+    try {
+        const modelsRoot = join(scratch, "models");
+        const pippenHome = join(modelsRoot, "pippen-voice");
+        const modelDir = join(pippenHome, PINNED_MANIFEST.version);
+
+        assert.equal(
+            resolveRealModelPaths([pippenHome]),
+            undefined,
+            "absent model returns undefined",
+        );
+
+        mkdirSync(modelDir, { recursive: true });
+
+        for (const name of MODEL_FILES) {
+            writeFileSync(join(modelDir, name), "x");
+        }
+
+        assert.equal(
+            resolveRealModelPaths([pippenHome]),
+            undefined,
+            "model without any runtime returns undefined",
+        );
+
+        // Shared Hush runtime beside pippen-voice is detected.
+        const hushRuntime = join(modelsRoot, "hush", "runtime");
+
+        mkdirSync(hushRuntime, { recursive: true });
+        writeFileSync(join(hushRuntime, "package.json"), "{}");
+
+        assert.deepEqual(resolveRealModelPaths([join(scratch, "missing"), pippenHome]), {
+            modelDir,
+            runtimeDir: hushRuntime,
+        });
+
+        // Own runtime takes precedence over sibling runtime.
+        const ownRuntime = join(pippenHome, "runtime");
+
+        mkdirSync(ownRuntime, { recursive: true });
+        writeFileSync(join(ownRuntime, "package.json"), "{}");
+
+        assert.deepEqual(resolveRealModelPaths([pippenHome]), {
+            modelDir,
+            runtimeDir: ownRuntime,
+        });
+    } finally {
+        rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+const realModelCandidates =
+    process.env.PIPPEN_VOICE_TEST_MODELS !== undefined
+        ? [process.env.PIPPEN_VOICE_TEST_MODELS]
+        : [
+              join(
+                  process.env.PI_POCKET_DIR ?? join(homedir(), ".pi-pocket"),
+                  "models",
+                  "pippen-voice",
+              ),
+              join(tmpdir(), "pippen-voice-eval", "data", "models", "pippen-voice"),
+          ];
+const realModel = resolveRealModelPaths(realModelCandidates);
 
 test(
     "real Pippen model synthesizes non-silent audio of expected length",
     {
-        skip: hasRealModel
-            ? false
-            : "real Pippen model not downloaded (set PIPPEN_VOICE_TEST_MODELS)",
+        skip:
+            realModel !== undefined
+                ? false
+                : "real Pippen model not downloaded (install in ~/.pi-pocket/models/pippen-voice or set PIPPEN_VOICE_TEST_MODELS)",
     },
     async () => {
         const sentence = "Good evening, sir. All systems are quiet and ready.";
@@ -728,8 +822,8 @@ test(
             process.execPath,
             [
                 join("src", "server", "extensions", "pippen-voice", "engine.cjs"),
-                realRuntimeDir!,
-                realModelDir!,
+                realModel!.runtimeDir,
+                realModel!.modelDir,
             ],
             { stdio: ["pipe", "pipe", "pipe"] },
         );
