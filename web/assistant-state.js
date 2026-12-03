@@ -415,6 +415,7 @@ export function startHold(source) {
     }
 
     unlockSpeech();
+    warmSpeech();
 
     // Never abort a dictation that is still listening, settling ("transcribing"), or being sent to PiP.
     if (state.phase === "listening" || state.phase === "transcribing" || sending) {
@@ -613,6 +614,45 @@ function setFinishedAnswerAnnouncement() {
     }
 }
 
+/** What assistant mode says at once, before PiP has written a word: a model can take many seconds to start. */
+const INSTANT_ACKNOWLEDGEMENTS = [
+    "One moment.",
+    "Right away.",
+    "Let me see.",
+    "On it.",
+    "Just a moment.",
+];
+let lastInstantAcknowledgement = -1;
+
+/** Speak a short acknowledgement the moment a request is sent, when spoken replies are on. */
+function speakInstantAcknowledgement(myTurn) {
+    if (prefs().assistantSpeak !== true || !speechAvailable()) {
+        return;
+    }
+
+    let index = Math.floor(Math.random() * INSTANT_ACKNOWLEDGEMENTS.length);
+
+    if (index === lastInstantAcknowledgement) {
+        index = (index + 1) % INSTANT_ACKNOWLEDGEMENTS.length;
+    }
+
+    lastInstantAcknowledgement = index;
+    startSpeech(INSTANT_ACKNOWLEDGEMENTS[index], myTurn, "ack");
+}
+
+/** Load the voice while the person still speaks, so the acknowledgement plays as soon as they let go. */
+function warmSpeech() {
+    if (prefs().assistantSpeak !== true || !speechAvailable()) {
+        return;
+    }
+
+    try {
+        speechProvider()?.prepare?.("");
+    } catch (error) {
+        console.error("Speech warm-up failed", error);
+    }
+}
+
 async function sendTurn(text, { retrying = false } = {}) {
     const myTurn = ++turnSeq;
 
@@ -648,6 +688,7 @@ async function sendTurn(text, { retrying = false } = {}) {
     turnPrevEndedAt = undefined;
     pendingPipSeen = null;
     emit();
+    speakInstantAcknowledgement(myTurn);
 
     const ready = await waitForPipView(VIEW_WAIT_MS);
 

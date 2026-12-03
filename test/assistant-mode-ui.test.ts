@@ -109,8 +109,12 @@ const FAKE_SPEECH_JS = `export const pocketApi = 2;
 
 export default function (pocket) {
     let added = null;
+    // The instant acknowledgements are recorded apart, so the tests of PiP's own speech keep their exact counts.
+    const INSTANT = ["One moment.", "Right away.", "Let me see.", "On it.", "Just a moment."];
     const state = {
         prepared: [],
+        warmups: 0,
+        instant: [],
         calls: [],
         finishers: [],
         register() {
@@ -121,6 +125,10 @@ export default function (pocket) {
                 id: "fake-tts",
                 label: "Fake Pocket TTS",
                 prepare(text, options) {
+                    if (text === "") {
+                        state.warmups++;
+                        return;
+                    }
                     state.prepared.push({
                         text,
                         prefetch: options?.prefetch === true,
@@ -128,6 +136,10 @@ export default function (pocket) {
                     });
                 },
                 speak(text, { signal, onlevel }) {
+                    if (INSTANT.includes(text)) {
+                        state.instant.push({ text, callsBefore: state.calls.length });
+                        return Promise.resolve();
+                    }
                     const record = {
                         text,
                         aborted: false,
@@ -1493,7 +1505,9 @@ test(
         );
 
         // Register fake speech provider and enable Spoken replies.
-        await inPage(`window.fakeSpeech.register(); return "null"`);
+        await inPage(
+            `window.fakeSpeech.register(); window.fakeSpeech.instant.length = 0; window.fakeSpeech.warmups = 0; return "null"`,
+        );
         await see(
             `document.querySelector('[aria-label="Spoken replies"]')?.disabled === false`,
             "Spoken replies enabled once provider registers",
@@ -1529,6 +1543,8 @@ test(
         );
 
         const speech = await inPage<{
+            warmups: number;
+            instant: { text: string; callsBefore: number }[];
             prepared: { text: string; callsAtPrepare: number }[];
             calls: { text: string; aborted: boolean; settled: boolean; hasOnLevel: boolean }[];
             outputLevelBefore: number;
@@ -1539,6 +1555,8 @@ test(
         const before = stateMod.getOutputLevel();
         window.fakeSpeech.calls.at(-1)?.emitLevel(0.68);
         return JSON.stringify({
+            warmups: window.fakeSpeech.warmups,
+            instant: window.fakeSpeech.instant,
             prepared: window.fakeSpeech.prepared,
             calls: window.fakeSpeech.calls.map(({ text, aborted, settled, hasOnLevel }) => ({
                 text,
@@ -1552,6 +1570,17 @@ test(
         });
     `);
 
+        assert.ok(speech.warmups >= 1, "the voice warms up while the person still speaks");
+        assert.equal(
+            speech.instant.length,
+            1,
+            "one instant acknowledgement when the request is sent",
+        );
+        assert.equal(
+            speech.instant[0]!.callsBefore,
+            0,
+            "the acknowledgement comes before PiP's answer",
+        );
         assert.equal(speech.prepared.length, 1, "prepare called once when streaming started");
         assert.equal(
             speech.prepared[0]!.callsAtPrepare,
