@@ -3041,6 +3041,13 @@ test(
             1,
             "one button in the heading is the one tab stop",
         );
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(getComputedStyle(document.querySelector(".spend-team-total > h3")).overflow)`,
+            ),
+            "visible",
+            "the heading does not clip the toggle's focus ring",
+        );
         await tap(".spend-team-toggle");
         await showing("true", 2, "the toggle shows the members");
 

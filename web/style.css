@@ -13464,6 +13464,11 @@ textarea.notes {
     font-weight: 600;
 }
 
+/* The toggle bleeds 6px and 2px past the heading, so its focus ring and corners show. Beats `.spend-row > .grow`. */
+.spend-team-total > h3.grow {
+    overflow: visible;
+}
+
 .spend-change {
     width: 56px;
     flex: none;
