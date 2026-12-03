@@ -14202,6 +14202,35 @@ textarea.notes {
     color: var(--muted);
 }
 
+/* App settings → Assistant mode → Shortcut: the keys, a field that records new ones, and Reset. */
+.shortcut-actions {
+    display: flex;
+    flex: none;
+    gap: 6px;
+}
+
+.shortcut-field {
+    min-width: 7.5rem;
+    gap: 3px;
+}
+
+.shortcut-field.recording {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+.setting-row .setting-text .shortcut-refused {
+    color: var(--err);
+}
+
+@media (max-width: 480px) {
+    .shortcut-setting {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+}
+
 /* Appearance → Layout: a slot's items, each with arrows to move it and a switch to show it. */
 .slot-label {
     display: flex;

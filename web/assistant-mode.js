@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { CANCEL_DRAG_PX } from "./assistant-hold.js";
 import { VoiceLine } from "./assistant-line.js";
+import { shortcutKeys } from "./assistant-shortcut.js";
 import {
     assistantEnabled,
     cancelHold,
@@ -13,6 +14,7 @@ import {
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    isAssistantShortcut,
     openAssistant,
     releaseHold,
     replaySpokenReply,
@@ -26,7 +28,7 @@ import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet } from "./store.js";
 import { motionLevel } from "./theme.js";
-import { APPLE, html, Icon, Markdown, usePresence } from "./ui.js";
+import { html, Icon, Markdown, usePresence } from "./ui.js";
 
 export {
     assistantEnabled,
@@ -36,6 +38,7 @@ export {
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    isAssistantShortcut,
     openAssistant,
     releaseHold,
     retrySend,
@@ -44,7 +47,10 @@ export {
 };
 
 const touch = matchMedia("(pointer: coarse)").matches;
-const ALT_LABEL = APPLE ? "Option" : "Alt";
+
+/** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
+const ShortcutKeys = () =>
+    shortcutKeys().map((key, index) => html`${index > 0 ? " " : ""}<kbd>${key}</kbd>`);
 
 const VISUAL_LABELS = {
     "no-hush": "Local dictation needed",
@@ -106,19 +112,19 @@ function HintContent({ visualState }) {
 
     if (visualState === "ready") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> or the mic to talk</span
+                >Hold <${ShortcutKeys} /> or the mic to talk</span
             ><span class="assistant-phone">Hold to talk</span>`;
     }
 
     if (visualState === "error") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd> closes</span
+                >Hold <${ShortcutKeys} /> to try again · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to try again</span>`;
     }
 
     if (visualState === "done") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd> closes</span
+                >Hold <${ShortcutKeys} /> to follow up · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to follow up</span>`;
     }
 

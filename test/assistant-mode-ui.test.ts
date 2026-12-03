@@ -3974,3 +3974,314 @@ test(
         }
     },
 );
+
+/** A keydown or keyup on `target` (an expression), with the given modifiers, as an in-page statement. */
+const key = (
+    type: "keydown" | "keyup",
+    code: string,
+    keyValue: string,
+    mods: { ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean } = {},
+    target = "window",
+) =>
+    `${target}.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, ${JSON.stringify({
+        code,
+        key: keyValue,
+        ...mods,
+        bubbles: true,
+        cancelable: true,
+    })}));`;
+
+test(
+    "a reserved shortcut is refused; a recorded one opens Assistant mode, the old one does not, hints show it, and it persists across a reload",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+
+        try {
+            await inPage(`
+                (await import("/store.js")).openSheet({ type: "menu", section: "settings" });
+                return "null";
+            `);
+            await see(`document.querySelector(".shortcut-field") !== null`, "Shortcut field shown");
+
+            const before = await inPage<{ help: string; field: string }>(`
+                return JSON.stringify({
+                    help: document.querySelector(".shortcut-setting")?.closest(".sheet-list")?.textContent ?? "",
+                    field: document.querySelector(".shortcut-field")?.textContent ?? "",
+                });
+            `);
+
+            assert.match(before.help, /Hold Alt\+Space anywhere/, "help names the default");
+            assert.match(before.help, /Some systems take certain keys/);
+            assert.match(before.help, /Choose other keys here/);
+            assert.equal(before.field.replace(/\s+/g, ""), "AltSpace");
+
+            // Recording: a reserved combination is refused with its reason, and nothing is kept.
+            const refused = await inPage<{
+                recording: string;
+                ctrlW: string;
+                altA: string;
+                kept: unknown;
+            }>(`
+                const field = document.querySelector(".shortcut-field");
+                field.click();
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                const recording = field.textContent;
+                ${key("keydown", "ControlLeft", "Control", { ctrlKey: true }, "field")}
+                ${key("keydown", "KeyW", "w", { ctrlKey: true }, "field")}
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                const ctrlW = document.querySelector(".shortcut-refused")?.textContent ?? "";
+                ${key("keydown", "KeyA", "a", { altKey: true }, "field")}
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                const altA = document.querySelector(".shortcut-refused")?.textContent ?? "";
+                return JSON.stringify({
+                    recording,
+                    ctrlW,
+                    altA,
+                    kept: (await import("/theme.js")).prefs().assistantShortcut,
+                });
+            `);
+
+            assert.equal(refused.recording.trim(), "Press keys…");
+            assert.match(refused.ctrlW, /Ctrl\+W closes the tab/);
+            assert.match(refused.altA, /Alt\+A opens PiP/);
+            assert.equal(refused.kept, null, "a refused combination is not kept");
+
+            // A free combination is kept.
+            await inPage(`
+                const field = document.querySelector(".shortcut-field");
+                ${key("keydown", "KeyJ", "j", { ctrlKey: true, altKey: true }, "field")}
+                return "null";
+            `);
+            await see(
+                `(await import("/theme.js")).prefs().assistantShortcut?.code === "KeyJ" && document.querySelector(".shortcut-field")?.textContent.replace(/\\s+/g, "") === "CtrlAltJ"`,
+                "Ctrl+Alt+J recorded",
+            );
+
+            const kept = await inPage<Record<string, unknown>>(`
+                return JSON.stringify((await import("/theme.js")).prefs().assistantShortcut);
+            `);
+
+            assert.deepEqual(kept, {
+                code: "KeyJ",
+                ctrl: true,
+                alt: true,
+                shift: false,
+                meta: false,
+            });
+            await see(
+                `document.querySelector(".shortcut-setting")?.closest(".sheet-list")?.textContent.includes("Hold Ctrl+Alt+J anywhere")`,
+                "help names the chosen shortcut",
+            );
+
+            await inPage(`(await import("/store.js")).closeSheet(); return "null"`);
+            await see(`document.querySelector(".sheet-host .sheet") === null`, "sheet closed");
+
+            // The old shortcut no longer opens Assistant mode.
+            await inPage(`
+                ${key("keydown", "Space", " ", { altKey: true })}
+                ${key("keyup", "Space", " ", { altKey: true })}
+                return "null";
+            `);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".assistant-overlay") !== null)`,
+                ),
+                false,
+                "Alt+Space no longer opens Assistant mode",
+            );
+
+            // The new one does, holds while down, and its release sends.
+            await inPage(
+                `${key("keydown", "KeyJ", "j", { ctrlKey: true, altKey: true })} return "null";`,
+            );
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "Ctrl+Alt+J opens Assistant mode listening",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["custom shortcut question", true]]);
+                ${key("keyup", "KeyJ", "j", { ctrlKey: true, altKey: true })}
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: custom shortcut question")`,
+                "release of the main key sent",
+            );
+
+            const hint = await inPage<string>(
+                `return JSON.stringify(document.querySelector(".assistant-hint .assistant-desk")?.textContent ?? "")`,
+            );
+
+            assert.match(hint, /Hold Ctrl Alt J to follow up/, "the hint shows the chosen keys");
+            assert.doesNotMatch(hint, /Space/);
+
+            // Letting go of a modifier ends a hold too.
+            await inPage(
+                `${key("keydown", "KeyJ", "j", { ctrlKey: true, altKey: true })} return "null";`,
+            );
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "follow-up listening",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["released by ctrl", true]]);
+                ${key("keyup", "ControlLeft", "Control", { altKey: true })}
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: released by ctrl")`,
+                "release of a modifier sent",
+            );
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+
+            // After a reload, the choice stands, and the Shortcuts sheet shows it.
+            await page.navigate(`${base}/s/${session}`);
+            await see(
+                `Boolean(window.fakeDictation) && Boolean(window.fakeSpeech) && document.querySelector(".composer textarea") !== null`,
+                "app reloaded",
+            );
+            await see(
+                `(await import("/assistant-shortcut.js")).shortcutText() === "Ctrl+Alt+J"`,
+                "the shortcut persists across a reload",
+            );
+            await inPage(
+                `(await import("/store.js")).openSheet({ type: "shortcuts" }); return "null"`,
+            );
+            await see(
+                `[...document.querySelectorAll(".shortcuts dt")].some((dt) => dt.nextElementSibling?.textContent.includes("Assistant mode") && dt.textContent.replace(/\\s+/g, "") === "CtrlAltJ")`,
+                "the Shortcuts sheet shows the chosen keys",
+            );
+
+            // Reset goes back to the default.
+            await inPage(`
+                const { closeSheet, openSheet } = await import("/store.js");
+                closeSheet();
+                openSheet({ type: "menu", section: "settings" });
+                return "null";
+            `);
+            await see(`document.querySelector(".shortcut-field") !== null`, "settings again");
+            await inPage(`
+                [...document.querySelectorAll(".shortcut-setting button")].find((b) => b.textContent.trim() === "Reset").click();
+                return "null";
+            `);
+            await see(
+                `(await import("/theme.js")).prefs().assistantShortcut === null && document.querySelector(".shortcut-field")?.textContent.replace(/\\s+/g, "") === "AltSpace"`,
+                "Reset restores Alt+Space",
+            );
+        } finally {
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ assistantShortcut: null });
+                (await import("/store.js")).closeSheet();
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".assistant-overlay") === null && document.querySelector(".sheet-host .sheet") === null`,
+                "overlay and sheet closed",
+            );
+        }
+    },
+);
+
+test(
+    "on Windows the default is Ctrl+Shift+Space, Alt+Space is refused, and reserved keys are refused with a reason",
+    real,
+    async () => {
+        try {
+            const result = await inPage<Record<string, unknown>>(`
+                Object.defineProperty(navigator, "platform", { configurable: true, get: () => "Win32" });
+                Object.defineProperty(navigator, "userAgentData", {
+                    configurable: true,
+                    get: () => ({ platform: "Windows", brands: [], mobile: false }),
+                });
+                const shortcuts = await import("/assistant-shortcut.js");
+                const { isAssistantShortcut } = await import("/assistant-state.js");
+                const ev = (code, mods = {}) => ({
+                    code,
+                    key: code,
+                    altKey: false,
+                    ctrlKey: false,
+                    shiftKey: false,
+                    metaKey: false,
+                    ...mods,
+                    getModifierState: () => false,
+                });
+                const reason = (code, mods) => shortcuts.recordKey(ev(code, mods), false, true).reason ?? "";
+                return JSON.stringify({
+                    windows: shortcuts.onWindows(),
+                    text: shortcuts.shortcutText(),
+                    chords: shortcuts.shortcutChords(),
+                    ctrlShiftSpace: isAssistantShortcut(ev("Space", { ctrlKey: true, shiftKey: true }), false),
+                    altSpace: isAssistantShortcut(ev("Space", { altKey: true }), false),
+                    ctrlSpace: isAssistantShortcut(ev("Space", { ctrlKey: true }), false),
+                    altSpaceRefused: reason("Space", { altKey: true }),
+                    altShiftSpaceRefused: reason("Space", { altKey: true, shiftKey: true }),
+                    winRefused: reason("KeyJ", { metaKey: true }),
+                    ctrlT: reason("KeyT", { ctrlKey: true }),
+                    ctrlK: reason("KeyK", { ctrlKey: true }),
+                    altV: reason("KeyV", { altKey: true }),
+                    plain: reason("KeyJ", {}),
+                    free: shortcuts.recordKey(ev("KeyJ", { ctrlKey: true, altKey: true }), false, true).shortcut ?? null,
+                    pending: shortcuts.recordKey({ ...ev("ShiftLeft", { shiftKey: true }), key: "Shift" }, false, true).pending === true,
+                    cancel: shortcuts.recordKey({ ...ev("Escape"), key: "Escape" }, false, true).cancel === true,
+                });
+            `);
+
+            assert.equal(result.windows, true);
+            assert.equal(result.text, "Ctrl+Shift+Space");
+            assert.equal(
+                result.chords,
+                "Ctrl Shift Space",
+                "no Alt+Shift+Space alternative on Windows",
+            );
+            assert.equal(result.ctrlShiftSpace, true);
+            assert.equal(result.altSpace, false);
+            assert.equal(result.ctrlSpace, false);
+            assert.match(String(result.altSpaceRefused), /window menu/);
+            assert.match(String(result.altShiftSpaceRefused), /window menu/);
+            assert.match(String(result.winRefused), /Windows key/);
+            assert.match(String(result.ctrlT), /new tab/);
+            assert.match(String(result.ctrlK), /launcher/);
+            assert.match(String(result.altV), /dictation/);
+            assert.match(String(result.plain), /Hold Ctrl, Alt, Shift, or Meta/);
+            assert.deepEqual(result.free, {
+                code: "KeyJ",
+                ctrl: true,
+                alt: true,
+                shift: false,
+                meta: false,
+            });
+            assert.equal(result.pending, true, "a modifier alone keeps recording");
+            assert.equal(result.cancel, true, "Esc cancels recording");
+
+            // The Windows default opens Assistant mode, and the overlay's hint names it.
+            await inPage(
+                `${key("keydown", "Space", " ", { ctrlKey: true, shiftKey: true })} return "null";`,
+            );
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "Ctrl+Shift+Space opens Assistant mode on Windows",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["windows default question", true]]);
+                ${key("keyup", "ShiftLeft", "Shift", { ctrlKey: true })}
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-hint .assistant-desk")?.textContent.includes("Hold Ctrl Shift Space to follow up")`,
+                "the hint shows Ctrl Shift Space",
+            );
+        } finally {
+            await inPage(`
+                delete navigator.platform;
+                delete navigator.userAgentData;
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);

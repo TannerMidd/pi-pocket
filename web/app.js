@@ -9,6 +9,7 @@ import {
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    isAssistantShortcut,
     openAssistant,
 } from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
@@ -756,7 +757,7 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
-        if (event.code === "Space" && (event.altKey || event.getModifierState?.("AltGraph"))) {
+        if (isAssistantShortcut(event)) {
             console.debug(
                 "Assistant shortcut ignored:",
                 !store.state.me ? "not signed in" : "defaultPrevented",
@@ -774,13 +775,13 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Assistant mode: hold Alt+Space (or Alt+Shift+Space) everywhere, including text fields and macOS Option+Space.
-    // Also releases a keyboard hold if a later key event arrives without altKey (lost keyup).
+    // Assistant mode: hold its shortcut (`assistant-shortcut.js`) everywhere, including text fields.
+    // Also releases a keyboard hold if a later key event arrives without its modifiers (lost keyup).
     if (handleAssistantKeyDown(event)) {
         return;
     }
 
-    // While Assistant mode is open, ignore the app's other global shortcuts (Esc and Alt+Space ran above).
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc and its shortcut ran above).
     if (isAssistantOpen()) {
         return;
     }

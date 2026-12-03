@@ -1,6 +1,7 @@
 // The menu: what can be done in this session and in the app.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { assistantEnabled, openAssistant } from "../assistant-mode.js";
+import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
@@ -493,7 +494,7 @@ function overview(places) {
                     },
                     {
                         icon: "mic",
-                        hint: touch ? "Hold to talk to PiP" : "Hold Alt+Space or Alt+Shift+Space",
+                        hint: touch ? "Hold to talk to PiP" : `Hold ${shortcutText()}`,
                     },
                 ),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
@@ -669,8 +670,95 @@ function commands() {
     ];
 }
 
-const ASSISTANT_HELP =
-    "Hold Alt+Space or Alt+Shift+Space anywhere (including in text fields; Option+Space on macOS) to talk to PiP with Hush. Some systems (Windows, some Linux window managers) take Alt+Space for the window menu, so a browser tab may never see it.";
+const assistantHelp = () =>
+    `Hold ${shortcutText()} anywhere, also in text fields, to talk to PiP with Hush.`;
+
+const SHORTCUT_HELP =
+    "Some systems take certain keys before the browser sees them: Windows opens the window menu on Alt+Space, and some desktops bind it too. Choose other keys here.";
+
+/** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
+function ShortcutSetting({ disabled }) {
+    const [recording, setRecording] = useState(false);
+    const [reason, setReason] = useState("");
+    const chosen = prefs().assistantShortcut != null;
+
+    const stop = () => {
+        setRecording(false);
+        setReason("");
+    };
+
+    const onKeyDown = (event) => {
+        if (!recording || event.isComposing) {
+            return;
+        }
+
+        // Ahead of the app's own shortcuts, the sheet's Esc, and the browser's where it lets a page have them.
+        event.preventDefault();
+        const result = recordKey(event);
+
+        if (result.pending) {
+            return;
+        }
+
+        if (result.cancel) {
+            stop();
+
+            return;
+        }
+
+        if (result.reason) {
+            setReason(result.reason);
+
+            return;
+        }
+
+        setPrefs({ assistantShortcut: result.shortcut });
+        stop();
+    };
+
+    return html`<div class="setting-row shortcut-setting">
+        <div class="setting-text">
+            <span>Shortcut</span>
+            <span>${SHORTCUT_HELP}</span>
+            ${reason && html`<span class="shortcut-refused" role="alert">${reason}</span>`}
+        </div>
+        <div class="shortcut-actions">
+            <button
+                type="button"
+                class=${`button small shortcut-field${recording ? " recording" : ""}`}
+                aria-label=${recording ? "Press keys, Esc cancels" : `Shortcut: ${shortcutText()}`}
+                aria-pressed=${recording}
+                disabled=${disabled}
+                onClick=${(event) => {
+                    if (recording) {
+                        stop();
+
+                        return;
+                    }
+
+                    // Safari leaves a clicked button unfocused, and the keys go to what has focus.
+                    event.currentTarget.focus();
+                    setRecording(true);
+                }}
+                onKeyDown=${onKeyDown}
+                onBlur=${stop}
+            >
+                ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
+            </button>
+            <button
+                type="button"
+                class="button small ghost"
+                disabled=${disabled || !chosen}
+                onClick=${() => {
+                    setPrefs({ assistantShortcut: null });
+                    stop();
+                }}
+            >
+                Reset
+            </button>
+        </div>
+    </div>`;
+}
 
 function settings() {
     const { me, server } = store.state;
@@ -705,7 +793,7 @@ function settings() {
                     <div class="setting-row">
                         <div class="setting-text">
                             <span>Assistant mode</span>
-                            <span>${ASSISTANT_HELP}</span>
+                            <span>${assistantHelp()}</span>
                         </div>
                         <${Switch}
                             on=${p.assistantMode !== false}
@@ -713,6 +801,7 @@ function settings() {
                             onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
                         />
                     </div>
+                    ${!touch && html`<${ShortcutSetting} disabled=${p.assistantMode === false} />`}
                     <div class="setting-row">
                         <div class="setting-text">
                             <span>Spoken replies</span>
