@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+    <!--
+        Pi Pocket home-screen shortcut icon for Assistant mode ("Talk to PiP").
+        Regenerate PNG with: rsvg-convert -w 96 -h 96 web/icon-assistant.svg -o web/icon-assistant-96.png
+    -->
+    <defs>
+        <linearGradient id="active" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0" stop-color="#33ccff" />
+            <stop offset="1" stop-color="#00ff99" />
+        </linearGradient>
+    </defs>
+    <rect width="512" height="512" fill="#13141c" />
+    <rect
+        x="40"
+        y="40"
+        width="432"
+        height="432"
+        rx="75"
+        fill="#1a1b26"
+        stroke="url(#active)"
+        stroke-width="12"
+    />
+    <g
+        transform="translate(100 100) scale(13)"
+        fill="none"
+        stroke="#ff9e64"
+        stroke-width="1.9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+    >
+        <path d="M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM19 11a7 7 0 01-14 0M12 18v3" />
+    </g>
+</svg>
