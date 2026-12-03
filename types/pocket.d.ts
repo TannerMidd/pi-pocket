@@ -2932,6 +2932,13 @@ export interface SpeechOptions {
      * @experimental
      */
     signal: AbortSignal;
+    /**
+     * Optional callback for the spoken output level (`0` to `1`, around 30 times a second) so Assistant mode's
+     * waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: (level: number) => void;
 }
 
 /**

@@ -622,7 +622,7 @@ speech(spec: SpeechSpec): Added<SpeechSpec>;
 
 Since 0.32.0 · Experimental
 
-Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP answers in Assistant mode, the app calls `prepare(text)` once when PiP's answer first starts streaming (with the plain text so far, so a server-backed speech engine can warm up), and when the answer completes converts the finished answer to plain text (Markdown stripped, fenced code blocks replaced by `(code)`, links replaced by their text, capped at about 2,000 characters) and calls `speak(text, { signal })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
+Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP answers in Assistant mode, the app calls `prepare(text)` once when PiP's answer first starts streaming (with the plain text so far, so a server-backed speech engine can warm up), and when the answer completes converts the finished answer to plain text (Markdown stripped, fenced code blocks replaced by `(code)`, links replaced by their text, capped at about 2,000 characters) and calls `speak(text, { signal, onlevel })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. A provider may call `onlevel` with a `0`–`1` level about 30 times a second so the waveform follows the voice; without it, the strands move in a gentle synthetic rhythm. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
 
 ### `fence`
 
@@ -1335,12 +1335,14 @@ Since 0.32.0 · Experimental
 ```ts
 interface SpeechOptions {
     signal: AbortSignal;
+    onlevel?: (level: number) => void;
 }
 ```
 
 Since 0.32.0 · Experimental
 
 - `signal`: aborted when the user stops speech, presses Escape, closes Assistant mode, or starts a follow-up.
+- `onlevel`: optional callback a provider can call with a `0`–`1` output level about 30 times a second so Assistant mode's waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
 
 ### `ComposerBox`
 

@@ -25,12 +25,15 @@ const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 
 const listeners = new Set();
 const levelListeners = new Set();
+const outputLevelListeners = new Set();
 
 const state = {
     /** "closed" | "no-hush" | "ready" | "listening" | "transcribing" | "thinking" | "speaking" | "done" | "error" */
     phase: "closed",
     /** Incremented each time the overlay opens from closed, for fresh focus management. */
     openSeq: 0,
+    /** Incremented when a new voice turn begins, so word entrance animations reset cleanly between turns. */
+    turnId: 0,
     /** Element that held focus before Assistant mode opened. */
     returnTo: null,
     /** Live settled transcript words while listening/transcribing. */
@@ -45,6 +48,8 @@ const state = {
     streaming: false,
     /** Compact status while PiP runs tools or thinks. */
     activity: "",
+    /** Quiet summary of what PiP did once the answer arrives (e.g. "Read git log · 2.4 s"). */
+    activityDone: "",
     /** Error message if sending or PiP's reply failed. */
     error: null,
     /** True if PiP's reply was aborted. */
@@ -67,6 +72,8 @@ const state = {
 
 let lastSnapshot = { ...state };
 let voiceLevel = 0;
+let outputLevel = 0;
+let outputLevelActive = false;
 let activeDictation = null;
 let dictationSeq = 0;
 let dictationHadError = false;
@@ -81,6 +88,9 @@ let turnPrompt = "";
 let turnPipId = null;
 let turnPrepared = false;
 let turnComplete = false;
+let turnStartedAt = 0;
+let turnActivities = [];
+let turnDoneCaptured = false;
 let sending = false;
 
 function sameApprovals(a, b) {
@@ -108,6 +118,7 @@ function sameSnapshot(a, b) {
     return (
         a.phase === b.phase &&
         a.openSeq === b.openSeq &&
+        a.turnId === b.turnId &&
         a.returnTo === b.returnTo &&
         a.settled === b.settled &&
         a.interim === b.interim &&
@@ -115,6 +126,7 @@ function sameSnapshot(a, b) {
         a.answer === b.answer &&
         a.streaming === b.streaming &&
         a.activity === b.activity &&
+        a.activityDone === b.activityDone &&
         a.error === b.error &&
         a.aborted === b.aborted &&
         a.viewUnavailable === b.viewUnavailable &&
@@ -147,11 +159,26 @@ function setLevel(next) {
     }
 }
 
+function setOutputLevel(next, active) {
+    outputLevel = next;
+    outputLevelActive = active;
+
+    for (const listener of outputLevelListeners) {
+        listener(next, active);
+    }
+}
+
 /** Current immutable state snapshot for the view. */
 export const getAssistantState = () => lastSnapshot;
 
 /** Current normalized voice level (0..1) while listening. */
 export const getVoiceLevel = () => voiceLevel;
+
+/** Current normalized spoken output level (0..1) while speaking. */
+export const getOutputLevel = () => outputLevel;
+
+/** Whether the active speech provider has reported real output levels via `onlevel`. */
+export const hasOutputLevel = () => outputLevelActive;
 
 /** Subscribe to Assistant mode state snapshots (emits only when rendered state actually changes). */
 export function subscribeAssistant(listener) {
@@ -165,6 +192,13 @@ export function subscribeVoiceLevel(listener) {
     levelListeners.add(listener);
 
     return () => levelListeners.delete(listener);
+}
+
+/** Subscribe to high-frequency spoken output level updates without re-rendering the overlay. */
+export function subscribeOutputLevel(listener) {
+    outputLevelListeners.add(listener);
+
+    return () => outputLevelListeners.delete(listener);
 }
 
 function clearHoldTimer() {
@@ -196,6 +230,8 @@ function abortSpeech() {
         speechController = null;
         controller.abort();
     }
+
+    setOutputLevel(0, false);
 }
 
 function abortDictation() {
@@ -218,6 +254,7 @@ function resetTurnDisplay() {
     state.answer = "";
     state.streaming = false;
     state.activity = "";
+    state.activityDone = "";
     state.error = null;
     state.aborted = false;
     state.viewUnavailable = false;
@@ -230,6 +267,9 @@ function resetTurnDisplay() {
     turnPipId = null;
     turnPrepared = false;
     turnComplete = false;
+    turnStartedAt = 0;
+    turnActivities = [];
+    turnDoneCaptured = false;
 }
 
 function openOverlayBase() {
@@ -349,6 +389,7 @@ export function startHold(source) {
     abortSpeech();
     abortDictation();
     turnSeq++;
+    state.turnId++;
     resetTurnDisplay();
 
     const myDictation = ++dictationSeq;
@@ -505,6 +546,7 @@ async function sendTurn(text, { retrying = false } = {}) {
     state.answer = "";
     state.streaming = false;
     state.activity = "Thinking";
+    state.activityDone = "";
     state.error = null;
     state.aborted = false;
     state.viewUnavailable = false;
@@ -516,6 +558,9 @@ async function sendTurn(text, { retrying = false } = {}) {
     turnPipId = null;
     turnPrepared = false;
     turnComplete = false;
+    turnStartedAt = Date.now();
+    turnActivities = [];
+    turnDoneCaptured = false;
     emit();
 
     const ready = await waitForPipView(VIEW_WAIT_MS);
@@ -599,16 +644,32 @@ function startSpeech(plainText, myTurn) {
     const controller = new AbortController();
 
     speechController = controller;
+    setOutputLevel(0, false);
     state.phase = "speaking";
     state.stateAnnouncement = "Speaking";
     emit();
 
+    const onlevel = (raw) => {
+        if (speechController !== controller || state.phase !== "speaking") {
+            return;
+        }
+
+        const value = Number(raw);
+
+        if (!Number.isFinite(value)) {
+            return;
+        }
+
+        setOutputLevel(Math.max(0, Math.min(1, value)), true);
+    };
+
     Promise.resolve()
-        .then(() => provider.speak(plainText, { signal: controller.signal }))
+        .then(() => provider.speak(plainText, { signal: controller.signal, onlevel }))
         .then(
             () => {
                 if (speechController === controller) {
                     speechController = null;
+                    setOutputLevel(0, false);
 
                     if (state.phase === "speaking" && turnSeq === myTurn) {
                         state.phase = "done";
@@ -623,6 +684,7 @@ function startSpeech(plainText, myTurn) {
 
                 if (speechController === controller) {
                     speechController = null;
+                    setOutputLevel(0, false);
 
                     if (state.phase === "speaking" && turnSeq === myTurn) {
                         state.phase = "done";
@@ -739,6 +801,31 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
         }
     }
 
+    if (
+        activity &&
+        activity !== "Thinking" &&
+        !activity.startsWith("Waiting for approval") &&
+        !turnActivities.includes(activity) &&
+        turnActivities.length < 3
+    ) {
+        turnActivities.push(activity);
+    }
+
+    const hasAssistant = turnRows.some((entry) => entry.kind === "assistant");
+    const completed = hasAssistant && (hasNextPerson || (!busy && !myTextQueued));
+
+    if (!turnDoneCaptured && (answerText.trim() !== "" || completed)) {
+        turnDoneCaptured = true;
+        const elapsed = turnStartedAt > 0 ? (Date.now() - turnStartedAt) / 1000 : 0;
+        const parts = [...turnActivities];
+
+        if (elapsed >= 0.2) {
+            parts.push(`${elapsed.toFixed(1)} s`);
+        }
+
+        state.activityDone = parts.join(" · ");
+    }
+
     state.answer = answerText;
     state.streaming =
         !hasNextPerson &&
@@ -747,9 +834,6 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     state.activity = activity;
     state.error = errorText;
     state.aborted = abortedReply;
-
-    const hasAssistant = turnRows.some((entry) => entry.kind === "assistant");
-    const completed = hasAssistant && (hasNextPerson || (!busy && !myTextQueued));
 
     // Warm up a server-backed speech provider once when PiP's answer first starts streaming.
     if (

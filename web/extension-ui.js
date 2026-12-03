@@ -778,7 +778,7 @@ function check(kind, spec, module) {
         return;
     }
 
-    // Speech output for Assistant mode: a label, `speak(text, { signal })`, and an optional `prepare(text)` hint.
+    // Speech output for Assistant mode: a label, `speak(text, { signal, onlevel })`, and an optional `prepare(text)` hint.
     if (kind === "speech") {
         text("label");
 
