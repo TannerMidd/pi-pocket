@@ -2832,6 +2832,13 @@ export interface DictationRecognition {
      */
     onresult: ((event: DictationResultEvent) => void) | null;
     /**
+     * Optional normalized microphone level (`0` to `1`), called while listening so visuals such as Assistant mode can
+     * react to the voice without opening a second microphone stream.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: ((level: number) => void) | null;
+    /**
      * Gets an error: a Web Speech API code such as `"not-allowed"` or `"audio-capture"`, and words of its own if it
      * wants. `"aborted"` shows nothing.
      * @since 0.32.0
@@ -2876,6 +2883,54 @@ export interface DictationResultEvent {
      * @experimental
      */
     results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+
+/**
+ * A speech provider for Assistant mode's spoken replies. When several modules register one, the first in the server's
+ * order is used.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechSpec {
+    /**
+     * The provider's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, shown in App settings beside Spoken replies.
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Speaks plain text (Markdown stripped, code blocks replaced by `(code)`, capped at about 2,000 characters).
+     * Resolves when playback finishes; aborting `options.signal` must stop playback at once.
+     * @since 0.32.0
+     * @experimental
+     */
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    /**
+     * Optional hint called when an answer is complete and just before `speak`, so a server-backed model can warm up.
+     * @since 0.32.0
+     * @experimental
+     */
+    prepare?: (text: string) => void;
+}
+
+/**
+ * Options passed to `SpeechSpec.speak`.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechOptions {
+    /**
+     * Aborted when the user clicks Stop, presses Escape, closes Assistant mode, or starts a follow-up.
+     * @since 0.32.0
+     * @experimental
+     */
+    signal: AbortSignal;
 }
 
 /**
@@ -3463,6 +3518,12 @@ export interface Pocket {
      * @experimental
      */
     dictation(spec: DictationSpec): Added<DictationSpec>;
+    /**
+     * Registers a speech provider for spoken replies in Assistant mode.
+     * @since 0.32.0
+     * @experimental
+     */
+    speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

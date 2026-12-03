@@ -24,6 +24,7 @@ class HushRecognition {
     continuous = true;
     interimResults = true;
     onresult = null;
+    onlevel = null;
     onerror = null;
     onend = null;
 
@@ -76,6 +77,7 @@ class HushRecognition {
                     this.#queued += last.length;
                 }
 
+                this.onlevel?.(0);
                 this.#release();
                 this.#send();
             }
@@ -150,6 +152,21 @@ class HushRecognition {
 
         capture.port.onmessage = ({ data }) => {
             if (!this.#stopping) {
+                if (typeof this.onlevel === "function" && data.length > 0) {
+                    let sum = 0;
+
+                    for (let index = 0; index < data.length; index++) {
+                        const sample = data[index] / 0x8000;
+
+                        sum += sample * sample;
+                    }
+
+                    const rms = Math.sqrt(sum / data.length);
+
+                    // Scale typical speech RMS (~0.01–0.25) into a smooth 0..1 visual level.
+                    this.onlevel(Math.min(1, rms * 4));
+                }
+
                 this.#chunks.push(data);
                 this.#queued += data.length;
                 this.#send();
@@ -251,6 +268,7 @@ class HushRecognition {
     #finish() {
         if (!this.#ended) {
             this.#ended = true;
+            this.onlevel?.(0);
             this.#forget();
             this.onend?.();
         }

@@ -81,6 +81,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     sessionSearch: true,
     composerKey: true,
     dictation: true,
+    speech: true,
     fence: true,
     surfaceComponent: true,
     mathInline: true,

@@ -37,6 +37,14 @@ type Voice = {
     ) => Dictation;
     toggleDictation: () => boolean;
     voiceAvailable: () => boolean;
+    moduleDictationAvailable: () => boolean;
+    moduleDictationLabel: () => string | null;
+    startModuleDictation: (callbacks?: {
+        onResult?: (data: { settled: string; interim: string; text: string }) => void;
+        onLevel?: (level: number) => void;
+        onError?: (event: { error: string; message?: string }) => void;
+        onEnd?: (data: { text: string; aborted: boolean }) => void;
+    }) => { stop: (drop?: boolean) => void; abort: () => void } | null;
     setDictations: (list: () => { label: string; recognition: () => unknown }[]) => void;
 };
 
@@ -305,6 +313,88 @@ test("a module's recognizer takes the browser's place, and says what went wrong 
         assert.equal(broken.box.value, "");
         assert.deepEqual(notices.at(-1), ["error", "Dictation did not start: no engine"]);
         unmountAll();
+    } finally {
+        voice.setDictations(() => []);
+    }
+});
+
+test("startModuleDictation uses only a module recognizer and forwards levels and results", () => {
+    const before = recognitions.length;
+
+    voice.setDictations(() => []);
+    assert.equal(voice.moduleDictationAvailable(), false);
+    assert.equal(voice.moduleDictationLabel(), null);
+    assert.equal(voice.startModuleDictation(), null);
+    assert.equal(recognitions.length, before, "never falls back to browser SpeechRecognition");
+
+    type FakeRec = {
+        onresult: ((event: { results: Result[] }) => void) | null;
+        onlevel: ((level: number) => void) | null;
+        onend: (() => void) | null;
+        stopped: boolean;
+        aborted: boolean;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+    };
+    const made: FakeRec[] = [];
+
+    voice.setDictations(() => [
+        {
+            label: "Hush",
+            recognition() {
+                const rec: FakeRec = {
+                    onresult: null,
+                    onlevel: null,
+                    onend: null,
+                    stopped: false,
+                    aborted: false,
+                    start() {},
+                    stop() {
+                        this.stopped = true;
+                        this.onend?.();
+                    },
+                    abort() {
+                        this.aborted = true;
+                    },
+                };
+
+                made.push(rec);
+
+                return rec;
+            },
+        },
+    ]);
+
+    try {
+        assert.equal(voice.moduleDictationAvailable(), true);
+        assert.equal(voice.moduleDictationLabel(), "Hush");
+
+        const levels: number[] = [];
+        const partials: string[] = [];
+        let ended: { text: string; aborted: boolean } | null = null;
+
+        const handle = voice.startModuleDictation({
+            onLevel: (level) => levels.push(level),
+            onResult: ({ text }) => partials.push(text),
+            onEnd: (result) => {
+                ended = result;
+            },
+        });
+
+        assert.ok(handle !== null && made.length === 1);
+        const active = made[0]!;
+
+        active.onlevel?.(0.6);
+        active.onlevel?.(2.5);
+        active.onresult?.(said(["hello", true], ["world", false]));
+        assert.deepEqual(levels, [0.6, 1]);
+        assert.deepEqual(partials, ["hello world"]);
+
+        handle.stop();
+        assert.equal(active.stopped, true);
+        assert.deepEqual(ended, { text: "hello world", aborted: false });
+        assert.equal(levels.at(-1), 0);
     } finally {
         voice.setDictations(() => []);
     }

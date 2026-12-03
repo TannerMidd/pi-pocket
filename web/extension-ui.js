@@ -36,6 +36,7 @@ import {
     store,
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
+import { setSpeeches } from "./speech.js";
 import { setDictations } from "./voice.js";
 import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
@@ -81,6 +82,7 @@ const KINDS = [
     "sessionSearch",
     "composerKey",
     "dictation",
+    "speech",
     "fence",
     "mathInline",
     "surfaceComponent",
@@ -776,6 +778,21 @@ function check(kind, spec, module) {
         return;
     }
 
+    // Speech output for Assistant mode: a label, `speak(text, { signal })`, and an optional `prepare(text)` hint.
+    if (kind === "speech") {
+        text("label");
+
+        if (typeof spec.speak !== "function") {
+            throw new Error(`${name} ${spec.id}: give it a speak function`);
+        }
+
+        if (spec.prepare !== undefined && typeof spec.prepare !== "function") {
+            throw new Error(`${name} ${spec.id}: prepare must be a function`);
+        }
+
+        return;
+    }
+
     // A key in the message boxes: only a run, which gets the box.
     if (kind === "composerKey") {
         text("label");
@@ -1366,6 +1383,7 @@ function pocketFor(record) {
         sessionSearch: (spec) => add("sessionSearch", spec),
         composerKey: (spec) => add("composerKey", spec),
         dictation: (spec) => add("dictation", spec),
+        speech: (spec) => add("speech", spec),
         fence: (spec) => add("fence", spec),
         mathInline: (spec) => add("mathInline", spec),
         /** How this browser draws a surface component the module registered on the server (`web.surfaceComponent`). */
@@ -1924,6 +1942,19 @@ setDictations(() =>
         .map(({ spec }) => ({ label: spec.label, recognition: () => spec.recognition() })),
 );
 
+// Speech providers modules give Assistant mode (`speech.js`): the first live one, in the server's order, is used.
+setSpeeches(() =>
+    added("speech")
+        .filter(({ record }) => liveRecord(record))
+        .map(({ spec }) => ({
+            label: spec.label,
+            speak: (text, options) => spec.speak(text, options),
+            ...(typeof spec.prepare === "function"
+                ? { prepare: (text) => spec.prepare(text) }
+                : {}),
+        })),
+);
+
 // The keys modules give the message boxes (`box-keys.js`), each run as its module: a failure says so in a notice.
 setBoxKeys(() =>
     added("composerKey")
@@ -2170,6 +2201,7 @@ export function moduleEntryPoints(moduleName) {
             ["status", "Status bar"],
             ["composerKey", "Keyboard shortcuts"],
             ["dictation", "Dictation"],
+            ["speech", "Speech"],
         ];
 
         for (const [kind, where] of places) {
