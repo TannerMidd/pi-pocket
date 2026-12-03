@@ -235,8 +235,7 @@ function ReachSection({ declares, found, problem, edited = false }) {
         ${
             edited &&
             html`<p class="ext-why warn">
-                Its files were edited since it was installed: this is what the pinned version reaches, not what runs
-                here. Read its source.
+                Its files were edited since it was installed: this is what the pinned version reaches, not what runs here. Read its source.
             </p>`
         }
         <ul class="ext-reach">
@@ -256,8 +255,7 @@ function ReachSection({ declares, found, problem, edited = false }) {
         ${
             missing.length > 0 &&
             html`<p class="ext-quiet">
-                The scan found nothing for ${sentence(missing)}. It reads the code's text for addresses, keys, programs,
-                and files, so the code can still reach more than it finds.
+                The scan found nothing for ${sentence(missing)}. It reads the code's text for addresses, keys, programs, and files, so the code can still reach more than it finds.
             </p>`
         }
         ${
@@ -374,8 +372,7 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
             ${
                 installed?.changed.length > 0 &&
                 html`<p class="ext-why warn">
-                    Its files were edited since it was installed: this is what the pinned version reaches, not what
-                    runs here.
+                    Its files were edited since it was installed: this is what the pinned version reaches, not what runs here.
                 </p>`
             }
             ${
@@ -393,8 +390,7 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                       </p>`
                     : found
                       ? html`<p class="ext-quiet">
-                            The scan of its code found no address, key, program, or file, and it declares no hooks.
-                            The scan reads text, so the code can still reach more.
+                            The scan of its code found no address, key, program, or file, and it declares no hooks. The scan reads text, so the code can still reach more.
                         </p>`
                       : html`<p class="ext-quiet">Its code is not read yet: read it with View source first.</p>`
             }
