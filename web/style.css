@@ -13408,8 +13408,10 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 6px;
-    width: 100%;
+    width: calc(100% + 12px);
     min-height: 28px;
+    margin: -2px -6px;
+    padding: 2px 6px;
     border-radius: var(--r-control);
     color: inherit;
     font-weight: inherit;
@@ -13422,8 +13424,14 @@ textarea.notes {
     color: var(--muted);
 }
 
+.spend-team-name {
+    min-width: 0;
+}
+
 .spend-team-toggle > .muted {
+    flex: none;
     font-weight: 400;
+    white-space: nowrap;
 }
 
 /* Inside the list, which cuts off a ring drawn outside the button. */

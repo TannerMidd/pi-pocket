@@ -139,6 +139,7 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
                 >
                     <${Icon} name="chevron" size=${14} class=${`chev ${open ? "open" : ""}`} />
                     <span class="spend-team-name">Team total · ${title}</span>
+                    ${" "}
                     <span class="muted small">${count}</span>
                 </button>
             </h3>

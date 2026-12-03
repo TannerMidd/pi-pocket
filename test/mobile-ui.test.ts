@@ -2927,7 +2927,7 @@ test(
         };
 
         const expected = [
-            ["Team total · Plan the release2 sessions", "$5.00"],
+            ["Team total · Plan the release 2 sessions", "$5.00"],
             ["Plan the release", "$2.00"],
             ["Review the release", "$3.00"],
             ["Other work", "$2.00"],
@@ -3074,7 +3074,9 @@ test(
             { id: lead + 1, title: `${title} helper`, spent: 3 },
             { id: lead + 2, title: `${title} reviewer`, spent: 1 },
         ];
-        const one = rowsOf(9101, "First lead with a rather long title to wrap");
+        const long =
+            "First lead with a rather long title to wrap, and then some more words to fill the line";
+        const one = rowsOf(9101, long);
         const two = rowsOf(9201, "Second lead");
 
         t.mock.method(app.spend, "summary", () => ({
@@ -3120,6 +3122,14 @@ test(
             );
         }
 
+        await page.setViewport(VIEWPORTS.desktop);
+        assert.deepEqual(
+            await inPage<boolean[]>(
+                `return JSON.stringify([...document.querySelectorAll(".spend-team-toggle > .muted")].map(el => el.getBoundingClientRect().height < 24 && el.scrollWidth <= el.clientWidth))`,
+            ),
+            [true, true],
+            "a long title leaves the count on one line on desktop",
+        );
         await page.setViewport(VIEWPORTS.mobile);
         await page.evaluate(`document.querySelectorAll(".spend-team-toggle")[1].focus()`);
         await page.press("Enter");
@@ -3132,9 +3142,7 @@ test(
         await page.press("Enter");
         await shows(["false", "true"], "Enter opens it again");
 
-        await tap(
-            'button[aria-label="Change team limit for First lead with a rather long title to wrap"]',
-        );
+        await tap(`button[aria-label="Change team limit for ${long}"]`);
         await tap('.limit-edit button[aria-label="Cancel"]');
         await shows(
             ["false", "true"],
@@ -3144,6 +3152,9 @@ test(
         await page.navigate(`${base}/`);
         await open();
         await shows(["false", "true"], "each team keeps its own state after a reload");
+        await page.evaluate(`document.querySelectorAll(".spend-team-toggle")[1].click()`);
+        await shows(["false", "false"], "the second team closes");
+        assert.equal(await stored(9201), null, "nothing is left stored");
     },
 );
 
