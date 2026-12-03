@@ -1,8 +1,10 @@
 /**
  * pocket-tui's screen shell, drawn with Pi's own terminal library (`@earendil-works/pi-tui`): wires together the
- * header, transcript, waiting card, composer, status bar, session picker, overlays, and terminal protocols.
+ * header, transcript (with selection, expand/fold, and copy), waiting card, status strip, composer, context-aware
+ * footer, session picker, overlays (help, dialogs), spinner animation, and Rex terminal protocols.
  */
 import {
+    getNativeClipboard,
     matchesKey,
     ProcessTerminal,
     ScrollView,
@@ -10,17 +12,26 @@ import {
     VStack,
 } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
+import type { ClientEntry } from "../server/projection.ts";
 import { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
+import type { KeyContext } from "./keys.ts";
 import type { Live } from "./live.ts";
-import { OverlayManager } from "./overlays.ts";
+import { HelpOverlay, OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
 import type { ResumeCommand, StatusReport } from "./rex.ts";
-import { type Approval, StatusTracker, transcript } from "./state.ts";
-import { StatusBar } from "./status-bar.ts";
+import {
+    type Approval,
+    mergeFullEntry,
+    type Row,
+    rowCopyText,
+    StatusTracker,
+    transcript,
+} from "./state.ts";
+import { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput } from "./terminal.ts";
-import { inverse } from "./theme.ts";
-import { TranscriptView } from "./transcript.ts";
+import { theme } from "./theme.ts";
+import { type RowBounds, TranscriptView } from "./transcript.ts";
 import { WaitingCard } from "./waiting-card.ts";
 
 export { ago } from "./format.ts";
@@ -46,6 +57,7 @@ export class Screen {
     readonly #transcript = new TranscriptView();
     readonly #scroll: ScrollView;
     readonly #card = new WaitingCard();
+    readonly #statusStrip = new StatusStrip();
     readonly #composer: Composer;
     readonly #footer = new StatusBar();
     readonly #picker = new Picker();
@@ -54,6 +66,8 @@ export class Screen {
     #mode: "picker" | "session" = "picker";
     #cardFor: string | undefined;
     #sending = false;
+    #spinnerTick = 0;
+    #spinnerTimer: ReturnType<typeof setInterval> | undefined;
 
     constructor(options: ScreenOptions) {
         this.#options = options;
@@ -62,7 +76,7 @@ export class Screen {
             mouse: true,
             wheelScrollLines: "auto",
             openUrl: (url) => openUrl(url),
-            scrollToEndIndicator: () => inverse(" ↓ Jump to the latest message · Ctrl+End "),
+            scrollToEndIndicator: () => theme.chip("↓ Latest · Ctrl+End", "accent"),
         });
         this.overlays = new OverlayManager(this.tui);
         this.#composer = new Composer(this.tui, (text) => void this.#send(text));
@@ -71,6 +85,8 @@ export class Screen {
             primary: true,
             overscroll: "chain",
             scrollbar: "auto",
+            scrollbarTrackStyle: theme.faint,
+            scrollbarThumbStyle: theme.muted,
         });
         this.#sessionRoot = new VStack([
             { component: this.#header, basis: "auto", grow: 0, shrink: 0, minSize: 1 },
@@ -79,6 +95,7 @@ export class Screen {
                 component: new VStack([
                     { component: this.#card, shrink: 1, minSize: 0 },
                     { component: this.#composer.queue, shrink: 1, minSize: 0 },
+                    { component: this.#statusStrip, shrink: 0, minSize: 1 },
                     { component: this.#composer.editor, shrink: 1, minSize: 3 },
                     { component: this.#footer, shrink: 0, minSize: 1 },
                 ]),
@@ -109,9 +126,38 @@ export class Screen {
             }
         };
 
+        this.#transcript.onSelectChange = (bounds) => {
+            this.#ensureVisible(bounds);
+            this.#updateFooter();
+            this.tui.requestRender();
+        };
+
+        this.#transcript.onToggleExpand = (row, expanded) => {
+            if (expanded) {
+                void this.#fetchFullIfNeeded(row);
+            }
+
+            this.tui.requestRender();
+        };
+
+        this.#transcript.onCopy = (row) => this.#copyRow(row);
+
+        this.#transcript.onLeave = () => {
+            this.#transcript.clearSelection();
+            this.tui.setFocus(this.#composer.editor);
+            this.#updateFooter();
+            this.tui.requestRender();
+        };
+
         this.#card.onAnswer = (approval, allow, values) =>
             void this.#answer(approval, allow, values);
-        this.#card.onLeave = () => this.tui.setFocus(this.#composer.editor);
+
+        this.#card.onLeave = () => {
+            this.tui.setFocus(this.#composer.editor);
+            this.#updateFooter();
+            this.tui.requestRender();
+        };
+
         this.tui.addInputListener((data) => this.#key(data));
         this.#live.onChange = () => this.#changed();
         this.#live.onNotice = (text) => this.tui.flash(text);
@@ -128,6 +174,7 @@ export class Screen {
     }
 
     openSession(id: number): void {
+        this.#transcript.resetSessionState();
         this.#live.open(id);
         this.#options.resume.report(this.#options.resumeCommand(id));
         this.#showSession();
@@ -155,6 +202,129 @@ export class Screen {
         this.tui.setLayoutRoot(this.#pickerRoot);
         this.tui.setFocus(this.#picker);
         this.#changed();
+    }
+
+    #focusContext(): Exclude<KeyContext, "global"> {
+        if (this.#mode === "picker") {
+            return "picker";
+        }
+
+        const focused = this.tui.getFocusedComponent();
+
+        if (focused === this.#card) {
+            return "waiting";
+        }
+
+        if (focused === this.#transcript) {
+            return "transcript";
+        }
+
+        return "session";
+    }
+
+    #updateFooter(): void {
+        this.#footer.update(this.#focusContext(), this.#live.state, this.#live.client.base);
+    }
+
+    #ensureVisible(bounds: RowBounds | undefined): void {
+        if (bounds === undefined) {
+            return;
+        }
+
+        const top = this.#scroll.scrollTop;
+        const height = Math.max(1, this.#scroll.viewportHeight);
+
+        if (bounds.start < top) {
+            this.#scroll.scrollTo(bounds.start, { disableFollow: true });
+        } else if (bounds.end > top + height) {
+            this.#scroll.scrollTo(Math.max(0, bounds.end - height), { disableFollow: true });
+        }
+    }
+
+    #openHelp(): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const help = new HelpOverlay(() => this.overlays.closeTop());
+
+        this.overlays.show(help, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    #copyRow(row: Row): void {
+        const text = rowCopyText(row);
+
+        if (text === "") {
+            this.tui.flash("Nothing to copy.");
+
+            return;
+        }
+
+        copyToClipboard(text);
+        this.tui.flash("Copied to clipboard.");
+    }
+
+    async #fetchFullIfNeeded(row: Row): Promise<void> {
+        const session = this.#live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const ids: number[] = [];
+
+        if (row.kind === "thinking" && row.partial === true && row.entryId !== undefined) {
+            ids.push(row.entryId);
+        } else if (row.kind === "call") {
+            if (
+                (row.partial === true || row.argsClipped !== undefined) &&
+                row.entryId !== undefined
+            ) {
+                ids.push(row.entryId);
+            }
+
+            if (
+                (row.partial === true || row.resultClipped !== undefined) &&
+                row.resultEntryId !== undefined
+            ) {
+                ids.push(row.resultEntryId);
+            }
+        }
+
+        for (const entryId of ids) {
+            try {
+                const entry = await this.#live.client.api<ClientEntry>(
+                    `c/${session}/entry/${entryId}`,
+                );
+
+                if (this.#live.state.session === session && this.#live.state.view !== undefined) {
+                    this.#live.state.view = mergeFullEntry(this.#live.state.view, entry);
+                    this.#changed();
+                }
+            } catch {
+                // Ignore transient errors when fetching full details; truncated preview stays visible.
+            }
+        }
+    }
+
+    #syncSpinner(): void {
+        const state = this.#live.state;
+        const needsSpinner =
+            this.#mode === "session" &&
+            (state.connection === "connecting" || state.view?.live.busy === true);
+
+        if (needsSpinner && this.#spinnerTimer === undefined) {
+            this.#spinnerTimer = setInterval(() => {
+                this.#spinnerTick = (this.#spinnerTick + 1) % 10;
+                this.#transcript.tick = this.#spinnerTick;
+                this.#statusStrip.update(this.#live.state, { tick: this.#spinnerTick });
+                this.tui.requestRender();
+            }, 100);
+            this.#spinnerTimer.unref();
+        } else if (!needsSpinner && this.#spinnerTimer !== undefined) {
+            clearInterval(this.#spinnerTimer);
+            this.#spinnerTimer = undefined;
+        }
     }
 
     /** Keys for the whole screen, before the part with the focus. */
@@ -188,8 +358,34 @@ export class Screen {
             return { consume: true };
         }
 
+        if (matchesKey(data, "f1")) {
+            if (this.overlays.open) {
+                this.overlays.closeTop();
+            } else {
+                this.#openHelp();
+            }
+
+            return { consume: true };
+        }
+
         if (this.overlays.open) {
             return undefined;
+        }
+
+        // `?` opens help when not actively typing into an editor or filter.
+        if (data === "?") {
+            const focused = this.tui.getFocusedComponent();
+            const canOpenHelp =
+                (this.#mode === "picker" && this.#picker.filter === "") ||
+                (this.#mode === "session" &&
+                    ((focused === this.#composer.editor && this.#composer.getText() === "") ||
+                        focused === this.#transcript));
+
+            if (canOpenHelp) {
+                this.#openHelp();
+
+                return { consume: true };
+            }
         }
 
         if (matchesKey(data, "ctrl+o")) {
@@ -212,10 +408,51 @@ export class Screen {
             return { consume: true };
         }
 
-        if (matchesKey(data, "tab") && this.#card.approval !== undefined) {
-            this.tui.setFocus(
-                this.tui.getFocusedComponent() === this.#card ? this.#composer.editor : this.#card,
-            );
+        // Move transcript selection from anywhere with Ctrl+Up/Down or Alt+Up/Down.
+        if (matchesKey(data, "ctrl+up") || matchesKey(data, "alt+up")) {
+            this.#transcript.selectPrev();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+down") || matchesKey(data, "alt+down")) {
+            this.#transcript.selectNext();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+e")) {
+            this.#transcript.toggleSelectedOrLatest();
+
+            return { consume: true };
+        }
+
+        // Tab cycles focus: composer -> waiting card (if any) -> transcript -> composer.
+        if (matchesKey(data, "tab")) {
+            const focused = this.tui.getFocusedComponent();
+
+            if (focused === this.#composer.editor && this.#composer.isShowingAutocomplete()) {
+                return undefined;
+            }
+
+            if (focused === this.#composer.editor) {
+                if (this.#card.approval !== undefined) {
+                    this.tui.setFocus(this.#card);
+                } else {
+                    if (this.#transcript.selectedIndex === -1 && this.#transcript.rows.length > 0) {
+                        this.#transcript.selectIndex(this.#transcript.rows.length - 1);
+                    }
+
+                    this.tui.setFocus(this.#transcript);
+                }
+            } else if (focused === this.#card) {
+                this.tui.setFocus(this.#composer.editor);
+            } else {
+                this.#transcript.clearSelection();
+                this.tui.setFocus(this.#composer.editor);
+            }
+
+            this.#updateFooter();
             this.tui.requestRender();
 
             return { consume: true };
@@ -225,6 +462,13 @@ export class Screen {
             matchesKey(data, "escape") &&
             this.tui.getFocusedComponent() === this.#composer.editor
         ) {
+            if (this.#transcript.selectedIndex !== -1) {
+                this.#transcript.clearSelection();
+                this.tui.requestRender();
+
+                return { consume: true };
+            }
+
             if (this.#live.state.view?.live.busy === true) {
                 void this.#stop();
             }
@@ -246,6 +490,7 @@ export class Screen {
         this.#sending = true;
         this.#composer.addToHistory(message);
         this.#composer.setText("");
+        this.#transcript.clearSelection();
         this.#scroll.scrollToEnd();
 
         try {
@@ -296,6 +541,7 @@ export class Screen {
         }
 
         this.tui.setFocus(this.#composer.editor);
+        this.#updateFooter();
         this.tui.requestRender();
     }
 
@@ -305,7 +551,8 @@ export class Screen {
         const view = state.view;
 
         this.#header.update(this.#mode, state);
-        this.#footer.update(this.#mode, state, this.#live.client.base);
+        this.#statusStrip.update(state, { tick: this.#spinnerTick });
+        this.#updateFooter();
 
         if (this.#mode === "picker") {
             this.#picker.sessions = state.sessions;
@@ -317,6 +564,8 @@ export class Screen {
                     ? "Loading the session…"
                     : "No messages yet. Say something below.");
             this.#transcript.me = state.me?.name ?? "";
+            this.#transcript.multiplayer = (view?.viewers.length ?? 0) > 1;
+            this.#transcript.tick = this.#spinnerTick;
             this.#transcript.setRows(
                 view === undefined ? [] : transcript(view, this.#live.client.base),
             );
@@ -331,16 +580,19 @@ export class Screen {
 
                 if (this.#composer.getText() === "") {
                     this.tui.setFocus(this.#card);
+                    this.#updateFooter();
                 }
             } else if (waiting === undefined) {
                 this.#cardFor = undefined;
 
                 if (this.tui.getFocusedComponent() === this.#card) {
                     this.tui.setFocus(this.#composer.editor);
+                    this.#updateFooter();
                 }
             }
         }
 
+        this.#syncSpinner();
         this.#report();
         this.tui.requestRender();
     }
@@ -361,6 +613,11 @@ export class Screen {
 
     /** Stop drawing: the terminal is the shell's again. */
     stop(): void {
+        if (this.#spinnerTimer !== undefined) {
+            clearInterval(this.#spinnerTimer);
+            this.#spinnerTimer = undefined;
+        }
+
         this.overlays.closeAll();
         this.#live.stop();
         this.tui.stop();
@@ -371,6 +628,23 @@ export class Screen {
         this.#options.status.again();
         this.#options.resume.again();
         this.tui.requestRender(true);
+    }
+}
+
+/** Copy text using OSC 52 (works over SSH / Rex / tmux) and native clipboard when available. */
+function copyToClipboard(text: string): void {
+    try {
+        const encoded = Buffer.from(text, "utf8").toString("base64");
+
+        process.stdout.write(`\x1b]52;c;${encoded}\x1b\\`);
+    } catch {
+        // Ignore stdout write errors.
+    }
+
+    try {
+        void getNativeClipboard()?.setText?.(text)?.catch(() => {});
+    } catch {
+        // Native clipboard is optional (headless / remote sessions).
     }
 }
 

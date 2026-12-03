@@ -1,0 +1,277 @@
+// Pure UI unit tests for pocket-tui: theme color modes, header & status strip truncation at 40 and 120 columns,
+// key-binding table & footer hints, Markdown rendering, folded/expanded thinking & tool-call rows, and overlays.
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderRow } from "../src/tui/entries.ts";
+import {
+    ago,
+    fitSegments,
+    formatCost,
+    formatDuration,
+    formatTokens,
+    shortFolder,
+    shortModelName,
+} from "../src/tui/format.ts";
+import { formatHeader } from "../src/tui/header.ts";
+import { footerHints, helpBindings } from "../src/tui/keys.ts";
+import { HelpOverlay } from "../src/tui/overlays.ts";
+import { applyView, rowCopyText, transcript, type ViewEvent } from "../src/tui/state.ts";
+import { formatFooter, formatStatusStrip } from "../src/tui/status-bar.ts";
+import { createTheme, detectColorMode } from "../src/tui/theme.ts";
+
+const BASE = "http://127.0.0.1:8899";
+
+function sampleView(extra: Partial<ViewEvent> = {}) {
+    return applyView(undefined, {
+        full: true,
+        conversation: {
+            id: 12,
+            title: "Refactor authentication middleware",
+            cwd: "/home/alice/work/pi-pocket/tools/worktrees/pocket-tui",
+        },
+        entries: [
+            { id: 1, kind: "user", text: "Check the tests", images: 0, at: 1_700_000_000_000 },
+            {
+                id: 2,
+                kind: "assistant",
+                blocks: [
+                    { type: "thinking", text: "Let me inspect the test suite.\nLine two." },
+                    {
+                        type: "toolCall",
+                        id: "c1",
+                        name: "bash",
+                        args: { command: "npm test" },
+                    },
+                    {
+                        type: "text",
+                        text: "# Summary\n\nAll **tests** pass:\n\n```ts\nconst ok = true;\n```\n\n| Suite | Pass |\n| --- | --- |\n| TUI | yes |\n",
+                    },
+                ],
+                stopReason: "stop",
+                at: 1_700_000_001_000,
+            },
+            {
+                id: 3,
+                kind: "toolResult",
+                callId: "c1",
+                name: "bash",
+                text: "pass 21\nfail 0",
+                isError: false,
+                at: 1_700_000_003_400,
+            },
+        ],
+        order: [1, 2, 3],
+        live: { busy: false },
+        agent: {
+            model: { provider: "anthropic", modelId: "claude-sonnet-4-5-20250929" },
+            modelName: "Claude Sonnet 4.5",
+            thinkingLevel: "high",
+            contextWindow: 200_000,
+            reasoning: true,
+            levels: ["off", "low", "medium", "high"],
+        },
+        stats: {
+            cost: 0.42,
+            contextTokens: 84_000,
+        },
+        branch: { branch: "feat/rex-tui" },
+        approvals: [],
+        viewers: ["Alice", "Bob"],
+        inbox: [{ id: 99, text: "Follow up later", mode: "followUp" }],
+        ...extra,
+    })!;
+}
+
+test("theme detects truecolor, 256-color fallback, and NO_COLOR cleanly", () => {
+    assert.equal(detectColorMode({ COLORTERM: "truecolor" }), "truecolor");
+    assert.equal(detectColorMode({ COLORTERM: "24bit" }), "truecolor");
+    assert.equal(detectColorMode({}), "256color");
+    assert.equal(detectColorMode({ COLORTERM: "truecolor", NO_COLOR: "1" }), "none");
+    assert.equal(detectColorMode({ COLORTERM: "truecolor", NO_COLOR: "" }), "truecolor");
+
+    const tc = createTheme("truecolor");
+    const c256 = createTheme("256color");
+    const none = createTheme("none");
+
+    assert.match(tc.accent("hi"), /\x1b\[38;2;122;162;247mhi\x1b\[39m/);
+    assert.match(c256.accent("hi"), /\x1b\[38;5;\d+mhi\x1b\[39m/);
+    assert.equal(none.accent("hi"), "hi");
+    assert.equal(none.chip("Sonnet"), "[Sonnet]");
+});
+
+test("formatting helpers shorten paths, models, durations, tokens, and costs", () => {
+    assert.equal(
+        shortFolder("/home/alice/work/projects/pocket-tui", 16, "/home/alice"),
+        "~/…/pocket-tui",
+    );
+    assert.equal(shortModelName("claude-sonnet-4-5-20250929"), "sonnet-4-5");
+    assert.equal(formatDuration(350), "350ms");
+    assert.equal(formatDuration(2400), "2.4s");
+    assert.equal(formatDuration(72_000), "1m12s");
+    assert.equal(formatCost(0.004), "$0.004");
+    assert.equal(formatCost(1.5), "$1.50");
+    assert.equal(formatTokens(200_000), "200k");
+    assert.equal(ago(Date.now() - 120_000), "2m");
+    assert.equal(fitSegments(["one", "two", "three"], " · ", 10), "one · two");
+});
+
+test("header and status strip fit cleanly at both 40 columns and 120 columns", () => {
+    const view = sampleView();
+    const state = {
+        connection: "open" as const,
+        signIn: false,
+        error: undefined,
+        me: { id: "u1", name: "Alice", role: "owner" },
+        session: 12,
+        missing: undefined,
+        view,
+    };
+    const none = createTheme("none");
+
+    for (const width of [40, 44, 120]) {
+        const header = formatHeader("session", state, width, none);
+
+        assert.equal(visibleWidth(header), width, `header fits exactly at ${width}`);
+        assert.ok(stripTerminalSequences(header).includes("π"));
+
+        const strip = formatStatusStrip(state, width, { tick: 0, activeTheme: none });
+
+        assert.ok(visibleWidth(strip) <= width, `status strip fits within ${width}`);
+        assert.ok(stripTerminalSequences(strip).includes("ready"));
+
+        const footer = formatFooter("session", {
+            busy: false,
+            webUrl: `${BASE}/s/12`,
+            width,
+            activeTheme: none,
+        });
+
+        assert.ok(visibleWidth(footer) <= width, `footer fits within ${width}`);
+    }
+
+    const wideHeader = stripTerminalSequences(formatHeader("session", state, 120, none));
+
+    assert.ok(wideHeader.includes("feat/rex-tui"), "wide header includes git branch");
+    assert.ok(wideHeader.includes("Claude Sonnet 4.5"), "wide header includes model");
+
+    const wideStrip = stripTerminalSequences(
+        formatStatusStrip(state, 120, { tick: 0, activeTheme: none }),
+    );
+
+    assert.ok(wideStrip.includes("ctx 42%"), "wide status strip shows context %");
+    assert.ok(wideStrip.includes("$0.42"), "wide status strip shows cost");
+    assert.ok(wideStrip.includes("1 queued"), "wide status strip shows queued count");
+    assert.ok(wideStrip.includes("2 here"), "wide status strip shows people count");
+});
+
+test("key table drives both footer hints and help overlay cleanly at narrow widths", () => {
+    const narrow = footerHints("session", { busy: false, maxWidth: 40 });
+
+    assert.ok(visibleWidth(narrow) <= 40);
+    assert.ok(narrow.includes("Enter send"));
+
+    const busy = footerHints("session", { busy: true, maxWidth: 80 });
+
+    assert.ok(busy.includes("Esc stop"));
+    assert.ok(!busy.includes("Enter send"));
+    assert.ok(helpBindings("transcript").some((binding) => binding.key === "c"));
+
+    const help = new HelpOverlay(() => {});
+    const lines = help.render(42);
+
+    assert.ok(lines.length > 5);
+
+    for (const line of lines) {
+        assert.ok(
+            visibleWidth(line) <= 42,
+            `help line fits 42 cols: ${stripTerminalSequences(line)}`,
+        );
+    }
+});
+
+test("transcript renderers draw Markdown, folded/expanded thinking, and tool calls with duration", () => {
+    const view = sampleView();
+    const rows = transcript(view, BASE);
+    const none = createTheme("none");
+    const markdownCache = new Map();
+
+    const thinking = rows.find((row) => row.kind === "thinking")!;
+    const foldedThinking = renderRow(thinking, 60, {
+        me: "Alice",
+        multiplayer: false,
+        markdownCache,
+        selected: false,
+        expanded: false,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.equal(foldedThinking.length, 1);
+    assert.match(stripTerminalSequences(foldedThinking[0]!), /▸.*thought \(2 lines\)/);
+
+    const openThinking = renderRow(thinking, 60, {
+        me: "Alice",
+        multiplayer: false,
+        markdownCache,
+        selected: true,
+        expanded: true,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.ok(openThinking.some((line) => line.includes("Let me inspect the test suite.")));
+
+    const call = rows.find((row) => row.kind === "call")!;
+
+    assert.equal(call.kind, "call");
+    assert.equal(call.durationMs, 2400);
+
+    const foldedCall = renderRow(call, 80, {
+        me: "Alice",
+        multiplayer: false,
+        markdownCache,
+        selected: false,
+        expanded: false,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.equal(foldedCall.length, 1);
+    assert.match(stripTerminalSequences(foldedCall[0]!), /bash.*npm test.*2\.4s/);
+
+    const openCall = renderRow(call, 80, {
+        me: "Alice",
+        multiplayer: false,
+        markdownCache,
+        selected: false,
+        expanded: true,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.ok(openCall.some((line) => line.includes("command=npm test")));
+    assert.ok(openCall.some((line) => line.includes("pass 21")));
+    assert.ok(rowCopyText(call).includes("pass 21"));
+
+    const assistant = rows.find((row) => row.kind === "assistant")!;
+    const mdLines = renderRow(assistant, 44, {
+        me: "Alice",
+        multiplayer: false,
+        markdownCache,
+        selected: false,
+        expanded: false,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.ok(mdLines.some((line) => line.includes("Summary")));
+    assert.ok(mdLines.some((line) => line.includes("const ok = true;")));
+
+    for (const line of mdLines) {
+        assert.ok(
+            visibleWidth(line) <= 44,
+            `markdown fits 44 cols: ${stripTerminalSequences(line)}`,
+        );
+    }
+});

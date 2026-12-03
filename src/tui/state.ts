@@ -24,9 +24,68 @@ export interface Queued {
     id: number;
     text?: string;
     mode?: string;
+    by?: string;
+    name?: string;
+    label?: string;
+    summary?: string;
+    reports?: string[];
 }
 
-/** A live message as a view of protocol 3 sends it: whole, or what changed (`LiveMessageDelta` in `projection.ts`). */
+/** A message held out of the queue when Stop ran. */
+export interface HeldMessage {
+    key: string;
+    mode: string;
+    by?: string;
+    text: string;
+}
+
+/** The agent configuration attached to a view (`agentInfo` in `models.ts`). */
+export interface AgentView {
+    model: { provider: string; modelId: string } | null;
+    modelName?: string;
+    thinkingLevel: string;
+    cwd?: string;
+    instructions?: string;
+    available?: boolean;
+    contextWindow?: number;
+    reasoning?: boolean;
+    images?: boolean;
+    levels?: string[];
+}
+
+/** Usage and timing statistics attached to a view (`projectStats` in `projection.ts`). */
+export interface SessionStats {
+    cost?: number;
+    contextTokens?: number;
+    contextEstimated?: boolean;
+    tokensPerSec?: number;
+    ttftMs?: number;
+}
+
+/** Git HEAD of the session folder (`Head` in `branches.ts`). */
+export type BranchHead = { branch: string } | { detached: string };
+
+/** One subagent as the view reports it (`subagentView` in `room.ts`). */
+export interface SubagentSummary {
+    name: string;
+    conversationId: number;
+    busy: boolean;
+    runsOn?: { name: string; thinking?: string; other?: true };
+    limited?: number;
+    asked?: string;
+    askedAt?: number;
+    answeredAt?: number;
+    failed?: boolean;
+    stopped?: boolean;
+    error?: string;
+    dealt?: boolean;
+    hidden?: boolean;
+    reporting?: boolean;
+    waiting?: boolean;
+    approval?: { tool: string; subject: string };
+}
+
+/** A live message as a view of protocol 3+ sends it: whole, or what changed (`LiveMessageDelta` in `projection.ts`). */
 type LiveUpdate = Omit<ClientLive, "generation"> & {
     generation?: Omit<NonNullable<ClientLive["generation"]>, "message"> & {
         message?:
@@ -48,9 +107,16 @@ export interface ViewEvent {
     order?: number[];
     orderFrom?: number;
     live: LiveUpdate;
+    agent?: AgentView;
+    stats?: SessionStats;
+    branch?: BranchHead | null;
+    clients?: number;
     approvals: Approval[];
     viewers?: string[];
     inbox?: Queued[];
+    held?: HeldMessage[];
+    plan?: { on: boolean; by?: string; at?: number };
+    subagents?: SubagentSummary[];
     surfaces?: Record<string, { id: string; title?: string; callId?: string; status?: string }>;
     surfacesGone?: string[];
 }
@@ -60,12 +126,20 @@ export interface SessionView {
     id: number;
     title: string;
     cwd: string;
+    kind?: string;
     entries: Map<number, ClientEntry>;
     order: number[];
     live: ClientLive;
+    agent?: AgentView;
+    stats?: SessionStats;
+    branch: BranchHead | null;
+    clients: number;
     approvals: Approval[];
     viewers: string[];
     inbox: Queued[];
+    held: HeldMessage[];
+    plan: { on: boolean; by?: string; at?: number };
+    subagents: SubagentSummary[];
     surfaces: Record<string, { id: string; title?: string; callId?: string; status?: string }>;
 }
 
@@ -160,18 +234,63 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
         delete surfaces[gone];
     }
 
+    const branch = data.branch !== undefined ? data.branch : (base?.branch ?? null);
+    const agent = data.agent ?? base?.agent;
+    const stats = data.stats ?? base?.stats;
+
     return {
         id: data.conversation.id,
         title: data.conversation.title,
         cwd: data.conversation.cwd,
+        ...(data.conversation.kind === undefined ? {} : { kind: data.conversation.kind }),
         entries,
         order,
         live,
+        ...(agent === undefined ? {} : { agent }),
+        ...(stats === undefined ? {} : { stats }),
+        branch,
+        clients: data.clients ?? base?.clients ?? 1,
         approvals: data.approvals ?? [],
         viewers: data.viewers ?? base?.viewers ?? [],
         inbox: data.inbox ?? base?.inbox ?? [],
+        held: data.held ?? base?.held ?? [],
+        plan: data.plan ?? base?.plan ?? { on: false },
+        subagents: data.subagents ?? base?.subagents ?? [],
         surfaces,
     };
+}
+
+/** Merge a full single entry (from `GET /api/c/:id/entry/:entryId`) into `view`. */
+export function mergeFullEntry(view: SessionView, entry: ClientEntry): SessionView {
+    if (!view.entries.has(entry.id)) {
+        return view;
+    }
+
+    const entries = new Map(view.entries);
+
+    entries.set(entry.id, entry);
+
+    return { ...view, entries };
+}
+
+/** Merge earlier paged entries (from `GET /api/c/:id/context`) into `view`. */
+export function mergeEarlierEntries(
+    view: SessionView,
+    earlier: readonly ClientEntry[],
+): SessionView {
+    if (earlier.length === 0) {
+        return view;
+    }
+
+    const entries = new Map(view.entries);
+
+    for (const entry of earlier) {
+        if (!entries.has(entry.id) || entries.get(entry.id)?.kind === entry.kind) {
+            entries.set(entry.id, entry);
+        }
+    }
+
+    return { ...view, entries };
 }
 
 // ─── The transcript as rows ──────────────────────────────────────────────────────────────────────────────────────────
@@ -182,12 +301,45 @@ export type CallState =
 
 /** One thing the transcript shows. */
 export type Row =
-    | { kind: "user"; key: string; text: string; from?: string; extra?: string }
-    | { kind: "assistant"; key: string; text: string; live: boolean }
-    | { kind: "thinking"; key: string; live: boolean }
-    | { kind: "call"; key: string; name: string; summary: string; state: CallState; link?: string }
-    | { kind: "note"; key: string; text: string }
-    | { kind: "error"; key: string; text: string };
+    | {
+          kind: "user";
+          key: string;
+          entryId: number;
+          text: string;
+          from?: string;
+          extra?: string;
+          at?: number;
+      }
+    | { kind: "assistant"; key: string; entryId?: number; text: string; live: boolean; at?: number }
+    | {
+          kind: "thinking";
+          key: string;
+          entryId?: number;
+          text: string;
+          live: boolean;
+          redacted?: boolean;
+          partial?: boolean;
+      }
+    | {
+          kind: "call";
+          key: string;
+          callId: string;
+          entryId?: number;
+          resultEntryId?: number;
+          name: string;
+          summary: string;
+          state: CallState;
+          args: Record<string, unknown>;
+          argsClipped?: Record<string, number>;
+          result?: string;
+          resultClipped?: number;
+          partial?: boolean;
+          durationMs?: number;
+          at?: number;
+          link?: string;
+      }
+    | { kind: "note"; key: string; text: string; output?: string; at?: number }
+    | { kind: "error"; key: string; text: string; at?: number };
 
 /**
  * Tools whose result is something to look at that a terminal cannot show: their line links to the session in the web
@@ -237,6 +389,38 @@ export function callSummary(name: string, args: Record<string, unknown>): string
     return text.replace(/\s+/g, " ").trim() || (name === "ui" ? "a card" : "");
 }
 
+/** Plain text representation of a row for copying to the clipboard. */
+export function rowCopyText(row: Row): string {
+    switch (row.kind) {
+        case "user":
+        case "assistant":
+        case "error":
+            return row.text;
+
+        case "thinking":
+            return row.text;
+
+        case "note":
+            return row.output === undefined || row.output === ""
+                ? row.text
+                : `${row.text}\n${row.output}`;
+
+        case "call": {
+            const parts = [`${row.name} ${row.summary}`.trim()];
+
+            if (Object.keys(row.args).length > 0) {
+                parts.push(JSON.stringify(row.args, null, 2));
+            }
+
+            if (row.result !== undefined && row.result !== "") {
+                parts.push(row.result);
+            }
+
+            return parts.join("\n\n");
+        }
+    }
+}
+
 const textOf = (blocks: readonly ClientBlock[]) =>
     blocks
         .filter((block): block is Extract<ClientBlock, { type: "text" }> => block.type === "text")
@@ -271,6 +455,8 @@ function blockRows(
     blocks: readonly ClientBlock[],
     live: boolean,
     context: {
+        entryId?: number;
+        at?: number;
         results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
         slots: Map<string, ClientToolSlot>;
         waiting: Map<string, Approval>;
@@ -284,13 +470,20 @@ function blockRows(
 
     const flush = () => {
         if (text.trim() !== "") {
-            rows.push({ kind: "assistant", key: `${key}:${part++}`, text, live });
+            rows.push({
+                kind: "assistant",
+                key: `${key}:${part++}`,
+                ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
+                text,
+                live,
+                ...(context.at === undefined || part > 1 ? {} : { at: context.at }),
+            });
         }
 
         text = "";
     };
 
-    for (const [at, block] of blocks.entries()) {
+    for (const [atIndex, block] of blocks.entries()) {
         if (block.type === "text") {
             text += block.text;
             continue;
@@ -299,15 +492,30 @@ function blockRows(
         flush();
 
         if (block.type === "thinking") {
-            // Only a thought still being written shows: a line that says Pi thinks.
-            if (live && at === blocks.length - 1) {
-                rows.push({ kind: "thinking", key: `${key}:t${at}`, live });
+            const isLiveThinking = live && atIndex === blocks.length - 1;
+
+            if (
+                isLiveThinking ||
+                block.text.trim() !== "" ||
+                block.redacted === true ||
+                block.partial === true
+            ) {
+                rows.push({
+                    kind: "thinking",
+                    key: `${key}:t${atIndex}`,
+                    ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
+                    text: block.text,
+                    live: isLiveThinking,
+                    ...(block.redacted === true ? { redacted: true } : {}),
+                    ...(block.partial === true ? { partial: true } : {}),
+                });
             }
 
             continue;
         }
 
         const result = context.results.get(block.id);
+        const slot = context.slots.get(block.id);
         const state: CallState =
             result === undefined
                 ? openCallState(block.id, context.slots, context.waiting, context.busy)
@@ -315,13 +523,28 @@ function blockRows(
                   ? "failed"
                   : "done";
         const images = (result?.images ?? 0) > 0;
+        const durationMs =
+            result?.at !== undefined && context.at !== undefined && result.at >= context.at
+                ? result.at - context.at
+                : undefined;
+        const resultText = result !== undefined ? result.text : slot?.output;
 
         rows.push({
             kind: "call",
             key: `${key}:c:${block.id}`,
+            callId: block.id,
+            ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
+            ...(result === undefined ? {} : { resultEntryId: result.id }),
             name: block.name,
             summary: callSummary(block.name, block.args),
             state,
+            args: block.args,
+            ...(block.clipped === undefined ? {} : { argsClipped: block.clipped }),
+            ...(resultText === undefined ? {} : { result: resultText }),
+            ...(result?.clipped === undefined ? {} : { resultClipped: result.clipped }),
+            ...(block.partial === true || result?.partial === true ? { partial: true } : {}),
+            ...(durationMs === undefined ? {} : { durationMs }),
+            ...(context.at === undefined ? {} : { at: context.at }),
             ...(WEB_ONLY_TOOLS.has(block.name) || images ? { link: context.link } : {}),
         });
     }
@@ -341,7 +564,7 @@ export function transcript(view: SessionView, base: string): Row[] {
         }
     }
 
-    const context = {
+    const baseContext = {
         results,
         slots: new Map((view.live.tools ?? []).map((slot) => [slot.callId, slot])),
         waiting: new Map(
@@ -367,7 +590,7 @@ export function transcript(view: SessionView, base: string): Row[] {
             case "user": {
                 const extra = [
                     entry.images > 0
-                        ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${context.link})`
+                        ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${baseContext.link})`
                         : "",
                     (entry.files ?? []).length > 0 ? `files: ${entry.files!.join(", ")}` : "",
                 ]
@@ -377,21 +600,30 @@ export function transcript(view: SessionView, base: string): Row[] {
                 rows.push({
                     kind: "user",
                     key,
+                    entryId: entry.id,
                     text: entry.text,
                     ...(entry.from === undefined ? {} : { from: entry.from }),
                     ...(extra === "" ? {} : { extra }),
+                    ...(entry.at === undefined ? {} : { at: entry.at }),
                 });
                 break;
             }
 
             case "assistant":
-                rows.push(...blockRows(key, entry.blocks, false, context));
+                rows.push(
+                    ...blockRows(key, entry.blocks, false, {
+                        ...baseContext,
+                        entryId: entry.id,
+                        ...(entry.at === undefined ? {} : { at: entry.at }),
+                    }),
+                );
 
                 if (entry.stopReason === "error" || entry.error !== undefined) {
                     rows.push({
                         kind: "error",
                         key: `${key}:e`,
                         text: entry.error ?? "The model request failed.",
+                        ...(entry.at === undefined ? {} : { at: entry.at }),
                     });
                 } else if (entry.stopReason === "aborted") {
                     rows.push({ kind: "note", key: `${key}:a`, text: "Stopped." });
@@ -412,11 +644,17 @@ export function transcript(view: SessionView, base: string): Row[] {
                     kind: "note",
                     key,
                     text: `$ ${entry.command}${entry.code === undefined ? ` (${entry.status})` : entry.code === 0 ? "" : ` (exit ${entry.code})`}`,
+                    ...(entry.output === "" ? {} : { output: entry.output }),
                 });
                 break;
 
             case "command":
-                rows.push({ kind: "note", key, text: `/${entry.command}` });
+                rows.push({
+                    kind: "note",
+                    key,
+                    text: `/${entry.command}`,
+                    ...(entry.output === "" ? {} : { output: entry.output }),
+                });
                 break;
 
             case "note":
@@ -439,7 +677,7 @@ export function transcript(view: SessionView, base: string): Row[] {
     const message = view.live.generation?.message;
 
     if (message !== undefined) {
-        rows.push(...blockRows("live", message.blocks, true, context));
+        rows.push(...blockRows("live", message.blocks, true, baseContext));
     }
 
     const retry = view.live.generation?.retry;

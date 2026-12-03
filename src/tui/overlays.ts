@@ -14,9 +14,9 @@ import {
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
-import { bold, cyan, dim } from "./theme.ts";
+import { theme } from "./theme.ts";
 
-/** Frame lines inside a clean rounded border with a title and optional footer hint. */
+/** Frame lines inside a clean rounded Tokyo Night border with a title and optional footer hint. */
 export function frameBox(
     title: string,
     body: readonly string[],
@@ -27,25 +27,27 @@ export function frameBox(
     const inner = boxWidth - 4;
     const titlePart = ` ${title} `;
     const topFill = Math.max(0, boxWidth - 3 - visibleWidth(titlePart));
-    const top = dim("╭─") + bold(titlePart) + dim(`${"─".repeat(topFill)}╮`);
+    const border = theme.faint;
+    const top =
+        border("╭─") + theme.accent(theme.bold(titlePart)) + border(`${"─".repeat(topFill)}╮`);
     const lines: string[] = [top];
 
     for (const raw of body) {
         const shown = truncateToWidth(raw, inner);
         const pad = Math.max(0, inner - visibleWidth(shown));
 
-        lines.push(`${dim("│")} ${shown}${" ".repeat(pad)} ${dim("│")}`);
+        lines.push(`${border("│")} ${shown}${" ".repeat(pad)} ${border("│")}`);
     }
 
     if (footer !== undefined && footer !== "") {
         const foot = truncateToWidth(footer, inner);
         const pad = Math.max(0, inner - visibleWidth(foot));
 
-        lines.push(dim(`├${"─".repeat(boxWidth - 2)}┤`));
-        lines.push(`${dim("│")} ${dim(foot)}${" ".repeat(pad)} ${dim("│")}`);
+        lines.push(border(`├${"─".repeat(boxWidth - 2)}┤`));
+        lines.push(`${border("│")} ${theme.muted(foot)}${" ".repeat(pad)} ${border("│")}`);
     }
 
-    lines.push(dim(`╰${"─".repeat(boxWidth - 2)}╯`));
+    lines.push(border(`╰${"─".repeat(boxWidth - 2)}╯`));
 
     return lines;
 }
@@ -67,9 +69,9 @@ export class OverlayManager {
     show(component: Component, options: OverlayOptions = {}, onClose?: () => void): OverlayHandle {
         const handle = this.#tui.showOverlay(component, {
             anchor: "center",
-            width: "80%",
-            minWidth: 32,
-            maxHeight: "80%",
+            width: "84%",
+            minWidth: 34,
+            maxHeight: "82%",
             margin: 1,
             ...options,
         });
@@ -109,8 +111,9 @@ export class OverlayManager {
 }
 
 const CONTEXT_LABELS: Record<KeyContext, string> = {
-    global: "General",
-    session: "Session",
+    global: "Global",
+    session: "Session (composer)",
+    transcript: "Transcript selection",
     waiting: "Approvals & questions",
     picker: "Session picker",
 };
@@ -135,6 +138,10 @@ export class HelpOverlay implements Component, Focusable {
             this.#scroll++;
         } else if (matchesKey(data, "up") || data === "k") {
             this.#scroll = Math.max(0, this.#scroll - 1);
+        } else if (matchesKey(data, "pageDown")) {
+            this.#scroll += 10;
+        } else if (matchesKey(data, "pageUp")) {
+            this.#scroll = Math.max(0, this.#scroll - 10);
         }
     }
 
@@ -143,7 +150,8 @@ export class HelpOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(16, width - 4);
         const rows: string[] = [];
-        const contexts: KeyContext[] = ["session", "waiting", "picker", "global"];
+        const contexts: KeyContext[] = ["session", "transcript", "waiting", "picker", "global"];
+        const keyWidth = Math.min(20, Math.max(10, Math.floor(inner * 0.4)));
 
         for (const context of contexts) {
             const group = this.#bindings.filter((binding) => binding.context === context);
@@ -156,23 +164,35 @@ export class HelpOverlay implements Component, Focusable {
                 rows.push("");
             }
 
-            rows.push(bold(cyan(CONTEXT_LABELS[context])));
+            rows.push(theme.accent(theme.bold(CONTEXT_LABELS[context])));
 
             for (const binding of group) {
-                const key = bold(binding.key.padEnd(Math.min(20, Math.floor(inner / 2))));
-                const line = `${key} ${binding.description}`;
+                const key = theme.cyan(theme.bold(binding.key.padEnd(keyWidth)));
 
-                rows.push(...wrapTextWithAnsi(line, inner));
+                if (inner < 36) {
+                    rows.push(theme.cyan(theme.bold(binding.key)));
+                    rows.push(...wrapTextWithAnsi(theme.muted(`  ${binding.description}`), inner));
+                } else {
+                    const line = `${key} ${binding.description}`;
+
+                    rows.push(...wrapTextWithAnsi(line, inner));
+                }
             }
         }
 
-        const maxVisible = 22;
+        const maxVisible = 20;
         const maxScroll = Math.max(0, rows.length - maxVisible);
 
         this.#scroll = Math.min(this.#scroll, maxScroll);
         const visible = rows.slice(this.#scroll, this.#scroll + maxVisible);
+        const scrollInfo = maxScroll > 0 ? ` (${this.#scroll + 1}/${maxScroll + 1})` : "";
 
-        return frameBox("Keys", visible, width, "↑↓ scroll · Esc close");
+        return frameBox(
+            "Keyboard shortcuts",
+            visible,
+            width,
+            `↑↓ scroll · Esc/? close${scrollInfo}`,
+        );
     }
 }
 

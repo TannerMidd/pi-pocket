@@ -219,14 +219,15 @@ test("the transcript shows each call as one line with its state, and links what 
         ["bash", "rm -rf /", "approval", undefined],
         ["ask", "Which one?", "question", undefined],
     ]);
-    assert.equal(
-        rows.filter((row) => row.kind === "thinking").length,
-        0,
-        "a finished thought does not show",
+    assert.deepEqual(
+        rows.filter((row) => row.kind === "thinking"),
+        [{ kind: "thinking", key: "2:t0", entryId: 2, text: "hmm", live: false }],
+        "a finished thought shows folded and can be opened",
     );
     assert.deepEqual(rows.at(-1), {
         kind: "user",
         key: "6",
+        entryId: 6,
         text: "see",
         extra: `2 images (open in the web app: ${BASE}/s/7)`,
     });

@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { AskField } from "../server/host.ts";
 import type { Approval } from "./state.ts";
-import { bold, cyan, dim, magenta, yellow } from "./theme.ts";
+import { theme } from "./theme.ts";
 
 /** What the person picked or typed for an ask's field. */
 type FieldAnswer = { picked: Set<number>; other: string };
@@ -215,30 +215,32 @@ export class WaitingCard implements Component, Focusable {
             return [];
         }
 
-        const bar = this.focused ? yellow("┃ ") : dim("┃ ");
+        const isAsk = approval.form !== undefined;
+        const barColor = this.focused ? (isAsk ? theme.magenta : theme.warning) : theme.faint;
+        const bar = barColor("┃ ");
         const lines: string[] = [];
 
         const add = (text: string) => {
-            for (const line of wrapTextWithAnsi(text, Math.max(10, width - 2))) {
-                lines.push(`${bar}${line}`);
+            for (const line of wrapTextWithAnsi(text, Math.max(10, width - 4))) {
+                lines.push(`  ${bar}${line}`);
             }
         };
 
         if (approval.form === undefined) {
             add(
-                bold(yellow(`Pi asks to run ${approval.tool}`)) +
-                    (approval.ownerOnly === true ? dim(" (the owner must allow it)") : ""),
+                theme.bold(theme.warning(`Allow ${approval.tool}?`)) +
+                    (approval.ownerOnly === true ? theme.muted(" (owner only)") : ""),
             );
             add(approval.subject);
 
             if (approval.reason !== "") {
-                add(dim(`Why it asks: ${approval.reason}`));
+                add(theme.muted(approval.reason));
             }
 
             add(
                 this.focused
-                    ? `${bold("y")} allow · ${bold("n")} decline · ${bold("Esc")} back to the message box`
-                    : dim("Tab: answer it"),
+                    ? `${theme.success(theme.bold("y"))} ${theme.muted("allow")} · ${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`
+                    : theme.muted("Tab to answer"),
             );
 
             return ["", ...lines];
@@ -248,9 +250,9 @@ export class WaitingCard implements Component, Focusable {
         const field = this.#fields[this.#field];
 
         add(
-            bold(magenta(form.title)) +
-                dim(
-                    this.#fields.length > 1 ? `  ${this.#field + 1} of ${this.#fields.length}` : "",
+            theme.bold(theme.magenta(form.title)) +
+                theme.muted(
+                    this.#fields.length > 1 ? `  ${this.#field + 1}/${this.#fields.length}` : "",
                 ),
         );
 
@@ -260,7 +262,7 @@ export class WaitingCard implements Component, Focusable {
 
         if (field !== undefined) {
             add(
-                `${field.header === undefined ? "" : `${cyan(field.header)} · `}${bold(field.label)}`,
+                `${field.header === undefined ? "" : `${theme.cyan(field.header)} · `}${theme.bold(field.label)}`,
             );
             const choices = field.choices ?? [];
             const answer = this.#answers[this.#field]!;
@@ -270,7 +272,7 @@ export class WaitingCard implements Component, Focusable {
                 const box = answer.picked.has(at) ? "[x]" : "[ ]";
                 const mark =
                     field.multiple === true ? `${here ? "›" : " "}${box}` : here ? "›" : " ";
-                const line = `${here ? cyan(mark) : dim(mark)} ${here ? bold(choice.label) : choice.label}${choice.description === undefined ? "" : dim(` — ${choice.description}`)}`;
+                const line = `${here ? theme.accent(mark) : theme.faint(mark)} ${here ? theme.bold(choice.label) : choice.label}${choice.description === undefined ? "" : theme.muted(` — ${choice.description}`)}`;
 
                 add(line);
             });
@@ -280,23 +282,23 @@ export class WaitingCard implements Component, Focusable {
                     this.focused && this.#typing === undefined && this.#cursor === choices.length;
 
                 add(
-                    `${here ? cyan("›") : " "} ${here ? bold("Type my own answer") : dim("Type my own answer")}`,
+                    `${here ? theme.accent("›") : " "} ${here ? theme.bold("Type my own answer") : theme.muted("Type my own answer")}`,
                 );
             }
 
             if (this.#typing !== undefined) {
-                for (const line of this.#typing.render(Math.max(10, width - 2))) {
-                    lines.push(`${bar}${line}`);
+                for (const line of this.#typing.render(Math.max(10, width - 4))) {
+                    lines.push(`  ${bar}${line}`);
                 }
             }
         }
 
         add(
             this.focused
-                ? dim(
-                      `${field?.multiple === true ? "Space marks · " : ""}Enter ${this.#field + 1 < this.#fields.length ? "next" : "send"} · Ctrl+D decline · Esc back to the message box`,
+                ? theme.muted(
+                      `${field?.multiple === true ? "Space mark · " : ""}Enter ${this.#field + 1 < this.#fields.length ? "next" : "send"} · Ctrl+D decline · Esc back`,
                   )
-                : dim("Tab: answer it"),
+                : theme.muted("Tab to answer"),
         );
 
         return ["", ...lines];

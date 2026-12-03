@@ -1,40 +1,197 @@
 /**
- * The bottom status bar / footer line of pocket-tui: reads context-appropriate key hints from `keys.ts` and shows
- * session state and the link to the web app when it fits.
+ * Status strip (session telemetry: spinner/run state, model, thinking, context %, cost, people, queued) and compact
+ * context-aware key footer (reads from `keys.ts`).
  */
 import { type Component, hyperlink, visibleWidth } from "@earendil-works/pi-tui";
-import { Line, spread } from "./format.ts";
-import { footerHints } from "./keys.ts";
+import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
+import { footerHints, type KeyContext } from "./keys.ts";
 import type { LiveState } from "./live.ts";
 import { sessionLink } from "./state.ts";
-import { dim, yellow } from "./theme.ts";
+import { theme, type TuiTheme } from "./theme.ts";
 
+export interface StatusStripOptions {
+    tick: number;
+    backgroundCount?: number;
+    typingText?: string;
+    activeTheme?: TuiTheme;
+}
+
+/** Build the one-line session status strip for `width` columns (pure, unit-testable). */
+export function formatStatusStrip(
+    state: Pick<LiveState, "connection" | "signIn" | "error" | "missing" | "view">,
+    width: number,
+    options: StatusStripOptions,
+): string {
+    const t = options.activeTheme ?? theme;
+    const view = state.view;
+
+    if (view === undefined) {
+        if (state.signIn) {
+            return ` ${t.danger("✗ sign in again: pocket-tui login")}`;
+        }
+
+        if (state.connection === "closed") {
+            return ` ${t.danger(`● offline${state.error ? ` · ${state.error}` : ""}`)}`;
+        }
+
+        if (state.missing !== undefined) {
+            return ` ${t.muted("● session unavailable")}`;
+        }
+
+        return ` ${t.warning(`${spinnerFrame(options.tick)} ${state.connection === "open" ? "loading…" : "connecting…"}`)}`;
+    }
+
+    const segments: string[] = [];
+
+    // 1. Run state (highest priority).
+    const waiting = view.approvals[0];
+
+    if (state.connection === "closed") {
+        segments.push(t.danger("● reconnecting…"));
+    } else if (waiting !== undefined) {
+        segments.push(
+            waiting.form === undefined
+                ? t.warning("! approval waiting")
+                : t.magenta("? question waiting"),
+        );
+    } else if (view.live.limit !== undefined) {
+        segments.push(t.warning(`◐ ${view.live.limit.provider} limit`));
+    } else if (view.live.generation?.retry !== undefined) {
+        segments.push(t.danger(`${spinnerFrame(options.tick)} retrying`));
+    } else if (view.live.busy) {
+        const running = (view.live.tools ?? []).find((slot) => slot.status !== "done");
+        const verb = running === undefined ? "working" : running.name;
+
+        segments.push(t.accent(`${spinnerFrame(options.tick)} ${verb}`));
+    } else {
+        segments.push(t.success("● ready"));
+    }
+
+    if (view.plan.on) {
+        segments.push(t.magenta("plan"));
+    }
+
+    // 2. Model & thinking level.
+    const modelRaw = view.agent?.modelName ?? view.agent?.model?.modelId;
+
+    if (modelRaw !== undefined) {
+        const thinking =
+            view.agent?.reasoning === true &&
+            view.agent.thinkingLevel !== "" &&
+            view.agent.thinkingLevel !== "off"
+                ? ` ${t.magenta(view.agent.thinkingLevel)}`
+                : "";
+
+        segments.push(`${t.muted(shortModelName(modelRaw))}${thinking}`);
+    }
+
+    // 3. Context %.
+    const windowSize = view.agent?.contextWindow;
+    const usedTokens = view.stats?.contextTokens;
+
+    if (windowSize !== undefined && windowSize > 0 && usedTokens !== undefined) {
+        const pct = Math.min(100, Math.round((usedTokens / windowSize) * 100));
+        const label = `ctx ${pct}%`;
+        const styled = pct >= 90 ? t.danger(label) : pct >= 75 ? t.warning(label) : t.muted(label);
+
+        segments.push(styled);
+    }
+
+    // 4. Cost.
+    if (view.stats?.cost !== undefined && view.stats.cost > 0) {
+        segments.push(t.muted(formatCost(view.stats.cost)));
+    }
+
+    // 5. Queued / held messages.
+    const queuedCount = view.inbox.length + view.held.length;
+
+    if (queuedCount > 0) {
+        segments.push(t.accent(`${queuedCount} queued`));
+    }
+
+    // 6. Background tasks.
+    if ((options.backgroundCount ?? 0) > 0) {
+        segments.push(t.cyan(`${options.backgroundCount} bg`));
+    }
+
+    // 7. People here / typing.
+    if (options.typingText !== undefined && options.typingText !== "") {
+        segments.push(t.muted(options.typingText));
+    } else if (view.viewers.length > 1) {
+        segments.push(t.muted(`${view.viewers.length} here`));
+    }
+
+    const inner = Math.max(8, width - 2);
+
+    return ` ${fitSegments(segments, t.faint(" · "), inner)}`;
+}
+
+/** One-line session status strip above the composer. */
+export class StatusStrip implements Component {
+    readonly #line = new Line();
+
+    update(state: LiveState, options: StatusStripOptions): void {
+        this.#line.draw = (width) => formatStatusStrip(state, width, options);
+    }
+
+    render(width: number): readonly string[] {
+        return this.#line.render(width);
+    }
+
+    invalidate(): void {
+        this.#line.invalidate();
+    }
+}
+
+/** Build the compact context-aware key footer for `width` columns (pure, unit-testable). */
+export function formatFooter(
+    context: Exclude<KeyContext, "global">,
+    options: {
+        busy?: boolean;
+        webUrl?: string;
+        width: number;
+        activeTheme?: TuiTheme;
+    },
+): string {
+    const t = options.activeTheme ?? theme;
+    const webLink =
+        options.webUrl === undefined || options.webUrl === ""
+            ? ""
+            : t.muted(`web: ${hyperlink(options.webUrl, options.webUrl)}`);
+    const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
+    const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
+    const hints = footerHints(context, {
+        busy: options.busy === true,
+        maxWidth: hintBudget,
+        styleKey: (key) => t.muted(t.bold(key)),
+        styleLabel: (label) => t.faint(label),
+        sep: t.faint(" · "),
+    });
+
+    if (!showLink) {
+        return ` ${hints}`;
+    }
+
+    return spread(` ${hints}`, `${webLink} `, options.width);
+}
+
+/** Bottom footer bar displaying the 3–5 most useful keys for the current focus context. */
 export class StatusBar implements Component {
     readonly #line = new Line();
 
-    update(mode: "picker" | "session", state: LiveState, base: string): void {
-        if (mode === "picker") {
-            const keys = footerHints("picker");
-
-            this.#line.draw = () => dim(` ${keys}`);
-
-            return;
-        }
-
+    update(context: Exclude<KeyContext, "global">, state: LiveState, base: string): void {
         const busy = state.view?.live.busy === true;
-        const address = state.session === undefined ? "" : sessionLink(base, state.session);
-        const keys = footerHints("session", busy);
+        const webUrl =
+            context !== "picker" && state.session !== undefined
+                ? sessionLink(base, state.session)
+                : undefined;
 
-        this.#line.draw = (width) => {
-            const mark = busy ? `${yellow("● working")} · ` : "";
-            // The address only where it fits beside the keys.
-            const link =
-                address === "" || width < visibleWidth(keys) + address.length + 16
-                    ? ""
-                    : `web: ${hyperlink(address, address)}`;
-
-            return spread(` ${mark}${dim(keys)}`, dim(link), width);
-        };
+        this.#line.draw = (width) =>
+            formatFooter(context, {
+                busy,
+                ...(webUrl === undefined ? {} : { webUrl }),
+                width,
+            });
     }
 
     render(width: number): readonly string[] {
