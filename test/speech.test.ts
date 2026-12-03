@@ -113,6 +113,39 @@ test("speechText decodes entities, drops HTML and session fences, and keeps esca
     assert.equal(speechText("```\nunclosed fence\nmore"), "(code)");
 });
 
+test("speechText says what follows a script or style tag that is only mentioned", () => {
+    assert.equal(
+        speechText("The `<script>` tag loads JS. Next sentence."),
+        "The <script> tag loads JS. Next sentence.",
+    );
+    assert.equal(
+        speechText("Read the `<style>` block carefully. Then run tests."),
+        "Read the <style> block carefully. Then run tests.",
+    );
+    assert.equal(
+        speechText("The <scripture> passage is short. Another sentence."),
+        "The passage is short. Another sentence.",
+    );
+    assert.equal(speechText("```html\n<script>\n```\nDone."), "(code)\n\nDone.");
+    assert.equal(
+        speechText("an open <script>hidden\n\nNext paragraph."),
+        "an open\n\nNext paragraph.",
+    );
+    assert.equal(
+        speechText("<style>p { color: red }</style>\n\nAfter the block."),
+        "After the block.",
+    );
+});
+
+test("speechText reads tight list items with formatting and links", () => {
+    assert.equal(
+        speechText(
+            "- **Bold** [the link](https://x.dev) item\n- `code` and *more*\n- [ ] open task",
+        ),
+        "Bold the link item\ncode and more\nopen task",
+    );
+});
+
 test("speechText reads unfinished links and HTML in linear time", () => {
     const hard = [
         `See [the docs](https://example.com/${"a".repeat(10_000)}`,
@@ -120,6 +153,8 @@ test("speechText reads unfinished links and HTML in linear time", () => {
         `[x](${"a(b)".repeat(2_500)} `,
         "<".repeat(50_000),
         `<script>${"x".repeat(50_000)}`,
+        `<p>${"<scriptx ".repeat(10_000)}<style>`,
+        `${"`<script>` ".repeat(10_000)}`,
         `${"<a ".repeat(20_000)}`,
         `${"[".repeat(50_000)}`,
     ];

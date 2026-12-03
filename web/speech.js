@@ -65,24 +65,46 @@ function decodeEntities(text) {
     );
 }
 
-/** Remove `<script>` and `<style>` elements with what is in them, in one pass: an unclosed one goes to the end. */
-function withoutScripts(text) {
-    const lower = text.toLowerCase();
+/** The opening `<script` or `<style` tag at `at` of `lower`, by its name and not a longer one (`<scripture>`). */
+function scriptAt(lower, at) {
+    for (const name of ["script", "style"]) {
+        const next = lower[at + 1 + name.length];
+
+        if (lower.startsWith(name, at + 1) && (next === undefined || /[\s/>]/.test(next))) {
+            return name;
+        }
+    }
+
+    return undefined;
+}
+
+/**
+ * HTML without its `<script>` and `<style>` elements and what is in them, in one pass: each `<` is looked at once. An
+ * element with no end goes to the end of this HTML.
+ */
+function withoutScripts(html) {
+    const lower = html.toLowerCase();
     let out = "";
     let at = 0;
+    let from = 0;
 
     for (;;) {
-        const script = lower.indexOf("<script", at);
-        const style = lower.indexOf("<style", at);
-        const start = script === -1 ? style : style === -1 ? script : Math.min(script, style);
+        const open = lower.indexOf("<", from);
 
-        if (start === -1) {
-            return out + text.slice(at);
+        if (open === -1) {
+            return out + html.slice(at);
         }
 
-        const close = lower.indexOf(start === script ? "</script" : "</style", start);
+        const name = scriptAt(lower, open);
 
-        out += text.slice(at, start);
+        if (name === undefined) {
+            from = open + 1;
+            continue;
+        }
+
+        const close = lower.indexOf(`</${name}`, open);
+
+        out += html.slice(at, open);
 
         if (close === -1) {
             return out;
@@ -90,7 +112,8 @@ function withoutScripts(text) {
 
         const end = lower.indexOf(">", close);
 
-        at = end === -1 ? text.length : end + 1;
+        at = end === -1 ? html.length : end + 1;
+        from = at;
     }
 }
 
@@ -134,8 +157,26 @@ function htmlText(html) {
 /** Inline tokens as words. */
 function inline(tokens) {
     let out = "";
+    // Inside an inline `<script>` or `<style>` element: its tags are tokens of their own, and what is between is not said.
+    let skipping;
 
     for (const token of tokens ?? []) {
+        if (skipping !== undefined) {
+            if (token.type === "html" && token.text.toLowerCase().startsWith(`</${skipping}`)) {
+                skipping = undefined;
+            }
+
+            continue;
+        }
+
+        const lower = token.type === "html" ? (token.text ?? "").toLowerCase() : "";
+        const opens = lower.startsWith("<") ? scriptAt(lower, 0) : undefined;
+
+        if (opens !== undefined && !lower.includes(`</${opens}`)) {
+            skipping = opens;
+            continue;
+        }
+
         switch (token.type) {
             case "checkbox":
                 break;
@@ -143,7 +184,7 @@ function inline(tokens) {
                 out += "\n";
                 break;
             case "html":
-                out += htmlText(token.text ?? "");
+                out += htmlText(withoutScripts(token.text ?? ""));
                 break;
             case "image":
                 out += token.text ?? "";
@@ -178,7 +219,7 @@ function blocks(tokens) {
                 out.push("(code)");
                 break;
             case "html":
-                out.push(htmlText(token.text ?? ""));
+                out.push(htmlText(withoutScripts(token.text ?? "")));
                 break;
             case "blockquote":
                 out.push(...blocks(token.tokens));
@@ -213,11 +254,9 @@ function blocks(tokens) {
  * go, entities are decoded, and the result is capped at `maxChars` (about 2,000 characters).
  */
 export function speechText(markdown, maxChars = 2000) {
-    const source = withoutScripts(
-        String(markdown ?? "")
-            .replace(/\r\n?/g, "\n")
-            .replace(/<\/?session-output>/g, "\n"),
-    );
+    const source = String(markdown ?? "")
+        .replace(/\r\n?/g, "\n")
+        .replace(/<\/?session-output>/g, "\n");
 
     if (source.trim() === "") {
         return "";
