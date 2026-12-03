@@ -191,6 +191,15 @@ export default function (pocket) {
 }
 `;
 
+/** The server masks this value in people's messages, so PiP stores other words than the overlay sent. */
+const HIDDEN_VALUE = "zebra-quartz-7731";
+
+const FAKE_HIDE_TS = `/** Hides one value, for Assistant mode UI tests. */
+export default function (host, web) {
+    web.onDispose(host.hide({ value: ${JSON.stringify(HIDDEN_VALUE)}, label: "test value" }));
+}
+`;
+
 let app: App;
 let server: Server;
 let browsers: Browsers;
@@ -223,6 +232,7 @@ before(async () => {
     writeFileSync(join(dropIns, "fake-dictation.js"), FAKE_DICTATION_JS);
     writeFileSync(join(dropIns, "fake-speech.ts"), FAKE_SPEECH_TS);
     writeFileSync(join(dropIns, "fake-speech.js"), FAKE_SPEECH_JS);
+    writeFileSync(join(dropIns, "fake-hide.ts"), FAKE_HIDE_TS);
 
     const route: FauxResponseStep = async (context) => {
         const last = [...context.messages].reverse().find((msg) => msg.role === "user");
@@ -374,6 +384,7 @@ before(async () => {
     session = await newSession(app);
     await app.setExtensionEnabled(me, "fake-dictation.ts", true);
     await app.setExtensionEnabled(me, "fake-speech.ts", true);
+    await app.setExtensionEnabled(me, "fake-hide.ts", true);
 
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -3710,6 +3721,42 @@ test(
                 window.fakeSpeech.unregister();
                 return "null";
             `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "the answer shows when the server stores other words than the overlay sent",
+    real,
+    async () => {
+        try {
+            pipRequests = [];
+            await inPage(`
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+            return "null";
+        `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening before the masked request",
+            );
+            await inPage(`
+            window.fakeDictation.current.emit([["the code is ${HIDDEN_VALUE} thanks", true]]);
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+            return "null";
+        `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: the code is [test value] thanks")`,
+                "the reply to the masked words shows",
+            );
+            assert.ok(
+                pipRequests.some(
+                    (text) => text.includes("[test value]") && !text.includes(HIDDEN_VALUE),
+                ),
+                "the server stored the masked words",
+            );
+        } finally {
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },

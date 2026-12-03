@@ -2,21 +2,26 @@
  * Pippen voice: speaks PiP's replies aloud with a small local voice model. Synthesis runs on this server (ONNX Runtime
  * with an 18.2M FP16 Kyutai Pocket TTS and Mimi decoder model, fine-tuned on synthetic Pippen speech — CC-BY-4.0
  * weights derived from Kyutai's ungated `kyutai/pocket-tts-without-voice-cloning` and `kyutai/mimi`, with synthetic
- * training data from VoxCPM2 and Qwen3-TTS, Apache-2.0; no real human voice was recorded or cloned). Set up reuses
- * Hush's or Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node`) and downloads the model
+ * training data from VoxCPM2 and Qwen3-TTS, Apache-2.0; no real human voice was recorded or cloned). Set up links
+ * Hush's or Pulse Nano's local ONNX runtime into its own folder when present (or installs `onnxruntime-node`) and downloads the model
  * (about 38 MB) from the TannerMidd/pippen-voice release, each file checked against a pinned manifest of SHA-256 sums.
  * Audio stays in memory, and after setup it uses no network.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+    copyFileSync,
     createWriteStream,
     existsSync,
+    linkSync,
     lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
+    readlinkSync,
     renameSync,
     rmSync,
+    symlinkSync,
 } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -264,6 +269,37 @@ function hasRuntime(dir: string): boolean {
         return true;
     } catch {
         return false;
+    }
+}
+
+/**
+ * Make `to` a copy of the folder tree `from` that does not depend on it: each file is hard-linked, or copied when a link
+ * cannot be made (another device), so removing `from` later leaves `to` whole.
+ */
+export function linkTree(from: string, to: string): void {
+    mkdirSync(to, { recursive: true });
+
+    for (const item of readdirSync(from, { withFileTypes: true })) {
+        const source = join(from, item.name);
+        const target = join(to, item.name);
+
+        if (item.isDirectory()) {
+            linkTree(source, target);
+        } else if (item.isSymbolicLink()) {
+            symlinkSync(readlinkSync(source), target);
+        } else if (item.isFile()) {
+            try {
+                linkSync(source, target);
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+
+                if (code !== "EXDEV" && code !== "EPERM" && code !== "EMLINK") {
+                    throw error;
+                }
+
+                copyFileSync(source, target);
+            }
+        }
     }
 }
 
@@ -883,16 +919,62 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
     let installing: Promise<void> | undefined;
     let step = "";
 
+    // Hush and Pulse Nano delete their runtime when they are removed, so Pippen voice never loads from theirs: it
+    // links a shared runtime into its own folder, and always loads from there.
     const activeRuntime = (): string | undefined =>
-        hasRuntime(ownRuntime)
-            ? ownRuntime
-            : hasRuntime(hushRuntime)
-              ? hushRuntime
-              : hasRuntime(pulseRuntime)
-                ? pulseRuntime
-                : undefined;
+        hasRuntime(ownRuntime) ? ownRuntime : undefined;
+    const sharedRuntime = (): string | undefined =>
+        hasRuntime(hushRuntime) ? hushRuntime : hasRuntime(pulseRuntime) ? pulseRuntime : undefined;
     const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
     const installed = () => activeRuntime() !== undefined && modelInstalled();
+
+    /** Link a shared runtime into Pippen voice's own folder when its own is missing. Says whether one is there now. */
+    const adoptSharedRuntime = (): boolean => {
+        if (hasRuntime(ownRuntime)) {
+            return true;
+        }
+
+        const shared = sharedRuntime();
+
+        if (shared === undefined) {
+            return false;
+        }
+
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+
+        if (
+            lstatSync(home).isSymbolicLink() ||
+            lstatSync(ownRuntime, { throwIfNoEntry: false })?.isSymbolicLink()
+        ) {
+            throw new Error("the Pippen voice runtime folder is a symbolic link");
+        }
+
+        const staging = `${ownRuntime}.staging-${process.pid}-${Date.now()}`;
+
+        try {
+            linkTree(shared, staging);
+
+            if (!hasRuntime(staging)) {
+                throw new Error("onnxruntime-node could not be resolved after linking");
+            }
+
+            rmSync(ownRuntime, { recursive: true, force: true });
+            renameSync(staging, ownRuntime);
+        } finally {
+            rmSync(staging, { recursive: true, force: true });
+        }
+
+        return hasRuntime(ownRuntime);
+    };
+
+    // An install that loaded from a shared runtime heals here: with no runtime at all, the status asks to set up again.
+    if (modelInstalled()) {
+        try {
+            adoptSharedRuntime();
+        } catch (error) {
+            failure = `could not link the shared ONNX runtime: ${error instanceof Error ? error.message : String(error)}`;
+        }
+    }
 
     const installedVersion = (): string | undefined => {
         const manifestPath = join(model, "manifest.json");
@@ -950,7 +1032,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
                   : "Set up. Spoken replies run on this server.",
             failed: `Setup failed: ${failure}`,
             missing:
-                activeRuntime() !== undefined
+                activeRuntime() !== undefined || sharedRuntime() !== undefined
                     ? `Set up downloads the Pippen voice model (about ${MODEL_MB} MB) and reuses the local ONNX runtime.`
                     : `Set up installs onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION} and downloads the Pippen voice model (about ${MODEL_MB} MB).`,
         }[state];
@@ -980,7 +1062,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
 
             const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)]);
 
-            if (activeRuntime() === undefined) {
+            if (!adoptSharedRuntime()) {
                 step = `Installing onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION}…`;
                 changed();
                 await installStagedNpmPackages({

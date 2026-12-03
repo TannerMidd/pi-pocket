@@ -951,6 +951,23 @@ function startSpeech(plainText, myTurn, kind = "final") {
         );
 }
 
+/** How far the server's clock may be behind the browser's when an entry's time is compared with the turn's start. */
+const CLOCK_SLACK_MS = 60_000;
+
+/** Whether a PiP entry is a message this person wrote for the current turn, whatever words the server stored. */
+function isOwnTurnMessage(entry, me) {
+    if (!isPipPersonMessage(entry)) {
+        return false;
+    }
+
+    // With more than one person on the server, a message names who wrote it.
+    if (entry.from !== undefined && entry.from !== String(me?.name ?? "").replace(/[[\]]/g, "")) {
+        return false;
+    }
+
+    return typeof entry.at !== "number" || entry.at >= turnStartedAt - CLOCK_SLACK_MS;
+}
+
 function syncFromPipView(appState, expectedTurn = turnSeq) {
     if (
         turnPipId === null ||
@@ -997,6 +1014,12 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
                 userIndex = index;
                 break;
             }
+        }
+
+        // The server can change the words before it stores them (a hidden value masked, a slash command expanded):
+        // then take the first message this person sent after the anchor, since this request began.
+        if (userIndex === -1) {
+            userIndex = rowsAfter.findIndex((entry) => isOwnTurnMessage(entry, appState.me));
         }
     }
 
