@@ -9,6 +9,167 @@ const FIRST_CHUNK_LEAD_SEC = 0.02;
 const SUSPENDED_TIMEOUT_MS = 1000;
 const GESTURE_EVENTS = ["pointerdown", "touchstart", "keydown", "click"];
 
+/** Fetch a PCM16LE speech stream from the server, buffering chunks until a playback consumer attaches. */
+function startSpeechFetch(text, { queue = false } = {}) {
+    const controller = new AbortController();
+    const entry = {
+        text,
+        controller,
+        sampleRate: 24_000,
+        chunks: [],
+        done: false,
+        error: null,
+        aborted: false,
+        consumer: null,
+        abort() {
+            if (this.aborted) {
+                return;
+            }
+
+            this.aborted = true;
+            controller.abort();
+        },
+        attach(consumer) {
+            this.consumer = consumer;
+
+            for (const chunk of this.chunks) {
+                if (this.aborted) {
+                    return;
+                }
+
+                consumer.onChunk(chunk, this.sampleRate);
+            }
+
+            this.chunks.length = 0;
+
+            if (this.error !== null) {
+                consumer.onError(this.error);
+            } else if (this.done) {
+                consumer.onDone();
+            }
+        },
+    };
+
+    const fail = (error) => {
+        entry.error = error instanceof Error ? error : new Error(String(error));
+
+        if (entry.consumer !== null) {
+            entry.consumer.onError(entry.error);
+        }
+    };
+
+    const finish = () => {
+        entry.done = true;
+
+        if (entry.consumer !== null) {
+            entry.consumer.onDone();
+        }
+    };
+
+    (async () => {
+        let response;
+
+        try {
+            response = await fetch("/api/x/pippen-voice/speak", {
+                method: "POST",
+                headers: {
+                    "X-Pocket": "1",
+                    "content-type": "application/json",
+                },
+                body: JSON.stringify(queue ? { text, queue: true } : { text }),
+                signal: controller.signal,
+            });
+        } catch (error) {
+            if (entry.aborted || error?.name === "AbortError") {
+                finish();
+
+                return;
+            }
+
+            fail(error);
+
+            return;
+        }
+
+        if (entry.aborted) {
+            response.body?.cancel().catch(() => {});
+            finish();
+
+            return;
+        }
+
+        if (!response.ok) {
+            let message = `HTTP ${response.status}`;
+
+            try {
+                const body = await response.text();
+                const parsed = body ? JSON.parse(body) : {};
+
+                if (typeof parsed.error === "string" && parsed.error !== "") {
+                    message = parsed.error;
+                }
+            } catch {
+                // Keep HTTP status fallback.
+            }
+
+            fail(new Error(message));
+
+            return;
+        }
+
+        entry.sampleRate = Number(response.headers.get("x-sample-rate")) || 24_000;
+
+        if (!response.body) {
+            finish();
+
+            return;
+        }
+
+        const reader = response.body.getReader();
+
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+
+                if (entry.aborted) {
+                    reader.cancel().catch(() => {});
+                    finish();
+
+                    return;
+                }
+
+                if (done) {
+                    break;
+                }
+
+                if (value && value.byteLength > 0) {
+                    if (entry.consumer !== null) {
+                        entry.consumer.onChunk(value, entry.sampleRate);
+                    } else {
+                        entry.chunks.push(value);
+                    }
+                }
+            }
+        } catch (error) {
+            if (entry.aborted || error?.name === "AbortError") {
+                finish();
+
+                return;
+            }
+
+            fail(error);
+
+            return;
+        } finally {
+            reader.releaseLock();
+        }
+
+        finish();
+    })();
+
+    return entry;
+}
+
 /** Stream raw PCM16LE mono audio from the server and play it gaplessly with Web Audio. */
 async function playSpokenReply(text, options, runtime) {
     const { signal, onlevel } = options ?? {};
@@ -29,7 +190,7 @@ async function playSpokenReply(text, options, runtime) {
         ctx.resume().catch(() => {});
     }
 
-    const fetchAbort = new AbortController();
+    const stream = runtime.takePrefetch(trimmed) ?? startSpeechFetch(trimmed);
     const sources = new Set();
     const timeline = [];
     let nextTime = 0;
@@ -128,7 +289,7 @@ async function playSpokenReply(text, options, runtime) {
             onlevel(0);
         }
 
-        fetchAbort.abort();
+        stream.abort();
 
         for (const source of sources) {
             source.onended = null;
@@ -151,6 +312,7 @@ async function playSpokenReply(text, options, runtime) {
     };
 
     const stopNow = () => {
+        runtime.cancelPrefetch();
         cleanup();
         resolveDone();
     };
@@ -230,88 +392,21 @@ async function playSpokenReply(text, options, runtime) {
         source.start(startAt);
     };
 
-    (async () => {
-        let response;
-
-        try {
-            response = await fetch("/api/x/pippen-voice/speak", {
-                method: "POST",
-                headers: {
-                    "X-Pocket": "1",
-                    "content-type": "application/json",
-                },
-                body: JSON.stringify({ text: trimmed }),
-                signal: fetchAbort.signal,
-            });
-        } catch (error) {
-            if (stopped || signal?.aborted || error?.name === "AbortError") {
-                stopNow();
-
+    stream.attach({
+        onChunk: (value, sampleRate) => {
+            if (!stopped) {
+                schedulePcm16(value, sampleRate);
+            }
+        },
+        onDone: () => {
+            if (stopped) {
                 return;
             }
 
-            cleanup();
-            rejectDone(error instanceof Error ? error : new Error(String(error)));
-
-            return;
-        }
-
-        if (stopped) {
-            response.body?.cancel().catch(() => {});
-
-            return;
-        }
-
-        if (!response.ok) {
-            let message = `HTTP ${response.status}`;
-
-            try {
-                const body = await response.text();
-                const parsed = body ? JSON.parse(body) : {};
-
-                if (typeof parsed.error === "string" && parsed.error !== "") {
-                    message = parsed.error;
-                }
-            } catch {
-                // Keep HTTP status fallback.
-            }
-
-            cleanup();
-            rejectDone(new Error(message));
-
-            return;
-        }
-
-        const sampleRate = Number(response.headers.get("x-sample-rate")) || 24_000;
-
-        if (!response.body) {
             streamDone = true;
             maybeFinish();
-
-            return;
-        }
-
-        const reader = response.body.getReader();
-
-        try {
-            for (;;) {
-                const { done, value } = await reader.read();
-
-                if (stopped) {
-                    reader.cancel().catch(() => {});
-
-                    return;
-                }
-
-                if (done) {
-                    break;
-                }
-
-                if (value && value.byteLength > 0) {
-                    schedulePcm16(value, sampleRate);
-                }
-            }
-        } catch (error) {
+        },
+        onError: (error) => {
             if (stopped || signal?.aborted || error?.name === "AbortError") {
                 stopNow();
 
@@ -320,15 +415,8 @@ async function playSpokenReply(text, options, runtime) {
 
             cleanup();
             rejectDone(error instanceof Error ? error : new Error(String(error)));
-
-            return;
-        } finally {
-            reader.releaseLock();
-        }
-
-        streamDone = true;
-        maybeFinish();
-    })();
+        },
+    });
 
     return donePromise;
 }
@@ -340,10 +428,39 @@ export default function setup(pocket) {
     const active = new Set();
     /** Single shared AudioContext, unlocked inside user gestures and reused across replies. */
     let sharedCtx = null;
+    /** Pre-fetched second part started while an acknowledgement is still playing. */
+    let prefetched = null;
     let status = null;
     let added = null;
     let preparing = false;
     const listeners = new Set();
+
+    const cancelPrefetch = () => {
+        if (prefetched !== null) {
+            const current = prefetched;
+
+            prefetched = null;
+            current.abort();
+        }
+    };
+
+    const takePrefetch = (text) => {
+        if (prefetched === null) {
+            return null;
+        }
+
+        const current = prefetched;
+
+        prefetched = null;
+
+        if (current.text === text && !current.aborted) {
+            return current;
+        }
+
+        current.abort();
+
+        return null;
+    };
 
     const ensureAudioContext = () => {
         if (sharedCtx !== null && sharedCtx.state !== "closed") {
@@ -392,10 +509,26 @@ export default function setup(pocket) {
         window.addEventListener(type, onUserGesture, { capture: true, passive: true });
     }
 
-    const runtime = { active, ensureAudioContext };
+    const runtime = { active, ensureAudioContext, takePrefetch, cancelPrefetch };
 
-    const prepare = () => {
-        if (preparing || status?.state !== "ready") {
+    const prepare = (text, options) => {
+        if (status?.state !== "ready") {
+            return;
+        }
+
+        if (options?.prefetch === true) {
+            cancelPrefetch();
+
+            const trimmed = String(text ?? "").trim();
+
+            if (trimmed !== "") {
+                prefetched = startSpeechFetch(trimmed, { queue: true });
+            }
+
+            return;
+        }
+
+        if (preparing) {
             return;
         }
 
@@ -441,6 +574,8 @@ export default function setup(pocket) {
         for (const stop of [...active]) {
             stop();
         }
+
+        cancelPrefetch();
 
         if (sharedCtx !== null) {
             const ctx = sharedCtx;

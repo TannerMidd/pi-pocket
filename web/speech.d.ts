@@ -4,7 +4,7 @@ export interface RegisteredSpeech {
         text: string,
         options: { signal: AbortSignal; onlevel?: (level: number) => void },
     ) => Promise<void>;
-    prepare?: (text: string) => void;
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
     unlock?: () => void;
 }
 

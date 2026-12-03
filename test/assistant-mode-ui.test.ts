@@ -120,8 +120,12 @@ export default function (pocket) {
             added = pocket.speech({
                 id: "fake-tts",
                 label: "Fake Pocket TTS",
-                prepare(text) {
-                    state.prepared.push({ text, callsAtPrepare: state.calls.length });
+                prepare(text, options) {
+                    state.prepared.push({
+                        text,
+                        prefetch: options?.prefetch === true,
+                        callsAtPrepare: state.calls.length,
+                    });
                 },
                 speak(text, { signal, onlevel }) {
                     const record = {
@@ -312,6 +316,12 @@ before(async () => {
                     { stopReason: "toolUse" },
                 );
             }
+
+            await new Promise<void>((resolve) => {
+                releaseAckFinal = resolve;
+                holdAckToolStarted?.();
+            });
+            releaseAckFinal = null;
 
             return fauxAssistantMessage([fauxText("Everything looks ready.")]);
         }
@@ -2672,12 +2682,18 @@ test(
                 "part 2 must not speak after Stop cancelled part 1",
             );
 
-            // 3. Fast tool completion while part 1 is still speaking queues part 2 right after part 1 (in order, no cutoff).
+            // 3. Turn completing while part 1 is still speaking starts pre-fetching part 2 immediately via
+            //    `prepare(rest, { prefetch: true })` and plays part 2 the moment part 1 ends, in exact order.
             await inPage(`
                 window.fakeSpeech.calls.length = 0;
                 window.fakeSpeech.finishers.length = 0;
+                window.fakeSpeech.prepared.length = 0;
                 return "null";
             `);
+
+            const fastToolReached = new Promise<void>((resolve) => {
+                holdAckToolStarted = resolve;
+            });
 
             await inPage(`
                 window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
@@ -2693,22 +2709,53 @@ test(
                 return "null";
             `);
 
-            // Wait until PiP's final text is rendered in the overlay while part 1 is still speaking (or both ran in order).
+            await fastToolReached;
+            holdAckToolStarted = null;
+
+            // Wait for part 1 to be actively speaking before releasing the tool result.
             await see(
-                `window.fakeSpeech.calls.length >= 1 && (document.querySelector(".assistant-answer")?.textContent ?? "").includes("Everything looks ready.")`,
-                "fast tool turn completed while part 1 started",
+                `document.querySelector('.assistant-overlay[data-state="speaking"]') !== null && window.fakeSpeech.calls.length === 1`,
+                "part 1 speaking before tool finishes",
             );
 
-            // Finish any active part 1 so queued part 2 starts (if turn completed while part 1 was still playing).
-            await inPage(`
-                if (window.fakeSpeech.calls.length === 1 && window.fakeSpeech.finishers[0]) {
-                    window.fakeSpeech.finishers[0]();
-                }
-                return "null";
-            `);
+            // Release the final answer WHILE part 1 is still playing.
+            releaseAckFinal?.();
+
+            // Final text renders and part 2 is pre-fetched immediately while part 1 is still playing.
             await see(
-                `window.fakeSpeech.calls.length === 2 || (window.fakeSpeech.calls.length === 1 && window.fakeSpeech.calls[0].text.includes("Everything looks ready."))`,
-                "queued part 2 spoke after part 1",
+                `(document.querySelector(".assistant-answer")?.textContent ?? "").includes("Everything looks ready.") && window.fakeSpeech.prepared.some((entry) => entry.prefetch === true && entry.text === "Everything looks ready.")`,
+                "part 2 pre-fetched immediately while part 1 still plays",
+            );
+
+            const beforePart1Ends = await inPage<{
+                calls: string[];
+                anyAborted: boolean;
+                prefetched: { text: string; prefetch: boolean; callsAtPrepare: number }[];
+            }>(`
+                return JSON.stringify({
+                    calls: window.fakeSpeech.calls.map((c) => c.text),
+                    anyAborted: window.fakeSpeech.calls.some((c) => c.aborted),
+                    prefetched: window.fakeSpeech.prepared.filter((entry) => entry.prefetch),
+                });
+            `);
+
+            assert.deepEqual(
+                beforePart1Ends.calls,
+                ["Checking quickly now."],
+                "part 2 must wait to speak until part 1 ends",
+            );
+            assert.equal(beforePart1Ends.anyAborted, false, "part 1 must not be aborted");
+            assert.deepEqual(
+                beforePart1Ends.prefetched,
+                [{ text: "Everything looks ready.", prefetch: true, callsAtPrepare: 1 }],
+                "part 2 pre-fetch started at once while part 1 was playing",
+            );
+
+            // Finish part 1: part 2 must start playing right away, in exact order.
+            await inPage(`window.fakeSpeech.finishers[0](); return "null"`);
+            await see(
+                `window.fakeSpeech.calls.length === 2`,
+                "queued part 2 started immediately when part 1 ended",
             );
 
             const fastResult = await inPage<{ calls: string[]; anyAborted: boolean }>(`
@@ -2723,13 +2770,17 @@ test(
                 false,
                 "part 1 must not be cut off by fast completion",
             );
+            assert.deepEqual(
+                fastResult.calls,
+                ["Checking quickly now.", "Everything looks ready."],
+                "parts play in exact order with no repeats",
+            );
 
-            if (fastResult.calls.length === 2) {
-                assert.deepEqual(fastResult.calls, [
-                    "Checking quickly now.",
-                    "Everything looks ready.",
-                ]);
-            }
+            await inPage(`window.fakeSpeech.finishers[1](); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "overlay settles to done after queued part 2",
+            );
         } finally {
             holdAckToolStarted = null;
             releaseAckFinal?.();

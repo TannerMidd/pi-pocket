@@ -2915,12 +2915,13 @@ export interface SpeechSpec {
      */
     speak: (text: string, options: SpeechOptions) => Promise<void>;
     /**
-     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far), so a
-     * server-backed speech engine can warm up before `speak` runs on completion.
+     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far) so a
+     * server-backed speech engine can warm up, and with `{ prefetch: true }` when a second spoken part is ready
+     * while an earlier acknowledgement is still playing so playback can continue without a gap.
      * @since 0.32.0
      * @experimental
      */
-    prepare?: (text: string) => void;
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
     /**
      * Optional hook called synchronously inside user gestures (holding to talk or turning Spoken replies on) so a
      * Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.

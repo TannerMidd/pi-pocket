@@ -1954,7 +1954,7 @@ setSpeeches(() =>
             label: spec.label,
             speak: (text, options) => spec.speak(text, options),
             ...(typeof spec.prepare === "function"
-                ? { prepare: (text) => spec.prepare(text) }
+                ? { prepare: (text, options) => spec.prepare(text, options) }
                 : {}),
             ...(typeof spec.unlock === "function" ? { unlock: () => spec.unlock() } : {}),
         })),

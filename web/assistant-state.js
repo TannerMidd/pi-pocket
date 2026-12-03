@@ -1035,6 +1035,16 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
             if (plain !== "") {
                 if (speechController !== null) {
                     pendingFinalSpeech = plain;
+                    const provider = speechProvider();
+
+                    if (typeof provider?.prepare === "function") {
+                        try {
+                            provider.prepare(plain, { prefetch: true });
+                        } catch (error) {
+                            console.error("Speech prefetch failed", error);
+                        }
+                    }
+
                     emit();
 
                     return;

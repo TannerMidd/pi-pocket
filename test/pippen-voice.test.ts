@@ -570,6 +570,42 @@ test("POST speak streams PCM16LE chunks progressively, stops on abort, and preem
     assert.ok(firstBytes < 80 * 1920 * 2, `first stream should end early, got ${firstBytes} bytes`);
     assert.equal(secondBytes, 6 * 1920 * 2);
 
+    // Queued pre-fetch (`queue: true`): does NOT cut off the same user's in-flight stream and runs right after.
+    setFakeConfig(pippenDir, { stepMs: 10, frames: 8 });
+
+    const ackReq = await api("owner", "speak", {
+        body: { text: "Checking the release branch now." },
+    });
+    const ackReader = ackReq.body!.getReader();
+    const ackFirst = await ackReader.read();
+
+    assert.equal(ackFirst.done, false);
+
+    const restReqPromise = api("owner", "speak", {
+        body: { text: "Everything looks ready.", queue: true },
+    });
+
+    let ackBytes = ackFirst.value?.byteLength ?? 0;
+
+    for (;;) {
+        const next = await ackReader.read();
+
+        if (next.done) {
+            break;
+        }
+
+        ackBytes += next.value?.byteLength ?? 0;
+    }
+
+    const restBytes = (await (await restReqPromise).arrayBuffer()).byteLength;
+
+    assert.equal(
+        ackBytes,
+        8 * 1920 * 2,
+        "in-flight part 1 must finish completely when part 2 queues",
+    );
+    assert.equal(restBytes, 8 * 1920 * 2, "queued part 2 must stream right after part 1");
+
     // DELETE setup removes the model folder cleanly.
     const removed = await api("owner", "setup", { method: "DELETE" });
 

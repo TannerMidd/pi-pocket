@@ -302,6 +302,52 @@ test(
 
         assert.equal(afterSecond.created, 1, "second reply reused the exact same AudioContext");
         assert.equal(afterSecond.closed, 0, "shared AudioContext remains open after second reply");
+
+        // Pre-fetch check: prepare(text, { prefetch: true }) starts the queued speak fetch immediately,
+        // and the subsequent speak(text) reuses it without issuing a second request.
+        const prefetchResult = await inPage<{
+            fetchBodies: unknown[];
+            levelSeen: boolean;
+        }>(`
+            const { speechProvider } = await import("/speech.js");
+            const provider = speechProvider();
+            const origFetch = window.fetch;
+            const fetchBodies = [];
+            window.fetch = (input, init) => {
+                if (String(input).includes("/api/x/pippen-voice/speak")) {
+                    fetchBodies.push(JSON.parse(String(init?.body ?? "{}")));
+                }
+                return origFetch(input, init);
+            };
+            try {
+                provider.prepare("Pre-fetched part two.", { prefetch: true });
+                await new Promise((resolve) => setTimeout(resolve, 120));
+                const abort = new AbortController();
+                let levelSeen = false;
+                const speaking = provider.speak("Pre-fetched part two.", {
+                    signal: abort.signal,
+                    onlevel(v) {
+                        if (v > 0.1) {
+                            levelSeen = true;
+                            abort.abort();
+                        }
+                    },
+                });
+                const timeout = setTimeout(() => abort.abort(), 3000);
+                await speaking;
+                clearTimeout(timeout);
+                return JSON.stringify({ fetchBodies, levelSeen });
+            } finally {
+                window.fetch = origFetch;
+            }
+        `);
+
+        assert.deepEqual(
+            prefetchResult.fetchBodies,
+            [{ text: "Pre-fetched part two.", queue: true }],
+            "speak reused the pre-fetched queued stream without a second fetch",
+        );
+        assert.equal(prefetchResult.levelSeen, true, "pre-fetched stream played with live onlevel");
     },
 );
 

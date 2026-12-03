@@ -1010,16 +1010,20 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         }
     }
 
-    function cancelForUser(userId: string): void {
-        if (activeJob !== undefined && activeJob.userId === userId) {
-            cancelJob(activeJob);
-        }
-
+    function cancelQueuedForUser(userId: string): void {
         for (let index = queue.length - 1; index >= 0; index--) {
             if (queue[index]!.userId === userId) {
                 cancelJob(queue[index]!);
             }
         }
+    }
+
+    function cancelForUser(userId: string): void {
+        if (activeJob !== undefined && activeJob.userId === userId) {
+            cancelJob(activeJob);
+        }
+
+        cancelQueuedForUser(userId);
     }
 
     function start(): Promise<{ sampleRate: number }> {
@@ -1232,8 +1236,12 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
                 return new Response(null, { status: 200 });
             }
 
-            // A new synthesis from the same person aborts their previous one.
-            cancelForUser(user.id);
+            // A new synthesis from the same person aborts their previous one unless queued behind an in-flight part.
+            if (body.queue === true) {
+                cancelQueuedForUser(user.id);
+            } else {
+                cancelForUser(user.id);
+            }
 
             if (queue.length >= MAX_QUEUED) {
                 throw web.error(503, "Pippen voice is busy. Try again in a moment.");
