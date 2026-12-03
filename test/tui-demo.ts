@@ -507,8 +507,7 @@ const route: FauxResponseStep = async (request) => {
                     [
                         fauxToolCall("edit", {
                             path: "src/session.ts",
-                            oldText,
-                            newText,
+                            edits: [{ oldText, newText }],
                         }),
                         fauxToolCall("bash", {
                             command:
