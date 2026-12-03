@@ -426,8 +426,8 @@ test(
             "overlay leaves speaking instead of hanging on suspended AudioContext",
         );
         await see(
-            `document.querySelector(".notices")?.textContent?.includes("Tap to allow sound")`,
-            "notice asks the user to tap to allow sound",
+            `document.querySelector(".assistant-replay") !== null`,
+            "a Play reply button offers to play the blocked reply from a tap",
         );
 
         const elapsed = Date.now() - t0;

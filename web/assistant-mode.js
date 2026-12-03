@@ -15,6 +15,7 @@ import {
     isAssistantOpen,
     openAssistant,
     releaseHold,
+    replaySpokenReply,
     retrySend,
     startHold,
     stopSpeaking,
@@ -439,6 +440,16 @@ function AssistantOverlay({ snap, leaving }) {
                     <span class="assistant-state-label">${statusLabel}</span>
                 </div>
                 <div class="assistant-top-actions">
+                    ${
+                        snap.canReplay &&
+                        html`<button
+                            type="button"
+                            class="assistant-top-action assistant-replay"
+                            onClick=${replaySpokenReply}
+                        >
+                            Play reply
+                        </button>`
+                    }
                     ${
                         showAnswerArea &&
                         !viewUnavailable &&

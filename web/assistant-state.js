@@ -69,6 +69,8 @@ const state = {
     stateAnnouncement: "",
     /** Screen-reader announcement for the finished answer, populated once on completion. */
     answerAnnouncement: "",
+    /** True when the spoken reply was blocked (a phone needs a tap for sound): the view offers "Play reply". */
+    canReplay: false,
 };
 
 let lastSnapshot = { ...state };
@@ -168,11 +170,72 @@ function sameSnapshot(a, b) {
         a.holdSource === b.holdSource &&
         a.stateAnnouncement === b.stateAnnouncement &&
         a.answerAnnouncement === b.answerAnnouncement &&
+        a.canReplay === b.canReplay &&
         sameApprovals(a.approvals, b.approvals)
     );
 }
 
+/** Phases in which the screen must stay on: a phone that sleeps freezes the page, and the reply is never heard. */
+const AWAKE_PHASES = new Set(["listening", "transcribing", "thinking", "speaking"]);
+let wakeLock = null;
+let wakeLockPending = false;
+
+/** Hold a screen wake lock while assistant mode works, where the browser has the Screen Wake Lock API. */
+function syncWakeLock() {
+    const want =
+        AWAKE_PHASES.has(state.phase) && typeof document !== "undefined" && !document.hidden;
+
+    if (want && wakeLock === null && !wakeLockPending && navigator.wakeLock?.request) {
+        wakeLockPending = true;
+        navigator.wakeLock
+            .request("screen")
+            .then((lock) => {
+                wakeLockPending = false;
+
+                if (!AWAKE_PHASES.has(state.phase)) {
+                    lock.release().catch(() => {});
+
+                    return;
+                }
+
+                wakeLock = lock;
+                lock.addEventListener("release", () => {
+                    if (wakeLock === lock) {
+                        wakeLock = null;
+                    }
+                });
+            })
+            .catch(() => {
+                wakeLockPending = false;
+            });
+    } else if (!AWAKE_PHASES.has(state.phase) && wakeLock !== null) {
+        const lock = wakeLock;
+
+        wakeLock = null;
+        lock.release().catch(() => {});
+    }
+}
+
+/** The last reply that could not be spoken because the browser blocked sound. */
+let replayText = null;
+
+/** Speak the blocked reply again, from the person's tap: the tap is what unlocks sound on a phone. */
+export function replaySpokenReply() {
+    if (replayText === null) {
+        return;
+    }
+
+    const text = replayText;
+
+    replayText = null;
+    state.canReplay = false;
+    unlockSpeech();
+    startSpeech(text, turnSeq, "final");
+}
+
 function emit() {
+    syncWakeLock();
+
     if (sameSnapshot(lastSnapshot, state)) {
         return;
     }
@@ -350,6 +413,8 @@ export function closeAssistant() {
     state.settled = "";
     state.interim = "";
     state.stateAnnouncement = "";
+    state.canReplay = false;
+    replayText = null;
     resetTurnDisplay();
     emit();
 }
@@ -673,6 +738,8 @@ async function sendTurn(text, { retrying = false } = {}) {
     state.approvals = [];
     state.stateAnnouncement = "Thinking";
     state.answerAnnouncement = "";
+    state.canReplay = false;
+    replayText = null;
     turnAnchorId = null;
     turnPrompt = text;
     turnPipId = null;
@@ -831,6 +898,9 @@ function startSpeech(plainText, myTurn, kind = "final") {
             },
             (error) => {
                 const wasAborted = controller.signal.aborted || error?.name === "AbortError";
+                const blocked = !wasAborted && /allow sound/i.test(error?.message ?? "");
+                // A phone blocked the sound: keep the reply to play from a tap, rather than lose it.
+                const replay = !blocked ? null : kind === "final" ? plainText : pendingFinalSpeech;
 
                 if (speechController === controller) {
                     speechController = null;
@@ -851,7 +921,11 @@ function startSpeech(plainText, myTurn, kind = "final") {
                     }
                 }
 
-                if (!wasAborted) {
+                if (replay && turnSeq === myTurn) {
+                    replayText = replay;
+                    state.canReplay = true;
+                    emit();
+                } else if (!wasAborted && !blocked && kind !== "ack") {
                     notify("error", `Spoken reply failed: ${error?.message ?? error}`);
                 }
             },
@@ -1202,6 +1276,9 @@ if (typeof document !== "undefined") {
         if (document.hidden && state.phase === "listening") {
             releaseHold();
         }
+
+        // The browser drops the wake lock when the page hides: take it again on return.
+        syncWakeLock();
     });
 }
 

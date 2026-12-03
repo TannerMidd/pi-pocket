@@ -113,6 +113,7 @@ export default function (pocket) {
     const INSTANT = ["One moment.", "Right away.", "Let me see.", "On it.", "Just a moment."];
     const state = {
         prepared: [],
+        failNext: null,
         warmups: 0,
         instant: [],
         calls: [],
@@ -139,6 +140,12 @@ export default function (pocket) {
                     if (INSTANT.includes(text)) {
                         state.instant.push({ text, callsBefore: state.calls.length });
                         return Promise.resolve();
+                    }
+                    if (state.failNext) {
+                        const message = state.failNext;
+                        state.failNext = null;
+                        state.calls.push({ text, aborted: false, settled: true, failed: message });
+                        return Promise.reject(new Error(message));
                     }
                     const record = {
                         text,
@@ -3486,6 +3493,102 @@ test(
             );
         } finally {
             await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+        }
+    },
+);
+
+test(
+    "a phone that blocks sound gets a Play reply button, and the screen stays awake while PiP works",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && Boolean(window.fakeSpeech) && document.querySelector(".composer textarea") !== null`,
+            "ready for the blocked-sound check",
+        );
+
+        try {
+            await inPage(`
+                window.wakeLog = [];
+                Object.defineProperty(navigator, "wakeLock", {
+                    configurable: true,
+                    value: {
+                        request: async (type) => {
+                            const lock = new EventTarget();
+                            lock.release = async () => {
+                                window.wakeLog.push("release");
+                                lock.dispatchEvent(new Event("release"));
+                            };
+                            window.wakeLog.push("request:" + type);
+                            return lock;
+                        },
+                    },
+                });
+                window.fakeSpeech.register();
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.failNext = "Tap to allow sound";
+                (await import("/theme.js")).setPrefs({ assistantSpeak: true });
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["blocked sound check", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".assistant-replay") !== null`,
+                "Play reply offered after the sound was blocked",
+            );
+
+            const before = await inPage<{ wake: string[]; calls: number; notices: string }>(`
+                return JSON.stringify({
+                    wake: window.wakeLog,
+                    calls: window.fakeSpeech.calls.length,
+                    notices: document.querySelector(".notices")?.textContent ?? "",
+                });
+            `);
+
+            assert.equal(before.wake[0], "request:screen", "the screen stays on while PiP works");
+            assert.ok(
+                before.wake.includes("release"),
+                "the wake lock is released once PiP is done",
+            );
+            assert.equal(before.calls, 1, "one blocked attempt");
+            assert.ok(
+                !before.notices.includes("Spoken reply failed"),
+                "no error notice for blocked sound",
+            );
+
+            await inPage(`document.querySelector(".assistant-replay").click(); return "null"`);
+            await see(
+                `window.fakeSpeech.calls.length === 2 && document.querySelector(".assistant-replay") === null`,
+                "the tap plays the reply again, and the button goes",
+            );
+
+            const replayed = await inPage<{ first: string; second: string }>(`
+                return JSON.stringify({
+                    first: window.fakeSpeech.calls[0].text,
+                    second: window.fakeSpeech.calls[1].text,
+                });
+            `);
+
+            assert.equal(replayed.second, replayed.first, "the same reply is played again");
+        } finally {
+            await inPage(`
+                (await import("/assistant-mode.js")).closeAssistant();
+                (await import("/theme.js")).setPrefs({ assistantSpeak: false });
+                window.fakeSpeech.failNext = null;
+                window.fakeSpeech.finishers.forEach((finish) => finish());
+                window.fakeSpeech.unregister();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },
 );
