@@ -130,45 +130,134 @@ after(async () => {
 
 // ─── Pure unit tests ─────────────────────────────────────────────────────────
 
-test("normalizeSpeechText handles plain prose, numbers, units, versions, URLs, paths, and caps length", () => {
-    assert.equal(
-        normalizeSpeechText("Good evening, sir. All systems are quiet and ready."),
-        "Good evening, sir. All systems are quiet and ready.",
-    );
+test("normalizeSpeechText handles real PiP replies across times, decades, years, ranges, PRs, dates, operators, units, and length cap", () => {
+    const cases: readonly [string, string][] = [
+        ["Checking the release branch now.", "Checking the release branch now."],
+        [
+            "Good evening, sir. All systems are quiet and ready.",
+            "Good evening, sir. All systems are quiet and ready.",
+        ],
+        [
+            "PR #463 merged at 10:30, and tests pass: 2,645 of 2,648.",
+            "PR number four hundred sixty-three merged at ten thirty, and tests pass: two thousand six hundred forty-five of two thousand six hundred forty-eight.",
+        ],
+        [
+            "The 1990s called; they want their build system back.",
+            "The nineteen nineties called; they want their build system back.",
+        ],
+        [
+            "Standup starts at 9:05 AM and wraps at 10:00 AM.",
+            "Standup starts at nine oh five AM and wraps at ten AM.",
+        ],
+        [
+            "Deploy window runs from 14:00 to 16:45.",
+            "Deploy window runs from fourteen hundred to sixteen forty-five.",
+        ],
+        [
+            "The cron fired at 10:00 and finished by 10:02.",
+            "The cron fired at ten o'clock and finished by ten oh two.",
+        ],
+        [
+            "That design dates back to 1990, and we are still shipping it in 2026.",
+            "That design dates back to nineteen ninety, and we are still shipping it in twenty twenty-six.",
+        ],
+        [
+            "Back in 1900 and 1905 nobody worried about 2005 web sockets.",
+            "Back in nineteen hundred and nineteen oh five nobody worried about two thousand five web sockets.",
+        ],
+        [
+            "The 1980s, 2000s, and 2020s each reshaped developer tools.",
+            "The nineteen eighties, two thousands, and twenty twenties each reshaped developer tools.",
+        ],
+        ["Remember the '90s and the 80s?", "Remember the nineties and the eighties?"],
+        [
+            "Check lines 10-20 in src/server/http.ts.",
+            "Check lines ten to twenty in src server http dot ts.",
+        ],
+        [
+            "Latency stayed between 10–20 ms across 100-200 requests.",
+            "Latency stayed between ten to twenty milliseconds across one hundred to two hundred requests.",
+        ],
+        [
+            "Keep 10-20% memory headroom and budget $10-$20 for the run.",
+            "Keep ten to twenty percent memory headroom and budget ten to twenty dollars for the run.",
+        ],
+        [
+            "Archive covers 1990-1995 releases.",
+            "Archive covers nineteen ninety to nineteen ninety-five releases.",
+        ],
+        [
+            "Issue #12 and PR #463 are both ready for review.",
+            "Issue number twelve and PR number four hundred sixty-three are both ready for review.",
+        ],
+        [
+            "The cut-off date is 2026-05-01, and the follow-up is 2026-12-03.",
+            "The cut-off date is May first, twenty twenty-six, and the follow-up is December third, twenty twenty-six.",
+        ],
+        [
+            "Set x = 5 and retries = 3 before running.",
+            "Set x equals five and retries equals three before running.",
+        ],
+        [
+            "Guard check: a => b && x !== y, with limit >= 10 and depth <= 4.",
+            "Guard check: a to b && x not equal to y, with limit greater than or equal to ten and depth less than or equal to four.",
+        ],
+        [
+            "CPU is at 42% and memory is 36.32 MiB.",
+            "CPU is at forty-two percent and memory is thirty-six point three two megabytes.",
+        ],
+        [
+            "Latency was 35 ms at 24 kHz, running 7.9x real time.",
+            "Latency was thirty-five milliseconds at twenty-four kilohertz, running seven point nine times real time.",
+        ],
+        [
+            "Thought for 1.5 s — build finished in 2.4 s (0.5s warm, 1 s cold).",
+            "Thought for one point five seconds, build finished in two point four seconds (zero point five seconds warm, one second cold).",
+        ],
+        [
+            "Release v0.1.0 is 1,424 bytes ($12.50).",
+            "Release version zero point one point zero is one thousand four hundred twenty-four bytes (twelve dollars and fifty cents).",
+        ],
+        [
+            "Today's spend is $1.00, down from $2.01 yesterday.",
+            "Today's spend is one dollar, down from two dollars and one cent yesterday.",
+        ],
+        [
+            "Check src/server/extensions/hush.ts, max_frames, and modelDir.",
+            "Check src server extensions hush dot ts, max frames, and model dir.",
+        ],
+        [
+            "Read manifest.json and engine.cjs before restarting.",
+            "Read manifest dot json and engine dot cjs before restarting.",
+        ],
+        [
+            "See https://github.com/TannerMidd/pippen-voice for details.",
+            "See github dot com for details.",
+        ],
+        [
+            "I checked the 1st, 2nd, 3rd, and 21st items at -5°C (23°F).",
+            "I checked the first, second, third, and twenty-first items at minus five degrees Celsius (twenty-three degrees Fahrenheit).",
+        ],
+        [
+            "Buffer size is 2048 bytes across 1920 samples.",
+            "Buffer size is two thousand forty-eight bytes across one thousand nine hundred twenty samples.",
+        ],
+        [
+            "Error code 007 on port 8080.",
+            "Error code zero zero seven on port eight thousand eighty.",
+        ],
+        [
+            "Compare v0.32.0 against 1.31.1 on 60 secs timeout.",
+            "Compare version zero point thirty-two point zero against one point thirty-one point one on sixty seconds timeout.",
+        ],
+        ["   \u0000\u0007  ", ""],
+    ];
 
-    assert.equal(
-        normalizeSpeechText("CPU is at 42% and memory is 36.32 MiB."),
-        "CPU is at forty-two percent and memory is thirty-six point three two megabytes.",
-    );
+    assert.ok(cases.length >= 30, `expected at least 30 rows, got ${cases.length}`);
 
-    assert.equal(
-        normalizeSpeechText("Latency was 35 ms at 24 kHz, running 7.9x real time."),
-        "Latency was thirty-five milliseconds at twenty-four kilohertz, running seven point nine times real time.",
-    );
-
-    assert.equal(
-        normalizeSpeechText("Release v0.1.0 is 1,424 bytes ($12.50)."),
-        "Release version zero point one point zero is one thousand four hundred twenty-four bytes (twelve dollars and fifty cents).",
-    );
-
-    assert.equal(
-        normalizeSpeechText("Check src/server/extensions/hush.ts, max_frames, and modelDir."),
-        "Check src server extensions hush dot ts, max frames, and model dir.",
-    );
-
-    assert.equal(
-        normalizeSpeechText("See https://github.com/TannerMidd/pippen-voice for details."),
-        "See github dot com for details.",
-    );
-
-    assert.equal(
-        normalizeSpeechText("I checked the 1st, 2nd, 3rd, and 21st items at -5°C."),
-        "I checked the first, second, third, and twenty-first items at minus five degrees Celsius.",
-    );
-
-    assert.equal(normalizeSpeechText("a => b && x !== y"), "a to b && x not equal to y");
-
-    assert.equal(normalizeSpeechText("   \u0000\u0007  "), "");
+    for (const [input, expected] of cases) {
+        assert.equal(normalizeSpeechText(input), expected, `input: ${JSON.stringify(input)}`);
+    }
 
     const long = "word ".repeat(600);
     const capped = normalizeSpeechText(long, 2000);

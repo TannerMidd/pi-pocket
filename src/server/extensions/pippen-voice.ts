@@ -352,6 +352,93 @@ const ORDINAL_ONES: Record<string, string> = {
     twelve: "twelfth",
 };
 
+const MONTHS = [
+    "",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+function yearToWords(year: number): string {
+    const century = Math.floor(year / 100);
+    const rem = year % 100;
+
+    if (year >= 2000 && year <= 2009) {
+        return rem === 0 ? "two thousand" : `two thousand ${ONES[rem]}`;
+    }
+
+    const hi = underThousandToWords(century);
+
+    if (rem === 0) {
+        return `${hi} hundred`;
+    }
+
+    if (rem < 10) {
+        return `${hi} oh ${ONES[rem]}`;
+    }
+
+    return `${hi} ${underThousandToWords(rem)}`;
+}
+
+function decadeTailToWords(tensDigit: number): string {
+    if (tensDigit === 0) {
+        return "hundreds";
+    }
+
+    if (tensDigit === 1) {
+        return "tens";
+    }
+
+    return `${TENS[tensDigit]!.slice(0, -1)}ies`;
+}
+
+function decadeToWords(century: number, tensDigit: number): string {
+    if (century === 20 && tensDigit === 0) {
+        return "two thousands";
+    }
+
+    return `${underThousandToWords(century)} ${decadeTailToWords(tensDigit)}`;
+}
+
+function timeToWords(hour: number, minute: number, rawMeridiem?: string): string {
+    const hourWords = integerToWords(String(hour));
+    const meridiem =
+        rawMeridiem === undefined ? "" : rawMeridiem.toLowerCase().startsWith("a") ? " AM" : " PM";
+
+    if (minute === 0) {
+        if (meridiem !== "") {
+            return `${hourWords}${meridiem}`;
+        }
+
+        return hour >= 1 && hour <= 12 ? `${hourWords} o'clock` : `${hourWords} hundred`;
+    }
+
+    if (minute < 10) {
+        return `${hourWords} oh ${ONES[minute]}${meridiem}`;
+    }
+
+    return `${hourWords} ${integerToWords(String(minute))}${meridiem}`;
+}
+
+function isPlainYear(raw: string): boolean {
+    if (!/^(?:19|20)\d\d$/.test(raw)) {
+        return false;
+    }
+
+    const value = Number(raw);
+
+    return value >= 1900 && value <= 2099;
+}
+
 function underThousandToWords(n: number): string {
     const parts: string[] = [];
     const hundreds = Math.floor(n / 100);
@@ -544,7 +631,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         .replace(/```[\s\S]*?```/g, "(code)")
         .replace(/`([^`\n]+)`/g, "$1")
         .replace(/\r\n?/g, "\n")
-        .replace(/[–—]/g, ", ")
         .replace(/[’‘]/g, "'")
         .replace(/[“”]/g, '"')
         .replace(/\s+/g, " ")
@@ -560,15 +646,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
     text = text.replace(/\bhttps?:\/\/([^\s/]+)[^\s]*/gi, (_match, host: string) =>
         host.replace(/^www\./i, "").replace(/\./g, " dot "),
     );
-
-    // Code-ish operators.
-    text = text
-        .replace(/\s*(?:=>|->)\s*/g, " to ")
-        .replace(/\s*!==?\s*/g, " not equal to ")
-        .replace(/\s*===?\s*/g, " equals ")
-        .replace(/\s*>=\s*/g, " greater than or equal to ")
-        .replace(/\s*<=\s*/g, " less than or equal to ")
-        .replace(/(\w)\s*&\s*(\w)/g, "$1 and $2");
 
     // Version numbers like v0.1.0 or 1.31.1.
     text = text.replace(/\b(v)?(\d+\.\d+(?:\.\d+)+)\b/gi, (_match, v: string | undefined, ver) => {
@@ -600,6 +677,71 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
     text = text.replace(/\b([A-Za-z][\w-]*)\.([A-Za-z]{2,4})\b/g, (match, stem: string, ext) =>
         CODE_EXTENSIONS.has(String(ext).toLowerCase()) ? `${stem} dot ${ext}` : match,
     );
+
+    // ISO dates (e.g. 2026-05-01 -> "May first, twenty twenty-six") before numeric ranges.
+    text = text.replace(
+        /\b(1\d{3}|20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b(?![\d-])/g,
+        (_match, year: string, month: string, day: string) =>
+            `${MONTHS[Number(month)]} ${ordinalToWords(String(Number(day)))}, ${yearToWords(Number(year))}`,
+    );
+
+    // Decades: 1990s -> "nineteen nineties", 2000s -> "two thousands", '90s / "the 80s" -> "nineties" / "the eighties".
+    text = text.replace(/\b(1[89]|20)([0-9])0s\b/g, (_match, century: string, tens: string) =>
+        decadeToWords(Number(century), Number(tens)),
+    );
+    text = text.replace(
+        /(^|[\s(])'([2-9])0s\b/g,
+        (_match, lead: string, tens: string) => `${lead}${decadeTailToWords(Number(tens))}`,
+    );
+    text = text.replace(
+        /\b(the\s+)([2-9])0s\b/gi,
+        (_match, lead: string, tens: string) => `${lead}${decadeTailToWords(Number(tens))}`,
+    );
+
+    // Clock times: 10:30 -> "ten thirty", 9:05 AM -> "nine oh five AM", 10:00 -> "ten o'clock".
+    text = text.replace(
+        /(^|[\s(])([01]?\d|2[0-3]):([0-5]\d)(?!:\d|\d)(?:\s*(a\.m\.|p\.m\.|am|pm)(?=$|[\s.,!?;:)\]]))?/gi,
+        (_match, lead: string, hh: string, mm: string, meridiem: string | undefined) =>
+            `${lead}${timeToWords(Number(hh), Number(mm), meridiem)}`,
+    );
+
+    // Issue / PR numbers: #463 -> "number four hundred sixty-three".
+    text = text.replace(
+        /(^|[\s(])#(\d{1,3}(?:,\d{3})*|\d+)\b/g,
+        (_match, lead: string, num: string) => `${lead}number ${integerToWords(num)}`,
+    );
+
+    // Code-ish operators (including single `=` -> "equals", after URLs and multi-char operators).
+    text = text
+        .replace(/\s*(?:=>|->)\s*/g, " to ")
+        .replace(/\s*!==?\s*/g, " not equal to ")
+        .replace(/\s*>=\s*/g, " greater than or equal to ")
+        .replace(/\s*<=\s*/g, " less than or equal to ")
+        .replace(/\s*===?\s*/g, " equals ")
+        .replace(/\s*=\s*/g, " equals ")
+        .replace(/(\w)\s*&\s*(\w)/g, "$1 and $2");
+
+    // Currency ranges: $10-$20 or $10–$20.
+    text = text.replace(
+        /(^|[\s(])\$(\d{1,3}(?:,\d{3})*|\d+)(?:-|(?:\s*–\s*))\$(\d{1,3}(?:,\d{3})*|\d+)\b/g,
+        (_match, lead: string, a: string, b: string) =>
+            `${lead}${integerToWords(a)} to ${integerToWords(b)} dollars`,
+    );
+
+    // Numeric ranges: 10-20, 10–20 ms, 10-20%, 1990-1995 (before converting stray en/em dashes into pauses).
+    text = text.replace(
+        /(^|[\s(])(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?:-|(?:\s*–\s*))(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?=$|[\s.,!?;:)\/%]|(?:\s*(?:KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg)\b)|(?:\s+s\b))/g,
+        (_match, lead: string, a: string, b: string) => {
+            if (isPlainYear(a) && isPlainYear(b)) {
+                return `${lead}${yearToWords(Number(a))} to ${yearToWords(Number(b))}`;
+            }
+
+            return `${lead}${numberToWords(a)} to ${b}`;
+        },
+    );
+
+    // Remaining en-dashes and em-dashes become clean spoken pauses.
+    text = text.replace(/\s*[–—]\s*/g, ", ");
 
     // Currency: $12.50 or $42.
     text = text.replace(
@@ -647,11 +789,23 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         (_match, lead: string, num: string) => `${lead}${numberToWords(num)} times`,
     );
 
-    // Numeric measurements with units (36.32 MiB, 80 MB, 35 ms, 24 kHz, 30 s) — run before camelCase splitting.
+    // Numeric measurements with explicit multi-letter units (36.32 MiB, 80 MB, 35 ms, 24 kHz) — before camelCase.
     text = text.replace(
-        /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg|s)\b/g,
+        /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg)\b/g,
         (_match, lead: string, num: string, unit: string) =>
             `${lead}${numberToWords(num)} ${unitLabel(num, unit)}`,
+    );
+
+    // Seconds (`s`): only when separated by a space (e.g. "2.4 s", "30 s") or attached to a decimal (e.g. "0.5s").
+    text = text.replace(
+        /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s+s\b/g,
+        (_match, lead: string, num: string) =>
+            `${lead}${numberToWords(num)} ${unitLabel(num, "s")}`,
+    );
+    text = text.replace(
+        /(^|[\s(])(-?\d+\.\d+)s\b/g,
+        (_match, lead: string, num: string) =>
+            `${lead}${numberToWords(num)} ${unitLabel(num, "s")}`,
     );
 
     // Ordinals: 1st, 2nd, 3rd, 4th, 21st.
@@ -673,6 +827,12 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
             .replace(/([a-z])([A-Z])/g, "$1 $2")
             .toLowerCase();
     });
+
+    // Standalone 4-digit years (1900–2099, unformatted, not followed by count/measurement nouns).
+    text = text.replace(
+        /(^|[\s(])(19\d\d|20\d\d)(?=$|[\s.,!?;:)\]])(?!\s+(?:bytes|samples|pixels|px|tokens|lines|files|chars|characters|items|tests|rows|entries|commits|warnings|errors|requests)\b)/gi,
+        (_match, lead: string, year: string) => `${lead}${yearToWords(Number(year))}`,
+    );
 
     // Remaining plain integers and decimals.
     text = text.replace(
