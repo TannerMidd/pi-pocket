@@ -5,19 +5,30 @@ import {
     setSpeeches,
     speechAvailable,
     speechProvider,
+    unlockSpeech,
 } from "../web/speech.js";
 
-test("speech registry returns the first registered provider", () => {
+test("speech registry returns the first registered provider and delegates unlockSpeech", () => {
     setSpeeches(() => []);
     assert.equal(speechAvailable(), false);
     assert.equal(speechProvider(), undefined);
+    unlockSpeech();
 
-    const first = { label: "Pocket TTS", speak: async () => {} };
+    let unlocked = 0;
+    const first = {
+        label: "Pocket TTS",
+        speak: async () => {},
+        unlock: () => {
+            unlocked++;
+        },
+    };
     const second = { label: "Other TTS", speak: async () => {} };
 
     setSpeeches(() => [first, second]);
     assert.equal(speechAvailable(), true);
     assert.equal(speechProvider(), first);
+    unlockSpeech();
+    assert.equal(unlocked, 1);
 
     setSpeeches(() => []);
     assert.equal(speechAvailable(), false);

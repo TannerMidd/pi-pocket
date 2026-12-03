@@ -1320,6 +1320,7 @@ interface SpeechSpec {
     label: string;
     speak: (text: string, options: SpeechOptions) => Promise<void>;
     prepare?: (text: string) => void;
+    unlock?: () => void;
 }
 ```
 
@@ -1329,6 +1330,7 @@ Since 0.32.0 · Experimental
 - `label`: its name, shown in App settings beside **Spoken replies**.
 - `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Rejecting with an error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
 - `prepare`: optional hint called once when PiP's answer first starts streaming (with the plain text so far), so a server-backed speech engine can warm up before `speak` runs on completion.
+- `unlock`: optional hook called synchronously inside user gestures (holding to talk or turning **Spoken replies** on) so a Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
 
 ### `SpeechOptions`
 

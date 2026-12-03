@@ -790,6 +790,10 @@ function check(kind, spec, module) {
             throw new Error(`${name} ${spec.id}: prepare must be a function`);
         }
 
+        if (spec.unlock !== undefined && typeof spec.unlock !== "function") {
+            throw new Error(`${name} ${spec.id}: unlock must be a function`);
+        }
+
         return;
     }
 
@@ -1952,6 +1956,7 @@ setSpeeches(() =>
             ...(typeof spec.prepare === "function"
                 ? { prepare: (text) => spec.prepare(text) }
                 : {}),
+            ...(typeof spec.unlock === "function" ? { unlock: () => spec.unlock() } : {}),
         })),
 );
 

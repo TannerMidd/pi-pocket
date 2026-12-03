@@ -20,6 +20,7 @@ import {
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
 import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
+import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { APPLE, html, Icon, Markdown, usePresence } from "./ui.js";
@@ -555,6 +556,7 @@ function AssistantOverlay({ snap, leaving }) {
                             aria-label=${holdLabel}
                             aria-pressed=${isListening ? "true" : "false"}
                             aria-disabled=${holdDisabled ? "true" : undefined}
+                            onTouchStart=${unlockSpeech}
                             onPointerDown=${onHoldPointerDown}
                             onPointerUp=${onHoldPointerEnd}
                             onPointerCancel=${onHoldPointerEnd}

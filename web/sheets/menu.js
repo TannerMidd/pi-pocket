@@ -29,7 +29,7 @@ import {
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
-import { speechAvailable, speechProvider } from "../speech.js";
+import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
 import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable } from "./branch.js";
@@ -728,7 +728,13 @@ function settings() {
                             on=${hasSpeech && p.assistantSpeak === true}
                             disabled=${!hasSpeech || p.assistantMode === false}
                             label="Spoken replies"
-                            onChange=${() => setPrefs({ assistantSpeak: !p.assistantSpeak })}
+                            onChange=${() => {
+                                if (!p.assistantSpeak) {
+                                    unlockSpeech();
+                                }
+
+                                setPrefs({ assistantSpeak: !p.assistantSpeak });
+                            }}
                         />
                     </div>
                 </div>`,

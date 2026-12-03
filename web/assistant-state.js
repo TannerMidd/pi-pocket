@@ -11,7 +11,7 @@ import {
     watchPip,
     writtenPipText,
 } from "./pip.js";
-import { markdownToSpeechText, speechAvailable, speechProvider } from "./speech.js";
+import { markdownToSpeechText, speechAvailable, speechProvider, unlockSpeech } from "./speech.js";
 import { closeSheet, isRow, notify, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { itemsOf, says, summarize } from "./turns.js";
@@ -408,6 +408,8 @@ export function startHold(source) {
     if (!pipAvailable()) {
         return false;
     }
+
+    unlockSpeech();
 
     // Never abort a dictation that is still listening, settling ("transcribing"), or being sent to PiP.
     if (state.phase === "listening" || state.phase === "transcribing" || sending) {

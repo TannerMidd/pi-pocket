@@ -2918,6 +2918,13 @@ export interface SpeechSpec {
      * @experimental
      */
     prepare?: (text: string) => void;
+    /**
+     * Optional hook called synchronously inside user gestures (holding to talk or turning Spoken replies on) so a
+     * Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+     * @since 0.32.0
+     * @experimental
+     */
+    unlock?: () => void;
 }
 
 /**

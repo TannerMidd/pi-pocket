@@ -6,9 +6,11 @@ export const pocketApi = 2;
 const LEVEL_INTERVAL_MS = 33;
 const LEVEL_WINDOW_SEC = 0.035;
 const FIRST_CHUNK_LEAD_SEC = 0.02;
+const SUSPENDED_TIMEOUT_MS = 1000;
+const GESTURE_EVENTS = ["pointerdown", "touchstart", "keydown", "click"];
 
 /** Stream raw PCM16LE mono audio from the server and play it gaplessly with Web Audio. */
-async function playSpokenReply(text, options, active) {
+async function playSpokenReply(text, options, runtime) {
     const { signal, onlevel } = options ?? {};
 
     if (signal?.aborted) {
@@ -21,17 +23,13 @@ async function playSpokenReply(text, options, active) {
         return;
     }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = runtime.ensureAudioContext();
 
-    if (typeof AudioCtx !== "function") {
-        throw new Error("This browser does not support Web Audio playback.");
+    if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
     }
 
     const fetchAbort = new AbortController();
-    const ctx = new AudioCtx();
-
-    ctx.resume().catch(() => {});
-
     const sources = new Set();
     const timeline = [];
     let nextTime = 0;
@@ -47,6 +45,13 @@ async function playSpokenReply(text, options, active) {
         resolveDone = resolve;
         rejectDone = reject;
     });
+
+    const suspendedTimer = setTimeout(() => {
+        if (!stopped && ctx.state === "suspended") {
+            cleanup();
+            rejectDone(new Error("Tap to allow sound"));
+        }
+    }, SUSPENDED_TIMEOUT_MS);
 
     const levelTimer =
         typeof onlevel === "function"
@@ -108,7 +113,8 @@ async function playSpokenReply(text, options, active) {
         }
 
         stopped = true;
-        active.delete(stopNow);
+        clearTimeout(suspendedTimer);
+        runtime.active.delete(stopNow);
 
         if (signal) {
             signal.removeEventListener("abort", stopNow);
@@ -142,7 +148,6 @@ async function playSpokenReply(text, options, active) {
 
         sources.clear();
         timeline.length = 0;
-        ctx.close().catch(() => {});
     };
 
     const stopNow = () => {
@@ -157,7 +162,7 @@ async function playSpokenReply(text, options, active) {
         }
     };
 
-    active.add(stopNow);
+    runtime.active.add(stopNow);
 
     if (signal) {
         signal.addEventListener("abort", stopNow, { once: true });
@@ -333,10 +338,61 @@ export default function setup(pocket) {
     const owner = pocket.me()?.role === "owner";
     /** Active playback stop callbacks: a reload or disable stops them at once. */
     const active = new Set();
+    /** Single shared AudioContext, unlocked inside user gestures and reused across replies. */
+    let sharedCtx = null;
     let status = null;
     let added = null;
     let preparing = false;
     const listeners = new Set();
+
+    const ensureAudioContext = () => {
+        if (sharedCtx !== null && sharedCtx.state !== "closed") {
+            return sharedCtx;
+        }
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+        if (typeof AudioCtx !== "function") {
+            throw new Error("This browser does not support Web Audio playback.");
+        }
+
+        sharedCtx = new AudioCtx();
+
+        return sharedCtx;
+    };
+
+    const unlockAudio = () => {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+        if (typeof AudioCtx !== "function") {
+            return;
+        }
+
+        try {
+            const ctx = ensureAudioContext();
+
+            if (ctx.state === "suspended") {
+                ctx.resume().catch(() => {});
+            }
+        } catch {
+            // AudioContext unavailable in this environment.
+        }
+    };
+
+    const onUserGesture = () => {
+        if (
+            status?.state === "ready" &&
+            (sharedCtx === null || sharedCtx.state === "suspended" || sharedCtx.state === "closed")
+        ) {
+            unlockAudio();
+        }
+    };
+
+    for (const type of GESTURE_EVENTS) {
+        window.addEventListener(type, onUserGesture, { capture: true, passive: true });
+    }
+
+    const runtime = { active, ensureAudioContext };
 
     const prepare = () => {
         if (preparing || status?.state !== "ready") {
@@ -360,8 +416,9 @@ export default function setup(pocket) {
                 added = pocket.speech({
                     id: "pippen-voice",
                     label: "Pippen",
-                    speak: (text, options) => playSpokenReply(text, options, active),
+                    speak: (text, options) => playSpokenReply(text, options, runtime),
                     prepare,
+                    unlock: unlockAudio,
                 });
             } else if (status?.state !== "ready" && added !== null) {
                 added.remove();
@@ -377,8 +434,19 @@ export default function setup(pocket) {
     pocket.on("status", apply);
     pocket.api("status").then(apply, () => {});
     pocket.onDispose(() => {
+        for (const type of GESTURE_EVENTS) {
+            window.removeEventListener(type, onUserGesture, { capture: true });
+        }
+
         for (const stop of [...active]) {
             stop();
+        }
+
+        if (sharedCtx !== null) {
+            const ctx = sharedCtx;
+
+            sharedCtx = null;
+            ctx.close().catch(() => {});
         }
     });
 
