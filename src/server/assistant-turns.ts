@@ -51,8 +51,8 @@ export type TurnSnapshot = {
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,60}$/;
 /** How long a read waits for a change before it answers the same turn again. */
 const HOLD_MS = 25_000;
-/** Projected rows kept, by entry id: entries do not change. */
-const CACHE_ROWS = 500;
+/** Turns whose scan is kept (`TurnScan`), the newest read last. */
+const CACHE_TURNS = 50;
 /** Entries read in one page of a scan. */
 const PAGE = 200;
 /** For how long after a visible poll ends the person still counts as following their PiP. */
@@ -210,6 +210,14 @@ export function turnLiveKey(live: LiveState | undefined): string {
 /** The read of one turn, before it is cut to what a browser has. */
 type Read = { snapshot: Omit<TurnSnapshot, "rows" | "count"> & { rows: ClientEntry[] } };
 
+/**
+ * What reads of one turn have scanned so far: entries are only ever appended while the server runs (a compaction or a
+ * reset adds an entry; a purge deletes only removed sessions, and only at startup), so each read scans only the entries
+ * after `scannedTo`. `rows` are the projected `pi.assistant` entries after the turn's own entry, up to `scannedTo`;
+ * `runStart` is the first entry after it that can start a run or end the context.
+ */
+type TurnScan = { from: number; scannedTo: number; rows: ClientEntry[]; runStart?: number };
+
 /** A poll that waits for a change of PiP's conversation. */
 type Waiter = () => void;
 
@@ -217,7 +225,7 @@ export class AssistantTurns {
     readonly #app: PocketApp;
     /** Asks on their way, by PiP and request id: a second one with the same id gets the first one's answer. */
     readonly #asking = new Map<string, Promise<TurnSnapshot>>();
-    readonly #rows = new Map<number, ClientEntry | null>();
+    readonly #scans = new Map<number, TurnScan>();
     readonly #waiters = new Map<ConversationId, Set<Waiter>>();
     /** One observer of `pi.live` for each PiP conversation that polls wait on: partials are not stored commits. */
     readonly #live = new Map<ConversationId, Promise<Observation<LiveState> | undefined>>();
@@ -330,6 +338,7 @@ export class AssistantTurns {
     /** One read of a turn, in one commit that writes nothing: the submission, `pi.live`, and the entries agree. */
     async #read(user: User, pipId: ConversationId, turn: number): Promise<Read | "stranded"> {
         const app = this.#app;
+        const known = this.#scans.get(turn);
         const found = await app.harness.commit(async (tx) => {
             const record = await tx.submission(turn as unknown as SubmissionId);
 
@@ -345,16 +354,20 @@ export class AssistantTurns {
             // A copy: the draft does not outlive the commit. Nothing changes it, so the commit writes nothing.
             const live = JSON.parse(JSON.stringify(await tx.doc(LiveDoc, pipId))) as LiveState;
             const range = turnRange(record, live);
-            const entries: EntryRecord[] = [];
+            const fresh: EntryRecord[] = [];
+            let scannedTo = known?.from === Number(range?.from) ? known.scannedTo : undefined;
+            let runStart = scannedTo === undefined ? undefined : known?.runStart;
 
-            if (range !== undefined) {
+            // Only what this turn's reads have not scanned yet; a later reader needs nothing past the next run's start.
+            if (range !== undefined && !(range.stopAt !== undefined && runStart !== undefined)) {
+                const start = Math.max(Number(range.from), scannedTo ?? 0) + 1;
                 let cursor: Parameters<typeof tx.scanEntries>[2];
 
                 scan: do {
                     const page = await tx.scanEntries(
                         {
                             conversationId: pipId,
-                            minEntryId: (Number(range.from) + 1) as unknown as EntryId,
+                            minEntryId: start as unknown as EntryId,
                             ...(range.to === undefined ? {} : { maxEntryId: range.to }),
                             order: "ascending",
                         },
@@ -363,36 +376,45 @@ export class AssistantTurns {
                     );
 
                     for (const entry of page.items) {
-                        if (range.stopAt?.has(entry.kind) === true) {
-                            break scan;
+                        const id = Number(entry.id);
+
+                        scannedTo = id;
+
+                        if (RUN_STARTS.has(entry.kind)) {
+                            runStart ??= id;
+
+                            if (range.stopAt !== undefined) {
+                                break scan;
+                            }
                         }
 
-                        entries.push(entry);
+                        if (entry.kind === "pi.assistant") {
+                            fresh.push(entry);
+                        }
                     }
 
                     cursor = page.next;
                 } while (cursor !== undefined);
             }
 
-            return { record, live, entries };
+            return { record, live, range, fresh, scannedTo, runStart };
         }, context);
 
         if (found === undefined) {
             throw new HttpError(404, "No such turn");
         }
 
-        const { record, live, entries } = found;
+        const { record, live, range } = found;
         const { state, error } = turnState(record, live);
 
         if (state === "stranded") {
             return "stranded";
         }
 
-        const rows = entries.flatMap((entry) => {
-            const row = this.#project(entry);
-
-            return row === null ? [] : [row];
-        });
+        const scan = range === undefined ? undefined : this.#remember(turn, range.from, found);
+        const answer = record.status === "done" ? Number(record.answer) : Infinity;
+        const runStart = range?.stopAt === undefined ? Infinity : (scan?.runStart ?? Infinity);
+        const rows = (scan?.rows ?? []).filter((row) => row.id <= answer && row.id < runStart);
         const ours = live?.run?.inputs.includes(record.id) === true;
         const partial = ours ? projectLive(live).generation?.message?.blocks : undefined;
         const approvals = ours
@@ -419,26 +441,40 @@ export class AssistantTurns {
         return { snapshot: { ...whole, v: fingerprint(JSON.stringify(whole)) } };
     }
 
-    /** A `pi.assistant` entry as a row, cached; null for other entries. */
-    #project(entry: EntryRecord): ClientEntry | null {
-        // Only answers are rows, and only they are kept: tool results would push them out.
-        if (entry.kind !== "pi.assistant") {
-            return null;
+    /**
+     * Add what a read scanned to its turn's scan. Two reads at once can scan the same entries: only those past what the
+     * scan has are added, so each row comes once, in order.
+     */
+    #remember(
+        turn: number,
+        from: EntryId,
+        found: { fresh: EntryRecord[]; scannedTo?: number; runStart?: number },
+    ): TurnScan {
+        let scan = this.#scans.get(turn);
+
+        if (scan === undefined || scan.from !== Number(from)) {
+            scan = { from: Number(from), scannedTo: Number(from), rows: [] };
         }
 
-        const id = Number(entry.id);
-        let row = this.#rows.get(id);
+        for (const entry of found.fresh) {
+            const row = Number(entry.id) > scan.scannedTo ? projectEntry(entry) : undefined;
 
-        if (row === undefined) {
-            row = projectEntry(entry) ?? null;
-            this.#rows.set(id, row);
-
-            if (this.#rows.size > CACHE_ROWS) {
-                this.#rows.delete(this.#rows.keys().next().value!);
+            if (row !== undefined) {
+                scan.rows.push(row);
             }
         }
 
-        return row;
+        scan.scannedTo = Math.max(scan.scannedTo, found.scannedTo ?? 0);
+        scan.runStart ??= found.runStart;
+        // The newest read last; the oldest goes past the bound.
+        this.#scans.delete(turn);
+        this.#scans.set(turn, scan);
+
+        if (this.#scans.size > CACHE_TURNS) {
+            this.#scans.delete(this.#scans.keys().next().value!);
+        }
+
+        return scan;
     }
 
     /**
@@ -674,6 +710,6 @@ export class AssistantTurns {
             this.#unwatchLive(pipId);
         }
 
-        this.#rows.clear();
+        this.#scans.clear();
     }
 }

@@ -222,8 +222,11 @@ without a change to the model.
 `read(user, turn, have)` reads the submission (`tx.submission`), `pi.live` (`tx.doc(LiveDoc, pipId)`), and the entries
 (`tx.scanEntries`, ascending, from `entry + 1`, up to `answer` for a `done` turn) in one `harness.commit` that writes
 nothing. A commit can settle the turn and start the next run, but never between these reads, so the snapshot cannot mix
-this turn's `placed` with the next run's partial or entries. The scan projects only `pi.assistant` entries; projected
-rows are cached by entry id (entries do not change), so a wake-up during streaming projects only new entries. Pending
+this turn's `placed` with the next run's partial or entries. Entries are only appended while the server runs (a
+compaction or a reset adds an entry; a purge deletes only removed sessions, at startup), so each turn keeps a scan in
+memory (`TurnScan`, the last 50 turns): its projected `pi.assistant` rows, the last entry read, and the first entry that
+can start a run. A read scans only the entries after the last one read, in the same commit, so a wake-up during a long
+tool-using turn reads only what is new (Greptile, PR #470). After a restart, the first read scans the turn again. Pending
 approvals come from `app.approvals` and are kept only when `live.run.inputs` has the turn.
 
 The withdraw of a stranded turn (3.3) is a separate commit after the read, which checks again; the read then runs again.
@@ -520,7 +523,7 @@ anchor, and `pipview` scaffolding in `test/assistant-mode-ui.test.ts`.
 | Note: speech text on the client                    | Not adopted: the brief puts the choice of the acknowledgement on the server; `rest` costs bytes only once (6.1).                     |
 | Note: an earlier queued message in one run         | Stated in 2 and 3.4.                                                                                                                 |
 | Note: `afterRun` hooks and `seenAt`                | Stated in 5.4, with a comment at `PIP_EXTENSIONS`.                                                                                   |
-| Note: scans of tool results                        | Adopted: the scan projects only `pi.assistant` entries, cached by id (5.2).                                                          |
+| Note: scans of tool results                        | Adopted: the scan projects only `pi.assistant` entries, and each read scans only new entries (5.2).                                  |
 | Slop list                                          | Folded into section 12.                                                                                                              |
 | R2-1. The withdraw reads as stopped, and races     | Adopted: one commit that checks again, removes the inbox item, and settles `run_failed` (3.1, 3.3).                                  |
 | R2-2. Play reply repeats `ack`                     | Adopted: `ackHandled` (6.3).                                                                                                         |

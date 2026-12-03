@@ -71,6 +71,32 @@ const route: FauxResponseStep = async (request, options) => {
     const { role, text: written } = lastText(request as never);
     const text = written.replace(/^\[from: [^\]]+\] /, "");
 
+    // `rounds:NAME:N`: N tool rounds, then the answer waits for gate NAME.
+    const messages = (request as { messages: { role: string; content: unknown }[] }).messages;
+    const lastUser = messages.findLastIndex((message) => message.role === "user");
+    const roundsAsked = /rounds:(\w+):(\d+)/.exec(
+        JSON.stringify(messages[lastUser]?.content ?? ""),
+    );
+
+    if (roundsAsked !== null) {
+        const done = messages
+            .slice(lastUser)
+            .filter((message) => message.role === "toolResult").length;
+
+        if (done < Number(roundsAsked[2])) {
+            return fauxAssistantMessage(
+                [fauxText(`Round ${done + 1}.`), fauxToolCall("sessions", {})],
+                {
+                    stopReason: "toolUse",
+                },
+            );
+        }
+
+        await held(roundsAsked[1]!, options?.signal);
+
+        return fauxAssistantMessage([fauxText("All rounds done.")]);
+    }
+
     if (role === "toolResult") {
         const waits = /toolwait:(\w+)/.exec(JSON.stringify(request));
 
@@ -921,4 +947,71 @@ test("a turn goes on across a restart, and the new server reads it the same way"
         ),
         "answer: across a restart",
     );
+});
+
+test("a read scans only the entries after the last one it read, however long the turn grew", async () => {
+    await idle();
+    const asked = await turns().ask(owner(app), "rounds:g1:8 many tool rounds", rid());
+
+    // Eight tool rounds, and then the answer waits.
+    await until(
+        async () => (await turns().read(owner(app), asked.turn, 0)).count === 8,
+        "eight tool rounds",
+    );
+
+    const commit = app.harness.commit.bind(app.harness);
+    let scanned = 0;
+
+    // Counts the entries every scan of a commit gives.
+    app.harness.commit = ((change: (tx: unknown) => unknown, ...rest: unknown[]) =>
+        (commit as (...args: unknown[]) => unknown)(
+            (tx: Record<string, unknown>) =>
+                change(
+                    new Proxy(tx, {
+                        get(target, name) {
+                            const value = Reflect.get(target, name) as unknown;
+
+                            if (name === "scanEntries") {
+                                return async (...args: unknown[]) => {
+                                    const page = await (
+                                        value as (...a: unknown[]) => Promise<{ items: unknown[] }>
+                                    ).apply(target, args);
+
+                                    scanned += page.items.length;
+
+                                    return page;
+                                };
+                            }
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    }),
+                ),
+            ...rest,
+        )) as typeof app.harness.commit;
+
+    try {
+        const fresh = new AssistantTurns(app);
+        const perRead: number[] = [];
+
+        for (let read = 0; read < 4; read++) {
+            const before = scanned;
+
+            await fresh.read(owner(app), asked.turn, 0);
+            perRead.push(scanned - before);
+        }
+
+        assert.ok(perRead[0]! >= 16, `the first read scans the turn: ${perRead[0]}`);
+        assert.deepEqual(perRead.slice(1), [0, 0, 0], "later reads scan nothing old");
+        fresh.close();
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    gate("g1").open();
+
+    const done = await settled(asked.turn);
+
+    assert.equal(done.count, 9);
+    assert.equal(replyText(done.rows.slice(-1)), "All rounds done.");
 });
