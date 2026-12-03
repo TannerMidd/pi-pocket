@@ -328,6 +328,16 @@ class HushRecognition {
     }
 }
 
+// Long text lives in strings: the formatter would break it across lines inside a template, where htm can drop
+// the space at a line break.
+/** What the setup sheet says Hush does. */
+const SETUP_ABOUT =
+    "Dictation recognised on this server: the mic in the message box records in your browser and sends the audio here, never to anyone else. Audio and words stay in memory, and after setup Hush uses no network.";
+
+/** The setup sheet's credits and licences. */
+const SETUP_CREDITS =
+    "ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the CPU, with the Silero voice detector (MIT) — about 74 MB total, reusing the local ONNX runtime when Pulse Nano is installed. The model comes from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
     const owner = pocket.me()?.role === "owner";
@@ -395,11 +405,7 @@ export default function setup(pocket) {
         const { state, detail, updateAvailable, latestVersion, updateError } = shown;
 
         return html`<div class="hush-setup">
-            <p>
-                Dictation recognised on this server: the mic in the message box records in your
-                browser and sends the audio here, never to anyone else. Audio and words stay in
-                memory, and after setup Hush uses no network.
-            </p>
+            <p>${SETUP_ABOUT}</p>
             <div class="setting">
                 <div class="grow">
                     <div class="small">Speech engine and model</div>
@@ -444,12 +450,7 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot give the mic to Hush.
                 </div>`
             }
-            <p class="muted small">
-                ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the
-                CPU, with the Silero voice detector (MIT) — about 74 MB total, reusing the local
-                ONNX runtime when Pulse Nano is installed. The model comes from the
-                TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.
-            </p>
+            <p class="muted small">${SETUP_CREDITS}</p>
         </div>`;
     }
 

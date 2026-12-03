@@ -499,6 +499,16 @@ async function playSpokenReply(text, options, runtime) {
     return donePromise;
 }
 
+// Long text lives in strings: the formatter would break it across lines inside a template, where htm can drop
+// the space at a line break.
+/** What the setup sheet says Pippen voice does. */
+const SETUP_ABOUT =
+    "Spoken replies synthesized on this server: in Assistant mode, PiP's replies stream straight from your machine with no audio or text sent to any voice cloud. Audio stays in memory, and after setup Pippen voice uses no network.";
+
+/** The setup sheet's credits and licences. */
+const SETUP_CREDITS =
+    "ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (~38 MB) on the CPU, reusing Hush's or Pulse Nano's local ONNX runtime when installed. Model weights and tokenizer are licensed under CC-BY-4.0, derived from Kyutai's ungated kyutai/pocket-tts-without-voice-cloning (english_18m_2026-10) and kyutai/mimi decoder, fine-tuned on 100% synthetic Pippen speech generated with openbmb/VoxCPM2 and Qwen/Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0; no real human voice was recorded or cloned). Assets come from the TannerMidd/pippen-voice release on GitHub, checked against pinned SHA-256 sums.";
+
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
     const owner = pocket.me()?.role === "owner";
@@ -695,11 +705,7 @@ export default function setup(pocket) {
         const { state, detail, updateAvailable, latestVersion, updateError } = shown;
 
         return html`<div class="pippen-voice-setup">
-            <p>
-                Spoken replies synthesized on this server: in Assistant mode, PiP's replies stream
-                straight from your machine with no audio or text sent to any voice cloud. Audio
-                stays in memory, and after setup Pippen voice uses no network.
-            </p>
+            <p>${SETUP_ABOUT}</p>
             <div class="setting">
                 <div class="grow">
                     <div class="small">Voice engine and model</div>
@@ -744,16 +750,7 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot register a speech provider for Pippen voice.
                 </div>`
             }
-            <p class="muted small">
-                ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (~38 MB) on the CPU,
-                reusing Hush's or Pulse Nano's local ONNX runtime when installed. Model weights and
-                tokenizer are licensed under CC-BY-4.0, derived from Kyutai's ungated
-                kyutai/pocket-tts-without-voice-cloning (english_18m_2026-10) and kyutai/mimi
-                decoder, fine-tuned on 100% synthetic Pippen speech generated with openbmb/VoxCPM2
-                and Qwen/Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0; no real human voice was recorded or
-                cloned). Assets come from the TannerMidd/pippen-voice release on GitHub, checked
-                against pinned SHA-256 sums.
-            </p>
+            <p class="muted small">${SETUP_CREDITS}</p>
         </div>`;
     }
 
