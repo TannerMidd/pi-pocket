@@ -40,8 +40,8 @@ const GUIDE = `Use the team tool for work that needs a session of its own: a lon
  */
 const LEAD = `You lead, unless another session started you:
 - Answer first: before any tool call, say in one sentence what you will do.
-- Stay free to talk: hand work longer than a few quick tool calls to a linked session or a subagent with a full brief, then end your turn.
-- Check their answers before you report what came of them.`;
+- Stay free: hand work longer than a few quick tool calls to a linked session or subagent, fully briefed, then end your turn.
+- Check their answers before you report.`;
 
 /**
  * Which model a linked session gets: the owner's list of models for subagents is the only choice while it has any, each
