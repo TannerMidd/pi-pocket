@@ -164,11 +164,14 @@ function tellServer(on) {
                     opening = null;
                 }
 
-                // The panel closes, so nothing asks again in a loop; an open later asks once more.
+                // The server did not take it: nothing to take back. The panel closes, so nothing asks again in a loop;
+                // an open later asks once more.
+                if (toldConnection === connection) {
+                    toldConnection = null;
+                }
+
                 if (store.state.pipOpen) {
                     closePip();
-                } else if (toldConnection === connection) {
-                    toldConnection = null;
                 }
 
                 notify("error", error.message ?? String(error));
@@ -186,7 +189,7 @@ function tellServer(on) {
 }
 
 /** Where PiP opens, as Appearance says: `"floating"` (the corner, or a phone's sheet), or `"board"`. */
-export const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
+const pipPlace = () => (prefs()?.pip === "board" ? "board" : "floating");
 
 /**
  * PiP open as a board: its conversation is the route (`showsPip`), in the session's place, with nothing (Running now, an
@@ -345,7 +348,7 @@ async function pipConversation() {
         id = (await tellServer(true))?.id;
 
         // Asked only for the id: no panel shows, so the server sends no view of it.
-        if (!store.state.pipOpen) {
+        if (!store.state.pipOpen && toldConnection !== null) {
             tellServer(false);
         }
     }
@@ -450,7 +453,10 @@ export function closePip() {
     sessionStorage.removeItem(OPEN_KEY);
     markPipSeen();
     store.set({ pipOpen: false });
-    tellServer(false);
+
+    if (toldConnection !== null) {
+        tellServer(false);
+    }
 }
 
 export const togglePip = () => (pipShown() ? closePip() : openPip());
@@ -645,10 +651,10 @@ function focusComposer() {
 }
 
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
-export const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
+const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
 
 /** Whether an entry in PiP's conversation is a person's own message (not a report, schedule, webhook, or watch). */
-export function isPipPersonMessage(entry) {
+function isPipPersonMessage(entry) {
     if (entry?.kind !== "user") {
         return false;
     }

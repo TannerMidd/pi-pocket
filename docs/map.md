@@ -386,7 +386,7 @@ The maskable icon places the 352 × 352 artwork on a 512 × 512 page with 80-pix
 
 ## How a message travels
 
-1. `POST /api/c/:id/submit` → `commands.submit`: checks access, turns, and spend, expands a template, then `conversation.submit()` with request id `u:<userId>:<clientId>`. The request id makes a retry a no-op and names the author. The answer's `submissionId` is the id of the message's inbox item while it waits; `GET /api/c/:id/submission/:submissionId` (`commands.placedEntry`, the sender only) then gives the entry it became, which Assistant mode uses to find its request's reply whatever words were stored.
+1. `POST /api/c/:id/submit` → `commands.submit`: checks access, turns, and spend, expands a template, then `conversation.submit()` with request id `u:<userId>:<clientId>`. The request id makes a retry a no-op and names the author. The answer's `submissionId` is the id of the message's inbox item while it waits. Assistant mode sends through `POST /api/pip/ask` instead, which calls `commands.submit` for PiP once for each request id and follows the reply as a turn of its own (`GET /api/pip/turns/:turn`, `assistant-turns.ts`).
 2. Pi Durable runs the generation and tool tasks, committing each step to `pocket.sqlite`. Extension hooks run inside those tasks.
 3. `app.ts`'s commit coordinator (`#committed`) hears every commit: spend counts usage first, then each document change updates what the app keeps in memory and the rooms that show it, and `attribution.ts` notes who each message is for.
 4. Each room sends its tabs what changed. `store.js` applies it, and Preact renders.

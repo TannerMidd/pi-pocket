@@ -320,8 +320,9 @@ One queue of utterances for each turn, in order:
 2. **`ack`**, the first time a snapshot has it and the turn is not terminal. If the instant acknowledgement still
    plays, it is cut first (its `signal` aborts), and `ack` starts when that `speak` has settled.
 3. **The end**, the first time a snapshot is `done`: `rest` when `ackHandled`, else `[ack, rest]` without empty
-   parts, joined by a blank line. It waits for the utterance before it. While a PiP utterance (not the instant one)
-   plays, the end is prepared with `prepare(text, { prefetch: true })`.
+   parts, joined by a blank line. It waits for PiP's utterance before it; the instant acknowledgement, if it still
+   plays, is cut as in step 2. While a PiP utterance (not the instant one) plays, the end is prepared with
+   `prepare(text, { prefetch: true })`.
 
 `stopped` and `failed` add nothing. The first snapshot with answer words calls `prepare` once, as now. Stop, Escape,
 close, and a new hold empty the queue and abort the current `speak`. The queue tells a cut of the instant
