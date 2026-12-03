@@ -137,7 +137,9 @@ let seq = 0;
 let watchers = 0;
 /** The connection the panel's last "open" went to: a new one (a reconnect) is told again. */
 let toldConnection = null;
-/** The connection whose last "open" failed: avoid retrying in a loop until reconnect or an explicit open/retry. */
+/** The connection the server has confirmed `pip: on` for (live `pipview` events are flowing). */
+let subscribedConnection = null;
+/** The connection whose last "open" failed: avoid retrying in a loop until reconnect or a fresh open/watch/retry. */
 let failedConnection = null;
 /** The server's answer to the last "open": PiP's state, with its conversation's id. */
 let opening = null;
@@ -157,6 +159,8 @@ function tellServer(on) {
 
     if (on) {
         failedConnection = null;
+    } else if (subscribedConnection === connection) {
+        subscribedConnection = null;
     }
 
     toldConnection = on ? connection : null;
@@ -164,6 +168,10 @@ function tellServer(on) {
         (answer) => {
             if (failedConnection === connection) {
                 failedConnection = null;
+            }
+
+            if (on && toldConnection === connection) {
+                subscribedConnection = connection;
             }
 
             if (answer.pip) {
@@ -175,6 +183,10 @@ function tellServer(on) {
         (error) => {
             if (on) {
                 failedConnection = connection;
+
+                if (subscribedConnection === connection) {
+                    subscribedConnection = null;
+                }
 
                 if (opening === asked) {
                     opening = null;
@@ -205,7 +217,14 @@ function tellServer(on) {
  * Cooperates with `pipOpen` and reconnects so neither closes the other's subscription.
  */
 export function watchPip() {
+    const firstWatcher = watchers === 0 && !store.state.pipOpen;
+
     watchers++;
+
+    // A fresh user-initiated watch after an earlier closed failure may try once again on this connection.
+    if (firstWatcher && failedConnection === store.state.streamId) {
+        failedConnection = null;
+    }
 
     if (
         pipAvailable() &&
@@ -232,14 +251,17 @@ export function watchPip() {
     };
 }
 
-/** Wait until `store.state.pipView` matches this person's PiP conversation, or `timeoutMs` elapses. */
+/** Wait until `store.state.pipView` is live and matches this person's PiP conversation, or `timeoutMs` elapses. */
 export async function waitForPipView(timeoutMs = 1500) {
     if (!pipAvailable()) {
         return false;
     }
 
     const ready = (state) =>
-        state.pip?.id !== undefined && state.pipView.conversation?.id === state.pip.id;
+        state.pip?.id !== undefined &&
+        state.pipView.conversation?.id === state.pip.id &&
+        Boolean(state.streamId) &&
+        state.streamId === subscribedConnection;
 
     if (ready(store.state)) {
         return true;
