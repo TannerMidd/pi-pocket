@@ -1,9 +1,10 @@
 // Hush, the local dictation module: who may use its routes, and a dictation through its real engine process, with a
-// stand-in for `onnxruntime-node` and `@huggingface/tokenizers` (a Silero VAD stand-in that hears any loud sample,
-// and a Moonshine stand-in that counts what it got), so the test downloads nothing. Before setup, dictation says so;
-// set up, words come back as phrases settle.
+// stand-in for `onnxruntime-node` (a Silero VAD stand-in that hears any loud sample, and a Moonshine stand-in that
+// counts what it got), so the test downloads nothing. Before setup, dictation says so; set up, words come back as
+// phrases settle.
 import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import {
     existsSync,
     lstatSync,
@@ -39,7 +40,7 @@ const release: Record<string, Buffer> = {};
 const files = [
     "encoder_model_quantized.onnx",
     "decoder_model_merged_quantized.onnx",
-    "tokenizer.json",
+    "vocab.json",
     "silero_vad.onnx",
 ];
 const host = createServer((request, response) => {
@@ -156,23 +157,23 @@ test("Set up downloads each file the manifest lists, and refuses one that does n
         throw new Error("setup did not end");
     };
 
-    const good = release["tokenizer.json"]!;
+    const good = release["vocab.json"]!;
 
-    release["tokenizer.json"] = Buffer.from(`model file tokenizer.jsoz`);
+    release["vocab.json"] = Buffer.from(`model file vocab.jsoz`);
     assert.equal((await call("owner", "setup", "POST", {})).status, 200);
 
     const spoiled = await settled();
 
     assert.equal(spoiled.state, "failed");
-    assert.match(String(spoiled.detail), /tokenizer\.json does not match its checksum/);
+    assert.match(String(spoiled.detail), /vocab\.json does not match its checksum/);
     assert.ok(!existsSync(join(hush, "moonshine-base-int8")), "nothing half done is left");
 
-    release["tokenizer.json"] = good;
+    release["vocab.json"] = good;
     await call("owner", "setup", "POST", {});
     assert.equal((await settled()).state, "ready");
     assert.equal(
-        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
-        "model file tokenizer.json",
+        readFileSync(join(hush, "moonshine-base-int8", "vocab.json"), "utf8"),
+        "model file vocab.json",
     );
 });
 
@@ -201,16 +202,19 @@ test("Hush advertises an in-place model update, keeps the old model on failure, 
     assert.match(String(beforeUpdate.detail), new RegExp(`Update to v${latestVersion} available`));
 
     // Serve the pinned version, first with a spoiled checksum: old model must remain ready and intact.
-    const updatedTokenizer = Buffer.from(`model file tokenizer.json v${latestVersion}`);
+    const updatedVocab = Buffer.from(`model file vocab.json v${latestVersion}`);
 
-    release["tokenizer.json"] = Buffer.from(`spoiled tokenizer bytes v${latestVersion}`);
+    release["vocab.json"] = Buffer.from(`spoiled vocab bytes v${latestVersion}`);
     release["manifest.json"] = Buffer.from(
         JSON.stringify({
             schemaVersion: 1,
             version: latestVersion,
+            preoptimized: true,
+            slimGraph: true,
+            optLevel: "extended",
             files: Object.fromEntries(
                 files.map((name) => {
-                    const bytes = name === "tokenizer.json" ? updatedTokenizer : release[name]!;
+                    const bytes = name === "vocab.json" ? updatedVocab : release[name]!;
 
                     return [
                         name,
@@ -231,14 +235,14 @@ test("Hush advertises an in-place model update, keeps the old model on failure, 
     assert.equal(failedUpdate.state, "ready", "existing model stays ready when update fails");
     assert.equal(failedUpdate.version, "0.0.1");
     assert.equal(failedUpdate.updateAvailable, true);
-    assert.match(String(failedUpdate.updateError), /tokenizer\.json does not match its checksum/);
+    assert.match(String(failedUpdate.updateError), /vocab\.json does not match its checksum/);
     assert.equal(
-        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
-        "model file tokenizer.json",
+        readFileSync(join(hush, "moonshine-base-int8", "vocab.json"), "utf8"),
+        "model file vocab.json",
     );
 
     // Fix the served file and retry: model updates atomically in place and clears updateAvailable.
-    release["tokenizer.json"] = updatedTokenizer;
+    release["vocab.json"] = updatedVocab;
     assert.equal((await call("owner", "setup", "POST", {})).status, 200);
 
     const updated = await settled();
@@ -248,9 +252,47 @@ test("Hush advertises an in-place model update, keeps the old model on failure, 
     assert.equal(updated.updateAvailable, undefined);
     assert.equal(updated.updateError, undefined);
     assert.equal(
-        readFileSync(join(hush, "moonshine-base-int8", "tokenizer.json"), "utf8"),
-        `model file tokenizer.json v${latestVersion}`,
+        readFileSync(join(hush, "moonshine-base-int8", "vocab.json"), "utf8"),
+        `model file vocab.json v${latestVersion}`,
     );
+});
+
+test("a v0.3.0 install with tokenizer.json stays installed, offers the update, and updates cleanly", async () => {
+    const settled = async () => {
+        for (let tries = 0; tries < 200; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("update did not end");
+    };
+
+    rmSync(join(hush, "moonshine-base-int8"), { recursive: true, force: true });
+    fakeEngine(hush, { legacy: true });
+
+    const legacyStatus = (await call("owner", "status")).data;
+
+    assert.equal(legacyStatus.state, "ready", "v0.3.0 with tokenizer.json reads as installed");
+    assert.equal(legacyStatus.version, "0.3.0");
+    assert.equal(legacyStatus.latestVersion, "0.3.1");
+    assert.equal(legacyStatus.updateAvailable, true);
+    assert.match(String(legacyStatus.detail), /Update to v0\.3\.1 available/);
+
+    // Updating swaps in the v0.3.1 vocab.json layout cleanly.
+    assert.equal((await call("owner", "setup", "POST", {})).status, 200);
+
+    const updated = await settled();
+
+    assert.equal(updated.state, "ready");
+    assert.equal(updated.version, "0.3.1");
+    assert.equal(updated.updateAvailable, undefined);
+    assert.ok(existsSync(join(hush, "moonshine-base-int8", "vocab.json")));
+    assert.ok(!existsSync(join(hush, "moonshine-base-int8", "tokenizer.json")));
 });
 
 test("Hush reuses Pulse Nano's ONNX runtime when present, and Remove leaves it intact", async () => {
@@ -308,23 +350,21 @@ test("a dictation goes through the engine: phrases settle as they end, the rest 
     assert.equal((await call("Gale", "listen", "POST", { pcm: pcm(5, false) })).status, 400);
 });
 
-test("the engine optimizes each model once into its cache, and works without the cache", async () => {
-    const cache = join(hush, "cache");
+test("the engine skips caching pre-optimized slim models, and caches un-optimized legacy models once", async () => {
+    // The dictation above ran the pre-optimized v0.3.1 slim model, so no cache folder was needed.
+    assert.ok(!existsSync(join(hush, "cache")), "pre-optimized v0.3.1 writes no cache files");
+
+    const legacyHush = mkdtempSync(join(root, "hush-legacy-"));
+
+    fakeEngine(legacyHush, { legacy: true });
+
+    const runtimeDir = join(legacyHush, "runtime");
+    const model = join(legacyHush, "moonshine-base-int8");
+    const cache = join(legacyHush, "cache");
     const optimized = () =>
         readdirSync(cache)
             .filter((name) => name.endsWith(".onnx"))
             .sort();
-
-    // The dictation above started the engine through the module, with the cache beside the model.
-    assert.equal(optimized().length, 3, readdirSync(cache).join(", "));
-    assert.ok(readdirSync(cache).some((name) => /^tokenizer\.[0-9a-f]{16}\.json$/.test(name)));
-    assert.ok(
-        !readdirSync(cache).some((name) => name.includes(".tmp-")),
-        "no temporary file is left",
-    );
-
-    const runtimeDir = join(hush, "runtime");
-    const model = join(hush, "moonshine-base-int8");
 
     /** Start the engine, dictate one loud second, and give what it heard. */
     const dictate = async (cacheDir: string) => {
@@ -362,6 +402,15 @@ test("the engine optimizes each model once into its cache, and works without the
         return answers.at(-1)?.final;
     };
 
+    // First start on an un-optimized legacy v0.3.0 bundle builds the cache once.
+    assert.deepEqual(await dictate(cache), ["zyzzyva"]);
+    assert.equal(optimized().length, 3, readdirSync(cache).join(", "));
+    assert.ok(readdirSync(cache).some((name) => /^tokenizer\.[0-9a-f]{16}\.json$/.test(name)));
+    assert.ok(
+        !readdirSync(cache).some((name) => name.includes(".tmp-")),
+        "no temporary file is left",
+    );
+
     // A start that finds the cache uses it, and makes nothing again.
     const before = optimized().map((name) => statSync(join(cache, name)).mtimeMs);
 
@@ -386,6 +435,85 @@ test("the engine optimizes each model once into its cache, and works without the
 
     writeFileSync(blocked, "");
     assert.deepEqual(await dictate(blocked), ["zyzzyva"]);
+});
+
+test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
+    const req = createRequire(import.meta.url);
+    const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {
+        createTokenizer: (table: unknown) => { decode: (ids: number[]) => string };
+        vocabTable: (path: string) => unknown;
+    };
+    const dir = mkdtempSync(join(tmpdir(), "hush-vocab-"));
+    const vocabPath = join(dir, "vocab.json");
+
+    try {
+        const pieces = [
+            "<unk>", // 0 (special)
+            "<s>", // 1 (special)
+            "</s>", // 2 (special)
+            "<0xC3>", // 3: UTF-8 é byte 1
+            "<0xA9>", // 4: UTF-8 é byte 2
+            "<0xE2>", // 5: UTF-8 — byte 1
+            "<0x80>", // 6: UTF-8 — byte 2
+            "<0x94>", // 7: UTF-8 — byte 3
+            "<0xF0>", // 8: UTF-8 😀 byte 1
+            "<0x9F>", // 9: UTF-8 😀 byte 2
+            "<0x98>", // 10: UTF-8 😀 byte 3
+            "<0x80>", // 11: UTF-8 😀 byte 4
+            "<0xFF>", // 12: lone invalid UTF-8 byte
+            "▁hello", // 13
+            "▁world", // 14
+            "▁▁indented", // 15
+            "hello", // 16
+            "▁caf", // 17
+            "▁do", // 18
+            "▁n't", // 19
+            "▁.", // 20
+        ];
+
+        writeFileSync(
+            vocabPath,
+            JSON.stringify({ version: 1, byteStart: 3, specialIds: [0, 1, 2], pieces }),
+        );
+
+        const tok = createTokenizer(vocabTable(vocabPath));
+        const cases: Array<{ name: string; ids: number[]; expected: string }> = [
+            { name: "empty sequence", ids: [], expected: "" },
+            { name: "only special tokens", ids: [0, 1, 2], expected: "" },
+            {
+                name: "special and out-of-range ids dropped",
+                ids: [-1, 1, 13, 0, 14, 2, 999],
+                expected: "hello world",
+            },
+            { name: "single leading space stripped", ids: [13], expected: "hello" },
+            { name: "double leading space strips only one", ids: [15], expected: " indented" },
+            { name: "no leading space preserved", ids: [16, 14], expected: "hello world" },
+            { name: "2-byte UTF-8 (café)", ids: [17, 3, 4], expected: "café" },
+            {
+                name: "3-byte UTF-8 (em-dash between words)",
+                ids: [13, 5, 6, 7, 14],
+                expected: "hello— world",
+            },
+            { name: "4-byte UTF-8 (emoji)", ids: [13, 8, 9, 10, 11], expected: "hello😀" },
+            { name: "invalid UTF-8 byte becomes U+FFFD", ids: [12], expected: "\uFFFD" },
+            {
+                name: "contraction and punctuation clean-up",
+                ids: [18, 19, 20],
+                expected: "don't.",
+            },
+        ];
+
+        for (const entry of cases) {
+            assert.equal(tok.decode(entry.ids), entry.expected, entry.name);
+        }
+
+        const badPath = join(dir, "bad-vocab.json");
+
+        writeFileSync(badPath, JSON.stringify({ version: 2, pieces: [] }));
+        assert.throws(() => vocabTable(badPath), /format Hush does not know/);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test("nothing heard is written to the data folder", () => {

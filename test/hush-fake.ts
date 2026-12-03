@@ -1,13 +1,14 @@
-// A stand-in for Hush's ONNX runtime (`onnxruntime-node` + `@huggingface/tokenizers`) and model files, for tests:
-// nothing to download. Its Silero VAD stand-in scores any frame with a sample louder than 0.02 as speech, and its
-// Moonshine encoder/decoder stand-in emits "zyzzyva" (two tokens) for each second of loud audio it got. A session made
+// A stand-in for Hush's ONNX runtime (`onnxruntime-node`) and model files, for tests: nothing to download. Its Silero
+// VAD stand-in scores any frame with a sample louder than 0.02 as speech, and its Moonshine encoder/decoder stand-in
+// emits "zyzzyva" (two tokens) for each second of loud audio it got — in either the slim v0.3.1 graph shape (encoder
+// emits `encoder_kv.*`) or the legacy v0.3.0 merged shape (`last_hidden_state` + `use_cache_branch`). A session made
 // with `optimizedModelFilePath` writes that file, as the real runtime does.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const FAKE_ORT = `
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
-const { basename } = require("node:path");
+const { basename, dirname, join } = require("node:path");
 
 class Tensor {
     constructor(type, data, dims) {
@@ -16,6 +17,16 @@ class Tensor {
         this.dims = dims;
     }
     dispose() {}
+}
+
+function isSlimModel(modelPath) {
+    try {
+        const manifest = JSON.parse(readFileSync(join(dirname(modelPath), "manifest.json"), "utf8"));
+
+        return manifest.slimGraph === true;
+    } catch {
+        return false;
+    }
 }
 
 class InferenceSession {
@@ -30,14 +41,14 @@ class InferenceSession {
             writeFileSync(options.optimizedModelFilePath, \`optimized \${name}\`);
         }
 
-        const session = InferenceSession.make(name);
+        const session = InferenceSession.make(name, isSlimModel(modelPath));
 
         session.release = async () => {};
 
         return session;
     }
 
-    static make(name) {
+    static make(name, slim) {
         if (name.startsWith("silero_vad.")) {
             return {
                 inputNames: ["x", "h", "c"],
@@ -62,7 +73,7 @@ class InferenceSession {
         if (name.startsWith("encoder_model_quantized.")) {
             return {
                 inputNames: ["input_values"],
-                outputNames: ["last_hidden_state"],
+                outputNames: slim ? ["encoder_kv.0.key", "encoder_kv.0.value"] : ["last_hidden_state"],
                 async run({ input_values }) {
                     let loud = 0;
                     for (let i = 0; i < input_values.data.length; i++) {
@@ -71,8 +82,46 @@ class InferenceSession {
                         }
                     }
                     const words = Math.round(loud / 16000);
+                    if (slim) {
+                        return {
+                            "encoder_kv.0.key": new Tensor("float32", Float32Array.from([words]), [1, 1, 1, 1]),
+                            "encoder_kv.0.value": new Tensor("float32", Float32Array.from([words]), [1, 1, 1, 1]),
+                        };
+                    }
                     return {
                         last_hidden_state: new Tensor("float32", Float32Array.from([words]), [1, 1, 1]),
+                    };
+                },
+            };
+        }
+
+        if (slim) {
+            return {
+                inputNames: [
+                    "input_ids",
+                    "past_key_values.0.decoder.key",
+                    "past_key_values.0.decoder.value",
+                    "past_key_values.0.encoder.key",
+                    "past_key_values.0.encoder.value",
+                ],
+                inputMetadata: [
+                    { name: "past_key_values.0.decoder.key", shape: ["batch", 1, "past", 1] },
+                ],
+                outputNames: ["logits", "present.0.decoder.key", "present.0.decoder.value"],
+                async run(feeds) {
+                    if ("use_cache_branch" in feeds || "encoder_hidden_states" in feeds) {
+                        throw new Error("slim decoder does not take use_cache_branch or encoder_hidden_states");
+                    }
+                    const words = Math.round(feeds["past_key_values.0.encoder.key"].data[0]);
+                    const emitted = feeds["past_key_values.0.decoder.key"].dims[2];
+                    const logits = new Float32Array(32);
+                    const next = emitted < 2 * words ? 10 + (emitted % 2) : 2;
+                    logits[next] = 10;
+                    const decKv = () => new Tensor("float32", new Float32Array(emitted + 1), [1, 1, emitted + 1, 1]);
+                    return {
+                        logits: new Tensor("float32", logits, [1, 1, logits.length]),
+                        "present.0.decoder.key": decKv(),
+                        "present.0.decoder.value": decKv(),
                     };
                 },
             };
@@ -127,16 +176,30 @@ class InferenceSession {
 module.exports = { Tensor, InferenceSession };
 `;
 
-const FAKE_TOKENIZERS = `
-class Tokenizer {
-    decode(ids) {
-        return ids.filter((id) => id === 10 || id === 11).map(() => "zyzzyva").join(" ");
-    }
-}
-module.exports = { Tokenizer };
-`;
+const FAKE_PIECES = [
+    "<unk>",
+    "<s>",
+    "</s>",
+    "<0x00>",
+    "<0x01>",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "▁zyzz",
+    "yva",
+];
 
-/** Moonshine's tokenizer, cut down: "▁zyzz" and "yva" make one word. */
+/** Slim v0.3.1 `vocab.json`, cut down: "▁zyzz" and "yva" make one word. */
+const FAKE_VOCAB_JSON = JSON.stringify({
+    version: 1,
+    byteStart: 3,
+    specialIds: [0, 1, 2],
+    pieces: FAKE_PIECES,
+});
+
+/** Legacy v0.3.0 `tokenizer.json`, cut down: "▁zyzz" and "yva" make one word. */
 const FAKE_TOKENIZER_JSON = JSON.stringify({
     added_tokens: [0, 1, 2].map((id) => ({ id, special: true })),
     decoder: {
@@ -150,47 +213,25 @@ const FAKE_TOKENIZER_JSON = JSON.stringify({
     },
     model: {
         type: "BPE",
-        vocab: Object.fromEntries(
-            [
-                "<unk>",
-                "<s>",
-                "</s>",
-                "<0x00>",
-                "<0x01>",
-                "a",
-                "b",
-                "c",
-                "d",
-                "e",
-                "▁zyzz",
-                "yva",
-            ].map((piece, id) => [piece, id]),
-        ),
+        vocab: Object.fromEntries(FAKE_PIECES.map((piece, id) => [piece, id])),
     },
 });
 
-/** Put the stand-in ONNX runtime packages in `runtimeDir` (`<hush>/runtime` or `<models>/pulse-nano-runtime`). */
+/** Put the stand-in ONNX runtime package in `runtimeDir` (`<hush>/runtime` or `<models>/pulse-nano-runtime`). */
 export function fakeRuntime(runtimeDir: string): void {
     const ortDir = join(runtimeDir, "node_modules", "onnxruntime-node");
-    const tokDir = join(runtimeDir, "node_modules", "@huggingface", "tokenizers");
 
     mkdirSync(ortDir, { recursive: true });
-    mkdirSync(tokDir, { recursive: true });
     writeFileSync(join(runtimeDir, "package.json"), "{}");
     writeFileSync(
         join(ortDir, "package.json"),
         '{"name":"onnxruntime-node","version":"0.0.0-fake","main":"index.js"}',
     );
     writeFileSync(join(ortDir, "index.js"), FAKE_ORT);
-    writeFileSync(
-        join(tokDir, "package.json"),
-        '{"name":"@huggingface/tokenizers","main":"index.js"}',
-    );
-    writeFileSync(join(tokDir, "index.js"), FAKE_TOKENIZERS);
 }
 
 /** Put the stand-in where Hush's setup would put the real ones, in `hush` (`<dataDir>/models/hush`). */
-export function fakeEngine(hush: string, { model: withModel = true } = {}): void {
+export function fakeEngine(hush: string, { model: withModel = true, legacy = false } = {}): void {
     const model = join(hush, "moonshine-base-int8");
 
     fakeRuntime(join(hush, "runtime"));
@@ -209,5 +250,23 @@ export function fakeEngine(hush: string, { model: withModel = true } = {}): void
         writeFileSync(join(model, name), "");
     }
 
-    writeFileSync(join(model, "tokenizer.json"), FAKE_TOKENIZER_JSON);
+    if (legacy) {
+        writeFileSync(join(model, "tokenizer.json"), FAKE_TOKENIZER_JSON);
+        writeFileSync(
+            join(model, "manifest.json"),
+            JSON.stringify({ schemaVersion: 1, version: "0.3.0" }),
+        );
+    } else {
+        writeFileSync(join(model, "vocab.json"), FAKE_VOCAB_JSON);
+        writeFileSync(
+            join(model, "manifest.json"),
+            JSON.stringify({
+                schemaVersion: 1,
+                version: "0.3.1",
+                preoptimized: true,
+                slimGraph: true,
+                optLevel: "extended",
+            }),
+        );
+    }
 }
