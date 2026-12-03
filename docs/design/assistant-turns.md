@@ -1,6 +1,6 @@
 # Assistant turns (design for 0.32.0)
 
-Status: design, revision 2, after Neon's review (`tools/assistant-mode/DESIGN-REVIEW.md` in the live checkout). Facts
+Status: built on `feat/assistant-turns` (revision 3 of the design), after Neon's review (`tools/assistant-mode/DESIGN-REVIEW.md` in the live checkout). Facts
 were checked in this checkout (Pi Pocket 0.32.0-beta.5, `@earendil-works/pi-durable` 1.7.0, `marked` 18.1.1). Section 13
 maps each review finding to its change.
 
