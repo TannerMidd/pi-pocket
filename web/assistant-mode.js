@@ -190,7 +190,8 @@ function AssistantOverlay({ snap, leaving }) {
         };
     }, [snap.openSeq]);
 
-    // When a send fails, move focus onto Retry so keyboard users can act without leaving the dialog.
+    // Move focus appropriately on phase transitions: Retry on send error, or back to the stage when a keyboard
+    // shortcut starts listening (so the mic button does not keep a stale focus ring from the ready state).
     useLayoutEffect(() => {
         if (phase === "error") {
             const active = document.activeElement;
@@ -198,8 +199,14 @@ function AssistantOverlay({ snap, leaving }) {
             if (active === null || active === document.body || stageRef.current?.contains(active)) {
                 retryRef.current?.focus({ preventScroll: true });
             }
+        } else if (
+            phase === "listening" &&
+            snap.holdSource === "key" &&
+            document.activeElement === holdRef.current
+        ) {
+            stageRef.current?.focus({ preventScroll: true });
         }
-    }, [phase]);
+    }, [phase, snap.holdSource]);
 
     // Reset auto-scroll pin on a fresh turn, and follow streaming output unless the user scrolled up.
     useLayoutEffect(() => {

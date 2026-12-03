@@ -102,6 +102,7 @@
     --assistant-tap: 44px;
     --assistant-pad-x: calc(24px * var(--space-x));
     --assistant-col: 896px;
+    --assistant-accent-text: var(--accent-fill);
     position: fixed;
     inset: 0;
     z-index: 38;
@@ -111,6 +112,10 @@
     color: var(--text);
     opacity: 0;
     transition: opacity var(--t-glide) var(--ease-out);
+}
+
+:root[data-mode="light"] .assistant-overlay {
+    --assistant-accent-text: color-mix(in oklab, var(--accent-fill) 78%, var(--text));
 }
 
 .assistant-overlay.is-open {
@@ -444,7 +449,7 @@ canvas.assistant-line {
     width: 6px;
     height: 6px;
     border-radius: var(--r-pill);
-    background: var(--accent-fill);
+    background: var(--assistant-accent-text);
 }
 
 .assistant-activity.done::before {
@@ -493,11 +498,13 @@ canvas.assistant-line {
     color: inherit;
 }
 
-.assistant-answer .md > :first-child {
+.assistant-answer .md > :first-child,
+.assistant-answer .md > .md-part:first-child > :first-child {
     margin-top: 0;
 }
 
-.assistant-answer .md > :last-child {
+.assistant-answer .md > :last-child,
+.assistant-answer .md > .md-part:last-child > :last-child {
     margin-bottom: 0;
 }
 
@@ -542,7 +549,7 @@ canvas.assistant-line {
     top: 0.24em;
     font-family: var(--mono);
     font-size: 12px;
-    color: var(--accent-fill);
+    color: var(--assistant-accent-text);
 }
 
 .assistant-answer .md ul {
@@ -555,7 +562,7 @@ canvas.assistant-line {
 }
 
 .assistant-answer .md ul > li::marker {
-    color: var(--accent-fill);
+    color: var(--assistant-accent-text);
 }
 
 .assistant-answer .md strong {
@@ -589,17 +596,34 @@ canvas.assistant-line {
     }
 }
 
-/* Streaming cursor block at the end of live Markdown text. */
-.assistant-answer.is-streaming .md > :last-child:not(pre):not(ul):not(ol):not(table)::after,
+/* Streaming cursor block at the end of live Markdown text (supports both direct .md children and .md-part wrappers). */
+.assistant-answer.is-streaming
+    .md
+    > :last-child:not(.md-part):not(pre):not(ul):not(ol):not(table)::after,
+.assistant-answer.is-streaming
+    .md
+    > .md-part:last-child
+    > :last-child:not(pre):not(ul):not(ol):not(table)::after,
 .assistant-answer.is-streaming .md > :is(ul, ol):last-child > li:last-child:not(:has(p))::after,
-.assistant-answer.is-streaming .md > :is(ul, ol):last-child > li:last-child > p:last-child::after {
+.assistant-answer.is-streaming
+    .md
+    > .md-part:last-child
+    > :is(ul, ol):last-child
+    > li:last-child:not(:has(p))::after,
+.assistant-answer.is-streaming .md > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+.assistant-answer.is-streaming
+    .md
+    > .md-part:last-child
+    > :is(ul, ol):last-child
+    > li:last-child
+    > p:last-child::after {
     content: "";
     display: inline-block;
     width: 0.5em;
     height: 1.05em;
     vertical-align: -0.16em;
     margin-left: 3px;
-    background: var(--accent-fill);
+    background: var(--assistant-accent-text);
     border-radius: var(--r-mark);
     animation: assistant-blink 1s steps(2, jump-none) infinite;
 }
@@ -684,10 +708,21 @@ canvas.assistant-line {
 }
 
 .assistant-foot-controls {
-    display: flex;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    justify-content: center;
-    gap: 12px;
+    column-gap: 14px;
+}
+
+.assistant-foot-controls .assistant-hold {
+    grid-column: 2;
+    justify-self: center;
+}
+
+.assistant-foot-controls .assistant-stop {
+    grid-column: 3;
+    justify-self: start;
 }
 
 .assistant-hint {
@@ -783,6 +818,14 @@ canvas.assistant-line {
         padding-bottom: calc(32px + env(safe-area-inset-bottom));
     }
 
+    .assistant-foot-controls {
+        width: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+    }
+
     .assistant-foot .assistant-hint {
         order: 2;
     }
@@ -866,9 +909,21 @@ canvas.assistant-line {
     }
 
     .assistant-answer.is-streaming .md > :last-child::after,
+    .assistant-answer.is-streaming .md > .md-part:last-child > :last-child::after,
     .assistant-answer.is-streaming .md > :is(ul, ol):last-child > li:last-child::after,
     .assistant-answer.is-streaming
         .md
+        > .md-part:last-child
+        > :is(ul, ol):last-child
+        > li:last-child::after,
+    .assistant-answer.is-streaming
+        .md
+        > :is(ul, ol):last-child
+        > li:last-child
+        > p:last-child::after,
+    .assistant-answer.is-streaming
+        .md
+        > .md-part:last-child
         > :is(ul, ol):last-child
         > li:last-child
         > p:last-child::after {
@@ -956,11 +1011,29 @@ canvas.assistant-line {
 :root[data-motion="reduced"]
     .assistant-answer.is-streaming
     .md
+    > .md-part:last-child
+    > :last-child::after,
+:root[data-motion="reduced"]
+    .assistant-answer.is-streaming
+    .md
     > :is(ul, ol):last-child
     > li:last-child::after,
 :root[data-motion="reduced"]
     .assistant-answer.is-streaming
     .md
+    > .md-part:last-child
+    > :is(ul, ol):last-child
+    > li:last-child::after,
+:root[data-motion="reduced"]
+    .assistant-answer.is-streaming
+    .md
+    > :is(ul, ol):last-child
+    > li:last-child
+    > p:last-child::after,
+:root[data-motion="reduced"]
+    .assistant-answer.is-streaming
+    .md
+    > .md-part:last-child
     > :is(ul, ol):last-child
     > li:last-child
     > p:last-child::after {
