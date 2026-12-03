@@ -442,7 +442,7 @@ test(
 
         await until(async () => {
             landscape = await inPage<{ visible: number; height: number }>(`
-                const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
+                const buttons = [...document.querySelectorAll(".mobile-rail .rail-place:not(.rail-assistant)")]
                     .filter((el) => el.getClientRects().length);
                 return JSON.stringify({
                     visible: buttons.length,
@@ -579,7 +579,7 @@ test(
             await page.setViewport({ ...VIEWPORTS.mobile, width, height });
             assert.ok(await page.waitFor({ selector: ".mobile-rail .rail-place" }));
             const phone = await inPage<number[]>(`
-                return JSON.stringify([...document.querySelectorAll(".mobile-rail .rail-place")]
+                return JSON.stringify([...document.querySelectorAll(".mobile-rail .rail-place:not(.rail-assistant)")]
                     .filter((el) => el.getClientRects().length)
                     .map((el) => el.getBoundingClientRect().height));
             `);

@@ -3574,7 +3574,7 @@ function Rail({ folded = false, mobile = false }) {
             showAssistant &&
             html`<button
                 type="button"
-                class="rail-button rail-assistant"
+                class="rail-button rail-place rail-assistant"
                 data-part="rail-button"
                 data-assistant-trigger="rail"
                 title="Assistant"

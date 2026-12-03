@@ -1272,6 +1272,7 @@ export function handleAssistantBlur() {
 
 registerAssistantHold({
     enabled: assistantEnabled,
+    unlock: unlockSpeech,
     start: startHold,
     release: releaseHold,
     cancel: cancelHold,

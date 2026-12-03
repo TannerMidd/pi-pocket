@@ -70,6 +70,9 @@ export function startTouchHold(event, { onBeforeStart } = {}) {
         activeGesture.abortPending();
     }
 
+    // Sound must be unlocked inside the gesture itself: iOS keeps audio suspended when it starts after the hold timer.
+    hooks.unlock?.();
+
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;

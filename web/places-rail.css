@@ -181,7 +181,6 @@
         height: auto;
         border-radius: var(--r-control);
         color: var(--muted);
-        font: 500 11px/1.3 var(--sans);
         touch-action: manipulation;
         user-select: none;
         -webkit-user-select: none;
