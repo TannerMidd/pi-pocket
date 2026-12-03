@@ -2,9 +2,11 @@
 // `assistant-state.js` with the Canvas 2D waveform in `assistant-line.js`.
 // Leaf module: other modules call into it; it never creates import cycles.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { CANCEL_DRAG_PX } from "./assistant-hold.js";
 import { VoiceLine } from "./assistant-line.js";
 import {
     assistantEnabled,
+    cancelHold,
     closeAssistant,
     getAssistantState,
     handleAssistantBlur,
@@ -26,6 +28,7 @@ import { APPLE, html, Icon, Markdown, usePresence } from "./ui.js";
 
 export {
     assistantEnabled,
+    cancelHold,
     closeAssistant,
     handleAssistantBlur,
     handleAssistantKeyDown,
@@ -126,6 +129,7 @@ function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
     const readingRef = useRef(null);
     const holdRef = useRef(null);
+    const holdGestureRef = useRef(null);
     const extRef = useRef(null);
     const retryRef = useRef(null);
     const pinned = useRef(true);
@@ -292,12 +296,64 @@ function AssistantOverlay({ snap, leaving }) {
         }
 
         event.preventDefault();
-        event.currentTarget.setPointerCapture?.(event.pointerId);
+
+        try {
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+        } catch {
+            // Pointer may already be inactive (or synthetic in tests).
+        }
+
+        holdGestureRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+        };
         startHold("pointer");
     };
 
-    const onHoldPointerEnd = () => {
+    const onHoldPointerMove = (event) => {
+        const gesture = holdGestureRef.current;
+
+        if (gesture === null || gesture.pointerId !== event.pointerId) {
+            return;
+        }
+
+        const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
+
+        if (distance > CANCEL_DRAG_PX) {
+            holdGestureRef.current = null;
+
+            try {
+                event.currentTarget.releasePointerCapture?.(event.pointerId);
+            } catch {
+                // Ignore if capture was already released.
+            }
+
+            cancelHold("pointer");
+        }
+    };
+
+    const onHoldPointerUp = (event) => {
+        if (holdGestureRef.current?.pointerId === event.pointerId) {
+            holdGestureRef.current = null;
+        }
+
         releaseHold("pointer");
+    };
+
+    const onHoldPointerCancel = (event) => {
+        if (holdGestureRef.current?.pointerId === event.pointerId) {
+            holdGestureRef.current = null;
+        }
+
+        cancelHold("pointer");
+    };
+
+    const onHoldLostCapture = () => {
+        if (holdGestureRef.current !== null) {
+            holdGestureRef.current = null;
+            releaseHold("pointer");
+        }
     };
 
     const onHoldKeyDown = (event) => {
@@ -555,9 +611,10 @@ function AssistantOverlay({ snap, leaving }) {
                             aria-pressed=${isListening ? "true" : "false"}
                             aria-disabled=${holdDisabled ? "true" : undefined}
                             onPointerDown=${onHoldPointerDown}
-                            onPointerUp=${onHoldPointerEnd}
-                            onPointerCancel=${onHoldPointerEnd}
-                            onLostPointerCapture=${onHoldPointerEnd}
+                            onPointerMove=${onHoldPointerMove}
+                            onPointerUp=${onHoldPointerUp}
+                            onPointerCancel=${onHoldPointerCancel}
+                            onLostPointerCapture=${onHoldLostCapture}
                             onKeyDown=${onHoldKeyDown}
                             onKeyUp=${onHoldKeyUp}
                             onContextMenu=${(event) => event.preventDefault()}
