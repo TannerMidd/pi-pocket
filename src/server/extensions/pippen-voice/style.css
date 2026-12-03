@@ -1,0 +1,15 @@
+.pippen-voice-setup {
+    display: grid;
+    gap: 14px;
+}
+
+.pippen-voice-setup p {
+    margin: 0;
+}
+
+.pippen-voice-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}

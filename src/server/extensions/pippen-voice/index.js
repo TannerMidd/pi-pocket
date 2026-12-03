@@ -1,0 +1,483 @@
+// Pippen voice's browser module: registers the local speech provider (`pocket.speech`) once set up, and provides the
+// owner's setup sheet. Audio streams as raw 24 kHz PCM16 mono chunks from `/api/x/pippen-voice/speak`, plays gaplessly
+// via Web Audio, reports live RMS levels (~30 Hz) to `onlevel`, and stops immediately on abort.
+export const pocketApi = 2;
+
+const LEVEL_INTERVAL_MS = 33;
+const LEVEL_WINDOW_SEC = 0.035;
+const FIRST_CHUNK_LEAD_SEC = 0.02;
+
+/** Stream raw PCM16LE mono audio from the server and play it gaplessly with Web Audio. */
+async function playSpokenReply(text, options, active) {
+    const { signal, onlevel } = options ?? {};
+
+    if (signal?.aborted) {
+        return;
+    }
+
+    const trimmed = String(text ?? "").trim();
+
+    if (trimmed === "") {
+        return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+    if (typeof AudioCtx !== "function") {
+        throw new Error("This browser does not support Web Audio playback.");
+    }
+
+    const fetchAbort = new AbortController();
+    const ctx = new AudioCtx();
+
+    ctx.resume().catch(() => {});
+
+    const sources = new Set();
+    const timeline = [];
+    let nextTime = 0;
+    let carry = null;
+    let stopped = false;
+    let streamDone = false;
+
+    let resolveDone = () => {};
+
+    let rejectDone = () => {};
+
+    const donePromise = new Promise((resolve, reject) => {
+        resolveDone = resolve;
+        rejectDone = reject;
+    });
+
+    const levelTimer =
+        typeof onlevel === "function"
+            ? setInterval(() => {
+                  if (stopped) {
+                      return;
+                  }
+
+                  const now = ctx.currentTime;
+
+                  while (timeline.length > 0 && timeline[0].end < now - 0.1) {
+                      timeline.shift();
+                  }
+
+                  const winStart = now - LEVEL_WINDOW_SEC;
+                  let sumSq = 0;
+                  let count = 0;
+
+                  for (const item of timeline) {
+                      if (item.end <= winStart) {
+                          continue;
+                      }
+
+                      if (item.start >= now) {
+                          break;
+                      }
+
+                      const from = Math.max(
+                          0,
+                          Math.floor((winStart - item.start) * item.sampleRate),
+                      );
+                      const to = Math.min(
+                          item.samples.length,
+                          Math.ceil((now - item.start) * item.sampleRate),
+                      );
+
+                      for (let i = from; i < to; i++) {
+                          const sample = item.samples[i];
+
+                          sumSq += sample * sample;
+                          count++;
+                      }
+                  }
+
+                  if (count === 0) {
+                      onlevel(0);
+                  } else {
+                      const rms = Math.sqrt(sumSq / count);
+
+                      // Scale typical speech RMS (~0.02–0.25) smoothly into 0..1.
+                      onlevel(Math.min(1, rms * 4));
+                  }
+              }, LEVEL_INTERVAL_MS)
+            : null;
+
+    const cleanup = () => {
+        if (stopped) {
+            return;
+        }
+
+        stopped = true;
+        active.delete(stopNow);
+
+        if (signal) {
+            signal.removeEventListener("abort", stopNow);
+        }
+
+        if (levelTimer !== null) {
+            clearInterval(levelTimer);
+        }
+
+        if (typeof onlevel === "function") {
+            onlevel(0);
+        }
+
+        fetchAbort.abort();
+
+        for (const source of sources) {
+            source.onended = null;
+
+            try {
+                source.stop();
+            } catch {
+                // Already stopped.
+            }
+
+            try {
+                source.disconnect();
+            } catch {
+                // Already disconnected.
+            }
+        }
+
+        sources.clear();
+        timeline.length = 0;
+        ctx.close().catch(() => {});
+    };
+
+    const stopNow = () => {
+        cleanup();
+        resolveDone();
+    };
+
+    const maybeFinish = () => {
+        if (!stopped && streamDone && sources.size === 0) {
+            cleanup();
+            resolveDone();
+        }
+    };
+
+    active.add(stopNow);
+
+    if (signal) {
+        signal.addEventListener("abort", stopNow, { once: true });
+    }
+
+    const schedulePcm16 = (bytes, sampleRate) => {
+        if (stopped || bytes.byteLength === 0) {
+            return;
+        }
+
+        let combined = bytes;
+
+        if (carry !== null) {
+            combined = new Uint8Array(1 + bytes.byteLength);
+            combined[0] = carry;
+            combined.set(bytes, 1);
+            carry = null;
+        }
+
+        let evenLength = combined.byteLength;
+
+        if (evenLength % 2 === 1) {
+            carry = combined[evenLength - 1];
+            evenLength -= 1;
+        }
+
+        if (evenLength === 0) {
+            return;
+        }
+
+        const sampleCount = evenLength / 2;
+        const samples = new Float32Array(sampleCount);
+        const view = new DataView(combined.buffer, combined.byteOffset, evenLength);
+
+        for (let i = 0; i < sampleCount; i++) {
+            samples[i] = view.getInt16(i * 2, true) / 32768;
+        }
+
+        const audioBuffer = ctx.createBuffer(1, sampleCount, sampleRate);
+
+        audioBuffer.copyToChannel(samples, 0);
+
+        const source = ctx.createBufferSource();
+
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+
+        if (ctx.state === "suspended") {
+            ctx.resume().catch(() => {});
+        }
+
+        const now = ctx.currentTime;
+        const startAt = nextTime === 0 ? now + FIRST_CHUNK_LEAD_SEC : Math.max(now, nextTime);
+        const endAt = startAt + audioBuffer.duration;
+
+        nextTime = endAt;
+        sources.add(source);
+        timeline.push({ start: startAt, end: endAt, samples, sampleRate });
+
+        source.onended = () => {
+            sources.delete(source);
+            maybeFinish();
+        };
+
+        source.start(startAt);
+    };
+
+    (async () => {
+        let response;
+
+        try {
+            response = await fetch("/api/x/pippen-voice/speak", {
+                method: "POST",
+                headers: {
+                    "X-Pocket": "1",
+                    "content-type": "application/json",
+                },
+                body: JSON.stringify({ text: trimmed }),
+                signal: fetchAbort.signal,
+            });
+        } catch (error) {
+            if (stopped || signal?.aborted || error?.name === "AbortError") {
+                stopNow();
+
+                return;
+            }
+
+            cleanup();
+            rejectDone(error instanceof Error ? error : new Error(String(error)));
+
+            return;
+        }
+
+        if (stopped) {
+            response.body?.cancel().catch(() => {});
+
+            return;
+        }
+
+        if (!response.ok) {
+            let message = `HTTP ${response.status}`;
+
+            try {
+                const body = await response.text();
+                const parsed = body ? JSON.parse(body) : {};
+
+                if (typeof parsed.error === "string" && parsed.error !== "") {
+                    message = parsed.error;
+                }
+            } catch {
+                // Keep HTTP status fallback.
+            }
+
+            cleanup();
+            rejectDone(new Error(message));
+
+            return;
+        }
+
+        const sampleRate = Number(response.headers.get("x-sample-rate")) || 24_000;
+
+        if (!response.body) {
+            streamDone = true;
+            maybeFinish();
+
+            return;
+        }
+
+        const reader = response.body.getReader();
+
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+
+                if (stopped) {
+                    reader.cancel().catch(() => {});
+
+                    return;
+                }
+
+                if (done) {
+                    break;
+                }
+
+                if (value && value.byteLength > 0) {
+                    schedulePcm16(value, sampleRate);
+                }
+            }
+        } catch (error) {
+            if (stopped || signal?.aborted || error?.name === "AbortError") {
+                stopNow();
+
+                return;
+            }
+
+            cleanup();
+            rejectDone(error instanceof Error ? error : new Error(String(error)));
+
+            return;
+        } finally {
+            reader.releaseLock();
+        }
+
+        streamDone = true;
+        maybeFinish();
+    })();
+
+    return donePromise;
+}
+
+export default function setup(pocket) {
+    const { html, useEffect, useState } = pocket;
+    const owner = pocket.me()?.role === "owner";
+    /** Active playback stop callbacks: a reload or disable stops them at once. */
+    const active = new Set();
+    let status = null;
+    let added = null;
+    let preparing = false;
+    const listeners = new Set();
+
+    const prepare = () => {
+        if (preparing || status?.state !== "ready") {
+            return;
+        }
+
+        preparing = true;
+        pocket
+            .api("prepare", {})
+            .catch(() => {})
+            .finally(() => {
+                preparing = false;
+            });
+    };
+
+    const apply = (next) => {
+        status = next;
+
+        if (typeof pocket.speech === "function") {
+            if (status?.state === "ready" && added === null) {
+                added = pocket.speech({
+                    id: "pippen-voice",
+                    label: "Pippen",
+                    speak: (text, options) => playSpokenReply(text, options, active),
+                    prepare,
+                });
+            } else if (status?.state !== "ready" && added !== null) {
+                added.remove();
+                added = null;
+            }
+        }
+
+        for (const listener of listeners) {
+            listener(status);
+        }
+    };
+
+    pocket.on("status", apply);
+    pocket.api("status").then(apply, () => {});
+    pocket.onDispose(() => {
+        for (const stop of [...active]) {
+            stop();
+        }
+    });
+
+    if (!owner) {
+        return;
+    }
+
+    function Setup() {
+        const [shown, setShown] = useState(status);
+        const [error, setError] = useState(null);
+
+        useEffect(() => {
+            listeners.add(setShown);
+
+            return () => listeners.delete(setShown);
+        }, []);
+
+        const act = (method) => {
+            setError(null);
+            pocket
+                .api("setup", method === "POST" ? {} : undefined, { method })
+                .then(apply, (failure) => setError(failure.message));
+        };
+
+        if (shown === null) {
+            return html`<${pocket.Loader} label="Pippen voice" />`;
+        }
+
+        const { state, detail, updateAvailable, latestVersion, updateError } = shown;
+
+        return html`<div class="pippen-voice-setup">
+            <p>
+                Spoken replies synthesized on this server: in Assistant mode, PiP's replies stream
+                straight from your machine with no audio or text sent to any voice cloud. Audio
+                stays in memory, and after setup Pippen voice uses no network.
+            </p>
+            <div class="setting">
+                <div class="grow">
+                    <div class="small">Voice engine and model</div>
+                    <div class=${`small ${state === "failed" ? "warn" : "muted"}`}>${detail}</div>
+                </div>
+                ${
+                    state === "installing"
+                        ? html`<${pocket.Loader} label="Setting up" />`
+                        : state === "missing" || state === "failed"
+                          ? html`<button class="button small primary" onClick=${() => act("POST")}>
+                                ${state === "failed" ? "Try again" : "Set up"}
+                            </button>`
+                          : state === "ready"
+                            ? html`<div class="pippen-voice-actions">
+                                  ${
+                                      updateAvailable &&
+                                      html`<button
+                                          class="button small primary"
+                                          onClick=${() => act("POST")}
+                                      >
+                                          ${
+                                              latestVersion
+                                                  ? `Update to v${latestVersion}`
+                                                  : "Update model"
+                                          }
+                                      </button>`
+                                  }
+                                  <button class="button small" onClick=${() => act("DELETE")}>
+                                      Remove
+                                  </button>
+                              </div>`
+                            : null
+                }
+            </div>
+            ${
+                (error || updateError) &&
+                html`<div class="error-box small">${error || `Update failed: ${updateError}`}</div>`
+            }
+            ${
+                typeof pocket.speech !== "function" &&
+                html`<div class="error-box small">
+                    This version of Pi Pocket cannot register a speech provider for Pippen voice.
+                </div>`
+            }
+            <p class="muted small">
+                ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (~38 MB) on the CPU,
+                reusing Hush's or Pulse Nano's local ONNX runtime when installed. Model weights and
+                tokenizer are licensed under CC-BY-4.0, derived from Kyutai's ungated
+                kyutai/pocket-tts-without-voice-cloning (english_18m_2026-10) and kyutai/mimi
+                decoder, fine-tuned on 100% synthetic Pippen speech generated with openbmb/VoxCPM2
+                and Qwen/Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0; no real human voice was recorded or
+                cloned). Assets come from the TannerMidd/pippen-voice release on GitHub, checked
+                against pinned SHA-256 sums.
+            </p>
+        </div>`;
+    }
+
+    pocket.style("style.css");
+    pocket.sheet({ id: "setup", title: "Pippen voice", component: Setup });
+    pocket.menu({
+        id: "pippen-voice",
+        label: "Pippen voice",
+        hint: "Spoken replies on this server",
+        sheet: "setup",
+    });
+}

@@ -75,6 +75,7 @@ const ORDER = [
     "tool-search.ts",
     "gondolin.ts",
     "hush.ts",
+    "pippen-voice.ts",
 ];
 
 /** The built-in modules' names (their files' without `.ts`): a drop-in with one of them is never loaded. */
@@ -95,6 +96,7 @@ const OFF_BY_DEFAULT = new Set([
     "run-outcomes.ts",
     "gondolin.ts",
     "hush.ts",
+    "pippen-voice.ts",
     "antigravity.ts",
 ]);
 const TITLES: Record<string, string> = {
@@ -130,6 +132,7 @@ const TITLES: Record<string, string> = {
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
     "hush.ts": "Hush",
+    "pippen-voice.ts": "Pippen voice",
 };
 
 /**
