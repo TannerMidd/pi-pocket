@@ -12,14 +12,28 @@ import {
     VStack,
 } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, resolve } from "node:path";
 import type { ClientEntry } from "../server/projection.ts";
+import {
+    allSlashCommands,
+    parseShellCommand,
+    parseSlashCommand,
+    PocketAutocompleteProvider,
+    type PromptCommand,
+    type SlashCommandDef,
+} from "./commands.ts";
 import { Composer } from "./composer.ts";
+import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
 import { Header } from "./header.ts";
 import type { KeyContext } from "./keys.ts";
-import type { Live, SessionSummary } from "./live.ts";
+import type { Live, ModelSummary, SessionSummary } from "./live.ts";
+import { ModelPickerOverlay } from "./model-picker.ts";
 import { NewSessionOverlay } from "./new-session.ts";
 import { ConfirmOverlay, HelpOverlay, InputOverlay, OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
+import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import type { ResumeCommand, StatusReport } from "./rex.ts";
 import {
     type Approval,
@@ -74,6 +88,11 @@ export class Screen {
     /** Pending scroll position to restore once the switched session's first view renders. */
     #pendingScrollRestore:
         { session: number; scrollTop: number; followingEnd: boolean } | undefined;
+    /** Cached prompt templates/skills for the active session. */
+    #promptsCache: { session: number; cwd: string; at: number; list: PromptCommand[] } | undefined;
+    /** Cached file list for `@` completion in the active session. */
+    #filesCache:
+        { session: number; cwd: string; version: string; at: number; files: string[] } | undefined;
 
     constructor(options: ScreenOptions) {
         this.#options = options;
@@ -86,6 +105,12 @@ export class Screen {
         });
         this.overlays = new OverlayManager(this.tui);
         this.#composer = new Composer(this.tui, (text) => void this.#send(text));
+        this.#composer.setAutocompleteProvider(
+            new PocketAutocompleteProvider(
+                () => this.#slashCommands(),
+                () => this.#loadSessionFiles(),
+            ),
+        );
         this.#scroll = new ScrollView(this.#transcript, {
             follow: "end",
             primary: true,
@@ -101,6 +126,7 @@ export class Screen {
                 component: new VStack([
                     { component: this.#card, shrink: 1, minSize: 0 },
                     { component: this.#composer.queue, shrink: 1, minSize: 0 },
+                    { component: this.#composer.chips, shrink: 1, minSize: 0 },
                     { component: this.#statusStrip, shrink: 0, minSize: 1 },
                     { component: this.#composer.editor, shrink: 1, minSize: 3 },
                     { component: this.#footer, shrink: 0, minSize: 1 },
@@ -190,6 +216,9 @@ export class Screen {
 
         if (!sameSession) {
             this.#transcript.resetSessionState();
+            this.#composer.resetSession();
+            this.#promptsCache = undefined;
+            this.#filesCache = undefined;
             const saved = this.#scrollPositions.get(id);
 
             this.#pendingScrollRestore =
@@ -387,6 +416,324 @@ export class Screen {
         }
     }
 
+    #slashCommands(): SlashCommandDef[] {
+        const state = this.#live.state;
+        const session = state.session;
+        const cwd = state.view?.agent?.cwd ?? state.view?.cwd ?? "";
+
+        if (
+            session !== undefined &&
+            (this.#promptsCache === undefined ||
+                this.#promptsCache.session !== session ||
+                this.#promptsCache.cwd !== cwd ||
+                Date.now() - this.#promptsCache.at > 30_000)
+        ) {
+            void this.#refreshPrompts(session, cwd);
+        }
+
+        const cached = this.#promptsCache;
+        const prompts =
+            cached !== undefined && cached.session === session && cached.cwd === cwd
+                ? cached.list
+                : [];
+
+        return allSlashCommands({
+            extensions: state.server?.extensions ?? [],
+            extensionCommands: state.server?.extensionCommands ?? [],
+            prompts,
+        });
+    }
+
+    async #refreshPrompts(session: number, cwd: string): Promise<void> {
+        const prev =
+            this.#promptsCache?.session === session && this.#promptsCache.cwd === cwd
+                ? this.#promptsCache.list
+                : [];
+
+        this.#promptsCache = { session, cwd, at: Date.now(), list: prev };
+
+        try {
+            const list = await this.#live.client.prompts(session);
+
+            if (this.#live.state.session === session) {
+                this.#promptsCache = { session, cwd, at: Date.now(), list };
+            }
+        } catch {
+            // Optional route / transient failure.
+        }
+    }
+
+    async #loadSessionFiles(): Promise<readonly string[]> {
+        const session = this.#live.state.session;
+        const cwd = this.#live.state.view?.agent?.cwd ?? this.#live.state.view?.cwd ?? "";
+
+        if (session === undefined) {
+            return [];
+        }
+
+        const cached = this.#filesCache;
+
+        if (
+            cached !== undefined &&
+            cached.session === session &&
+            cached.cwd === cwd &&
+            Date.now() - cached.at < 15_000
+        ) {
+            return cached.files;
+        }
+
+        try {
+            const since =
+                cached !== undefined && cached.session === session && cached.cwd === cwd
+                    ? cached.version
+                    : undefined;
+            const res = await this.#live.client.files(session, since);
+            const files =
+                res.same === true && cached !== undefined ? cached.files : (res.files ?? []);
+
+            this.#filesCache = { session, cwd, version: res.version, at: Date.now(), files };
+
+            return files;
+        } catch {
+            return cached?.files ?? [];
+        }
+    }
+
+    #openModelPicker(initialQuery?: string): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const state = this.#live.state;
+        const session = state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const overlay = new ModelPickerOverlay({
+            models: state.models,
+            currentModel: state.view?.agent?.model ?? null,
+            currentThinking: state.view?.agent?.thinkingLevel ?? "off",
+            ...(initialQuery === undefined ? {} : { initialQuery }),
+            onSelect: (model, thinkingLevel) => {
+                this.overlays.closeTop();
+                void this.#applyModel(session, model, thinkingLevel);
+            },
+            onCancel: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+        });
+
+        this.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    async #applyModel(session: number, model: ModelSummary, thinkingLevel: string): Promise<void> {
+        try {
+            await this.#live.client.configure(session, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel,
+            });
+            this.tui.flash(
+                `Model: ${shortModelName(model.name)}${thinkingLevel !== "off" ? ` (${thinkingLevel})` : ""}`,
+            );
+        } catch (error) {
+            this.tui.flash(`Could not switch model: ${(error as Error).message}`);
+        }
+    }
+
+    #openQueueOverlay(): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const session = this.#live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const getEntries = (): QueueEntry[] => {
+            const view = this.#live.state.view;
+
+            if (view === undefined) {
+                return [];
+            }
+
+            return [
+                ...view.inbox.map((item): QueueEntry => ({ kind: "queued", item })),
+                ...view.held.map((item): QueueEntry => ({ kind: "held", item })),
+            ];
+        };
+
+        const overlay = new QueueOverlay(getEntries, {
+            onEditQueued: (item) => {
+                this.overlays.closeTop();
+                void this.#editQueued(session, item.id);
+            },
+            onWithdrawQueued: (item) => {
+                void this.#withdrawQueued(session, item.id);
+            },
+            onMoveQueued: (item, nextMode) => {
+                void this.#moveQueued(session, item.id, nextMode);
+            },
+            onEditHeld: (item) => {
+                this.overlays.closeTop();
+                void this.#editHeld(session, item.key);
+            },
+            onDropHeld: (item) => {
+                void this.#dropHeld(session, item.key);
+            },
+            onSendAllHeld: () => {
+                this.overlays.closeTop();
+                void this.#sendAllHeld(session);
+            },
+            onClose: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+        });
+
+        this.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "75%" });
+    }
+
+    async #editQueued(session: number, submissionId: number): Promise<void> {
+        try {
+            const edited = await this.#live.client.editQueued(session, submissionId);
+
+            this.#composer.setText(edited.text);
+
+            if (edited.attachments !== undefined && edited.attachments.length > 0) {
+                this.#composer.setAttachments(edited.attachments);
+            }
+
+            this.tui.setFocus(this.#composer.editor);
+            this.tui.flash("Moved queued message into composer.");
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    async #withdrawQueued(session: number, submissionId: number): Promise<void> {
+        try {
+            await this.#live.client.withdrawQueued(session, submissionId);
+            this.tui.flash("Withdrawn from queue.");
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    async #moveQueued(
+        session: number,
+        submissionId: number,
+        mode: "steer" | "followUp",
+    ): Promise<void> {
+        try {
+            await this.#live.client.moveQueued(session, submissionId, mode);
+            this.tui.flash(`Moved to ${mode === "steer" ? "steer" : "follow-up"}.`);
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    async #editHeld(session: number, key: string): Promise<void> {
+        try {
+            const edited = await this.#live.client.heldAction(session, "edit", key);
+
+            if (edited.text !== undefined) {
+                this.#composer.setText(edited.text);
+            }
+
+            if (edited.attachments !== undefined && edited.attachments.length > 0) {
+                this.#composer.setAttachments(edited.attachments);
+            }
+
+            this.tui.setFocus(this.#composer.editor);
+            this.tui.flash("Moved held message into composer.");
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    async #dropHeld(session: number, key: string): Promise<void> {
+        try {
+            await this.#live.client.heldAction(session, "drop", key);
+            this.tui.flash("Dropped held message.");
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    async #sendAllHeld(session: number): Promise<void> {
+        try {
+            const res = await this.#live.client.heldAction(session, "send");
+
+            this.tui.flash(`Sent ${res.sent ?? 0} held message(s).`);
+        } catch (error) {
+            this.tui.flash((error as Error).message);
+        }
+
+        this.tui.requestRender();
+    }
+
+    #openAttachPrompt(): void {
+        if (this.overlays.open || this.#live.state.session === undefined) {
+            return;
+        }
+
+        const overlay = new InputOverlay({
+            title: "Attach local file",
+            placeholder: "path to file (relative to session folder or absolute)",
+            onSubmit: (value) => {
+                this.overlays.closeTop();
+                const path = value.trim();
+
+                if (path !== "") {
+                    void this.#attachLocalFile(path);
+                }
+            },
+            onCancel: () => this.overlays.closeTop(),
+        });
+
+        this.overlays.show(overlay, { width: "80%", minWidth: 34 });
+    }
+
+    async #attachLocalFile(rawPath: string): Promise<void> {
+        const session = this.#live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const expanded = rawPath.startsWith("~/")
+            ? resolve(homedir(), rawPath.slice(2))
+            : rawPath === "~"
+              ? homedir()
+              : rawPath;
+        const cwd =
+            this.#live.state.view?.agent?.cwd ?? this.#live.state.view?.cwd ?? process.cwd();
+        const fullPath = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+
+        try {
+            const bytes = readFileSync(fullPath);
+            const uploaded = await this.#live.client.uploadFile(session, basename(fullPath), bytes);
+
+            this.#composer.addAttachment(uploaded);
+            this.tui.flash(`Attached ${uploaded.name}.`);
+        } catch (error) {
+            this.tui.flash(`Could not attach file: ${(error as Error).message}`);
+        }
+
+        this.tui.requestRender();
+    }
+
     #copyRow(row: Row): void {
         const text = rowCopyText(row);
 
@@ -569,6 +916,44 @@ export class Screen {
             return { consume: true };
         }
 
+        if (matchesKey(data, "ctrl+l")) {
+            this.#openModelPicker();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+q")) {
+            this.#openQueueOverlay();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+t") && this.#live.state.view?.live.busy === true) {
+            const mode = this.#composer.cycleSendMode();
+
+            this.tui.flash(`Send mode: ${mode}`);
+            this.tui.requestRender();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+u")) {
+            this.#openAttachPrompt();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+k") && this.#composer.attachments.length > 0) {
+            const removed = this.#composer.removeLastAttachment();
+
+            if (removed !== undefined) {
+                this.tui.flash(`Removed ${removed.name}.`);
+                this.tui.requestRender();
+
+                return { consume: true };
+            }
+        }
+
         // Tab cycles focus: composer -> waiting card (if any) -> transcript -> composer.
         if (matchesKey(data, "tab")) {
             const focused = this.tui.getFocusedComponent();
@@ -624,26 +1009,294 @@ export class Screen {
     async #send(text: string): Promise<void> {
         const session = this.#live.state.session;
         const message = text.trim();
+        const attachments = [...this.#composer.attachments];
 
-        if (session === undefined || message === "" || this.#sending) {
+        if (
+            session === undefined ||
+            (message === "" && attachments.length === 0) ||
+            this.#sending
+        ) {
+            return;
+        }
+
+        // `!command` (shared with Pi) and `!!command` (private shell output).
+        const shell = attachments.length === 0 ? parseShellCommand(message) : null;
+
+        if (shell !== null) {
+            this.#composer.addToHistory(message);
+            this.#composer.setText("");
+
+            try {
+                await this.#live.client.runShell(session, shell.command, shell.context);
+                this.tui.flash(
+                    shell.context
+                        ? `Running !${shell.command}`
+                        : `Running !!${shell.command} (private)`,
+                );
+            } catch (error) {
+                this.#composer.setText(message);
+                this.tui.flash(`Shell failed: ${(error as Error).message}`);
+            }
+
+            this.tui.requestRender();
+
+            return;
+        }
+
+        // Slash commands (built-in or extension commands; prompt templates/skills submit through `/submit`).
+        const parsed =
+            attachments.length === 0 ? parseSlashCommand(message, this.#slashCommands()) : null;
+
+        if (
+            parsed !== null &&
+            (parsed.command.source === "builtin" || parsed.command.source === "extension")
+        ) {
+            this.#composer.addToHistory(message);
+            this.#composer.setText("");
+            await this.#runSlashCommand(session, parsed.command, parsed.arg);
+            this.tui.requestRender();
+
             return;
         }
 
         this.#sending = true;
         this.#composer.addToHistory(message);
         this.#composer.setText("");
+        this.#composer.clearAttachments();
         this.#transcript.clearSelection();
         this.#scroll.scrollToEnd();
+        const busy = this.#live.state.view?.live.busy === true;
+        const mode = busy ? this.#composer.sendMode : undefined;
 
         try {
-            await this.#live.client.submit(session, message);
+            await this.#live.client.submit(session, message, undefined, {
+                ...(mode === undefined ? {} : { mode }),
+                ...(attachments.length === 0 ? {} : { attachments }),
+            });
         } catch (error) {
-            // Not sent: the words go back in the box.
+            // Not sent: restore text and attachments.
             this.#composer.setText(message);
+            this.#composer.setAttachments(attachments);
             this.tui.flash(`Not sent: ${(error as Error).message}`);
         } finally {
             this.#sending = false;
             this.tui.requestRender();
+        }
+    }
+
+    async #runSlashCommand(session: number, command: SlashCommandDef, arg: string): Promise<void> {
+        const view = this.#live.state.view;
+
+        try {
+            if (command.source === "extension" && command.extensionId !== undefined) {
+                const res = await this.#live.client.extensionCommand(
+                    session,
+                    command.extensionId,
+                    arg,
+                );
+
+                if (res?.type === "toast" && typeof res.message === "string") {
+                    this.tui.flash(res.message);
+                }
+
+                return;
+            }
+
+            switch (command.name) {
+                case "model":
+                    if (arg === "") {
+                        this.#openModelPicker();
+                    } else {
+                        const needle = arg.toLowerCase();
+                        const models = this.#live.state.models;
+                        const exact = models.filter((model) =>
+                            [`${model.provider}/${model.id}`, model.id, model.name].some(
+                                (each) => each.toLowerCase() === needle,
+                            ),
+                        );
+                        const found =
+                            exact.length > 0
+                                ? exact
+                                : models.filter((model) =>
+                                      needle
+                                          .split(/\s+/)
+                                          .every((word) =>
+                                              `${model.provider}/${model.id} ${model.name}`
+                                                  .toLowerCase()
+                                                  .includes(word),
+                                          ),
+                                  );
+
+                        if (found.length === 1) {
+                            await this.#applyModel(
+                                session,
+                                found[0]!,
+                                view?.agent?.thinkingLevel ?? "off",
+                            );
+                        } else {
+                            this.#openModelPicker(found.length === 0 ? "" : arg);
+                        }
+                    }
+
+                    break;
+
+                case "thinking": {
+                    if (arg === "") {
+                        this.#openModelPicker();
+                        break;
+                    }
+
+                    const levels = view?.agent?.levels ?? ["off"];
+                    const level = arg.toLowerCase();
+
+                    if (!levels.includes(level)) {
+                        this.tui.flash(
+                            levels.length > 1
+                                ? `Thinking can be: ${levels.join(", ")}`
+                                : "Current model does not support thinking levels.",
+                        );
+                        break;
+                    }
+
+                    await this.#live.client.configure(session, { thinkingLevel: level });
+                    this.tui.flash(`Thinking: ${level}`);
+                    break;
+                }
+
+                case "compact":
+                    await this.#live.client.compact(session, arg || undefined);
+                    this.tui.flash("Compacting context…");
+                    break;
+
+                case "reset":
+                    await this.#live.client.reset(session, arg || undefined);
+                    this.tui.flash("Started a new context.");
+                    break;
+
+                case "new":
+                    if (arg === "") {
+                        this.#openNewSession();
+                    } else {
+                        await this.#createSession(arg, false);
+                    }
+
+                    break;
+
+                case "name":
+                    if (arg === "") {
+                        const summary = this.#live.state.sessions.find((s) => s.id === session);
+
+                        if (summary !== undefined) {
+                            this.#openRenameSession(summary);
+                        }
+                    } else {
+                        await this.#renameSession(session, arg);
+                    }
+
+                    break;
+
+                case "cwd":
+                    if (arg === "") {
+                        this.tui.flash(`Folder: ${tilde(view?.agent?.cwd ?? view?.cwd ?? "")}`);
+                    } else {
+                        await this.#live.client.configure(session, { cwd: arg });
+                        this.tui.flash(`Changed folder to ${arg}`);
+                    }
+
+                    break;
+
+                case "plan": {
+                    const next = !(view?.plan.on ?? false);
+
+                    await this.#live.client.setPlan(session, next);
+                    this.tui.flash(next ? "Plan mode is on." : "Plan mode is off.");
+                    break;
+                }
+
+                case "instructions":
+                    if (arg === "") {
+                        this.tui.flash(
+                            view?.agent?.instructions
+                                ? `Instructions: ${view.agent.instructions.slice(0, 80)}`
+                                : "No session instructions set.",
+                        );
+                    } else {
+                        await this.#live.client.setInstructions(session, arg);
+                        this.tui.flash("Updated session instructions.");
+                    }
+
+                    break;
+
+                case "until":
+                    if (arg === "") {
+                        this.tui.flash("Usage: /until <command>");
+                    } else {
+                        await this.#live.client.setGoal(session, arg);
+                        this.tui.flash(`Goal set: ${arg}`);
+                    }
+
+                    break;
+
+                case "attach":
+                    if (arg === "") {
+                        this.#openAttachPrompt();
+                    } else {
+                        await this.#attachLocalFile(arg);
+                    }
+
+                    break;
+
+                case "queue":
+                    this.#openQueueOverlay();
+                    break;
+
+                case "stop":
+                    await this.#stop();
+                    break;
+
+                case "copy": {
+                    const rows = this.#transcript.rows;
+                    const last = [...rows].reverse().find((row) => row.kind === "assistant");
+
+                    if (last === undefined) {
+                        this.tui.flash("Pi has not replied yet.");
+                    } else {
+                        this.#copyRow(last);
+                    }
+
+                    break;
+                }
+
+                case "session": {
+                    const model = shortModelName(
+                        view?.agent?.modelName ?? view?.agent?.model?.modelId ?? "?",
+                    );
+                    const win = view?.agent?.contextWindow;
+                    const ctx =
+                        win !== undefined && win > 0 && view?.stats?.contextTokens !== undefined
+                            ? `ctx ${Math.round((view.stats.contextTokens / win) * 100)}% of ${formatTokens(win)}`
+                            : "";
+                    const cost = formatCost(view?.stats?.cost ?? 0);
+                    const cwd = tilde(view?.agent?.cwd ?? view?.cwd ?? "");
+
+                    this.tui.flash([model, ctx, cost, cwd].filter(Boolean).join(" · "));
+                    break;
+                }
+
+                case "resume":
+                    this.#showPicker();
+                    break;
+
+                case "help":
+                    this.#openHelp();
+                    break;
+
+                default:
+                    this.tui.flash(`Unknown command /${command.name}`);
+                    break;
+            }
+        } catch (error) {
+            this.tui.flash(`/${command.name}: ${(error as Error).message}`);
         }
     }
 
@@ -730,7 +1383,23 @@ export class Screen {
                 }
             }
 
-            this.#composer.setQueue(view?.inbox ?? []);
+            this.#composer.setBusy(view?.live.busy === true);
+            this.#composer.setQueue(view?.inbox ?? [], view?.held ?? []);
+
+            if (view !== undefined) {
+                const me = state.me?.name;
+                const historyMessages = view.order
+                    .map((id) => view.entries.get(id))
+                    .filter(
+                        (entry): entry is Extract<ClientEntry, { kind: "user" }> =>
+                            entry?.kind === "user" &&
+                            (entry.from === undefined || entry.from === me),
+                    )
+                    .map((entry) => entry.text);
+
+                this.#composer.seedHistory(view.id, historyMessages);
+            }
+
             const waiting = view?.approvals[0];
 
             this.#card.show(waiting);

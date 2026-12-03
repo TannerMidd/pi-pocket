@@ -221,3 +221,32 @@ test("the client creates, renames, archives sessions and lists folders via the w
     assert.equal(found?.title, "TUI renamed");
     assert.equal(found?.archived, true);
 });
+
+test("the client configures model/thinking, uploads files, lists files/prompts, and runs !/!! shell commands", async () => {
+    const client = new PocketClient(base, app.config.ownerToken);
+    const id = Number(session);
+
+    await client.configure(id, { thinkingLevel: "low" });
+    const prompts = await client.prompts(id);
+
+    assert.ok(Array.isArray(prompts));
+
+    const fileList = await client.files(id);
+
+    assert.ok(Array.isArray(fileList.files));
+    assert.equal(typeof fileList.version, "string");
+
+    const uploaded = await client.uploadFile(
+        id,
+        "hello.txt",
+        Buffer.from("attached from tui\n", "utf8"),
+        "text/plain",
+    );
+
+    assert.equal(uploaded.name, "hello.txt");
+    assert.ok(uploaded.size > 0);
+
+    const shellRes = await client.runShell(id, "echo tui-shell-ok", false);
+
+    assert.ok(shellRes.taskId > 0);
+});

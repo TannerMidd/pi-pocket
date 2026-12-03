@@ -287,6 +287,114 @@ export class PocketClient {
         return this.api("folder-favorites");
     }
 
+    /** Change model, thinking level, or folder for `session`. */
+    configure(
+        session: number,
+        patch: {
+            model?: { provider: string; modelId: string };
+            thinkingLevel?: string;
+            cwd?: string;
+        },
+    ): Promise<unknown> {
+        return this.api(`c/${session}/configure`, patch);
+    }
+
+    /** Withdraw a queued message from `session`. */
+    withdrawQueued(session: number, submissionId: number): Promise<unknown> {
+        return this.api(`c/${session}/withdraw`, { submissionId });
+    }
+
+    /** Pull a queued message back into the composer for editing. */
+    editQueued(
+        session: number,
+        submissionId: number,
+    ): Promise<{ text: string; attachments?: UploadedAttachment[] }> {
+        return this.api(`c/${session}/edit-queued`, { submissionId });
+    }
+
+    /** Change a queued message's delivery mode (`steer` or `followUp`). */
+    moveQueued(
+        session: number,
+        submissionId: number,
+        mode: "steer" | "followUp",
+    ): Promise<unknown> {
+        return this.api(`c/${session}/move`, { submissionId, mode });
+    }
+
+    /** Act on messages held by a Stop (`send`, `drop`, or `edit`). */
+    heldAction(
+        session: number,
+        action: "send" | "drop" | "edit",
+        key?: string,
+    ): Promise<{ text?: string; attachments?: UploadedAttachment[]; sent?: number; ok?: boolean }> {
+        return this.api(`c/${session}/held`, {
+            action,
+            ...(key === undefined ? {} : { key }),
+        });
+    }
+
+    /** Run a `!` (context: true) or `!!` (context: false) shell command in `session`. */
+    runShell(
+        session: number,
+        command: string,
+        context: boolean,
+        requestId = randomUUID(),
+    ): Promise<{ taskId: number }> {
+        return this.api(`c/${session}/shell`, { command, context, requestId });
+    }
+
+    /** Fetch prompt templates and skills for `session`. */
+    prompts(
+        session: number,
+    ): Promise<{ name: string; description: string; argumentHint?: string; skill?: boolean }[]> {
+        return this.api(`c/${session}/prompts`);
+    }
+
+    /** Run an extension slash command in `session`. */
+    extensionCommand(
+        session: number,
+        id: string,
+        args: string,
+        requestId = randomUUID(),
+    ): Promise<{ type?: string; level?: string; message?: string }> {
+        return this.api(`c/${session}/extension-commands`, { id, args, requestId });
+    }
+
+    /** Fetch files in `session`'s folder for `@` mention completion. */
+    files(
+        session: number,
+        since?: string,
+    ): Promise<{ files?: string[]; truncated?: boolean; version: string; same?: boolean }> {
+        const qs = since === undefined ? "" : `?since=${encodeURIComponent(since)}`;
+
+        return this.api(`c/${session}/files${qs}`);
+    }
+
+    /** Compact the session context. */
+    compact(session: number, instructions?: string): Promise<unknown> {
+        return this.api(`c/${session}/compact`, instructions === undefined ? {} : { instructions });
+    }
+
+    /** Start a fresh context in `session`. */
+    reset(session: number, note?: string): Promise<unknown> {
+        return this.api(`c/${session}/reset`, note === undefined ? {} : { note });
+    }
+
+    /** Toggle plan mode in `session`. */
+    setPlan(session: number, on: boolean): Promise<unknown> {
+        return this.api(`c/${session}/plan`, { on });
+    }
+
+    /** Set session instructions for Pi. */
+    setInstructions(session: number, text: string): Promise<unknown> {
+        return this.api(`c/${session}/instructions`, { text });
+    }
+
+    /** Set a `/until` goal check command. */
+    setGoal(session: number, command: string): Promise<unknown> {
+        return this.api(`c/${session}/goal`, { command });
+    }
+
     /** Upload a local file as an attachment for `session`. */
     async uploadFile(
         session: number,

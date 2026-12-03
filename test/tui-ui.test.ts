@@ -3,6 +3,14 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+    allSlashCommands,
+    extractAtMention,
+    parseShellCommand,
+    parseSlashCommand,
+    PocketAutocompleteProvider,
+} from "../src/tui/commands.ts";
+import { formatComposerChips } from "../src/tui/composer.ts";
 import { renderRow } from "../src/tui/entries.ts";
 import {
     ago,
@@ -15,9 +23,11 @@ import {
 } from "../src/tui/format.ts";
 import { formatHeader } from "../src/tui/header.ts";
 import { footerHints, helpBindings } from "../src/tui/keys.ts";
-import { isSessionUnread, type SessionSummary } from "../src/tui/live.ts";
+import { isSessionUnread, type ModelSummary, type SessionSummary } from "../src/tui/live.ts";
+import { groupModels, ModelPickerOverlay } from "../src/tui/model-picker.ts";
 import { buildFolderChoices } from "../src/tui/new-session.ts";
 import { HelpOverlay } from "../src/tui/overlays.ts";
+import { QueueOverlay } from "../src/tui/queue-overlay.ts";
 import {
     dayBucket,
     filterSessions,
@@ -394,4 +404,110 @@ test("session picker supports fuzzy filter, Recent/Folders grouping, archived to
             ["recent", "/work/recent"],
         ],
     );
+});
+
+test("slash commands, ! / !! shell commands, @ mentions, model picker, queue, and composer chips", async () => {
+    const cmds = allSlashCommands({
+        extensions: ["pocket-plan"],
+        extensionCommands: [
+            { id: "ext:deploy", name: "deploy", args: "<env>", description: "Deploy app" },
+        ],
+        prompts: [{ name: "review", description: "Code review template" }],
+    });
+
+    assert.equal(parseSlashCommand("/model sonnet", cmds)?.command.name, "model");
+    assert.equal(parseSlashCommand("/model sonnet", cmds)?.arg, "sonnet");
+    assert.equal(parseSlashCommand("/deploy prod", cmds)?.command.extensionId, "ext:deploy");
+    assert.equal(parseSlashCommand("/review", cmds)?.command.source, "prompt");
+    assert.equal(parseSlashCommand("/etc/hosts", cmds), null);
+
+    assert.deepEqual(parseShellCommand("!git status"), { command: "git status", context: true });
+    assert.deepEqual(parseShellCommand("!!ls -la"), { command: "ls -la", context: false });
+    assert.equal(parseShellCommand("hello"), null);
+    assert.equal(extractAtMention("check @src/tui", 14), "@src/tui");
+
+    const ac = new PocketAutocompleteProvider(
+        () => cmds,
+        async () => ["src/tui/main.ts", "src/tui/screen.ts", "README.md"],
+    );
+    const acSlash = await ac.getSuggestions(["/dep"], 0, 4, {
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(acSlash?.items[0]?.value, "deploy");
+
+    const acFiles = await ac.getSuggestions(["look at @scr"], 0, 12, {
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(acFiles?.items[0]?.value, "@src/tui/screen.ts");
+
+    const models: ModelSummary[] = [
+        {
+            provider: "anthropic",
+            id: "claude-sonnet-4-5",
+            name: "Claude Sonnet 4.5",
+            contextWindow: 200_000,
+            reasoning: true,
+            images: true,
+            levels: ["off", "low", "high"],
+            scoped: true,
+        },
+        {
+            provider: "openai",
+            id: "gpt-5",
+            name: "GPT-5",
+            contextWindow: 128_000,
+            reasoning: false,
+            images: true,
+            levels: ["off"],
+        },
+    ];
+
+    assert.equal(groupModels(models, "", true).length, 1);
+    assert.equal(groupModels(models, "", false).length, 2);
+
+    const picker = new ModelPickerOverlay({
+        models,
+        currentModel: { provider: "anthropic", modelId: "claude-sonnet-4-5" },
+        currentThinking: "high",
+        onSelect: () => {},
+        onCancel: () => {},
+        onRender: () => {},
+    });
+
+    for (const line of picker.render(42)) {
+        assert.ok(visibleWidth(line) <= 42);
+    }
+
+    const queue = new QueueOverlay(
+        () => [
+            { kind: "queued", item: { id: 1, text: "Check logs", mode: "steer" } },
+            { kind: "held", item: { key: "h1", text: "Hold this", mode: "followUp" } },
+        ],
+        {
+            onEditQueued: () => {},
+            onWithdrawQueued: () => {},
+            onMoveQueued: () => {},
+            onEditHeld: () => {},
+            onDropHeld: () => {},
+            onSendAllHeld: () => {},
+            onClose: () => {},
+            onRender: () => {},
+        },
+    );
+
+    for (const line of queue.render(42)) {
+        assert.ok(visibleWidth(line) <= 42);
+    }
+
+    const chips = formatComposerChips({
+        attachments: [{ id: "a1", name: "notes.txt", mime: "text/plain", size: 12, path: "/x" }],
+        busy: true,
+        sendMode: "followUp",
+    });
+
+    assert.equal(chips.length, 2);
+    assert.ok(stripTerminalSequences(chips[0]!).includes("notes.txt"));
+    assert.ok(stripTerminalSequences(chips[1]!).includes("queue"));
 });
