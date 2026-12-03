@@ -7,7 +7,12 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import {
+    fauxAssistantMessage,
+    fauxProvider,
+    fauxText,
+    fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -176,6 +181,8 @@ let holdEarlyStarted: (() => void) | null = null;
 let releaseEarlyTurn: (() => void) | null = null;
 let holdReportStarted: (() => void) | null = null;
 let releaseReportTurn: (() => void) | null = null;
+let holdAckToolStarted: (() => void) | null = null;
+let releaseAckFinal: (() => void) | null = null;
 
 const inPage = async <T>(script: string): Promise<T> =>
     JSON.parse(await page.evaluate(script)) as T;
@@ -256,6 +263,57 @@ before(async () => {
             await new Promise<void>((resolve) => setTimeout(resolve, 350));
 
             return fauxAssistantMessage([fauxText("Plain reply after thinking briefly.")]);
+        }
+
+        if (text.includes("check release branch with tools")) {
+            const afterTool = context.messages.at(-1)?.role === "toolResult";
+
+            if (!afterTool) {
+                return fauxAssistantMessage(
+                    [fauxText("Checking the release branch now."), fauxToolCall("sessions", {})],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            await new Promise<void>((resolve) => {
+                releaseAckFinal = resolve;
+                holdAckToolStarted?.();
+            });
+            releaseAckFinal = null;
+
+            return fauxAssistantMessage([fauxText("The release branch has three new commits.")]);
+        }
+
+        if (text.includes("check stop both spoken parts")) {
+            const afterTool = context.messages.at(-1)?.role === "toolResult";
+
+            if (!afterTool) {
+                return fauxAssistantMessage(
+                    [fauxText("Looking into that now."), fauxToolCall("sessions", {})],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            await new Promise<void>((resolve) => {
+                releaseAckFinal = resolve;
+                holdAckToolStarted?.();
+            });
+            releaseAckFinal = null;
+
+            return fauxAssistantMessage([fauxText("All checks are green.")]);
+        }
+
+        if (text.includes("check fast tool queued second part")) {
+            const afterTool = context.messages.at(-1)?.role === "toolResult";
+
+            if (!afterTool) {
+                return fauxAssistantMessage(
+                    [fauxText("Checking quickly now."), fauxToolCall("sessions", {})],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            return fauxAssistantMessage([fauxText("Everything looks ready.")]);
         }
 
         if (text.includes("markdown")) {
@@ -2424,6 +2482,264 @@ test(
             assert.equal(formatted.toolsFast, "Read 1 file");
         } finally {
             await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "tool-using turn speaks opening acknowledgement at once, thinks between parts, speaks only the rest, and Stop cancels both",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && Boolean(window.fakeSpeech) && document.querySelector(".composer textarea") !== null`,
+            "desktop viewport ready for two-part speech check",
+        );
+
+        try {
+            await inPage(`
+                window.fakeSpeech.register();
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.finishers.length = 0;
+                window.fakeSpeech.prepared.length = 0;
+                (await import("/theme.js")).setPrefs({ assistantSpeak: true });
+                return "null";
+            `);
+
+            // 1. Two-part spoken turn: acknowledgement speaks at once while tools run, strands return to thinking
+            //    between parts, and final completion speaks only the unspoken remainder (no repeat).
+            const toolReached = new Promise<void>((resolve) => {
+                holdAckToolStarted = resolve;
+            });
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for tool-using turn",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["check release branch with tools", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+
+            await toolReached;
+            holdAckToolStarted = null;
+
+            // Acknowledgement starts speaking immediately while PiP is still running tools.
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="speaking"]') !== null && window.fakeSpeech.calls.length === 1`,
+                "acknowledgement starts speaking immediately",
+            );
+
+            const duringAck = await inPage<{
+                text: string;
+                level: number;
+                hasLevel: boolean;
+                visualState: string | null;
+            }>(`
+                const stateMod = await import("/assistant-state.js");
+                window.fakeSpeech.calls[0].emitLevel(0.62);
+                return JSON.stringify({
+                    text: window.fakeSpeech.calls[0].text,
+                    level: stateMod.getOutputLevel(),
+                    hasLevel: stateMod.hasOutputLevel(),
+                    visualState: document.querySelector(".assistant-overlay")?.getAttribute("data-visual-state") ?? null,
+                });
+            `);
+
+            assert.equal(duringAck.text, "Checking the release branch now.");
+            assert.equal(duringAck.visualState, "speaking");
+            assert.equal(duringAck.hasLevel, true, "strands follow speech level during part 1");
+            assert.equal(duringAck.level, 0.62);
+
+            // Finish part 1 while PiP is still running tools: overlay returns to thinking strands between parts.
+            await inPage(`window.fakeSpeech.finishers[0](); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="thinking"][data-visual-state="thinking"]') !== null`,
+                "between parts, overlay returns to thinking state",
+            );
+
+            // Release the tool result so PiP emits its final answer.
+            releaseAckFinal?.();
+
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="speaking"]') !== null && window.fakeSpeech.calls.length === 2`,
+                "final remainder starts speaking on completion",
+            );
+
+            const duringFinal = await inPage<{
+                calls: string[];
+                level: number;
+                hasLevel: boolean;
+                visualState: string | null;
+            }>(`
+                const stateMod = await import("/assistant-state.js");
+                window.fakeSpeech.calls[1].emitLevel(0.74);
+                return JSON.stringify({
+                    calls: window.fakeSpeech.calls.map((c) => c.text),
+                    level: stateMod.getOutputLevel(),
+                    hasLevel: stateMod.hasOutputLevel(),
+                    visualState: document.querySelector(".assistant-overlay")?.getAttribute("data-visual-state") ?? null,
+                });
+            `);
+
+            assert.deepEqual(
+                duringFinal.calls,
+                ["Checking the release branch now.", "The release branch has three new commits."],
+                "acknowledgement spoken first, only unspoken remainder spoken second (no repeat)",
+            );
+            assert.equal(duringFinal.visualState, "speaking");
+            assert.equal(duringFinal.hasLevel, true, "strands follow speech level during part 2");
+            assert.equal(duringFinal.level, 0.74);
+
+            // Finish part 2 cleanly -> done.
+            await inPage(`window.fakeSpeech.finishers[1](); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "turn settles to done after part 2",
+            );
+
+            // 2. Clicking Stop during part 1 aborts part 1 AND prevents part 2 from speaking when the turn finishes.
+            await inPage(`
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.finishers.length = 0;
+                return "null";
+            `);
+
+            const stopToolReached = new Promise<void>((resolve) => {
+                holdAckToolStarted = resolve;
+            });
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for Stop-both check",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["check stop both spoken parts", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+
+            await stopToolReached;
+            holdAckToolStarted = null;
+
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="speaking"]') !== null && window.fakeSpeech.calls.length === 1`,
+                "part 1 speaking before Stop",
+            );
+
+            // Click Stop while part 1 speaks and tools are still running.
+            await inPage(`document.querySelector(".assistant-stop").click(); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="thinking"]') !== null`,
+                "Stop during part 1 returns to thinking while PiP finishes",
+            );
+
+            // Let PiP finish the turn: final answer renders, overlay goes to done, and part 2 must NOT speak.
+            releaseAckFinal?.();
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && (document.querySelector(".assistant-answer")?.textContent ?? "").includes("All checks are green.")`,
+                "turn finishes silently after Stop",
+            );
+
+            const afterStopBoth = await inPage<{
+                callCount: number;
+                firstAborted: boolean;
+                firstText: string;
+            }>(`
+                return JSON.stringify({
+                    callCount: window.fakeSpeech.calls.length,
+                    firstAborted: window.fakeSpeech.calls[0]?.aborted === true,
+                    firstText: window.fakeSpeech.calls[0]?.text ?? "",
+                });
+            `);
+
+            assert.equal(afterStopBoth.firstText, "Looking into that now.");
+            assert.equal(afterStopBoth.firstAborted, true, "part 1 aborted by Stop");
+            assert.equal(
+                afterStopBoth.callCount,
+                1,
+                "part 2 must not speak after Stop cancelled part 1",
+            );
+
+            // 3. Fast tool completion while part 1 is still speaking queues part 2 right after part 1 (in order, no cutoff).
+            await inPage(`
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.finishers.length = 0;
+                return "null";
+            `);
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for queued part 2 check",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["check fast tool queued second part", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+
+            // Wait until PiP's final text is rendered in the overlay while part 1 is still speaking (or both ran in order).
+            await see(
+                `window.fakeSpeech.calls.length >= 1 && (document.querySelector(".assistant-answer")?.textContent ?? "").includes("Everything looks ready.")`,
+                "fast tool turn completed while part 1 started",
+            );
+
+            // Finish any active part 1 so queued part 2 starts (if turn completed while part 1 was still playing).
+            await inPage(`
+                if (window.fakeSpeech.calls.length === 1 && window.fakeSpeech.finishers[0]) {
+                    window.fakeSpeech.finishers[0]();
+                }
+                return "null";
+            `);
+            await see(
+                `window.fakeSpeech.calls.length === 2 || (window.fakeSpeech.calls.length === 1 && window.fakeSpeech.calls[0].text.includes("Everything looks ready."))`,
+                "queued part 2 spoke after part 1",
+            );
+
+            const fastResult = await inPage<{ calls: string[]; anyAborted: boolean }>(`
+                return JSON.stringify({
+                    calls: window.fakeSpeech.calls.map((c) => c.text),
+                    anyAborted: window.fakeSpeech.calls.some((c) => c.aborted),
+                });
+            `);
+
+            assert.equal(
+                fastResult.anyAborted,
+                false,
+                "part 1 must not be cut off by fast completion",
+            );
+
+            if (fastResult.calls.length === 2) {
+                assert.deepEqual(fastResult.calls, [
+                    "Checking quickly now.",
+                    "Everything looks ready.",
+                ]);
+            }
+        } finally {
+            holdAckToolStarted = null;
+            releaseAckFinal?.();
+            releaseAckFinal = null;
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ assistantSpeak: false });
+                window.fakeSpeech.unregister();
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },

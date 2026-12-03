@@ -87,6 +87,10 @@ let turnAnchorId = null;
 let turnPrompt = "";
 let turnPipId = null;
 let turnPrepared = false;
+let turnAckSpoken = false;
+let turnAckReplyCount = 0;
+let turnSpeechStopped = false;
+let pendingFinalSpeech = null;
 let turnComplete = false;
 let turnStartedAt = 0;
 let turnActivities = [];
@@ -250,6 +254,8 @@ function stopWatchingPip() {
 }
 
 function abortSpeech() {
+    pendingFinalSpeech = null;
+
     if (speechController !== null) {
         const controller = speechController;
 
@@ -292,6 +298,10 @@ function resetTurnDisplay() {
     turnPrompt = "";
     turnPipId = null;
     turnPrepared = false;
+    turnAckSpoken = false;
+    turnAckReplyCount = 0;
+    turnSpeechStopped = false;
+    pendingFinalSpeech = null;
     turnComplete = false;
     turnStartedAt = 0;
     turnActivities = [];
@@ -340,14 +350,21 @@ export function closeAssistant() {
     emit();
 }
 
-/** Stop spoken reply playback while keeping the overlay and answer visible. */
+/** Stop spoken reply playback while keeping the overlay and answer visible. Stops both acknowledgement and final reply. */
 export function stopSpeaking() {
+    turnSpeechStopped = true;
     abortSpeech();
 
     if (state.phase === "speaking") {
-        state.phase = "done";
-        state.stateAnnouncement = "";
-        setFinishedAnswerAnnouncement();
+        if (turnComplete) {
+            state.phase = "done";
+            state.stateAnnouncement = "";
+            setFinishedAnswerAnnouncement();
+        } else {
+            state.phase = "thinking";
+            state.stateAnnouncement = state.activity || "Thinking";
+        }
+
         emit();
     }
 }
@@ -584,6 +601,10 @@ async function sendTurn(text, { retrying = false } = {}) {
     turnPrompt = text;
     turnPipId = null;
     turnPrepared = false;
+    turnAckSpoken = false;
+    turnAckReplyCount = 0;
+    turnSpeechStopped = false;
+    pendingFinalSpeech = null;
     turnComplete = false;
     turnStartedAt = Date.now();
     turnActivities = [];
@@ -658,14 +679,16 @@ async function sendTurn(text, { retrying = false } = {}) {
     syncFromPipView(store.state, myTurn);
 }
 
-function startSpeech(plainText, myTurn) {
+function startSpeech(plainText, myTurn, kind = "final") {
     const provider = speechProvider();
 
     if (!provider) {
-        state.phase = "done";
-        state.stateAnnouncement = "";
-        setFinishedAnswerAnnouncement();
-        emit();
+        if (turnComplete) {
+            state.phase = "done";
+            state.stateAnnouncement = "";
+            setFinishedAnswerAnnouncement();
+            emit();
+        }
 
         return;
     }
@@ -702,6 +725,26 @@ function startSpeech(plainText, myTurn) {
                     setOutputLevel(0, false);
 
                     if (state.phase === "speaking" && turnSeq === myTurn) {
+                        if (kind === "ack" && !turnSpeechStopped) {
+                            const next = pendingFinalSpeech;
+
+                            pendingFinalSpeech = null;
+
+                            if (next) {
+                                startSpeech(next, myTurn, "final");
+
+                                return;
+                            }
+
+                            if (!turnComplete) {
+                                state.phase = "thinking";
+                                state.stateAnnouncement = state.activity || "Thinking";
+                                emit();
+
+                                return;
+                            }
+                        }
+
                         state.phase = "done";
                         state.stateAnnouncement = "";
                         setFinishedAnswerAnnouncement();
@@ -714,13 +757,20 @@ function startSpeech(plainText, myTurn) {
 
                 if (speechController === controller) {
                     speechController = null;
+                    pendingFinalSpeech = null;
                     setOutputLevel(0, false);
 
                     if (state.phase === "speaking" && turnSeq === myTurn) {
-                        state.phase = "done";
-                        state.stateAnnouncement = "";
-                        setFinishedAnswerAnnouncement();
-                        emit();
+                        if (kind === "ack" && !turnComplete) {
+                            state.phase = "thinking";
+                            state.stateAnnouncement = state.activity || "Thinking";
+                            emit();
+                        } else {
+                            state.phase = "done";
+                            state.stateAnnouncement = "";
+                            setFinishedAnswerAnnouncement();
+                            emit();
+                        }
                     }
                 }
 
@@ -872,6 +922,51 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     state.error = errorText;
     state.aborted = abortedReply;
 
+    // When PiP opens a tool-using turn with a short acknowledgement sentence and moves on to tools, speak that first
+    // reply block at once so the user hears feedback while PiP works.
+    const firstReplyIndex = items.findIndex((item) => item.type === "reply");
+    const firstReply = firstReplyIndex >= 0 ? items[firstReplyIndex] : null;
+    const firstReplyComplete =
+        firstReply !== null &&
+        firstReply.blocks.length > 0 &&
+        firstReply.blocks.every((block) => !block.growing);
+    const movedToTools =
+        firstReplyIndex >= 0 &&
+        (firstReply?.entry?.stopReason === "toolUse" ||
+            items
+                .slice(firstReplyIndex + 1)
+                .some(
+                    (item) =>
+                        item.type === "inline" ||
+                        (item.type === "activity" &&
+                            item.steps.some((step) => step.block.type === "toolCall")),
+                ));
+
+    if (
+        !turnAckSpoken &&
+        !turnSpeechStopped &&
+        !turnComplete &&
+        !completed &&
+        firstReplyComplete &&
+        movedToTools &&
+        prefs().assistantSpeak === true &&
+        speechAvailable() &&
+        errorText === null &&
+        !abortedReply
+    ) {
+        const ackRaw = firstReply.blocks.map((each) => each.block.text).join("\n\n");
+        const ackPlain = markdownToSpeechText(ackRaw, 2000);
+
+        if (ackPlain !== "") {
+            turnAckSpoken = true;
+            turnAckReplyCount = 1;
+            turnPrepared = true;
+            startSpeech(ackPlain, expectedTurn, "ack");
+
+            return;
+        }
+    }
+
     // Warm up a server-backed speech provider once when PiP's answer first starts streaming.
     if (
         !turnPrepared &&
@@ -922,15 +1017,35 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
         }
 
         if (
+            !turnSpeechStopped &&
             prefs().assistantSpeak === true &&
             speechAvailable() &&
             errorText === null &&
             !abortedReply
         ) {
-            const plain = markdownToSpeechText(answerText, 2000);
+            const unspokenReplies = turnAckSpoken ? replies.slice(turnAckReplyCount) : replies;
+            const unspokenText = unspokenReplies
+                .map((item) => item.blocks.map((each) => each.block.text).join("\n\n"))
+                .filter((part) => part.trim() !== "")
+                .join("\n\n");
+            const plain = markdownToSpeechText(unspokenText, 2000);
 
             if (plain !== "") {
-                startSpeech(plain, expectedTurn);
+                if (speechController !== null) {
+                    pendingFinalSpeech = plain;
+                    emit();
+
+                    return;
+                }
+
+                startSpeech(plain, expectedTurn, "final");
+
+                return;
+            }
+
+            // Nothing new after the acknowledgement: let an in-flight acknowledgement finish and transition to done.
+            if (speechController !== null) {
+                emit();
 
                 return;
             }

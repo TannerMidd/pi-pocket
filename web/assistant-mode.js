@@ -327,11 +327,12 @@ function AssistantOverlay({ snap, leaving }) {
 
     const hasAnswer = answer.trim() !== "";
     const showAnswerArea = phase === "thinking" || phase === "speaking" || phase === "done";
-    const visualState = phase === "thinking" && hasAnswer ? "answering" : phase;
+    const visualState = phase === "thinking" && hasAnswer && streaming ? "answering" : phase;
     const canvasState = leaving ? "exit" : visualState;
     const isReading =
         visualState === "answering" ||
         phase === "speaking" ||
+        (phase === "thinking" && hasAnswer) ||
         (phase === "done" && (hasAnswer || viewUnavailable || aborted || error !== null));
     const isListening = phase === "listening";
     const isHolding = isListening && snap.holdSource === "pointer";
