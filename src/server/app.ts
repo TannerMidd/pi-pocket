@@ -1174,6 +1174,8 @@ export class PocketApp {
                 );
             }
 
+            // An assistant mode turn shows the calls its run waits on.
+            this.assistantTurns.notify(id);
             this.#scheduleSessions();
             this.alerts.announceApprovals();
         });

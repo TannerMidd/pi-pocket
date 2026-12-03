@@ -505,6 +505,49 @@ test("the long poll waits for a change, streams partials, and gives only new row
     await settled(long.turn);
 });
 
+test("a call the turn's run waits on shows, and its change wakes the poll", async () => {
+    await idle();
+    const asked = await turns().ask(owner(app), "wait:a1 approve", rid());
+
+    await until(
+        async () => (await turns().read(owner(app), asked.turn, 0)).state === "working",
+        "PiP to work",
+    );
+
+    const before = await turns().read(owner(app), asked.turn, 0);
+    const waiting = turns().wait(
+        owner(app),
+        asked.turn,
+        0,
+        before.v,
+        true,
+        new AbortController().signal,
+    );
+    const request = {
+        id: "approval-turn-1",
+        conversationId: pipId,
+        taskId: 1 as never,
+        tool: "bash",
+        subject: "rm -rf x",
+        reason: "risky",
+        createdAt: Date.now(),
+    };
+    const started = Date.now();
+    const answered = app.approvals.request(request, context);
+    const woke = await waiting;
+
+    assert.ok(Date.now() - started < 2000, "the approval woke the poll");
+
+    assert.deepEqual(woke.approvals, [{ id: "approval-turn-1", tool: "bash" }]);
+    app.approvals.answer("approval-turn-1", { allow: false, by: owner(app).id });
+    await answered.catch(() => {});
+    gate("a1").open();
+
+    const done = await settled(asked.turn);
+
+    assert.deepEqual(done.approvals, []);
+});
+
 test("stopped and failed turns say why, and keep the rows of their run", async () => {
     await idle();
     const failed = await settled((await turns().ask(owner(app), "fail", rid())).turn);
