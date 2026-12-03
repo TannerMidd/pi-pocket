@@ -3,11 +3,13 @@ import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
     AssistantHost,
+    assistantEnabled,
     closeAssistant,
     handleAssistantBlur,
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    openAssistant,
 } from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
@@ -1082,6 +1084,37 @@ if (new URLSearchParams(location.search).has("pip")) {
             openPip();
         }
     });
+}
+
+// Home-screen shortcut: `/?assistant=1` opens Assistant mode ready (never listening without a gesture), then cleans
+// the parameter from the URL with `history.replaceState`.
+{
+    const params = new URLSearchParams(location.search);
+
+    if (params.has("assistant")) {
+        params.delete("assistant");
+        const nextSearch = params.toString();
+
+        replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
+
+        const openWhenReady = () => {
+            if (store.state.me && store.state.server) {
+                stop();
+
+                if (assistantEnabled()) {
+                    openAssistant();
+                } else if (pipAvailable()) {
+                    notify("info", "Assistant mode is turned off in App settings.");
+                } else {
+                    notify("info", "Assistant mode needs PiP.");
+                }
+            }
+        };
+
+        const stop = store.subscribe(openWhenReady);
+
+        openWhenReady();
+    }
 }
 
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).

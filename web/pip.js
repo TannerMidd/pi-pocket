@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { OUTCOME_NOTE, pipReport } from "./agent-messages.js";
 import { followUpText } from "./artifact-bridge.js";
+import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { useBack } from "./back.js";
 import { boxKey, keyBox } from "./box-keys.js";
 import { useDragToClose } from "./gestures.js";
@@ -1763,6 +1764,7 @@ function PipBubble() {
         150,
     );
     const rise = useComposerRise(kept !== null);
+    const hold = useTouchHoldToTalk();
 
     if (kept === null) {
         return null;
@@ -1773,6 +1775,7 @@ function PipBubble() {
         style=${rise === null ? undefined : `--composer-rise: ${rise}px`}
         aria-label=${kept === "busy" ? "PiP is working: open PiP" : "PiP has something new: open PiP"}
         title="PiP (Alt+A)"
+        onPointerDown=${hold.onPointerDown}
         onClick=${() => openPip()}
     >
         <${Icon} name="pip" size=${22} />
@@ -1813,6 +1816,8 @@ export function PipHost() {
 
 /** PiP in the rail: the way to it that is always there, marked while it works or has something new. */
 export function PipRailButton() {
+    const hold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
+
     if (!pipAvailable()) {
         return null;
     }
@@ -1828,6 +1833,7 @@ export function PipRailButton() {
         title="PiP, your assistant (Alt+A)"
         aria-label=${["PiP", pip?.busy && "working", unread && "something new"].filter(Boolean).join(", ")}
         aria-pressed=${pipOpen}
+        onPointerDown=${hold.onPointerDown}
         onClick=${() => {
             closeSheet();
             togglePip();

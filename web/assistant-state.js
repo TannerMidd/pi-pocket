@@ -1,5 +1,6 @@
 // Assistant mode state machine: local-only dictation (Hush), PiP turn matching, optional spoken replies, and global
 // shortcut / hold-release safeguards. Leaf module (no Preact or view dependency; never creates import cycles).
+import { registerAssistantHold } from "./assistant-hold.js";
 import {
     clearSavedPipDraft,
     isPipPersonMessage,
@@ -99,6 +100,8 @@ let turnPrevEndedAt = undefined;
 /** Debounced `pip` event wait: mark a just-finished Assistant turn seen once `#scheduleSessions` delivers `endedAt`. */
 let pendingPipSeen = null;
 let sending = false;
+/** True when the current hold opened Assistant mode directly from closed, so cancelling closes it again. */
+let openedByHold = false;
 
 /**
  * Format the quiet summary line shown above a streaming or completed answer.
@@ -339,6 +342,7 @@ export function closeAssistant() {
     }
 
     turnSeq++;
+    openedByHold = false;
     abortDictation();
     abortSpeech();
     stopWatchingPip();
@@ -379,6 +383,7 @@ export function openAssistant() {
 
     closeSheet();
     store.set({ launcher: false, drawer: false });
+    openedByHold = false;
     openOverlayBase();
     abortDictation();
     abortSpeech();
@@ -416,9 +421,12 @@ export function startHold(source) {
         return true;
     }
 
+    const wasClosed = state.phase === "closed";
+
     openOverlayBase();
 
     if (!moduleDictationAvailable()) {
+        openedByHold = false;
         abortDictation();
         abortSpeech();
         stopWatchingPip();
@@ -431,6 +439,7 @@ export function startHold(source) {
         return true;
     }
 
+    openedByHold = wasClosed;
     ensureWatchingPip();
     abortSpeech();
     abortDictation();
@@ -545,6 +554,30 @@ export function releaseHold(source) {
     activeDictation?.stop(false);
 }
 
+/** Cancel an active hold-to-talk session without sending. Closes the overlay if the hold opened it directly. */
+export function cancelHold(source) {
+    if (state.phase !== "listening") {
+        return;
+    }
+
+    if (source && state.holdSource !== source) {
+        return;
+    }
+
+    if (openedByHold) {
+        closeAssistant();
+
+        return;
+    }
+
+    abortDictation();
+    state.settled = "";
+    state.interim = "";
+    state.phase = "ready";
+    state.stateAnnouncement = "Cancelled";
+    emit();
+}
+
 /** Retry sending the preserved prompt after a failed send. */
 export function retrySend() {
     if (sending || state.phase !== "error") {
@@ -583,6 +616,7 @@ function setFinishedAnswerAnnouncement() {
 async function sendTurn(text, { retrying = false } = {}) {
     const myTurn = ++turnSeq;
 
+    openedByHold = false;
     sending = true;
     state.sending = true;
     state.phase = "thinking";
@@ -1235,3 +1269,11 @@ export function handleAssistantBlur() {
         releaseHold();
     }
 }
+
+registerAssistantHold({
+    enabled: assistantEnabled,
+    start: startHold,
+    release: releaseHold,
+    cancel: cancelHold,
+    isListening: () => state.phase === "listening",
+});

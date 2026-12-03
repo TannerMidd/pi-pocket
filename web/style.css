@@ -20403,7 +20403,20 @@ textarea.notes {
     border: 1px solid var(--hair-2);
     border-radius: 50%;
     box-shadow: var(--shadow);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     animation: pip-in 0.32s var(--ease-out);
+    transition:
+        transform var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out);
+}
+
+.pip-bubble.holding {
+    transform: scale(0.92);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
 }
 
 .pip-bubble.leaving {
