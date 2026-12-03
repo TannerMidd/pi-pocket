@@ -202,6 +202,11 @@ export function turnSpeech(
     return { ...(ack === undefined ? {} : { ack }), rest };
 }
 
+/** What a turn shows of `pi.live`: its run's inputs and the partial answer. A tool's running output is not in it. */
+export function turnLiveKey(live: LiveState | undefined): string {
+    return JSON.stringify([live?.run?.inputs ?? null, live?.generation?.message ?? null]);
+}
+
 /** The read of one turn, before it is cut to what a browser has. */
 type Read = { snapshot: Omit<TurnSnapshot, "rows" | "count"> & { rows: ClientEntry[] } };
 
@@ -416,11 +421,16 @@ export class AssistantTurns {
 
     /** A `pi.assistant` entry as a row, cached; null for other entries. */
     #project(entry: EntryRecord): ClientEntry | null {
+        // Only answers are rows, and only they are kept: tool results would push them out.
+        if (entry.kind !== "pi.assistant") {
+            return null;
+        }
+
         const id = Number(entry.id);
         let row = this.#rows.get(id);
 
         if (row === undefined) {
-            row = entry.kind === "pi.assistant" ? (projectEntry(entry) ?? null) : null;
+            row = projectEntry(entry) ?? null;
             this.#rows.set(id, row);
 
             if (this.#rows.size > CACHE_ROWS) {
@@ -466,6 +476,7 @@ export class AssistantTurns {
     ): Promise<TurnSnapshot> {
         const pipId = this.#pipOf(user);
         const key = `${user.id}:${String(pipId)}`;
+        let read = false;
 
         if (visible) {
             const follow = this.#following.get(key) ?? { openVisible: 0, lastVisibleAt: 0 };
@@ -475,13 +486,21 @@ export class AssistantTurns {
         }
 
         try {
-            return await this.#wait(user, pipId, turn, have, v, signal);
+            const snapshot = await this.#wait(user, pipId, turn, have, v, signal);
+
+            read = true;
+
+            return snapshot;
         } finally {
             if (visible) {
                 const follow = this.#following.get(key)!;
 
                 follow.openVisible--;
-                follow.lastVisibleAt = Date.now();
+
+                // A turn that is not there (404) is not one the person follows.
+                if (read) {
+                    follow.lastVisibleAt = Date.now();
+                }
             }
         }
     }
@@ -495,49 +514,59 @@ export class AssistantTurns {
         signal: AbortSignal,
     ): Promise<TurnSnapshot> {
         const until = Date.now() + HOLD_MS;
+        let stop!: () => void;
+        // One listener for the whole wait, however often it wakes.
+        const stopped = new Promise<void>((resolve) => {
+            stop = resolve;
+        });
 
-        for (;;) {
-            let wake!: Waiter;
-            const changed = new Promise<void>((resolve) => {
-                wake = resolve;
-            });
-            const waiters = this.#waiters.get(pipId) ?? new Set<Waiter>();
+        signal.addEventListener("abort", stop, { once: true });
 
-            // Listening before the read: a change during it wakes the wait below at once.
-            waiters.add(wake);
-            this.#waiters.set(pipId, waiters);
-            this.#watchLive(pipId);
-
-            try {
-                const snapshot = await this.read(user, turn, have);
-                const left = until - Date.now();
-
-                if (snapshot.v !== v || this.#closed || signal.aborted || left <= 0) {
-                    return snapshot;
-                }
-
-                let timer: NodeJS.Timeout | undefined;
-                const timeout = new Promise<void>((resolve) => {
-                    timer = setTimeout(resolve, left);
+        try {
+            for (;;) {
+                let wake!: Waiter;
+                const changed = new Promise<void>((resolve) => {
+                    wake = resolve;
                 });
-                const aborted = new Promise<void>((resolve) => {
-                    signal.addEventListener("abort", () => resolve(), { once: true });
-                });
+                const waiters = this.#waiters.get(pipId) ?? new Set<Waiter>();
 
-                await Promise.race([changed, timeout, aborted]);
-                clearTimeout(timer);
+                // Listening before the read: a change during it wakes the wait below at once.
+                waiters.add(wake);
+                this.#waiters.set(pipId, waiters);
+                this.#watchLive(pipId);
 
-                if (signal.aborted || this.#closed || Date.now() >= until) {
-                    return await this.read(user, turn, have);
-                }
-            } finally {
-                waiters.delete(wake);
+                try {
+                    const snapshot = await this.read(user, turn, have);
+                    const left = until - Date.now();
 
-                if (waiters.size === 0) {
-                    this.#waiters.delete(pipId);
-                    this.#unwatchLive(pipId);
+                    if (snapshot.v !== v || this.#closed || signal.aborted || left <= 0) {
+                        return snapshot;
+                    }
+
+                    let timer: NodeJS.Timeout | undefined;
+                    const timeout = new Promise<void>((resolve) => {
+                        timer = setTimeout(resolve, left);
+                        timer.unref();
+                    });
+
+                    await Promise.race([changed, timeout, stopped]);
+                    clearTimeout(timer);
+
+                    // Gone, closing, or held long enough: the turn as it was read. A closing server starts no commit.
+                    if (signal.aborted || this.#closed || Date.now() >= until) {
+                        return snapshot;
+                    }
+                } finally {
+                    waiters.delete(wake);
+
+                    if (waiters.size === 0) {
+                        this.#waiters.delete(pipId);
+                        this.#unwatchLive(pipId);
+                    }
                 }
             }
+        } finally {
+            signal.removeEventListener("abort", stop);
         }
     }
 
@@ -548,26 +577,47 @@ export class AssistantTurns {
         }
     }
 
-    /** Observe PiP's `pi.live` while polls wait: a partial reaches observers before it is stored. Once per PiP. */
+    /**
+     * Observe PiP's `pi.live` while polls wait: a partial reaches observers before it is stored. Once per PiP. It wakes
+     * the polls only when what a turn shows of it changes (`turnLiveKey`): not for a tool's running output.
+     */
     #watchLive(pipId: ConversationId): void {
         if (this.#live.has(pipId) || this.#closed) {
             return;
         }
 
-        const attaching = this.#app.harness
+        let last = "";
+        // Set below; an observer's end can come before the attach settles.
+        let attaching: Promise<Observation<LiveState> | undefined> | undefined;
+
+        const forget = () => {
+            if (attaching !== undefined && this.#live.get(pipId) === attaching) {
+                this.#live.delete(pipId);
+            }
+        };
+
+        attaching = this.#app.harness
             .observeDoc(
                 LiveDoc,
                 pipId,
                 {
                     // The end of a run wakes the polls from `app.ts`, after it recorded what the run settled.
                     advance: (call) => {
-                        if (call.kind === "value" && call.value.run !== undefined) {
-                            this.notify(pipId);
+                        if (call.kind !== "value") {
+                            return;
+                        }
+
+                        const key = turnLiveKey(call.value);
+
+                        if (key !== last) {
+                            last = key;
+
+                            if (call.value.run !== undefined) {
+                                this.notify(pipId);
+                            }
                         }
                     },
-                    end: () => {
-                        this.#live.delete(pipId);
-                    },
+                    end: forget,
                 },
                 context,
             )
@@ -576,20 +626,17 @@ export class AssistantTurns {
                     // Every poll left while it attached.
                     if (this.#live.get(pipId) !== attaching || !this.#waiters.has(pipId)) {
                         observation?.detach();
-
-                        if (this.#live.get(pipId) === attaching) {
-                            this.#live.delete(pipId);
-                        }
+                        forget();
                     }
 
                     return observation;
                 },
                 () => {
-                    this.#live.delete(pipId);
+                    forget();
 
                     return undefined;
                 },
-            ) as Promise<Observation<LiveState> | undefined>;
+            );
 
         this.#live.set(pipId, attaching);
     }

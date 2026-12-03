@@ -455,18 +455,21 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             response.on("close", () => gone.abort());
 
-            return json(
-                response,
-                200,
-                await app.assistantTurns.wait(
-                    user,
-                    turn,
-                    Number.isSafeInteger(have) && have > 0 ? have : 0,
-                    (url.searchParams.get("v") ?? "").slice(0, 32),
-                    url.searchParams.get("visible") === "1",
-                    gone.signal,
-                ),
+            const snapshot = await app.assistantTurns.wait(
+                user,
+                turn,
+                Number.isSafeInteger(have) && have > 0 ? have : 0,
+                (url.searchParams.get("v") ?? "").slice(0, 32),
+                url.searchParams.get("visible") === "1",
+                gone.signal,
             );
+
+            // The browser went away while it waited: nothing to answer.
+            if (response.destroyed || response.writableEnded) {
+                return;
+            }
+
+            return json(response, 200, snapshot);
         }
 
         // Webhooks: the ones this person may manage, with the address to give other services; making and removing one.

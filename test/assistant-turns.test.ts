@@ -15,6 +15,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -29,10 +30,12 @@ import {
 import {
     AssistantTurns,
     turnFailureText,
+    turnLiveKey,
     turnRange,
     turnRequest,
     turnSpeech,
     turnState,
+    type TurnSnapshot,
 } from "../src/server/assistant-turns.ts";
 import type { ClientEntry } from "../src/server/projection.ts";
 import { requestFor } from "../src/server/requests.ts";
@@ -56,7 +59,15 @@ function gate(name: string) {
     return found;
 }
 
-const route: FauxResponseStep = async (request) => {
+/** Wait for a gate, or until the request is given up (a server that closes stops its model calls). */
+function held(name: string, signal: AbortSignal | undefined): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        void gate(name).promise.then(resolve);
+        signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+}
+
+const route: FauxResponseStep = async (request, options) => {
     const { role, text: written } = lastText(request as never);
     const text = written.replace(/^\[from: [^\]]+\] /, "");
 
@@ -70,6 +81,10 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText("All done.")]);
     }
 
+    if (text.startsWith("[webhook]")) {
+        return fauxAssistantMessage([fauxText("Handled both.")]);
+    }
+
     if (text.startsWith("[report]")) {
         return fauxAssistantMessage([fauxText(`noted ${text}`)]);
     }
@@ -78,7 +93,7 @@ const route: FauxResponseStep = async (request) => {
     const waiting = /^(wait|failwait):(\w+)$/.exec(verb);
 
     if (waiting !== null) {
-        await gate(waiting[2]!).promise;
+        await held(waiting[2]!, options?.signal);
 
         if (waiting[1] === "failwait") {
             return {
@@ -90,6 +105,14 @@ const route: FauxResponseStep = async (request) => {
         }
 
         return fauxAssistantMessage([fauxText(`answer: ${rest.join(" ")}`)]);
+    }
+
+    if (verb.startsWith("steerwait:")) {
+        await gate(verb.slice("steerwait:".length)).promise;
+
+        return fauxAssistantMessage([fauxText("On it."), fauxToolCall("sessions", {})], {
+            stopReason: "toolUse",
+        });
     }
 
     if (verb === "tool" || verb.startsWith("toolwait:")) {
@@ -115,6 +138,8 @@ const route: FauxResponseStep = async (request) => {
     return fauxAssistantMessage([fauxText(`answer: ${text}`)]);
 };
 
+const model = scriptedModel(route);
+const dataDir = join(root, "turns-data");
 let app: App;
 let pipId: ConversationId;
 let seq = 0;
@@ -127,7 +152,7 @@ before(async () => {
         join(process.env.PI_CODING_AGENT_DIR!, "prompts", "fix.md"),
         "---\ndescription: Fix an issue\n---\nFix issue $1 now.",
     );
-    app = await openApp(scriptedModel(route), join(root, "turns-data"));
+    app = await openApp(model, dataDir);
     pipId = await app.pip.ensure(owner(app));
     await app.commands.configure(pipId, owner(app), {
         model: { provider: "faux", modelId: "faux-1" },
@@ -448,27 +473,28 @@ test("a tool-using turn says its first words at once and the rest at the end", a
 test("the long poll waits for a change, streams partials, and gives only new rows", async () => {
     await idle();
     const asked = await turns().ask(owner(app), "wait:p1 polled", rid());
+
+    // The model holds its answer: once the turn works, nothing changes until the gate opens.
+    await until(
+        async () => (await turns().read(owner(app), asked.turn, 0)).state === "working",
+        "the turn to work",
+    );
+
+    const working = await turns().read(owner(app), asked.turn, 0);
     const gone = new AbortController();
-    const waiting = turns().wait(owner(app), asked.turn, 0, asked.v, true, gone.signal);
+    const waiting = turns().wait(owner(app), asked.turn, 0, working.v, true, gone.signal);
     let answered = false;
 
     void waiting.then(() => {
         answered = true;
     });
     await new Promise((resolve) => setTimeout(resolve, 300));
-
-    const now = await turns().read(owner(app), asked.turn, 0);
-
-    // Still working, and nothing changed: the poll waits.
-    if (now.v === asked.v) {
-        assert.equal(answered, false);
-    }
-
+    assert.equal(answered, false, "the poll waits while nothing changes");
     gate("p1").open();
 
     const changed = await waiting;
 
-    assert.notEqual(changed.v, asked.v);
+    assert.notEqual(changed.v, working.v);
 
     const done = await settled(asked.turn);
     const none = await turns().read(owner(app), asked.turn, done.count);
@@ -671,6 +697,33 @@ test("the turn's state, rows, speech, and failure text come from the records alo
 
 test("the unread dot: seenAt only for the run end that settled the turn", async () => {
     await idle();
+
+    // A poll that waits across the run's end: the first snapshot that says the turn is done says when PiP became idle.
+    const held = await turns().ask(owner(app), "wait:e1 seen please", rid());
+    let v = held.v;
+    let first: TurnSnapshot | undefined;
+
+    gate("e1").open();
+
+    while (first === undefined) {
+        const next = await turns().wait(
+            owner(app),
+            held.turn,
+            0,
+            v,
+            true,
+            new AbortController().signal,
+        );
+
+        v = next.v;
+
+        if (next.state === "done") {
+            first = next;
+        }
+    }
+
+    assert.equal(first.seenAt, app.endedAt(pipId));
+
     const plain = await settled((await turns().ask(owner(app), "seen please", rid())).turn);
 
     await until(
@@ -732,4 +785,140 @@ test("a visible poll counts as following PiP; a hidden one beside it does not un
     fresh.close();
     assert.equal((await waiting).v, done.v);
     assert.ok(Date.now() - started < 2000);
+});
+
+test("a wait keeps one abort listener however often it wakes, and reads nothing after the browser left", async () => {
+    await idle();
+    const done = await settled((await turns().ask(owner(app), "listen once", rid())).turn);
+    const fresh = new AssistantTurns(app);
+    let reads = 0;
+    const read = fresh.read.bind(fresh);
+
+    fresh.read = (...args) => {
+        reads++;
+
+        return read(...args);
+    };
+
+    const gone = new AbortController();
+    const waiting = fresh.wait(owner(app), done.turn, 0, done.v, false, gone.signal);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    for (let wake = 0; wake < 30; wake++) {
+        fresh.notify(pipId);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    assert.equal(getEventListeners(gone.signal, "abort").length, 1);
+
+    const before = reads;
+
+    gone.abort();
+    assert.equal((await waiting).v, done.v);
+    assert.equal(reads, before, "no read for a browser that left");
+    assert.equal(getEventListeners(gone.signal, "abort").length, 0);
+    fresh.close();
+});
+
+test("a turn's polls wake for its run's inputs and partial answer, not for a tool's running output", () => {
+    const live = (fields: object) => fields as LiveState;
+    const base = live({
+        run: { taskId: 1, inputs: [7], turns: 0 },
+        generation: { attempt: 1, message: { content: [{ type: "text", text: "Hi" }] } },
+        tools: [{ callId: "c", name: "bash", status: "running", output: "line 1" }],
+    });
+
+    assert.equal(
+        turnLiveKey(base),
+        turnLiveKey(
+            live({
+                ...base,
+                tools: [{ callId: "c", name: "bash", status: "running", output: "2" }],
+            }),
+        ),
+    );
+    assert.notEqual(
+        turnLiveKey(base),
+        turnLiveKey(
+            live({
+                ...base,
+                generation: {
+                    attempt: 1,
+                    message: { content: [{ type: "text", text: "Hi there" }] },
+                },
+            }),
+        ),
+    );
+    assert.notEqual(
+        turnLiveKey(base),
+        turnLiveKey(live({ ...base, run: { taskId: 1, inputs: [7, 8], turns: 0 } })),
+    );
+});
+
+test("a poll of a turn that is not there does not count as following PiP", async () => {
+    const fresh = new AssistantTurns(app);
+
+    await assert.rejects(
+        fresh.wait(owner(app), 987_654_321, 0, "", true, new AbortController().signal),
+        /No such turn/,
+    );
+    assert.equal(fresh.following(owner(app).id, pipId), false);
+    fresh.close();
+});
+
+test("a steered message that joins the turn's run shares its answer, and its words do not show", async () => {
+    await idle();
+    const asked = await turns().ask(owner(app), "steerwait:j1 check it", rid());
+
+    await until(
+        async () => (await turns().read(owner(app), asked.turn, 0)).state === "working",
+        "the turn to work",
+    );
+
+    const hook = await (await app.harness.conversation(pipId, context))!.submit(
+        {
+            type: "input",
+            content: "[webhook] deploy finished",
+            whenBusy: "steer",
+            requestId: requestFor(owner(app).id, `hook-${++seq}`),
+        },
+        context,
+    );
+
+    gate("j1").open();
+
+    const done = await settled(asked.turn);
+    const record = await hook.status(context);
+
+    assert.equal(replyText(done.rows), "On it.|Handled both.");
+    assert.doesNotMatch(JSON.stringify(done), /deploy finished/);
+    assert.equal(record.status, "done");
+    assert.equal(record.status === "done" && Number(record.answer), done.rows.at(-1)?.id);
+});
+
+test("a turn goes on across a restart, and the new server reads it the same way", async () => {
+    await idle();
+    const asked = await turns().ask(owner(app), "wait:rs1 across a restart", rid());
+
+    await until(
+        async () => (await turns().read(owner(app), asked.turn, 0)).state === "working",
+        "the turn to work",
+    );
+    await app.close();
+    app = await openApp(model, dataDir);
+
+    const after = await turns().read(owner(app), asked.turn, 0);
+
+    assert.ok(["queued", "working"].includes(after.state), after.state);
+    gate("rs1").open();
+
+    const done = await settled(asked.turn);
+
+    assert.equal(
+        replyText(
+            done.rows.filter((row) => row.kind === "assistant" && row.stopReason !== "aborted"),
+        ),
+        "answer: across a restart",
+    );
 });
