@@ -22,6 +22,17 @@ const GESTURE_EVENTS = [
     "click",
 ];
 
+/** Sets the iOS audio session type (Safari 16.4 and later); does nothing elsewhere. */
+function setAudioSession(type) {
+    try {
+        if (navigator.audioSession && navigator.audioSession.type !== type) {
+            navigator.audioSession.type = type;
+        }
+    } catch {
+        // Not supported here.
+    }
+}
+
 /** Fetch a PCM16LE speech stream from the server, buffering chunks until a playback consumer attaches. */
 function startSpeechFetch(text, { queue = false } = {}) {
     const controller = new AbortController();
@@ -199,7 +210,11 @@ async function playSpokenReply(text, options, runtime) {
 
     const ctx = runtime.ensureAudioContext();
 
-    if (ctx.state === "suspended") {
+    // iOS: while speaking, a "playback" session plays through the speaker and ignores the silent switch. Dictation
+    // needs "play-and-record", so the session goes back to "auto" when the reply ends.
+    setAudioSession("playback");
+
+    if (ctx.state !== "running") {
         ctx.resume().catch(() => {});
     }
 
@@ -303,6 +318,7 @@ async function playSpokenReply(text, options, runtime) {
         }
 
         stopped = true;
+        setAudioSession("auto");
         clearTimeout(suspendedTimer);
         clearTimeout(firstAudioTimer);
         clearTimeout(endTimer);
@@ -418,7 +434,7 @@ async function playSpokenReply(text, options, runtime) {
         source.buffer = audioBuffer;
         source.connect(ctx.destination);
 
-        if (ctx.state === "suspended") {
+        if (ctx.state !== "running") {
             ctx.resume().catch(() => {});
         }
 
@@ -532,11 +548,6 @@ export default function setup(pocket) {
         }
 
         try {
-            // iOS: a playback session is not silenced by the ring/silent switch.
-            if (navigator.audioSession && navigator.audioSession.type !== "playback") {
-                navigator.audioSession.type = "playback";
-            }
-
             const ctx = ensureAudioContext();
 
             if (ctx.state !== "running") {
