@@ -1,10 +1,9 @@
 /**
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
  * browser and streams to a local speech engine (ONNX Runtime with Useful Sensors' Moonshine Base int8 model and Silero
- * VAD, on the CPU); Set up reuses Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node` and
- * `@huggingface/tokenizers`) and downloads the model (about 80 MB) from the TannerMidd/hush-models release, each file
- * checked against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no
- * network.
+ * VAD, on the CPU); Set up reuses Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node`) and
+ * downloads the model (about 74 MB) from the TannerMidd/hush-models release, each file checked against a pinned
+ * manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -25,28 +24,27 @@ import { pipeline } from "node:stream/promises";
 // Types only: at run time this module uses nothing of Pi Pocket's but the host and web, as a drop-in would.
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 
-/** Pinned ONNX runtime packages, matching Pulse Nano so an existing install is reused with zero extra download. */
+/** Pinned ONNX runtime package, matching Pulse Nano so an existing install is reused with zero extra download. */
 const ORT_PACKAGE = { name: "onnxruntime-node", version: "1.31.1" };
-const TOKENIZERS_PACKAGE = { name: "@huggingface/tokenizers", version: "0.1.3" };
 /** The model's folder in `<dataDir>/models/hush/`. */
 const MODEL_NAME = "moonshine-base-int8";
 /** The release that hosts `manifest.json` and the files it lists: PI_POCKET_HUSH_URL names a mirror. */
-const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.3.0";
+const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.3.1";
 /** The default release's manifest, pinned: its host is a transport, not a trust root. */
 const PINNED_MANIFEST = Object.freeze({
-    version: "0.3.0",
-    bytes: 735,
-    sha256: "6d20140ed565b8b3ab5ad500e49e48245eaa257d039a75999451f2bbb4b7cf8f",
+    version: "0.3.1",
+    bytes: 801,
+    sha256: "bdaac6846089565e5a730abb2e2d9378b20aa27ca44091bf2c61ba02d8a9a197",
 });
 /** The files the engine loads: the manifest must list each. */
 const MODEL_FILES = [
     "encoder_model_quantized.onnx",
     "decoder_model_merged_quantized.onnx",
-    "tokenizer.json",
+    "vocab.json",
     "silero_vad.onnx",
 ] as const;
 /** About what the files weigh, for the sheet before the manifest is read. */
-const MODEL_MB = 80;
+const MODEL_MB = 74;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_FILE_BYTES = 512 * 1024 ** 2;
 /** Where `onnxruntime-node` has prebuilt CPU binaries (matches Pulse Nano). */
@@ -277,7 +275,7 @@ async function download(
     }
 }
 
-/** Check whether `dir` has a working `onnxruntime-node` + `@huggingface/tokenizers` install. */
+/** Check whether `dir` has a working `onnxruntime-node` install. */
 function hasRuntime(dir: string): boolean {
     const pkg = join(dir, "package.json");
 
@@ -293,7 +291,6 @@ function hasRuntime(dir: string): boolean {
         const req = createRequire(pkg);
 
         req.resolve(ORT_PACKAGE.name);
-        req.resolve(TOKENIZERS_PACKAGE.name);
 
         return true;
     } catch {
@@ -364,7 +361,13 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     const activeRuntime = (): string | undefined =>
         hasRuntime(ownRuntime) ? ownRuntime : hasRuntime(sharedRuntime) ? sharedRuntime : undefined;
-    const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
+    // Accept either `vocab.json` (v0.3.1+) or legacy `tokenizer.json` (v0.3.0) so existing installs stay ready until updated.
+    const modelInstalled = () =>
+        MODEL_FILES.every((name) =>
+            name === "vocab.json"
+                ? existsSync(join(model, "vocab.json")) || existsSync(join(model, "tokenizer.json"))
+                : existsSync(join(model, name)),
+        );
     const installed = () => activeRuntime() !== undefined && modelInstalled();
 
     const installedVersion = (): string | undefined => {
@@ -468,7 +471,6 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                             ...args,
                             "install",
                             `${ORT_PACKAGE.name}@${ORT_PACKAGE.version}`,
-                            `${TOKENIZERS_PACKAGE.name}@${TOKENIZERS_PACKAGE.version}`,
                             "--save-exact",
                             "--ignore-scripts",
                             "--no-audit",
@@ -480,9 +482,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     );
 
                     if (!hasRuntime(folder)) {
-                        throw new Error(
-                            `${ORT_PACKAGE.name} or ${TOKENIZERS_PACKAGE.name} could not be resolved after install`,
-                        );
+                        throw new Error(`${ORT_PACKAGE.name} could not be resolved after install`);
                     }
                 });
             }
