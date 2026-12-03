@@ -670,7 +670,7 @@ function commands() {
 }
 
 const ASSISTANT_HELP =
-    "Hold Alt+Space or Alt+Shift+Space to talk to PiP with Hush. Some systems (Windows, some Linux window managers) take Alt+Space for the window menu, so a browser tab may never see it.";
+    "Hold Alt+Space or Alt+Shift+Space anywhere (including in text fields; Option+Space on macOS) to talk to PiP with Hush. Some systems (Windows, some Linux window managers) take Alt+Space for the window menu, so a browser tab may never see it.";
 
 function settings() {
     const { me, server } = store.state;

@@ -2912,7 +2912,8 @@ export interface SpeechSpec {
      */
     speak: (text: string, options: SpeechOptions) => Promise<void>;
     /**
-     * Optional hint called when an answer is complete and just before `speak`, so a server-backed model can warm up.
+     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far), so a
+     * server-backed speech engine can warm up before `speak` runs on completion.
      * @since 0.32.0
      * @experimental
      */

@@ -622,7 +622,7 @@ speech(spec: SpeechSpec): Added<SpeechSpec>;
 
 Since 0.32.0 · Experimental
 
-Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP completes an answer in Assistant mode, the app converts the answer to plain text (Markdown stripped, fenced code blocks replaced by `(code)`, links replaced by their text, capped at about 2,000 characters), calls `prepare(text)` if provided, and then calls `speak(text, { signal })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
+Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP answers in Assistant mode, the app calls `prepare(text)` once when PiP's answer first starts streaming (with the plain text so far, so a server-backed speech engine can warm up), and when the answer completes converts the finished answer to plain text (Markdown stripped, fenced code blocks replaced by `(code)`, links replaced by their text, capped at about 2,000 characters) and calls `speak(text, { signal })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
 
 ### `fence`
 
@@ -1328,7 +1328,7 @@ Since 0.32.0 · Experimental
 - `id`: the provider's id in the module.
 - `label`: its name, shown in App settings beside **Spoken replies**.
 - `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Rejecting with an error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
-- `prepare`: optional hint called when an answer completes and before `speak`, so a server-backed speech engine can warm up.
+- `prepare`: optional hint called once when PiP's answer first starts streaming (with the plain text so far), so a server-backed speech engine can warm up before `speak` runs on completion.
 
 ### `SpeechOptions`
 

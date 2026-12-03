@@ -35,7 +35,10 @@ const SHORTCUTS = [
             ["Alt B", "Open or close the browser"],
             ["Alt E", "Open or close the Files tile: the folder's files, and what changed"],
             ["Alt A", "Open or close PiP, your assistant"],
-            ["Alt Space or Alt Shift Space", "Hold for Assistant mode: speak to PiP"],
+            [
+                "Alt Space or Alt Shift Space",
+                "Hold for Assistant mode: speak to PiP (works in text fields too, including Option+Space on macOS)",
+            ],
             ["Alt P", "Show or hide peek tiles"],
             ["Alt T", "Show thinking: turn the live disclosure on or off"],
             ["Mod F", "Find in this session"],

@@ -765,6 +765,12 @@ addEventListener("keydown", (event) => {
         return;
     }
 
+    // Assistant mode: hold Alt+Space (or Alt+Shift+Space) everywhere, including text fields and macOS Option+Space.
+    // Also releases a keyboard hold if a later key event arrives without altKey (lost keyup).
+    if (handleAssistantKeyDown(event)) {
+        return;
+    }
+
     if (mod && !event.altKey && !event.shiftKey && key === "k") {
         event.preventDefault();
         store.set({ launcher: !store.state.launcher, drawer: false });
@@ -875,11 +881,6 @@ addEventListener("keydown", (event) => {
             event.preventDefault();
             togglePip();
 
-            return;
-        }
-
-        // Assistant mode: hold Alt+Space (or Alt+Shift+Space) to speak to PiP over a dimmed backdrop.
-        if (handleAssistantKeyDown(event)) {
             return;
         }
 
