@@ -684,7 +684,8 @@ export function clearSavedPipDraft(text) {
 
 /**
  * Send a message to PiP through its existing submit path without opening the PiP panel.
- * Returns `{ ok: true, id }` when sent, or `{ ok: false }` when PiP is unavailable or sending failed.
+ * Returns `{ ok: true, id, submission }` when sent (`submission`: the server's id of this message, which its inbox
+ * item carries while it waits), or `{ ok: false }` when PiP is unavailable or sending failed.
  */
 export async function sendToPip(text, { retry = false } = {}) {
     if (!pipAvailable()) {
@@ -726,27 +727,34 @@ export async function sendToPip(text, { retry = false } = {}) {
         store.state.pipView.conversation?.id === pip.id
             ? store.state.pipView.live.busy === true
             : pip.busy === true;
-    const ok = await send(pip.id, trimmed, busy);
+    const sent = await submit(pip.id, trimmed, busy);
 
-    return ok ? { ok: true, id: pip.id } : { ok: false };
+    return sent === undefined
+        ? { ok: false }
+        : { ok: true, id: pip.id, submission: sent.submissionId };
 }
 
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
 async function send(id, text, busy, attachments = [], about = undefined) {
+    return (await submit(id, text, busy, attachments, about)) !== undefined;
+}
+
+/** Send PiP a message: the server's answer (`{ submissionId, requestId }`), or undefined when it did not go. */
+async function submit(id, text, busy, attachments = [], about = undefined) {
     const account = store.state.me?.id;
     const target = id ?? store.state.pip?.id ?? (await opening)?.id;
 
     if (account !== store.state.me?.id || (id !== undefined && store.state.pip?.id !== id)) {
-        return false;
+        return undefined;
     }
 
     if (target === undefined) {
         notify("error", "PiP is not ready yet. Try again in a moment.");
 
-        return false;
+        return undefined;
     }
 
-    const sent = await attempt(() =>
+    return attempt(() =>
         api(`c/${target}/submit`, {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
@@ -756,8 +764,6 @@ async function send(id, text, busy, attachments = [], about = undefined) {
             ...(busy ? { mode: "steer" } : {}),
         }),
     );
-
-    return sent !== undefined;
 }
 
 /**

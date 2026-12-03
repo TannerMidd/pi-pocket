@@ -228,6 +228,12 @@ before(async () => {
     }
 
     mkdirSync(dropIns, { recursive: true });
+    // A prompt template: a slash command the server expands into other words before it stores them.
+    mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, "prompts"), { recursive: true });
+    writeFileSync(
+        join(process.env.PI_CODING_AGENT_DIR!, "prompts", "askpip.md"),
+        "Please answer this for me: $@",
+    );
     writeFileSync(join(dropIns, "fake-dictation.ts"), FAKE_DICTATION_TS);
     writeFileSync(join(dropIns, "fake-dictation.js"), FAKE_DICTATION_JS);
     writeFileSync(join(dropIns, "fake-speech.ts"), FAKE_SPEECH_TS);
@@ -3757,6 +3763,117 @@ test(
             );
         } finally {
             await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test("a slash command's expanded words still show only this request's reply", real, async () => {
+    try {
+        await inPage(`
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+            return "null";
+        `);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+            "listening before the slash command",
+        );
+        await inPage(`
+            window.fakeDictation.current.emit([["/askpip the weather tomorrow", true]]);
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+            return "null";
+        `);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: Please answer this for me: the weather tomorrow")`,
+            "the reply to the expanded words shows",
+        );
+    } finally {
+        await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+        await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+    }
+});
+
+test(
+    "with an earlier message of the same person queued, a request with a hidden value shows only its own reply",
+    real,
+    async () => {
+        const origGetSettings = app.settings.getSettings.bind(app.settings);
+
+        app.settings.getSettings = () => ({
+            ...origGetSettings(),
+            steeringMode: "one-at-a-time",
+        });
+
+        const earlyStarted = new Promise<void>((resolve) => {
+            holdEarlyStarted = resolve;
+        });
+
+        await inPage(`
+            const { sendToPip } = await import("/pip.js");
+            void sendToPip("busy earlier request");
+            return "null";
+        `);
+        await earlyStarted;
+        holdEarlyStarted = null;
+
+        try {
+            // The earlier message waits in PiP's queue, and enters the conversation after the overlay's anchor.
+            await inPage(`
+                const { sendToPip, watchPip } = await import("/pip.js");
+                window.__unwatchHiddenQueued = watchPip();
+                await sendToPip("earlier queued inbox message");
+                return "null";
+            `);
+            await see(
+                `((await import("/store.js")).store.state.pipView.inbox ?? []).some((item) => (item.text ?? "").includes("earlier queued inbox message"))`,
+                "earlier person message queued in PiP inbox",
+            );
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "overlay listening while PiP busy",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["my secret ${HIDDEN_VALUE} request", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="thinking"]') !== null && ((await import("/store.js")).store.state.pipView.inbox ?? []).some((item) => (item.text ?? "").includes("my secret [test value] request"))`,
+                "the masked request queued behind the earlier message",
+            );
+
+            releaseEarlyTurn?.();
+
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: my secret [test value] request")`,
+                "only this request's reply rendered",
+            );
+
+            const answerText = await inPage<string>(
+                `return JSON.stringify(document.querySelector(".assistant-answer")?.textContent ?? "")`,
+            );
+
+            assert.ok(
+                !answerText.includes("Earlier busy answer that must not show."),
+                "earlier busy reply must not show",
+            );
+            assert.ok(
+                !answerText.includes("Earlier queued inbox reply that must not show."),
+                "the earlier queued message's reply must not show",
+            );
+        } finally {
+            app.settings.getSettings = origGetSettings;
+            releaseEarlyTurn?.();
+            await inPage(`
+                window.__unwatchHiddenQueued?.();
+                delete window.__unwatchHiddenQueued;
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },

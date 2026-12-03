@@ -3,17 +3,15 @@
 import { registerAssistantHold } from "./assistant-hold.js";
 import {
     clearSavedPipDraft,
-    isPipPersonMessage,
     markPipSeen,
     pipAvailable,
     savePipDraft,
     sendToPip,
     waitForPipView,
     watchPip,
-    writtenPipText,
 } from "./pip.js";
 import { markdownToSpeechText, speechAvailable, speechProvider, unlockSpeech } from "./speech.js";
-import { closeSheet, isRow, notify, store } from "./store.js";
+import { api, closeSheet, isRow, notify, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import { dictationErrorText, moduleDictationAvailable, startModuleDictation } from "./voice.js";
@@ -87,7 +85,13 @@ let lastPipView = store.state.pipView;
 let turnSeq = 0;
 /** Entry id in `pipView.order` captured right before sending; `null` when unanchored (never falls back to 0). */
 let turnAnchorId = null;
-let turnPrompt = "";
+/** The server's id of this request's message: its inbox item carries it while it waits. */
+let turnSubmission = null;
+/** The entry this request's message became, from the server (`placedEntry`): the reply is the rows after it. */
+let turnEntryId = null;
+/** Whether a lookup of `turnEntryId` is on its way, and the timer of the next one. */
+let turnLookupBusy = false;
+let turnLookupTimer = null;
 let turnPipId = null;
 let turnPrepared = false;
 let turnAckSpoken = false;
@@ -363,7 +367,7 @@ function resetTurnDisplay() {
     replayText = null;
     sending = false;
     turnAnchorId = null;
-    turnPrompt = "";
+    clearTurnMessage();
     turnPipId = null;
     turnPrepared = false;
     turnAckSpoken = false;
@@ -760,7 +764,7 @@ async function sendTurn(text, { retrying = false } = {}) {
     state.canReplay = false;
     replayText = null;
     turnAnchorId = null;
-    turnPrompt = text;
+    clearTurnMessage();
     turnPipId = null;
     turnPrepared = false;
     turnAckSpoken = false;
@@ -824,6 +828,7 @@ async function sendTurn(text, { retrying = false } = {}) {
     }
 
     turnPipId = sent.id;
+    turnSubmission = sent.submission ?? null;
     state.pipId = sent.id;
 
     if (!ready) {
@@ -951,21 +956,65 @@ function startSpeech(plainText, myTurn, kind = "final") {
         );
 }
 
-/** How far the server's clock may be behind the browser's when an entry's time is compared with the turn's start. */
-const CLOCK_SLACK_MS = 60_000;
+function clearTurnMessage() {
+    turnSubmission = null;
+    turnEntryId = null;
+    turnLookupBusy = false;
+    clearTimeout(turnLookupTimer);
+    turnLookupTimer = null;
+}
 
-/** Whether a PiP entry is a message this person wrote for the current turn, whatever words the server stored. */
-function isOwnTurnMessage(entry, me) {
-    if (!isPipPersonMessage(entry)) {
-        return false;
+/** How long to wait before asking again where this request's message went, while it is not in PiP's queue. */
+const LOOKUP_RETRY_MS = 400;
+
+/**
+ * Ask the server which entry this request's message became. The stored words can differ from those sent (a hidden
+ * value, a slash command), so the message is found by its id, never by its text.
+ */
+function lookUpTurnEntry(myTurn) {
+    if (turnLookupBusy || turnLookupTimer !== null || turnSubmission === null) {
+        return;
     }
 
-    // With more than one person on the server, a message names who wrote it.
-    if (entry.from !== undefined && entry.from !== String(me?.name ?? "").replace(/[[\]]/g, "")) {
-        return false;
-    }
+    const pipId = turnPipId;
+    const submission = turnSubmission;
 
-    return typeof entry.at !== "number" || entry.at >= turnStartedAt - CLOCK_SLACK_MS;
+    turnLookupBusy = true;
+    api(`c/${pipId}/submission/${submission}`)
+        .then(
+            (found) => found?.entry,
+            // A 404: the message is gone, or this server cannot say. Nothing to look for again.
+            (error) => (error?.status === 404 ? null : undefined),
+        )
+        .then((entry) => {
+            if (turnSeq !== myTurn || turnSubmission !== submission) {
+                return;
+            }
+
+            turnLookupBusy = false;
+
+            if (entry === null) {
+                turnSubmission = null;
+
+                return;
+            }
+
+            if (typeof entry === "number") {
+                turnEntryId = entry;
+                syncFromPipView(store.state, myTurn);
+
+                return;
+            }
+
+            // Not placed yet: look again soon, as PiP takes it in.
+            turnLookupTimer = setTimeout(() => {
+                turnLookupTimer = null;
+
+                if (turnSeq === myTurn && turnEntryId === null) {
+                    syncFromPipView(store.state, myTurn);
+                }
+            }, LOOKUP_RETRY_MS);
+        });
 }
 
 function syncFromPipView(appState, expectedTurn = turnSeq) {
@@ -992,35 +1041,13 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     const live = view.live ?? { busy: false };
     const busy = live.busy === true;
     const approvals = view.approvals ?? [];
-    // If our exact message is still sitting in PiP's inbox, it has not been committed to entries yet.
-    const myTextQueued = (view.inbox ?? []).some(
-        (item) =>
-            item.by === appState.me?.id &&
-            (item.mode === "steer" || item.mode === "followUp") &&
-            writtenPipText(item.text ?? "").trim() === turnPrompt,
-    );
+    // While this request's message waits in PiP's queue, it has no entry yet.
+    const queued = (view.inbox ?? []).some((item) => item.id === turnSubmission);
+    const userIndex =
+        turnEntryId === null ? -1 : rowsAfter.findIndex((entry) => entry.id === turnEntryId);
 
-    // Identify this request's own user entry: the last matching person entry after the anchor.
-    let userIndex = -1;
-
-    if (!myTextQueued) {
-        for (let index = rowsAfter.length - 1; index >= 0; index--) {
-            const entry = rowsAfter[index];
-
-            if (
-                isPipPersonMessage(entry) &&
-                writtenPipText(entry.text ?? "").trim() === turnPrompt
-            ) {
-                userIndex = index;
-                break;
-            }
-        }
-
-        // The server can change the words before it stores them (a hidden value masked, a slash command expanded):
-        // then take the first message this person sent after the anchor, since this request began.
-        if (userIndex === -1) {
-            userIndex = rowsAfter.findIndex((entry) => isOwnTurnMessage(entry, appState.me));
-        }
+    if (userIndex === -1 && !queued && turnEntryId === null) {
+        lookUpTurnEntry(expectedTurn);
     }
 
     state.approvals = approvals;
@@ -1086,7 +1113,7 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     }
 
     const hasAssistant = turnRows.some((entry) => entry.kind === "assistant");
-    const completed = hasAssistant && (hasNextPerson || (!busy && !myTextQueued));
+    const completed = hasAssistant && (hasNextPerson || (!busy && !queued));
 
     if (!turnDoneCaptured && (answerText.trim() !== "" || completed)) {
         turnDoneCaptured = true;
