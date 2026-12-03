@@ -5,6 +5,47 @@
 import { ApiError, type PocketClient, type ServerEvent } from "./client.ts";
 import { applyView, type SessionView, type ViewEvent } from "./state.ts";
 
+/** One model returned in `hello.models`. */
+export interface ModelSummary {
+    provider: string;
+    id: string;
+    name: string;
+    contextWindow: number;
+    reasoning: boolean;
+    images: boolean;
+    levels: string[];
+    scoped?: true;
+    signIn?: true;
+}
+
+/** One extension slash command returned in `hello.server.extensionCommands`. */
+export interface ExtensionCommand {
+    id: string;
+    name: string;
+    args?: string;
+    description: string;
+    scope?: string;
+}
+
+/** One person present in the current session (`presence` SSE event). */
+export interface PresencePerson {
+    id: string;
+    name: string;
+    role: string;
+    tabs: number;
+    typing?: "chat" | "pi";
+    away?: boolean;
+}
+
+/** Server metadata from `hello`. */
+export interface ServerInfo {
+    home?: string;
+    defaultCwd?: string;
+    extensions?: string[];
+    extensionCommands?: ExtensionCommand[];
+    now?: number;
+}
+
 /** A session as the session list gives it. */
 export interface SessionSummary {
     id: number;
@@ -16,6 +57,11 @@ export interface SessionSummary {
     busy?: boolean;
     waiting?: boolean;
     failed?: boolean;
+    failure?: string;
+    limited?: number;
+    endedAt?: number;
+    background?: number;
+    subagents?: { busy?: number; waiting?: number; failed?: number; done?: number };
     pip?: boolean;
 }
 
@@ -23,11 +69,20 @@ export interface LiveState {
     connection: "connecting" | "open" | "closed";
     /** Who the server says this is. */
     me: { id: string; name: string; role: string } | undefined;
+    models: ModelSummary[];
+    server: ServerInfo | undefined;
+    folderFavorites: string[];
     sessions: SessionSummary[];
     sessionsLoaded: boolean;
     /** The session asked for, and its view once it came. */
     session: number | undefined;
     view: SessionView | undefined;
+    /** Live presence (who is here and typing) for the open session. */
+    presence: PresencePerson[];
+    /** Per-session timestamps (server clock) of when this TUI last looked at each session. */
+    seenAt: Map<number, number>;
+    /** Server clock when this TUI first connected: runs ended before this are old news. */
+    sinceServer: number;
     /** Why the session cannot be shown, from the server. */
     missing: string | undefined;
     /** The server refused the token. */
@@ -41,19 +96,42 @@ export function newestFirst(sessions: readonly SessionSummary[]): SessionSummary
     return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
 }
 
+/** Whether `session` finished a run that this TUI has not seen yet. */
+export function isSessionUnread(
+    session: SessionSummary,
+    seenAt: ReadonlyMap<number, number>,
+    sinceServer: number,
+): boolean {
+    if (session.endedAt === undefined || session.busy === true) {
+        return false;
+    }
+
+    const seen = seenAt.get(session.id) ?? sinceServer;
+
+    return session.endedAt > seen;
+}
+
 export class Live {
     readonly client: PocketClient;
     readonly state: LiveState = {
         connection: "connecting",
         me: undefined,
+        models: [],
+        server: undefined,
+        folderFavorites: [],
         sessions: [],
         sessionsLoaded: false,
         session: undefined,
         view: undefined,
+        presence: [],
+        seenAt: new Map(),
+        sinceServer: Date.now(),
         missing: undefined,
         signIn: false,
         error: undefined,
     };
+    /** Protocol version sent to `/api/events`. */
+    protocol = 3;
     /** Called after each change of `state`, and with a notice the server sent. */
     onChange: () => void = () => {};
     onNotice: (text: string) => void = () => {};
@@ -61,15 +139,31 @@ export class Live {
     #generation = 0;
     #stopped = false;
     #retries = 0;
+    #clockOffset = 0;
 
     constructor(client: PocketClient) {
         this.client = client;
+    }
+
+    /** Current time on the server's clock (ms). */
+    serverNow(): number {
+        return Date.now() + this.#clockOffset;
+    }
+
+    /** Record that the person looked at `session` now. */
+    markSeen(session: number): void {
+        this.state.seenAt.set(session, this.serverNow());
     }
 
     /** Show `session` (undefined: only the list): a new connection that names it. */
     open(session: number | undefined): void {
         this.state.session = session;
         this.state.missing = undefined;
+        this.state.presence = [];
+
+        if (session !== undefined) {
+            this.markSeen(session);
+        }
 
         if (this.state.view?.id !== session) {
             this.state.view = undefined;
@@ -102,6 +196,7 @@ export class Live {
                 this.state.session,
                 (event) => current() && this.#heard(event),
                 abort.signal,
+                this.protocol,
             );
 
             if (!current()) {
@@ -139,9 +234,38 @@ export class Live {
                 break;
 
             case "hello": {
-                const hello = data as { user: LiveState["me"] };
+                const hello = data as {
+                    user: LiveState["me"];
+                    models?: ModelSummary[];
+                    server?: ServerInfo;
+                    folderFavorites?: string[];
+                };
 
                 state.me = hello.user;
+
+                if (Array.isArray(hello.models)) {
+                    state.models = hello.models;
+                }
+
+                if (hello.server !== undefined) {
+                    state.server = hello.server;
+
+                    if (typeof hello.server.now === "number") {
+                        const firstConnect =
+                            state.connection === "connecting" && this.#clockOffset === 0;
+
+                        this.#clockOffset = hello.server.now - Date.now();
+
+                        if (firstConnect) {
+                            state.sinceServer = hello.server.now;
+                        }
+                    }
+                }
+
+                if (Array.isArray(hello.folderFavorites)) {
+                    state.folderFavorites = hello.folderFavorites;
+                }
+
                 state.connection = "open";
                 state.signIn = false;
                 state.error = undefined;
@@ -149,10 +273,36 @@ export class Live {
                 break;
             }
 
+            case "models": {
+                if (Array.isArray(data)) {
+                    state.models = data as ModelSummary[];
+                }
+
+                break;
+            }
+
+            case "folder-favorites": {
+                if (Array.isArray(data)) {
+                    state.folderFavorites = data as string[];
+                }
+
+                break;
+            }
+
             case "sessions":
                 state.sessions = (data as SessionSummary[]).filter((each) => each.pip !== true);
                 state.sessionsLoaded = true;
                 break;
+
+            case "presence": {
+                const presence = data as { conversationId?: number; people?: PresencePerson[] };
+
+                if (presence.conversationId === state.session && Array.isArray(presence.people)) {
+                    state.presence = presence.people;
+                }
+
+                break;
+            }
 
             case "view": {
                 const view = data as ViewEvent;
@@ -171,6 +321,7 @@ export class Live {
                 }
 
                 state.view = next;
+                this.markSeen(next.id);
                 break;
             }
 

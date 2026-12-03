@@ -5,6 +5,7 @@
 import {
     type Component,
     type Focusable,
+    Input,
     matchesKey,
     type OverlayHandle,
     type OverlayOptions,
@@ -225,5 +226,55 @@ export class ConfirmOverlay implements Component, Focusable {
         const body = wrapTextWithAnsi(this.#message, inner);
 
         return frameBox(this.#title, body, width, "y confirm · n / Esc cancel");
+    }
+}
+
+/** Single-line text input dialog overlay (e.g. renaming a session). */
+export class InputOverlay implements Component, Focusable {
+    focused = false;
+    readonly capturesViewportInput = true;
+    readonly #title: string;
+    readonly #input: Input;
+    readonly #onCancel: () => void;
+
+    constructor(options: {
+        title: string;
+        initialValue?: string;
+        placeholder?: string;
+        onSubmit: (value: string) => void;
+        onCancel: () => void;
+    }) {
+        this.#title = options.title;
+        this.#onCancel = options.onCancel;
+        this.#input = new Input({
+            prompt: "> ",
+            ...(options.placeholder === undefined ? {} : { placeholder: options.placeholder }),
+        });
+
+        if (options.initialValue !== undefined) {
+            this.#input.setValue(options.initialValue);
+        }
+
+        this.#input.focused = true;
+        this.#input.onSubmit = (value) => options.onSubmit(value);
+        this.#input.onEscape = () => options.onCancel();
+    }
+
+    handleInput(data: string): void {
+        if (matchesKey(data, "escape")) {
+            this.#onCancel();
+
+            return;
+        }
+
+        this.#input.handleInput(data);
+    }
+
+    invalidate(): void {}
+
+    render(width: number): readonly string[] {
+        const inner = Math.max(16, width - 4);
+
+        return frameBox(this.#title, this.#input.render(inner), width, "Enter save · Esc cancel");
     }
 }

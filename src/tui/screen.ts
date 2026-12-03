@@ -16,8 +16,9 @@ import type { ClientEntry } from "../server/projection.ts";
 import { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import type { KeyContext } from "./keys.ts";
-import type { Live } from "./live.ts";
-import { HelpOverlay, OverlayManager } from "./overlays.ts";
+import type { Live, SessionSummary } from "./live.ts";
+import { NewSessionOverlay } from "./new-session.ts";
+import { ConfirmOverlay, HelpOverlay, InputOverlay, OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
 import type { ResumeCommand, StatusReport } from "./rex.ts";
 import {
@@ -68,6 +69,11 @@ export class Screen {
     #sending = false;
     #spinnerTick = 0;
     #spinnerTimer: ReturnType<typeof setInterval> | undefined;
+    /** Saved scroll position for each visited session during this run. */
+    readonly #scrollPositions = new Map<number, { scrollTop: number; followingEnd: boolean }>();
+    /** Pending scroll position to restore once the switched session's first view renders. */
+    #pendingScrollRestore:
+        { session: number; scrollTop: number; followingEnd: boolean } | undefined;
 
     constructor(options: ScreenOptions) {
         this.#options = options;
@@ -126,6 +132,11 @@ export class Screen {
             }
         };
 
+        this.#picker.onNew = () => this.#openNewSession();
+        this.#picker.onRename = (session) => this.#openRenameSession(session);
+        this.#picker.onArchive = (session) => this.#openArchiveConfirm(session);
+        this.#picker.onChange = () => this.tui.requestRender();
+
         this.#transcript.onSelectChange = (bounds) => {
             this.#ensureVisible(bounds);
             this.#updateFooter();
@@ -174,11 +185,35 @@ export class Screen {
     }
 
     openSession(id: number): void {
-        this.#transcript.resetSessionState();
-        this.#live.open(id);
-        this.#options.resume.report(this.#options.resumeCommand(id));
+        this.#saveScrollPosition();
+        const sameSession = this.#live.state.session === id && this.#live.state.view?.id === id;
+
+        if (!sameSession) {
+            this.#transcript.resetSessionState();
+            const saved = this.#scrollPositions.get(id);
+
+            this.#pendingScrollRestore =
+                saved === undefined ? undefined : { session: id, ...saved };
+            this.#live.open(id);
+            this.#options.resume.report(this.#options.resumeCommand(id));
+        }
+
         this.#showSession();
-        this.#scroll.scrollToEnd();
+
+        if (this.#pendingScrollRestore === undefined && !sameSession) {
+            this.#scroll.scrollToEnd();
+        }
+    }
+
+    #saveScrollPosition(): void {
+        const current = this.#live.state.session;
+
+        if (current !== undefined && this.#live.state.view?.id === current) {
+            this.#scrollPositions.set(current, {
+                scrollTop: this.#scroll.scrollTop,
+                followingEnd: this.#scroll.isFollowingEnd,
+            });
+        }
     }
 
     #showSession(): void {
@@ -189,6 +224,7 @@ export class Screen {
     }
 
     #showPicker(): void {
+        this.#saveScrollPosition();
         this.#mode = "picker";
         this.#picker.cursor = 0;
         this.#picker.filter = "";
@@ -249,6 +285,106 @@ export class Screen {
         const help = new HelpOverlay(() => this.overlays.closeTop());
 
         this.overlays.show(help, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    #openNewSession(): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const state = this.#live.state;
+        const initialCwd = state.view?.agent?.cwd ?? state.view?.cwd ?? state.server?.defaultCwd;
+        const recent = [...new Set(state.sessions.map((session) => session.cwd))].slice(0, 8);
+        const overlay = new NewSessionOverlay({
+            client: this.#live.client,
+            favorites: state.folderFavorites,
+            recent,
+            ...(initialCwd === undefined ? {} : { initialCwd }),
+            onCreate: (cwd, worktree) => {
+                this.overlays.closeTop();
+                void this.#createSession(cwd, worktree);
+            },
+            onCancel: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+        });
+
+        this.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    async #createSession(cwd: string, worktree: boolean): Promise<void> {
+        try {
+            const created = await this.#live.client.createSession({
+                cwd,
+                ...(worktree ? { worktree: true } : {}),
+            });
+
+            this.openSession(created.id);
+        } catch (error) {
+            this.tui.flash(`Could not create session: ${(error as Error).message}`);
+        }
+    }
+
+    #openRenameSession(session: SessionSummary): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const overlay = new InputOverlay({
+            title: `Rename #${session.id}`,
+            initialValue: session.title ?? "",
+            placeholder: "Session title",
+            onSubmit: (value) => {
+                this.overlays.closeTop();
+                const title = value.trim();
+
+                if (title !== "") {
+                    void this.#renameSession(session.id, title);
+                }
+            },
+            onCancel: () => this.overlays.closeTop(),
+        });
+
+        this.overlays.show(overlay, { width: "76%", minWidth: 34 });
+    }
+
+    async #renameSession(id: number, title: string): Promise<void> {
+        try {
+            await this.#live.client.updateSession(id, { title });
+            this.tui.flash(`Renamed #${id}.`);
+        } catch (error) {
+            this.tui.flash(`Could not rename: ${(error as Error).message}`);
+        }
+    }
+
+    #openArchiveConfirm(session: SessionSummary): void {
+        if (this.overlays.open) {
+            return;
+        }
+
+        const archive = session.archived !== true;
+        const name = session.title ?? `Session #${session.id}`;
+        const overlay = new ConfirmOverlay(
+            archive ? "Archive session?" : "Restore session?",
+            `${archive ? "Archive" : "Unarchive"} #${session.id} "${name}"?`,
+            (confirmed) => {
+                this.overlays.closeTop();
+
+                if (confirmed) {
+                    void this.#setArchived(session.id, archive);
+                }
+            },
+        );
+
+        this.overlays.show(overlay, { width: "72%", minWidth: 34 });
+    }
+
+    async #setArchived(id: number, archived: boolean): Promise<void> {
+        try {
+            await this.#live.client.updateSession(id, { archived });
+            this.tui.flash(archived ? `Archived #${id}.` : `Restored #${id}.`);
+        } catch (error) {
+            this.tui.flash(`Could not update session: ${(error as Error).message}`);
+        }
     }
 
     #copyRow(row: Row): void {
@@ -390,6 +526,12 @@ export class Screen {
 
         if (matchesKey(data, "ctrl+o")) {
             this.#showPicker();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "ctrl+n")) {
+            this.#openNewSession();
 
             return { consume: true };
         }
@@ -556,6 +698,8 @@ export class Screen {
 
         if (this.#mode === "picker") {
             this.#picker.sessions = state.sessions;
+            this.#picker.seenAt = state.seenAt;
+            this.#picker.sinceServer = state.sinceServer;
             this.#picker.loaded = state.sessionsLoaded;
         } else {
             this.#transcript.empty =
@@ -569,6 +713,23 @@ export class Screen {
             this.#transcript.setRows(
                 view === undefined ? [] : transcript(view, this.#live.client.base),
             );
+
+            if (
+                view !== undefined &&
+                this.#pendingScrollRestore !== undefined &&
+                this.#pendingScrollRestore.session === view.id
+            ) {
+                const restore = this.#pendingScrollRestore;
+
+                this.#pendingScrollRestore = undefined;
+
+                if (restore.followingEnd) {
+                    this.#scroll.scrollToEnd();
+                } else {
+                    this.#scroll.scrollTo(restore.scrollTop, { disableFollow: true });
+                }
+            }
+
             this.#composer.setQueue(view?.inbox ?? []);
             const waiting = view?.approvals[0];
 
@@ -642,7 +803,9 @@ function copyToClipboard(text: string): void {
     }
 
     try {
-        void getNativeClipboard()?.setText?.(text)?.catch(() => {});
+        void getNativeClipboard()
+            ?.setText?.(text)
+            ?.catch(() => {});
     } catch {
         // Native clipboard is optional (headless / remote sessions).
     }

@@ -200,3 +200,24 @@ test("a saved sign-in is in a file only its owner can read", () => {
     assert.equal(forgetToken(base, file), true);
     assert.equal(savedToken(base, file), undefined);
 });
+
+test("the client creates, renames, archives sessions and lists folders via the web app's routes", async () => {
+    const client = new PocketClient(base, app.config.ownerToken);
+    const fsListing = await client.listFolders(app.defaultCwd);
+
+    assert.equal(fsListing.path, app.defaultCwd);
+    assert.ok(Array.isArray(fsListing.dirs));
+    assert.ok(Array.isArray(fsListing.recent));
+
+    const created = await client.createSession({ cwd: app.defaultCwd, title: "TUI created" });
+
+    assert.ok(created.id > 0);
+    await client.updateSession(created.id, { title: "TUI renamed" });
+    await client.updateSession(created.id, { archived: true });
+
+    const list = await client.api<{ id: number; title?: string; archived?: boolean }[]>("sessions");
+    const found = list.find((item) => item.id === created.id);
+
+    assert.equal(found?.title, "TUI renamed");
+    assert.equal(found?.archived, true);
+});

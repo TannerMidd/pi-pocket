@@ -1,44 +1,246 @@
 /**
- * The session picker: lists the sessions this person can see, newest first, with live filtering by number, title, or
- * folder.
+ * The session picker: lists sessions with live state indicators (working, waits on you, done/unread, failed, limited),
+ * Recent/Folders grouping, fuzzy filtering, and rename/archive/new-session actions.
  */
-import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
-import { ago, spread, tilde } from "./format.ts";
-import { newestFirst, type SessionSummary } from "./live.ts";
-import { bold, cyan, dim, inverse, magenta, red, yellow } from "./theme.ts";
+import {
+    type Component,
+    type Focusable,
+    fuzzyMatch,
+    matchesKey,
+    truncateToWidth,
+} from "@earendil-works/pi-tui";
+import { ago, shortFolder, spread, tilde } from "./format.ts";
+import { isSessionUnread, newestFirst, type SessionSummary } from "./live.ts";
+import { theme, type TuiTheme } from "./theme.ts";
 
-/** The sessions whose number, title, or folder has every word of `filter`, newest first. */
+export type PickerGroupMode = "recent" | "folder";
+
+const DAY_MS = 86_400_000;
+
+/** When today began in the local time zone. */
+export function todayStart(now = Date.now()): number {
+    const date = new Date(now);
+
+    date.setHours(0, 0, 0, 0);
+
+    return date.getTime();
+}
+
+/** Which day bucket `ms` falls in (matching `web/sessions.js`). */
+export function dayBucket(ms: number, startOfToday: number): string {
+    if (ms >= startOfToday) {
+        return "Today";
+    }
+
+    if (ms >= startOfToday - DAY_MS) {
+        return "Yesterday";
+    }
+
+    if (ms >= startOfToday - 6 * DAY_MS) {
+        return "This week";
+    }
+
+    if (ms >= startOfToday - 29 * DAY_MS) {
+        return "This month";
+    }
+
+    return "Earlier";
+}
+
+/**
+ * Filter sessions by `filter` (fuzzy matching across `#id`, title, and folder).
+ * When `filter` is empty, returns newest first and hides archived sessions unless `showArchived` is true.
+ * When `filter` is non-empty, archived sessions are included so search can find them, with exact substring matches
+ * ranked before looser fuzzy matches and newest first breaking ties.
+ */
 export function filterSessions(
     sessions: readonly SessionSummary[],
     filter: string,
+    showArchived = false,
 ): SessionSummary[] {
-    const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const trimmed = filter.trim();
+    const sorted = newestFirst(sessions);
 
-    return newestFirst(sessions).filter((session) => {
-        if (words.length === 0 && session.archived === true) {
-            return false;
+    if (trimmed === "") {
+        return showArchived ? sorted : sorted.filter((session) => session.archived !== true);
+    }
+
+    const words = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+    const scored: { session: SessionSummary; tier: number; score: number }[] = [];
+
+    for (const session of sorted) {
+        const haystack = `#${session.id} ${session.title ?? ""} ${session.cwd}`;
+        const lower = haystack.toLowerCase();
+
+        // Tier 0: every word appears as a direct substring (matches web search & preserves newest-first order).
+        if (words.every((word) => lower.includes(word))) {
+            scored.push({ session, tier: 0, score: 0 });
+            continue;
         }
 
-        const text = `#${session.id} ${session.title ?? ""} ${session.cwd}`.toLowerCase();
+        // Tier 1: every word fuzzy-matches.
+        let total = 0;
+        let matched = true;
 
-        return words.every((word) => text.includes(word));
-    });
+        for (const word of words) {
+            const result = fuzzyMatch(word, haystack);
+
+            if (!result.matches) {
+                matched = false;
+                break;
+            }
+
+            total += result.score;
+        }
+
+        if (matched) {
+            scored.push({ session, tier: 1, score: total });
+        }
+    }
+
+    scored.sort(
+        (a, b) =>
+            a.tier - b.tier ||
+            a.score - b.score ||
+            b.session.updatedAt - a.session.updatedAt ||
+            b.session.id - a.session.id,
+    );
+
+    return scored.map((entry) => entry.session);
 }
+
+export interface SessionGroup {
+    label: string;
+    sessions: SessionSummary[];
+}
+
+/** Group `sessions` by recency (Today, Yesterday, …) or by folder (`~`), matching the web app's tabs. */
+export function groupSessions(
+    sessions: readonly SessionSummary[],
+    mode: PickerGroupMode,
+    now = Date.now(),
+): SessionGroup[] {
+    const groups = new Map<string, SessionSummary[]>();
+
+    if (mode === "recent") {
+        const start = todayStart(now);
+
+        for (const session of sessions) {
+            const label = dayBucket(session.updatedAt, start);
+            const list = groups.get(label);
+
+            if (list === undefined) {
+                groups.set(label, [session]);
+            } else {
+                list.push(session);
+            }
+        }
+    } else {
+        for (const session of sessions) {
+            const label = tilde(session.cwd);
+            const list = groups.get(label);
+
+            if (list === undefined) {
+                groups.set(label, [session]);
+            } else {
+                list.push(session);
+            }
+        }
+    }
+
+    return [...groups.entries()].map(([label, list]) => ({ label, sessions: list }));
+}
+
+export type SessionVisualState =
+    "waiting" | "working" | "limited" | "failed" | "done" | "archived" | "idle";
+
+/** Determine a session's display state badge. */
+export function sessionVisualState(
+    session: SessionSummary,
+    unread: boolean,
+): { state: SessionVisualState; icon: string; label: string } {
+    if (session.waiting === true) {
+        return { state: "waiting", icon: "!", label: "waits" };
+    }
+
+    if (session.limited !== undefined) {
+        return { state: "limited", icon: "◐", label: "limited" };
+    }
+
+    if (session.busy === true) {
+        return { state: "working", icon: "●", label: "working" };
+    }
+
+    if (session.failed === true) {
+        return { state: "failed", icon: "✗", label: "failed" };
+    }
+
+    if (unread) {
+        return { state: "done", icon: "◆", label: "done" };
+    }
+
+    if (session.archived === true) {
+        return { state: "archived", icon: "◌", label: "archived" };
+    }
+
+    return { state: "idle", icon: "·", label: "" };
+}
+
+function styledIcon(state: SessionVisualState, icon: string, t: TuiTheme): string {
+    switch (state) {
+        case "waiting":
+            return t.magenta(t.bold(icon));
+
+        case "working":
+            return t.accent(icon);
+
+        case "limited":
+            return t.warning(icon);
+
+        case "failed":
+            return t.danger(icon);
+
+        case "done":
+            return t.success(icon);
+
+        case "archived":
+        case "idle":
+            return t.faint(icon);
+    }
+}
+
+type RenderRow =
+    | { kind: "heading"; label: string; count: number }
+    | { kind: "session"; session: SessionSummary; sessionIndex: number };
 
 export class Picker implements Component, Focusable {
     focused = false;
     filter = "";
     cursor = 0;
+    groupMode: PickerGroupMode = "recent";
+    showArchived = false;
     sessions: SessionSummary[] = [];
+    seenAt: ReadonlyMap<number, number> = new Map();
+    sinceServer = Date.now();
     loaded = false;
     /** The rows the list has on screen. */
     height: () => number = () => 20;
     #top = 0;
     onPick: (session: SessionSummary) => void = () => {};
     onBack: () => void = () => {};
+    onNew: () => void = () => {};
+    onRename: (session: SessionSummary) => void = () => {};
+    onArchive: (session: SessionSummary) => void = () => {};
+    onChange: () => void = () => {};
 
     shown(): SessionSummary[] {
-        return filterSessions(this.sessions, this.filter);
+        return filterSessions(this.sessions, this.filter, this.showArchived);
+    }
+
+    selectedSession(): SessionSummary | undefined {
+        const shown = this.shown();
+
+        return shown[Math.min(this.cursor, Math.max(0, shown.length - 1))];
     }
 
     handleInput(data: string): void {
@@ -46,31 +248,62 @@ export class Picker implements Component, Focusable {
 
         if (matchesKey(data, "up")) {
             this.cursor = Math.max(0, this.cursor - 1);
+            this.onChange();
         } else if (matchesKey(data, "down")) {
             this.cursor = Math.min(Math.max(0, shown.length - 1), this.cursor + 1);
+            this.onChange();
         } else if (matchesKey(data, "pageUp")) {
             this.cursor = Math.max(0, this.cursor - 10);
+            this.onChange();
         } else if (matchesKey(data, "pageDown")) {
             this.cursor = Math.min(Math.max(0, shown.length - 1), this.cursor + 10);
+            this.onChange();
         } else if (matchesKey(data, "enter")) {
             const session = shown[this.cursor];
 
             if (session !== undefined) {
                 this.onPick(session);
             }
+        } else if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
+            this.groupMode = this.groupMode === "recent" ? "folder" : "recent";
+            this.cursor = 0;
+            this.#top = 0;
+            this.onChange();
+        } else if (matchesKey(data, "ctrl+a")) {
+            this.showArchived = !this.showArchived;
+            this.cursor = 0;
+            this.#top = 0;
+            this.onChange();
+        } else if (matchesKey(data, "ctrl+n")) {
+            this.onNew();
+        } else if (matchesKey(data, "ctrl+r") || matchesKey(data, "f2")) {
+            const session = shown[this.cursor];
+
+            if (session !== undefined) {
+                this.onRename(session);
+            }
+        } else if (matchesKey(data, "ctrl+x")) {
+            const session = shown[this.cursor];
+
+            if (session !== undefined) {
+                this.onArchive(session);
+            }
         } else if (matchesKey(data, "escape")) {
             if (this.filter !== "") {
                 this.filter = "";
                 this.cursor = 0;
+                this.onChange();
             } else {
                 this.onBack();
             }
         } else if (matchesKey(data, "backspace")) {
             this.filter = this.filter.slice(0, -1);
             this.cursor = 0;
+            this.onChange();
         } else if (data.length === 1 && data >= " " && data !== "\x7f") {
             this.filter += data;
             this.cursor = 0;
+            this.onChange();
         }
     }
 
@@ -78,56 +311,112 @@ export class Picker implements Component, Focusable {
 
     render(width: number): readonly string[] {
         const shown = this.shown();
-        const lines = [
-            "",
-            `  ${dim("Filter:")} ${this.filter}${this.focused ? inverse(" ") : ""}`,
-            "",
-        ];
+        const recentTab =
+            this.groupMode === "recent"
+                ? theme.accent(theme.bold("Recent"))
+                : theme.muted("Recent");
+        const folderTab =
+            this.groupMode === "folder"
+                ? theme.accent(theme.bold("Folders"))
+                : theme.muted("Folders");
+        const archivedTag = this.showArchived
+            ? ` ${theme.faint("·")} ${theme.warning("archived")}`
+            : "";
+        const tabs = `${recentTab} ${theme.faint("/")} ${folderTab}${archivedTag}`;
+        const filterLine = `  ${theme.muted("Filter:")} ${this.filter}${this.focused ? theme.inverse(" ") : ""}`;
+        const lines = ["", spread(filterLine, `${tabs} `, width), ""];
 
         if (!this.loaded) {
-            return [...lines, dim("  Loading the sessions…")];
+            return [...lines, theme.muted("  Loading sessions…")];
         }
 
         if (shown.length === 0) {
             return [
                 ...lines,
-                dim(
+                theme.muted(
                     this.filter === ""
-                        ? "  No sessions yet. Start one in the web app."
+                        ? "  No sessions yet. Press Ctrl+N to start one."
                         : "  No session matches.",
                 ),
             ];
         }
 
         const now = Date.now();
-        const rows = Math.max(3, this.height() - lines.length);
+        const renderRows: RenderRow[] = [];
 
-        // The cursor stays in the window of rows shown.
+        if (this.filter.trim() !== "") {
+            shown.forEach((session, sessionIndex) => {
+                renderRows.push({ kind: "session", session, sessionIndex });
+            });
+        } else {
+            const groups = groupSessions(shown, this.groupMode, now);
+            let sessionIndex = 0;
+
+            for (const group of groups) {
+                renderRows.push({
+                    kind: "heading",
+                    label: group.label,
+                    count: group.sessions.length,
+                });
+
+                for (const session of group.sessions) {
+                    renderRows.push({ kind: "session", session, sessionIndex: sessionIndex++ });
+                }
+            }
+        }
+
         this.cursor = Math.min(this.cursor, shown.length - 1);
-        this.#top = Math.min(
-            Math.max(this.#top, this.cursor - rows + 1),
-            this.cursor,
-            Math.max(0, shown.length - rows),
+        const cursorRow = renderRows.findIndex(
+            (row) => row.kind === "session" && row.sessionIndex === this.cursor,
         );
-        this.#top = Math.max(0, this.#top);
+        const visibleRows = Math.max(3, this.height() - lines.length);
 
-        shown.slice(this.#top, this.#top + rows).forEach((session, index) => {
-            const at = this.#top + index;
-            const here = at === this.cursor;
-            const mark =
-                session.waiting === true
-                    ? magenta("!")
-                    : session.busy === true
-                      ? yellow("●")
-                      : session.failed === true
-                        ? red("✗")
-                        : " ";
+        // Keep the highlighted row (and its section heading when at the start of a section) in view.
+        if (cursorRow >= 0) {
+            const desiredTop =
+                cursorRow > 0 && renderRows[cursorRow - 1]?.kind === "heading"
+                    ? cursorRow - 1
+                    : cursorRow;
+
+            this.#top = Math.min(
+                Math.max(this.#top, cursorRow - visibleRows + 1),
+                desiredTop,
+                Math.max(0, renderRows.length - visibleRows),
+            );
+            this.#top = Math.max(0, this.#top);
+        }
+
+        for (const row of renderRows.slice(this.#top, this.#top + visibleRows)) {
+            if (row.kind === "heading") {
+                const heading = `  ${theme.accent(theme.bold(row.label))} ${theme.faint(`(${row.count})`)}`;
+
+                lines.push(truncateToWidth(heading, width));
+                continue;
+            }
+
+            const { session, sessionIndex } = row;
+            const here = sessionIndex === this.cursor;
+            const unread = isSessionUnread(session, this.seenAt, this.sinceServer);
+            const visual = sessionVisualState(session, unread);
+            const mark = styledIcon(visual.state, visual.icon, theme);
             const title = session.title ?? "New session";
-            const right = dim(`${tilde(session.cwd)}  ${ago(session.updatedAt, now).padStart(3)}`);
-            const left = `${here ? cyan("›") : " "} ${mark} ${dim(`#${session.id}`.padEnd(5))} ${here ? bold(title) : title}`;
+            const idPart = width >= 54 ? `${theme.faint(`#${session.id}`.padEnd(5))} ` : "";
+            const left = `${here ? theme.accent("›") : " "} ${mark} ${idPart}${here ? theme.bold(title) : title}`;
+            const timePart = ago(session.updatedAt, now).padStart(3);
+            const statePart =
+                visual.label !== "" && width >= 66
+                    ? `${styledIcon(visual.state, visual.label, theme)}  `
+                    : "";
+            const folderPart =
+                this.groupMode === "folder" && this.filter.trim() === ""
+                    ? ""
+                    : width >= 52
+                      ? `${theme.muted(shortFolder(session.cwd, width >= 90 ? 28 : 16))}  `
+                      : "";
+            const right = `${statePart}${folderPart}${theme.faint(timePart)} `;
 
             lines.push(spread(left, right, width));
-        });
+        }
 
         return lines;
     }

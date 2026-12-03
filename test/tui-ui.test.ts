@@ -15,7 +15,17 @@ import {
 } from "../src/tui/format.ts";
 import { formatHeader } from "../src/tui/header.ts";
 import { footerHints, helpBindings } from "../src/tui/keys.ts";
+import { isSessionUnread, type SessionSummary } from "../src/tui/live.ts";
+import { buildFolderChoices } from "../src/tui/new-session.ts";
 import { HelpOverlay } from "../src/tui/overlays.ts";
+import {
+    dayBucket,
+    filterSessions,
+    groupSessions,
+    Picker,
+    sessionVisualState,
+    todayStart,
+} from "../src/tui/picker.ts";
 import { applyView, rowCopyText, transcript, type ViewEvent } from "../src/tui/state.ts";
 import { formatFooter, formatStatusStrip } from "../src/tui/status-bar.ts";
 import { createTheme, detectColorMode } from "../src/tui/theme.ts";
@@ -274,4 +284,114 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
             `markdown fits 44 cols: ${stripTerminalSequences(line)}`,
         );
     }
+});
+
+test("session picker supports fuzzy filter, Recent/Folders grouping, archived toggle, and states", () => {
+    const now = new Date("2026-12-03T18:00:00Z").getTime();
+    const start = todayStart(now);
+    const sessions: SessionSummary[] = [
+        {
+            id: 1,
+            title: "Build dashboard",
+            cwd: "/work/web",
+            createdAt: start - 40 * 86_400_000,
+            updatedAt: start - 40 * 86_400_000,
+            failed: true,
+        },
+        {
+            id: 2,
+            title: "Fix authentication",
+            cwd: "/work/api",
+            createdAt: start + 1000,
+            updatedAt: start + 5000,
+            busy: true,
+        },
+        {
+            id: 3,
+            title: "Deploy release",
+            cwd: "/work/web",
+            createdAt: start - 86_400_000 + 1000,
+            updatedAt: start - 86_400_000 + 2000,
+            endedAt: start + 10_000,
+        },
+        {
+            id: 4,
+            title: "Old spike",
+            cwd: "/work/api",
+            createdAt: start,
+            updatedAt: start + 2000,
+            archived: true,
+        },
+    ];
+
+    assert.equal(dayBucket(start + 100, start), "Today");
+    assert.equal(dayBucket(start - 100, start), "Yesterday");
+    assert.equal(dayBucket(start - 40 * 86_400_000, start), "Earlier");
+
+    // Empty filter hides archived unless asked; fuzzy filter finds non-contiguous letters.
+    assert.deepEqual(
+        filterSessions(sessions, "", false).map((s) => s.id),
+        [2, 3, 1],
+    );
+    assert.deepEqual(
+        filterSessions(sessions, "", true).map((s) => s.id),
+        [2, 4, 3, 1],
+    );
+    assert.deepEqual(
+        filterSessions(sessions, "fxauth").map((s) => s.id),
+        [2],
+    );
+
+    const byRecent = groupSessions(filterSessions(sessions, ""), "recent", now);
+
+    assert.deepEqual(
+        byRecent.map((group) => group.label),
+        ["Today", "Yesterday", "Earlier"],
+    );
+
+    const byFolder = groupSessions(filterSessions(sessions, ""), "folder", now);
+
+    assert.deepEqual(
+        byFolder.map((group) => group.label),
+        ["/work/api", "/work/web"],
+    );
+
+    // States and unread badge.
+    const seen = new Map<number, number>([[3, start + 1000]]);
+
+    assert.equal(isSessionUnread(sessions[2]!, seen, start), true);
+    assert.equal(sessionVisualState(sessions[2]!, true).state, "done");
+    assert.equal(sessionVisualState(sessions[1]!, false).state, "working");
+    assert.equal(sessionVisualState(sessions[0]!, false).state, "failed");
+    assert.equal(sessionVisualState({ ...sessions[0]!, waiting: true }, false).state, "waiting");
+    assert.equal(
+        sessionVisualState({ ...sessions[0]!, limited: now + 60_000 }, false).state,
+        "limited",
+    );
+
+    // Picker renders cleanly at 40 columns.
+    const picker = new Picker();
+
+    picker.sessions = sessions;
+    picker.loaded = true;
+    picker.height = () => 24;
+
+    for (const line of picker.render(40)) {
+        assert.ok(visibleWidth(line) <= 40, `picker fits 40 cols: ${stripTerminalSequences(line)}`);
+    }
+
+    const choices = buildFolderChoices({
+        favorites: ["/work/fav"],
+        recent: ["/work/fav", "/work/recent"],
+        currentCwd: "/work/current",
+    });
+
+    assert.deepEqual(
+        choices.map((choice) => [choice.group, choice.path]),
+        [
+            ["current", "/work/current"],
+            ["favorite", "/work/fav"],
+            ["recent", "/work/recent"],
+        ],
+    );
 });

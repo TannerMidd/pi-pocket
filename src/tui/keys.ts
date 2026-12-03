@@ -32,31 +32,61 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "picker",
+        key: "Ctrl+N",
+        short: "new",
+        description: "Start a new session in a chosen folder",
+        footerOrder: 2,
+    },
+    {
+        context: "picker",
+        key: "Tab",
+        short: "group",
+        description: "Toggle Recent vs Folders grouping",
+        footerOrder: 3,
+    },
+    {
+        context: "picker",
+        key: "Ctrl+R",
+        short: "rename",
+        description: "Rename the selected session (or F2)",
+        footerOrder: 4,
+    },
+    {
+        context: "picker",
+        key: "Ctrl+X",
+        short: "archive",
+        description: "Archive or unarchive the selected session (with confirmation)",
+        footerOrder: 5,
+    },
+    {
+        context: "picker",
+        key: "Ctrl+A",
+        short: "archived",
+        description: "Show or hide archived sessions",
+    },
+    {
+        context: "picker",
         key: "↑↓",
         short: "move",
         description: "Move selection in the session list",
-        footerOrder: 2,
     },
     {
         context: "picker",
         key: "Type",
         short: "filter",
-        description: "Filter sessions by number, title, or folder",
-        footerOrder: 3,
+        description: "Fuzzy-filter sessions by number, title, or folder",
     },
     {
         context: "picker",
         key: "Esc",
         short: "back",
         description: "Clear filter, or return to the open session",
-        footerOrder: 4,
     },
     {
         context: "picker",
         key: "?",
         short: "help",
         description: "Show keyboard shortcuts (when filter is empty, or F1)",
-        footerOrder: 5,
     },
 
     // Session (composer focused)
@@ -220,6 +250,12 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         key: "Ctrl+O",
         short: "sessions",
         description: "Open the session picker from anywhere",
+    },
+    {
+        context: "global",
+        key: "Ctrl+N",
+        short: "new session",
+        description: "Start a new session from anywhere",
     },
 ];
 

@@ -1,0 +1,289 @@
+/**
+ * New-session overlay: choose a folder from the person's favorite folders, recent folders, or by typing/completing a
+ * path on the server (`GET /api/fs`), with optional git worktree creation (`Ctrl+W`).
+ */
+import {
+    type Component,
+    type Focusable,
+    fuzzyFilter,
+    Input,
+    matchesKey,
+    truncateToWidth,
+} from "@earendil-works/pi-tui";
+import type { FolderListing, PocketClient } from "./client.ts";
+import { tilde } from "./format.ts";
+import { frameBox } from "./overlays.ts";
+import { theme } from "./theme.ts";
+
+export interface FolderChoice {
+    path: string;
+    group: "favorite" | "recent" | "subdir" | "current";
+    label: string;
+}
+
+/** Build a deduplicated list of folder choices from favorites, recent folders, and browsed subdirectories. */
+export function buildFolderChoices(options: {
+    favorites: readonly string[];
+    recent: readonly string[];
+    listing?: FolderListing;
+    currentCwd?: string;
+}): FolderChoice[] {
+    const seen = new Set<string>();
+    const out: FolderChoice[] = [];
+
+    const add = (path: string, group: FolderChoice["group"], label?: string) => {
+        if (path === "" || seen.has(path)) {
+            return;
+        }
+
+        seen.add(path);
+        out.push({ path, group, label: label ?? tilde(path) });
+    };
+
+    if (options.currentCwd !== undefined) {
+        add(options.currentCwd, "current", `${tilde(options.currentCwd)} (current)`);
+    }
+
+    for (const fav of options.favorites) {
+        add(fav, "favorite");
+    }
+
+    for (const rec of options.recent) {
+        add(rec, "recent");
+    }
+
+    for (const dir of options.listing?.dirs ?? []) {
+        add(dir.path, "subdir", `${dir.name}/`);
+    }
+
+    return out;
+}
+
+export class NewSessionOverlay implements Component, Focusable {
+    focused = false;
+    readonly capturesViewportInput = true;
+    readonly #client: PocketClient;
+    readonly #favorites: readonly string[];
+    readonly #recentFallback: readonly string[];
+    readonly #currentCwd: string | undefined;
+    readonly #onCreate: (cwd: string, worktree: boolean) => void;
+    readonly #onCancel: () => void;
+    readonly #onRender: () => void;
+    readonly #input: Input;
+    #listing: FolderListing | undefined;
+    #loading = true;
+    #error: string | undefined;
+    #cursor = 0;
+    #top = 0;
+    #worktree = false;
+    #browseSeq = 0;
+
+    constructor(options: {
+        client: PocketClient;
+        favorites: readonly string[];
+        recent: readonly string[];
+        initialCwd?: string;
+        onCreate: (cwd: string, worktree: boolean) => void;
+        onCancel: () => void;
+        onRender: () => void;
+    }) {
+        this.#client = options.client;
+        this.#favorites = options.favorites;
+        this.#recentFallback = options.recent;
+        this.#currentCwd = options.initialCwd;
+        this.#onCreate = options.onCreate;
+        this.#onCancel = options.onCancel;
+        this.#onRender = options.onRender;
+        this.#input = new Input({
+            prompt: "Path: ",
+            placeholder: "type a folder or pick below",
+        });
+        this.#input.focused = true;
+        this.#input.onEscape = () => this.#onCancel();
+        this.#input.onSubmit = () => this.#submit();
+
+        void this.#browse(options.initialCwd ?? "~");
+    }
+
+    async #browse(path: string): Promise<void> {
+        const seq = ++this.#browseSeq;
+
+        this.#loading = true;
+        this.#error = undefined;
+        this.#onRender();
+
+        try {
+            const listing = await this.#client.listFolders(path);
+
+            if (seq !== this.#browseSeq) {
+                return;
+            }
+
+            this.#listing = listing;
+            this.#loading = false;
+            this.#error = undefined;
+        } catch (error) {
+            if (seq !== this.#browseSeq) {
+                return;
+            }
+
+            this.#loading = false;
+            this.#error = (error as Error).message;
+        }
+
+        this.#onRender();
+    }
+
+    #choices(): FolderChoice[] {
+        const all = buildFolderChoices({
+            favorites: this.#favorites,
+            recent: this.#listing?.recent ?? this.#recentFallback,
+            ...(this.#listing === undefined ? {} : { listing: this.#listing }),
+            ...(this.#currentCwd === undefined ? {} : { currentCwd: this.#currentCwd }),
+        });
+        const query = this.#input.getValue().trim();
+
+        if (query === "") {
+            return all;
+        }
+
+        // If typing a path with slashes, match by path prefix or fuzzy match.
+        return fuzzyFilter(all, query, (item) => `${item.path} ${item.label}`);
+    }
+
+    #submit(): void {
+        const typed = this.#input.getValue().trim();
+        const choices = this.#choices();
+        const picked = choices[this.#cursor];
+
+        // If the user explicitly typed an absolute or ~/ path that isn't a filter match, use it directly.
+        if (
+            typed !== "" &&
+            (typed.startsWith("/") || typed.startsWith("~")) &&
+            (picked === undefined || picked.path === typed)
+        ) {
+            this.#onCreate(typed, this.#worktree);
+
+            return;
+        }
+
+        const target = picked?.path ?? (typed !== "" ? typed : (this.#currentCwd ?? "~"));
+
+        this.#onCreate(target, this.#worktree);
+    }
+
+    #completePath(): void {
+        const typed = this.#input.getValue().trim();
+        const choices = this.#choices();
+        const picked = choices[this.#cursor];
+
+        if (picked !== undefined) {
+            const shown = tilde(picked.path);
+
+            this.#input.setValue(shown.endsWith("/") ? shown : `${shown}/`);
+            this.#cursor = 0;
+            void this.#browse(picked.path);
+
+            return;
+        }
+
+        if (typed.startsWith("/") || typed.startsWith("~")) {
+            const slash = typed.lastIndexOf("/");
+            const dir = slash <= 0 ? (typed.startsWith("~") ? "~" : "/") : typed.slice(0, slash);
+
+            void this.#browse(dir);
+        }
+    }
+
+    handleInput(data: string): void {
+        const choices = this.#choices();
+
+        if (matchesKey(data, "escape")) {
+            this.#onCancel();
+        } else if (matchesKey(data, "up")) {
+            this.#cursor = Math.max(0, this.#cursor - 1);
+            this.#onRender();
+        } else if (matchesKey(data, "down")) {
+            this.#cursor = Math.min(Math.max(0, choices.length - 1), this.#cursor + 1);
+            this.#onRender();
+        } else if (matchesKey(data, "tab")) {
+            this.#completePath();
+        } else if (matchesKey(data, "ctrl+w")) {
+            this.#worktree = !this.#worktree;
+            this.#onRender();
+        } else if (matchesKey(data, "enter")) {
+            this.#submit();
+        } else {
+            const before = this.#input.getValue();
+
+            this.#input.handleInput(data);
+            const after = this.#input.getValue();
+
+            if (after !== before) {
+                this.#cursor = 0;
+
+                if (after.endsWith("/") && (after.startsWith("/") || after.startsWith("~"))) {
+                    void this.#browse(after.slice(0, -1) || "/");
+                }
+            }
+
+            this.#onRender();
+        }
+    }
+
+    invalidate(): void {}
+
+    render(width: number): readonly string[] {
+        const inner = Math.max(20, width - 4);
+        const rows: string[] = [...this.#input.render(inner), theme.faint("─".repeat(inner))];
+        const choices = this.#choices();
+        const maxRows = 12;
+
+        this.#cursor = Math.min(this.#cursor, Math.max(0, choices.length - 1));
+        this.#top = Math.min(
+            Math.max(this.#top, this.#cursor - maxRows + 1),
+            this.#cursor,
+            Math.max(0, choices.length - maxRows),
+        );
+        this.#top = Math.max(0, this.#top);
+
+        if (this.#error !== undefined) {
+            rows.push(theme.danger(truncateToWidth(this.#error, inner)));
+        }
+
+        if (choices.length === 0) {
+            rows.push(
+                theme.muted(
+                    this.#loading ? "Loading folders…" : "Press Enter to open the typed path.",
+                ),
+            );
+        } else {
+            choices.slice(this.#top, this.#top + maxRows).forEach((choice, offset) => {
+                const at = this.#top + offset;
+                const here = at === this.#cursor;
+                const badge =
+                    choice.group === "favorite"
+                        ? theme.warning("★")
+                        : choice.group === "current"
+                          ? theme.accent("●")
+                          : choice.group === "recent"
+                            ? theme.cyan("↺")
+                            : theme.muted("▸");
+                const text = here ? theme.accent(theme.bold(choice.label)) : choice.label;
+
+                rows.push(
+                    truncateToWidth(`${here ? theme.accent("›") : " "} ${badge} ${text}`, inner),
+                );
+            });
+        }
+
+        const worktreeNote = this.#worktree
+            ? theme.magenta("worktree: on")
+            : theme.muted("worktree: off");
+        const title = `New session${this.#worktree ? " (worktree)" : ""}`;
+
+        rows.push("", `${worktreeNote} ${theme.faint("· Ctrl+W toggle")}`);
+
+        return frameBox(title, rows, width, "Enter create · Tab complete · ↑↓ pick · Esc cancel");
+    }
+}

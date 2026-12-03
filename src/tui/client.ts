@@ -20,6 +20,26 @@ export interface ServerEvent {
     data: unknown;
 }
 
+/** One directory listing returned by `GET /api/fs`. */
+export interface FolderListing {
+    path: string;
+    parent: string | null;
+    home: string;
+    dirs: { name: string; path: string }[];
+    recent: string[];
+    drives?: string[];
+}
+
+/** One uploaded file attachment returned by `POST /api/c/:id/upload`. */
+export interface UploadedAttachment {
+    id: string;
+    name: string;
+    mime: string;
+    size: number;
+    path: string;
+    sha256?: string;
+}
+
 /**
  * Reads an event stream (`text/event-stream`) as its chunks come: each `push` gives the events its text completed.
  * Comments, `retry`, and `id` lines are skipped; an event's `data` is JSON, and one that is not is skipped.
@@ -139,9 +159,9 @@ export class PocketClient {
         session: number | undefined,
         onEvent: (event: ServerEvent) => void,
         signal: AbortSignal,
+        protocol = 3,
     ): Promise<void> {
-        // Protocol 3: whole views, and the live message as what changed.
-        const query = `tab=${encodeURIComponent(this.tab)}&p=3${session === undefined ? "" : `&c=${session}`}`;
+        const query = `tab=${encodeURIComponent(this.tab)}&p=${protocol}${session === undefined ? "" : `&c=${session}`}`;
         let response: Response;
 
         try {
@@ -191,8 +211,25 @@ export class PocketClient {
     }
 
     /** Send a message to Pi in `session`. Each call has its own request id, so a retry of the same call is sent once. */
-    submit(session: number, text: string, requestId = randomUUID()): Promise<unknown> {
-        return this.api(`c/${session}/submit`, { text, requestId });
+    submit(
+        session: number,
+        text: string,
+        requestId = randomUUID(),
+        options: {
+            mode?: "steer" | "followUp" | "interrupt";
+            attachments?: UploadedAttachment[];
+            inlineFiles?: boolean;
+        } = {},
+    ): Promise<unknown> {
+        return this.api(`c/${session}/submit`, {
+            text,
+            requestId,
+            ...(options.mode === undefined ? {} : { mode: options.mode }),
+            ...(options.attachments === undefined || options.attachments.length === 0
+                ? {}
+                : { attachments: options.attachments }),
+            ...(options.inlineFiles === undefined ? {} : { inlineFiles: options.inlineFiles }),
+        });
     }
 
     /** Stop the run in `session`. */
@@ -209,6 +246,88 @@ export class PocketClient {
             source: "app",
             ...(values === undefined ? {} : { values }),
         });
+    }
+
+    /** Start a new session in `cwd` (same route as the web app's New session sheet). */
+    createSession(options: {
+        cwd?: string;
+        title?: string;
+        worktree?: boolean;
+    }): Promise<{ id: number; title?: string; cwd: string }> {
+        return this.api("sessions", options);
+    }
+
+    /** Rename or archive/unarchive a session. */
+    updateSession(
+        session: number,
+        patch: { title?: string; archived?: boolean },
+    ): Promise<{ ok: boolean; repeating?: number }> {
+        return this.api(`sessions/${session}`, patch);
+    }
+
+    /** Browse folders and fetch recent folders from the server. */
+    listFolders(path?: string, hidden = false): Promise<FolderListing> {
+        const params = new URLSearchParams();
+
+        if (path !== undefined && path !== "") {
+            params.set("path", path);
+        }
+
+        if (hidden) {
+            params.set("hidden", "1");
+        }
+
+        const qs = params.toString();
+
+        return this.api(`fs${qs === "" ? "" : `?${qs}`}`);
+    }
+
+    /** Fetch this person's favorite folders. */
+    folderFavorites(): Promise<string[]> {
+        return this.api("folder-favorites");
+    }
+
+    /** Upload a local file as an attachment for `session`. */
+    async uploadFile(
+        session: number,
+        name: string,
+        bytes: Uint8Array,
+        mime = "application/octet-stream",
+    ): Promise<UploadedAttachment> {
+        let response: Response;
+
+        try {
+            response = await fetch(
+                `${this.base}/api/c/${session}/upload?name=${encodeURIComponent(name)}`,
+                {
+                    method: "POST",
+                    headers: this.#headers({ "content-type": mime }),
+                    body: Buffer.from(bytes),
+                },
+            );
+        } catch {
+            throw new ApiError(0, `Cannot reach ${this.base}.`);
+        }
+
+        const text = await response.text();
+        let data: unknown = {};
+
+        try {
+            data = text === "" ? {} : JSON.parse(text);
+        } catch {
+            data = { error: `HTTP ${response.status}` };
+        }
+
+        if (!response.ok) {
+            const message = (data as { error?: unknown }).error;
+
+            throw new ApiError(
+                response.status,
+                typeof message === "string" ? message : `HTTP ${response.status}`,
+            );
+        }
+
+        return data as UploadedAttachment;
     }
 }
 
