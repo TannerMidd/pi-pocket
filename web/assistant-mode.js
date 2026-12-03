@@ -123,7 +123,6 @@ function HintContent({ visualState }) {
 }
 
 function AssistantOverlay({ snap, leaving }) {
-    const overlayRef = useRef(null);
     const stageRef = useRef(null);
     const readingRef = useRef(null);
     const holdRef = useRef(null);
@@ -349,7 +348,6 @@ function AssistantOverlay({ snap, leaving }) {
             : "Hold to talk";
 
     return html`<div
-        ref=${overlayRef}
         class=${`assistant-overlay ${isOpen ? "is-open" : ""} ${leaving ? "leaving" : ""} ${isReading ? "is-reading" : ""} ${isListening ? "is-listening" : ""}`}
         data-part="assistant-overlay"
         data-state=${phase}
@@ -421,7 +419,7 @@ function AssistantOverlay({ snap, leaving }) {
                 }
             </div>
 
-            <${VoiceLine} visualState=${canvasState} overlayRef=${overlayRef} />
+            <${VoiceLine} visualState=${canvasState} holdRef=${holdRef} />
 
             <div
                 class="assistant-reading"

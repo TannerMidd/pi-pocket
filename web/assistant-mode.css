@@ -97,8 +97,6 @@
 /* ─── Full-screen Line surface ───────────────────────────────────── */
 
 .assistant-overlay {
-    --lvl: 0;
-    --glow: 0;
     --assistant-tap: 44px;
     --assistant-pad-x: calc(24px * var(--space-x));
     --assistant-col: 896px;
@@ -370,6 +368,7 @@
 }
 
 .assistant-halo {
+    --glow: 0;
     position: absolute;
     left: 0;
     right: 0;
@@ -739,6 +738,7 @@ canvas.assistant-line {
 }
 
 .assistant-hold {
+    --lvl: 0;
     width: 72px;
     height: 72px;
     display: grid;
