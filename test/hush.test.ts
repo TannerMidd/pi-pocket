@@ -516,6 +516,57 @@ test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UT
     }
 });
 
+test("vocab.json with all 256 byte pieces in order decodes through the contiguous byte range", () => {
+    const req = createRequire(import.meta.url);
+    const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {
+        createTokenizer: (table: unknown) => { decode: (ids: number[]) => string };
+        vocabTable: (path: string) => { byteStart?: number; bytes?: unknown };
+    };
+    const dir = mkdtempSync(join(tmpdir(), "hush-vocab-bytes-"));
+    const vocabPath = join(dir, "vocab.json");
+    const byteStart = 3;
+    const bytePieces = Array.from(
+        { length: 256 },
+        (_, value) => `<0x${value.toString(16).toUpperCase().padStart(2, "0")}>`,
+    );
+    const pieces = ["<unk>", "<s>", "</s>", ...bytePieces, "▁caf", "▁hello"];
+    const byte = (value: number) => byteStart + value;
+    const caf = byteStart + 256;
+    const hello = byteStart + 257;
+
+    try {
+        writeFileSync(
+            vocabPath,
+            JSON.stringify({ version: 1, byteStart, specialIds: [0, 1, 2], pieces }),
+        );
+
+        const table = vocabTable(vocabPath);
+
+        assert.equal(table.byteStart, byteStart, "the contiguous byte range is used");
+        assert.equal(table.bytes, undefined, "no explicit byte list");
+
+        const tok = createTokenizer(table);
+        const cases: Array<{ name: string; ids: number[]; expected: string }> = [
+            { name: "lowest byte (0x00)", ids: [hello, byte(0x00)], expected: "hello\u0000" },
+            { name: "ASCII byte (0x41)", ids: [byte(0x41)], expected: "A" },
+            { name: "highest byte (0xFF) alone", ids: [byte(0xff)], expected: "\uFFFD" },
+            { name: "2-byte UTF-8 (café)", ids: [caf, byte(0xc3), byte(0xa9)], expected: "café" },
+            {
+                name: "4-byte UTF-8 (emoji)",
+                ids: [hello, byte(0xf0), byte(0x9f), byte(0x98), byte(0x80)],
+                expected: "hello😀",
+            },
+            { name: "id just past the byte range is a piece", ids: [caf], expected: "caf" },
+        ];
+
+        for (const entry of cases) {
+            assert.equal(tok.decode(entry.ids), entry.expected, entry.name);
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("nothing heard is written to the data folder", () => {
     const files: string[] = [];
 
