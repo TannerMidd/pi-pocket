@@ -7,6 +7,8 @@ import { EventParser } from "../src/tui/client.ts";
 import { filterSessions } from "../src/tui/screen.ts";
 import {
     applyView,
+    loadedFrom,
+    mergeEarlierEntries,
     mergeLiveMessage,
     type SessionView,
     StatusTracker,
@@ -362,4 +364,40 @@ test("the session list is newest first, filtered by every word typed, without ar
     assert.deepEqual(ids("LOGIN web"), [4, 2]);
     assert.deepEqual(ids("#3"), [3]);
     assert.deepEqual(ids("nothing"), []);
+});
+
+test("long sessions load newest entries first, page earlier entries in parts, and keep them across reconnect", () => {
+    // Protocol 4/5 full view sends the whole order [1, 2, 3, 4], with only the newest entries [3, 4].
+    const initial = applyView(
+        undefined,
+        view({
+            full: true,
+            order: [1, 2, 3, 4],
+            entries: [user(3, "recent"), said(4, "reply")],
+        }),
+    )!;
+
+    assert.equal(loadedFrom(initial), 2);
+    const initialRows = transcript(initial, BASE);
+
+    assert.equal(initialRows[0]?.kind, "note");
+    assert.ok(initialRows[0]?.text.includes("2 earlier entries"));
+
+    const paged = mergeEarlierEntries(initial, [user(1, "old"), said(2, "old reply")]);
+
+    assert.equal(loadedFrom(paged), 0);
+    assert.equal(transcript(paged, BASE)[0]?.kind, "user");
+
+    // Reconnect sends a full view with only [3, 4] again: earlier entries [1, 2] stay cached.
+    const reconnected = applyView(
+        paged,
+        view({
+            full: true,
+            order: [1, 2, 3, 4],
+            entries: [user(3, "recent"), said(4, "reply")],
+        }),
+    )!;
+
+    assert.equal(loadedFrom(reconnected), 0);
+    assert.equal(reconnected.entries.size, 4);
 });

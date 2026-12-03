@@ -22,16 +22,19 @@ import { detectStatusSupport, onPath, ResumeOutput, StatusOutput } from "./termi
 const HELP = `pocket-tui: Pi Pocket in a terminal.
 
 Usage:
-  pocket-tui [--url URL] [--session ID]   Open the session picker, or one session.
+  pocket-tui [--url URL] [--session ID] [--mouse | --no-mouse]
   pocket-tui login [URL | INVITE-LINK]    Sign in to a server and save the sign-in.
   pocket-tui logout [--url URL]           Forget the saved sign-in.
 
 The server is --url, else PI_POCKET_URL, else the server of the last login.
 The token is PI_POCKET_TOKEN, else the one that login saved (${credentialsFile()}).
 
-In a session: Enter sends, Shift+Enter or Ctrl+J starts a new line, Esc stops Pi,
-Tab goes to a call that waits for you, PgUp/PgDn scroll, Ctrl+O opens the session
-list, Ctrl+C clears the message box or quits.`;
+Mouse wheel scrolling is off by default so native text selection works in Rex
+(desktop and iPhone). Pass --mouse or set POCKET_TUI_MOUSE=1 to enable it.
+
+In a session: Enter sends, Shift/Alt+Enter or Ctrl+J adds a line, Esc stops Pi,
+Ctrl+L picks model/thinking, Ctrl+N starts a session, Ctrl+O opens the picker,
+? or F1 opens help, Ctrl+C clears or quits.`;
 
 /** This program's script, as a real path: the resume command runs it again. */
 const SCRIPT = realpathSync(fileURLToPath(new URL("../../bin/pocket-tui.js", import.meta.url)));
@@ -198,7 +201,11 @@ async function login(given: string | undefined): Promise<void> {
     );
 }
 
-async function run(url: string | undefined, session: number | undefined): Promise<void> {
+async function run(
+    url: string | undefined,
+    session: number | undefined,
+    mouse: boolean,
+): Promise<void> {
     const base = serverUrl(
         url ??
             process.env.PI_POCKET_URL ??
@@ -227,6 +234,7 @@ async function run(url: string | undefined, session: number | undefined): Promis
         live,
         status,
         resume,
+        mouse,
         resumeCommand: (id) => ({
             argv: resumeArgv({
                 onPath: found,
@@ -268,6 +276,8 @@ async function main(): Promise<void> {
         options: {
             url: { type: "string" },
             session: { type: "string", short: "s" },
+            mouse: { type: "boolean" },
+            "no-mouse": { type: "boolean" },
             help: { type: "boolean", short: "h" },
         },
     });
@@ -320,7 +330,15 @@ async function main(): Promise<void> {
         }
     }
 
-    await run(values.url, session);
+    const envMouse = process.env.POCKET_TUI_MOUSE;
+    const mouse =
+        values["no-mouse"] === true
+            ? false
+            : values.mouse === true
+              ? true
+              : envMouse === "1" || envMouse === "true";
+
+    await run(values.url, session, mouse);
 }
 
 await main().catch((error: unknown) => fail((error as Error).message));

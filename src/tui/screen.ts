@@ -37,6 +37,8 @@ import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import type { ResumeCommand, StatusReport } from "./rex.ts";
 import {
     type Approval,
+    loadedFrom,
+    mergeEarlierEntries,
     mergeFullEntry,
     type Row,
     rowCopyText,
@@ -56,6 +58,8 @@ export interface ScreenOptions {
     live: Live;
     status: StatusOutput;
     resume: ResumeOutput;
+    /** Enable terminal mouse capture for wheel scrolling (default false to keep native Rex text selection). */
+    mouse?: boolean;
     /** The resume command for a session, or for the picker. */
     resumeCommand: (session: number | undefined) => ResumeCommand;
     /** Called when the person quits on purpose. */
@@ -93,12 +97,21 @@ export class Screen {
     /** Cached file list for `@` completion in the active session. */
     #filesCache:
         { session: number; cwd: string; version: string; at: number; files: string[] } | undefined;
+    /** In-flight earlier-entries page request (deduplicated per session). */
+    #loadingEarlierSession: number | undefined;
+    readonly #onResize = () => {
+        this.#header.invalidate();
+        this.#statusStrip.invalidate();
+        this.#footer.invalidate();
+        this.#transcript.invalidate();
+        this.tui.requestRender(true);
+    };
 
     constructor(options: ScreenOptions) {
         this.#options = options;
         this.#live = options.live;
         this.tui = new TuiAltScreen(new ProcessTerminal(), true, undefined, {
-            mouse: true,
+            mouse: options.mouse === true,
             wheelScrollLines: "auto",
             openUrl: (url) => openUrl(url),
             scrollToEndIndicator: () => theme.chip("↓ Latest · Ctrl+End", "accent"),
@@ -165,6 +178,7 @@ export class Screen {
 
         this.#transcript.onSelectChange = (bounds) => {
             this.#ensureVisible(bounds);
+            this.#maybeLoadEarlier();
             this.#updateFooter();
             this.tui.requestRender();
         };
@@ -202,6 +216,7 @@ export class Screen {
 
     start(session: number | undefined): void {
         this.tui.start();
+        process.stdout.on("resize", this.#onResize);
 
         if (session === undefined) {
             this.#showPicker();
@@ -303,6 +318,76 @@ export class Screen {
             this.#scroll.scrollTo(bounds.start, { disableFollow: true });
         } else if (bounds.end > top + height) {
             this.#scroll.scrollTo(Math.max(0, bounds.end - height), { disableFollow: true });
+        }
+    }
+
+    /** Load the next page of earlier entries when scrolled near the top of a long session. */
+    #maybeLoadEarlier(): void {
+        const view = this.#live.state.view;
+
+        if (
+            this.#mode !== "session" ||
+            view === undefined ||
+            this.#loadingEarlierSession === view.id
+        ) {
+            return;
+        }
+
+        const start = loadedFrom(view);
+
+        if (start <= 0) {
+            return;
+        }
+
+        // Load when near the top of the viewport, or when selecting near the top of the transcript.
+        if (this.#scroll.scrollTop > 6 && this.#transcript.selectedIndex > 3) {
+            return;
+        }
+
+        const before = view.order[start];
+
+        if (before === undefined) {
+            return;
+        }
+
+        this.#loadingEarlierSession = view.id;
+        const sessionId = view.id;
+
+        void this.#loadEarlierPage(sessionId, before);
+    }
+
+    async #loadEarlierPage(sessionId: number, before: number): Promise<void> {
+        const prevLines = this.#transcript.lineCount;
+        const prevTop = this.#scroll.scrollTop;
+
+        try {
+            const earlier = (await this.#live.client.loadEarlier(
+                sessionId,
+                before,
+                80,
+            )) as ClientEntry[];
+            const view = this.#live.state.view;
+
+            if (view === undefined || view.id !== sessionId) {
+                return;
+            }
+
+            if (earlier.length > 0) {
+                this.#live.state.view = mergeEarlierEntries(view, earlier);
+                this.#changed();
+                const width = Math.max(20, this.tui.terminal.columns);
+                const nextLines = this.#transcript.render(width).length;
+                const delta = Math.max(0, nextLines - prevLines);
+
+                this.#scroll.scrollTo(prevTop + delta, { disableFollow: true });
+                this.tui.requestRender();
+            }
+        } catch {
+            // Transient fetch failure: user can scroll up again to retry.
+        } finally {
+            if (this.#loadingEarlierSession === sessionId) {
+                this.#loadingEarlierSession = undefined;
+            }
         }
     }
 
@@ -897,6 +982,10 @@ export class Screen {
             return { consume: true };
         }
 
+        if (matchesKey(data, "pageUp") || matchesKey(data, "ctrl+home")) {
+            setImmediate(() => this.#maybeLoadEarlier());
+        }
+
         // Move transcript selection from anywhere with Ctrl+Up/Down or Alt+Up/Down.
         if (matchesKey(data, "ctrl+up") || matchesKey(data, "alt+up")) {
             this.#transcript.selectPrev();
@@ -1443,6 +1532,8 @@ export class Screen {
 
     /** Stop drawing: the terminal is the shell's again. */
     stop(): void {
+        process.stdout.off("resize", this.#onResize);
+
         if (this.#spinnerTimer !== undefined) {
             clearInterval(this.#spinnerTimer);
             this.#spinnerTimer = undefined;

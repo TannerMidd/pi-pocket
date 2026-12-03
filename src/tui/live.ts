@@ -89,6 +89,8 @@ export interface LiveState {
     signIn: boolean;
     /** The last connection error, for the header. */
     error: string | undefined;
+    /** Consecutive reconnect attempts since the last open connection. */
+    reconnectAttempt: number;
 }
 
 /** The newest first: the session list as the picker shows it. */
@@ -129,9 +131,10 @@ export class Live {
         missing: undefined,
         signIn: false,
         error: undefined,
+        reconnectAttempt: 0,
     };
-    /** Protocol version sent to `/api/events`. */
-    protocol = 3;
+    /** Protocol version sent to `/api/events` (5 = paged newest-first + light initial entries). */
+    protocol = 5;
     /** Called after each change of `state`, and with a notice the server sent. */
     onChange: () => void = () => {};
     onNotice: (text: string) => void = () => {};
@@ -217,6 +220,7 @@ export class Live {
         }
 
         this.state.connection = "closed";
+        this.state.reconnectAttempt = this.#retries + 1;
         this.onChange();
         // A refused sign-in waits longer: someone has to sign in again, or the server has to start.
         const wait = this.state.signIn
@@ -266,10 +270,18 @@ export class Live {
                     state.folderFavorites = hello.folderFavorites;
                 }
 
+                const reconnected = state.reconnectAttempt > 0;
+
                 state.connection = "open";
                 state.signIn = false;
                 state.error = undefined;
+                state.reconnectAttempt = 0;
                 this.#retries = 0;
+
+                if (reconnected) {
+                    this.onNotice("Reconnected.");
+                }
+
                 break;
             }
 

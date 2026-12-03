@@ -395,6 +395,11 @@ export class PocketClient {
         return this.api(`c/${session}/goal`, { command });
     }
 
+    /** Load earlier entries of the active context before `before` (protocol 4/5 paging). */
+    loadEarlier(session: number, before: number, rows = 80): Promise<unknown[]> {
+        return this.api(`c/${session}/context?before=${before}&rows=${rows}`);
+    }
+
     /** Upload a local file as an attachment for `session`. */
     async uploadFile(
         session: number,

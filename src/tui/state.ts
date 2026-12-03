@@ -190,7 +190,26 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
     const base = data.full || !same ? undefined : current;
     const entries = new Map(base?.entries ?? []);
 
+    // On a full view after reconnect for the same session, keep already-loaded earlier entries that are still in order.
+    if (data.full && same && current !== undefined) {
+        for (const [id, entry] of current.entries) {
+            entries.set(id, entry);
+        }
+    }
+
     for (const entry of data.entries) {
+        const existing = entries.get(entry.id);
+
+        // Keep an already-loaded full entry when a protocol-5 initial view arrives with a lighter `partial` copy.
+        if (
+            existing !== undefined &&
+            "partial" in entry &&
+            entry.partial === true &&
+            !("partial" in existing && existing.partial === true)
+        ) {
+            continue;
+        }
+
         entries.set(entry.id, entry);
     }
 
@@ -282,15 +301,41 @@ export function mergeEarlierEntries(
         return view;
     }
 
+    const keep = new Set(view.order);
     const entries = new Map(view.entries);
 
     for (const entry of earlier) {
-        if (!entries.has(entry.id) || entries.get(entry.id)?.kind === entry.kind) {
+        if (!keep.has(entry.id)) {
+            continue;
+        }
+
+        const existing = entries.get(entry.id);
+
+        if (existing === undefined || ("partial" in existing && existing.partial === true)) {
             entries.set(entry.id, entry);
         }
     }
 
     return { ...view, entries };
+}
+
+/**
+ * Index in `view.order` where the unbroken loaded tail begins (`0` when every entry in `order` is loaded).
+ * Matches `loadedFrom` in `web/view-merge.js`.
+ */
+export function loadedFrom(view: SessionView): number {
+    let at = view.order.length;
+
+    while (at > 0 && view.entries.has(view.order[at - 1]!)) {
+        at--;
+    }
+
+    return at;
+}
+
+/** How many earlier entries in `view.order` have not been loaded yet. */
+export function unloadedCount(view: SessionView): number {
+    return loadedFrom(view);
 }
 
 // ─── The transcript as rows ──────────────────────────────────────────────────────────────────────────────────────────
@@ -576,8 +621,18 @@ export function transcript(view: SessionView, base: string): Row[] {
         link: sessionLink(base, view.id),
     };
     const rows: Row[] = [];
+    const startIndex = loadedFrom(view);
 
-    for (const id of view.order) {
+    if (startIndex > 0) {
+        rows.push({
+            kind: "note",
+            key: "earlier:banner",
+            text: `${startIndex} earlier entr${startIndex === 1 ? "y" : "ies"} not loaded (scroll up / PgUp to load)`,
+        });
+    }
+
+    for (let idx = startIndex; idx < view.order.length; idx++) {
+        const id = view.order[idx]!;
         const entry = view.entries.get(id);
 
         if (entry === undefined) {

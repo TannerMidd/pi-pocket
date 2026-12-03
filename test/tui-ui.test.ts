@@ -39,6 +39,7 @@ import {
 import { applyView, rowCopyText, transcript, type ViewEvent } from "../src/tui/state.ts";
 import { formatFooter, formatStatusStrip } from "../src/tui/status-bar.ts";
 import { createTheme, detectColorMode } from "../src/tui/theme.ts";
+import { TranscriptView } from "../src/tui/transcript.ts";
 
 const BASE = "http://127.0.0.1:8899";
 
@@ -510,4 +511,36 @@ test("slash commands, ! / !! shell commands, @ mentions, model picker, queue, an
     assert.equal(chips.length, 2);
     assert.ok(stripTerminalSequences(chips[0]!).includes("notes.txt"));
     assert.ok(stripTerminalSequences(chips[1]!).includes("queue"));
+});
+
+test("transcript view caches frames in O(1) across repeated renders with thousands of entries", () => {
+    const tv = new TranscriptView();
+    const rows = Array.from({ length: 1500 }, (_, i) =>
+        i % 2 === 0
+            ? { kind: "user" as const, key: `u${i}`, entryId: i + 1, text: `Prompt ${i}` }
+            : {
+                  kind: "assistant" as const,
+                  key: `a${i}`,
+                  entryId: i + 1,
+                  text: `Answer ${i}`,
+                  live: false,
+              },
+    );
+
+    tv.setRows(rows);
+    const first = tv.render(80);
+    const second = tv.render(80);
+
+    // Exact same array reference returned in O(1) when nothing changed.
+    assert.strictEqual(first, second);
+    assert.ok(first.length >= 3000);
+
+    // Resizing re-renders cleanly for the new width.
+    const narrow = tv.render(40);
+
+    assert.notStrictEqual(narrow, first);
+
+    for (const line of narrow.slice(0, 40)) {
+        assert.ok(visibleWidth(line) <= 40);
+    }
 });

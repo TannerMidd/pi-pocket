@@ -1,6 +1,7 @@
 /**
- * The transcript view: caches each row's rendered lines by key and width, supports entry selection, expand/fold of
- * tool calls and thinking blocks, and keyboard navigation when focused.
+ * The transcript view: caches each row's rendered lines by key and width without expensive JSON serialization, reuses
+ * the concatenated frame array when nothing changed (O(1) frames with thousands of entries), supports entry selection,
+ * expand/fold of tool calls and thinking blocks, and keyboard navigation when focused.
  */
 import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
 import { renderRow } from "./entries.ts";
@@ -21,15 +22,105 @@ export function isExpandable(row: Row): boolean {
     return row.kind === "note" && row.output !== undefined && row.output !== "";
 }
 
+/** Cheap structural equality between two rows with the same key (avoids `JSON.stringify` on large tool results). */
+function sameRowContent(a: Row, b: Row): boolean {
+    if (a === b) {
+        return true;
+    }
+
+    if (a.kind !== b.kind) {
+        return false;
+    }
+
+    switch (a.kind) {
+        case "user": {
+            const o = b as Extract<Row, { kind: "user" }>;
+
+            return a.text === o.text && a.from === o.from && a.extra === o.extra && a.at === o.at;
+        }
+
+        case "assistant": {
+            const o = b as Extract<Row, { kind: "assistant" }>;
+
+            return a.text === o.text && a.live === o.live && a.at === o.at;
+        }
+
+        case "thinking": {
+            const o = b as Extract<Row, { kind: "thinking" }>;
+
+            return (
+                a.text === o.text &&
+                a.live === o.live &&
+                a.redacted === o.redacted &&
+                a.partial === o.partial
+            );
+        }
+
+        case "call": {
+            const o = b as Extract<Row, { kind: "call" }>;
+
+            return (
+                a.name === o.name &&
+                a.summary === o.summary &&
+                a.state === o.state &&
+                a.result === o.result &&
+                a.resultClipped === o.resultClipped &&
+                a.partial === o.partial &&
+                a.durationMs === o.durationMs &&
+                a.link === o.link &&
+                a.args === o.args
+            );
+        }
+
+        case "note": {
+            const o = b as Extract<Row, { kind: "note" }>;
+
+            return a.text === o.text && a.output === o.output;
+        }
+
+        case "error": {
+            const o = b as Extract<Row, { kind: "error" }>;
+
+            return a.text === o.text;
+        }
+    }
+}
+
+interface CachedRow {
+    row: Row;
+    width: number;
+    selected: boolean;
+    expanded: boolean;
+    multiplayer: boolean;
+    me: string;
+    tick: number;
+    lines: string[];
+}
+
 /** The rows of a session, drawn: each row's lines kept until it changes, its selection/expand state changes, or width does. */
 export class TranscriptView implements Component, Focusable {
     focused = false;
     #rows: Row[] = [];
-    #drawn = new Map<string, { look: string; width: number; lines: string[] }>();
+    #drawn = new Map<string, CachedRow>();
     #markdown = new Map<string, Markdown>();
     #expanded = new Set<string>();
     #bounds: RowBounds[] = [];
     #selectedKey: string | undefined;
+    #lastFrame:
+        | {
+              width: number;
+              rows: Row[];
+              selectedKey: string | undefined;
+              expandedVersion: number;
+              multiplayer: boolean;
+              me: string;
+              empty: string;
+              tick: number;
+              hasAnimated: boolean;
+              lines: string[];
+          }
+        | undefined;
+    #expandedVersion = 0;
     empty = "";
     /** The person's own name: their messages need no name on them. */
     me = "";
@@ -48,8 +139,14 @@ export class TranscriptView implements Component, Focusable {
         return this.#rows;
     }
 
+    /** Total line count of the most recent render. */
+    get lineCount(): number {
+        return this.#lastFrame?.lines.length ?? 0;
+    }
+
     setRows(rows: Row[]): void {
         this.#rows = rows;
+        this.#lastFrame = undefined;
 
         if (this.#selectedKey !== undefined && !rows.some((row) => row.key === this.#selectedKey)) {
             this.#selectedKey = undefined;
@@ -60,7 +157,9 @@ export class TranscriptView implements Component, Focusable {
     resetSessionState(): void {
         this.#selectedKey = undefined;
         this.#expanded.clear();
+        this.#expandedVersion++;
         this.#bounds = [];
+        this.#lastFrame = undefined;
     }
 
     get selectedIndex(): number {
@@ -80,6 +179,7 @@ export class TranscriptView implements Component, Focusable {
     selectIndex(index: number): void {
         if (this.#rows.length === 0) {
             this.#selectedKey = undefined;
+            this.#lastFrame = undefined;
             this.onSelectChange(undefined);
 
             return;
@@ -88,6 +188,7 @@ export class TranscriptView implements Component, Focusable {
         const clamped = Math.max(0, Math.min(this.#rows.length - 1, index));
 
         this.#selectedKey = this.#rows[clamped]!.key;
+        this.#lastFrame = undefined;
         this.onSelectChange(this.#bounds[clamped]);
     }
 
@@ -116,7 +217,10 @@ export class TranscriptView implements Component, Focusable {
     }
 
     clearSelection(): void {
-        this.#selectedKey = undefined;
+        if (this.#selectedKey !== undefined) {
+            this.#selectedKey = undefined;
+            this.#lastFrame = undefined;
+        }
     }
 
     isExpanded(key: string): boolean {
@@ -149,6 +253,8 @@ export class TranscriptView implements Component, Focusable {
             this.#expanded.delete(target.key);
         }
 
+        this.#expandedVersion++;
+        this.#lastFrame = undefined;
         this.onToggleExpand(target, nowExpanded);
 
         return true;
@@ -171,6 +277,8 @@ export class TranscriptView implements Component, Focusable {
                     this.#expanded.delete(row.key);
                 }
 
+                this.#expandedVersion++;
+                this.#lastFrame = undefined;
                 this.onToggleExpand(row, nowExpanded);
             }
         } else if (data === "c" || data === "y") {
@@ -187,17 +295,51 @@ export class TranscriptView implements Component, Focusable {
     invalidate(): void {
         this.#drawn.clear();
         this.#markdown.clear();
+        this.#lastFrame = undefined;
     }
 
     render(width: number): readonly string[] {
-        const lines: string[] = [];
-        const keys = new Set<string>();
+        const last = this.#lastFrame;
 
-        this.#bounds = [];
+        if (
+            last !== undefined &&
+            last.width === width &&
+            last.rows === this.#rows &&
+            last.selectedKey === this.#selectedKey &&
+            last.expandedVersion === this.#expandedVersion &&
+            last.multiplayer === this.multiplayer &&
+            last.me === this.me &&
+            last.empty === this.empty &&
+            (!last.hasAnimated || last.tick === this.tick)
+        ) {
+            return last.lines;
+        }
 
         if (this.#rows.length === 0 && this.empty !== "") {
-            return ["", theme.muted(`  ${this.empty}`)];
+            const lines = ["", theme.muted(`  ${this.empty}`)];
+
+            this.#bounds = [];
+            this.#lastFrame = {
+                width,
+                rows: this.#rows,
+                selectedKey: this.#selectedKey,
+                expandedVersion: this.#expandedVersion,
+                multiplayer: this.multiplayer,
+                me: this.me,
+                empty: this.empty,
+                tick: this.tick,
+                hasAnimated: false,
+                lines,
+            };
+
+            return lines;
         }
+
+        const lines: string[] = [];
+        const keys = new Set<string>();
+        let hasAnimated = false;
+
+        this.#bounds = [];
 
         for (const row of this.#rows) {
             keys.add(row.key);
@@ -206,14 +348,32 @@ export class TranscriptView implements Component, Focusable {
             const animated =
                 (row.kind === "call" && row.state === "running") ||
                 (row.kind === "thinking" && row.live);
+
+            if (animated) {
+                hasAnimated = true;
+            }
+
             const tick = animated ? this.tick : 0;
-            const look = `${selected ? 1 : 0}:${expanded ? 1 : 0}:${this.multiplayer ? 1 : 0}:${tick}:${JSON.stringify(row)}`;
             let drawn = this.#drawn.get(row.key);
 
-            if (drawn === undefined || drawn.look !== look || drawn.width !== width) {
+            if (
+                drawn === undefined ||
+                drawn.width !== width ||
+                drawn.selected !== selected ||
+                drawn.expanded !== expanded ||
+                drawn.multiplayer !== this.multiplayer ||
+                drawn.me !== this.me ||
+                drawn.tick !== tick ||
+                !sameRowContent(drawn.row, row)
+            ) {
                 drawn = {
-                    look,
+                    row,
                     width,
+                    selected,
+                    expanded,
+                    multiplayer: this.multiplayer,
+                    me: this.me,
+                    tick,
                     lines: renderRow(row, width, {
                         me: this.me,
                         multiplayer: this.multiplayer,
@@ -238,6 +398,19 @@ export class TranscriptView implements Component, Focusable {
                 this.#markdown.delete(key);
             }
         }
+
+        this.#lastFrame = {
+            width,
+            rows: this.#rows,
+            selectedKey: this.#selectedKey,
+            expandedVersion: this.#expandedVersion,
+            multiplayer: this.multiplayer,
+            me: this.me,
+            empty: this.empty,
+            tick: this.tick,
+            hasAnimated,
+            lines,
+        };
 
         return lines;
     }
