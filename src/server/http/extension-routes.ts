@@ -249,6 +249,7 @@ async function sendResponse(
     }
 
     const reader = webResponse.body.getReader();
+
     const onAbort = () => {
         void reader.cancel().catch(() => {});
     };

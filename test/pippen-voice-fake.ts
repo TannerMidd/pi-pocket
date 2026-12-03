@@ -163,7 +163,9 @@ export function fakeRuntime(runtimeDir: string): void {
 }
 
 /** Build the 9 fake model files as a Buffer map (for both disk installs and mock HTTP release servers). */
-export function fakeReleaseBuffers(version = PINNED_MANIFEST.version): Record<string, Buffer> {
+export function fakeReleaseBuffers(
+    version: string = PINNED_MANIFEST.version,
+): Record<string, Buffer> {
     const { vocab, scores } = makeFakeVocab();
     const release: Record<string, Buffer> = {
         "text_conditioner_fp16.onnx": Buffer.from("fake text_conditioner"),
@@ -208,7 +210,10 @@ export function fakeReleaseBuffers(version = PINNED_MANIFEST.version): Record<st
 /** Put the stand-in runtime and (optionally) model where Pippen voice's setup puts them. */
 export function fakeEngine(
     pippenDir: string,
-    { model: withModel = true, version = PINNED_MANIFEST.version } = {},
+    {
+        model: withModel = true,
+        version = PINNED_MANIFEST.version,
+    }: { model?: boolean; version?: string } = {},
 ): void {
     fakeRuntime(join(pippenDir, "runtime"));
 
