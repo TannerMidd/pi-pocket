@@ -6,8 +6,21 @@ export const pocketApi = 2;
 const LEVEL_INTERVAL_MS = 33;
 const LEVEL_WINDOW_SEC = 0.035;
 const FIRST_CHUNK_LEAD_SEC = 0.02;
-const SUSPENDED_TIMEOUT_MS = 1000;
-const GESTURE_EVENTS = ["pointerdown", "touchstart", "keydown", "click"];
+const SUSPENDED_TIMEOUT_MS = 1500;
+/** With no audio from the server for this long, the reply fails rather than waiting forever. */
+const FIRST_AUDIO_TIMEOUT_MS = 20_000;
+/** Once all audio is scheduled, playback must end within this margin of its scheduled end. */
+const END_MARGIN_MS = 3000;
+// Phones grant sound only to some gestures (a release, not a press, on Android), so listen to both.
+const GESTURE_EVENTS = [
+    "pointerdown",
+    "pointerup",
+    "touchstart",
+    "touchend",
+    "mouseup",
+    "keydown",
+    "click",
+];
 
 /** Fetch a PCM16LE speech stream from the server, buffering chunks until a playback consumer attaches. */
 function startSpeechFetch(text, { queue = false } = {}) {
@@ -207,12 +220,28 @@ async function playSpokenReply(text, options, runtime) {
         rejectDone = reject;
     });
 
-    const suspendedTimer = setTimeout(() => {
-        if (!stopped && ctx.state === "suspended") {
+    const clockAtStart = ctx.currentTime;
+    let gotAudio = false;
+    let endTimer = null;
+
+    const fail = (message) => {
+        if (!stopped) {
             cleanup();
-            rejectDone(new Error("Tap to allow sound"));
+            rejectDone(new Error(message));
+        }
+    };
+
+    // A context that is not running, or whose clock does not move, plays nothing and never ends: say so instead.
+    const suspendedTimer = setTimeout(() => {
+        if (ctx.state !== "running" || ctx.currentTime - clockAtStart < 0.2) {
+            fail("Tap to allow sound");
         }
     }, SUSPENDED_TIMEOUT_MS);
+    const firstAudioTimer = setTimeout(() => {
+        if (!gotAudio) {
+            fail("The voice sent no audio");
+        }
+    }, FIRST_AUDIO_TIMEOUT_MS);
 
     const levelTimer =
         typeof onlevel === "function"
@@ -275,6 +304,8 @@ async function playSpokenReply(text, options, runtime) {
 
         stopped = true;
         clearTimeout(suspendedTimer);
+        clearTimeout(firstAudioTimer);
+        clearTimeout(endTimer);
         runtime.active.delete(stopNow);
 
         if (signal) {
@@ -321,6 +352,20 @@ async function playSpokenReply(text, options, runtime) {
         if (!stopped && streamDone && sources.size === 0) {
             cleanup();
             resolveDone();
+
+            return;
+        }
+
+        // Everything is scheduled: if the sources never report their end, finish anyway after their scheduled end.
+        if (!stopped && streamDone && endTimer === null) {
+            const wait = Math.max(0, (nextTime - ctx.currentTime) * 1000) + END_MARGIN_MS;
+
+            endTimer = setTimeout(() => {
+                if (!stopped) {
+                    cleanup();
+                    resolveDone();
+                }
+            }, wait);
         }
     };
 
@@ -335,6 +380,7 @@ async function playSpokenReply(text, options, runtime) {
             return;
         }
 
+        gotAudio = true;
         let combined = bytes;
 
         if (carry !== null) {
@@ -486,21 +532,30 @@ export default function setup(pocket) {
         }
 
         try {
+            // iOS: a playback session is not silenced by the ring/silent switch.
+            if (navigator.audioSession && navigator.audioSession.type !== "playback") {
+                navigator.audioSession.type = "playback";
+            }
+
             const ctx = ensureAudioContext();
 
-            if (ctx.state === "suspended") {
+            if (ctx.state !== "running") {
                 ctx.resume().catch(() => {});
             }
+
+            // iOS unlocks a context only once it has played something inside a gesture: one silent sample.
+            const primer = ctx.createBufferSource();
+
+            primer.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+            primer.connect(ctx.destination);
+            primer.start(0);
         } catch {
             // AudioContext unavailable in this environment.
         }
     };
 
     const onUserGesture = () => {
-        if (
-            status?.state === "ready" &&
-            (sharedCtx === null || sharedCtx.state === "suspended" || sharedCtx.state === "closed")
-        ) {
+        if (status?.state === "ready" && (sharedCtx === null || sharedCtx.state !== "running")) {
             unlockAudio();
         }
     };
