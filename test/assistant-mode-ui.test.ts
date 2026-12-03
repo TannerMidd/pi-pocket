@@ -2428,3 +2428,668 @@ test(
         }
     },
 );
+
+test(
+    "mobile: hold PiP corner bubble starts listening with haptic tick and sends on release, tap opens PiP, drag away cancels",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".mobile-rail") !== null`,
+            "mobile viewport ready for PiP bubble hold test",
+        );
+
+        try {
+            await inPage(`
+                const { store } = await import("/store.js");
+                const { closePip } = await import("/pip.js");
+                closePip();
+                // Ensure the corner bubble shows in the unread news state.
+                store.set({ pip: { ...(store.state.pip ?? { id: 999 }), busy: false, endedAt: Date.now() + 60_000 } });
+                window._vibrateCalls = [];
+                Object.defineProperty(navigator, "vibrate", {
+                    configurable: true,
+                    value: (pattern) => {
+                        window._vibrateCalls.push(pattern);
+                        return true;
+                    },
+                });
+                return "null";
+            `);
+            await see(`document.querySelector(".pip-bubble") !== null`, "PiP bubble visible");
+
+            // 1. Plain touch tap (< 250ms) keeps opening PiP as today.
+            await inPage(`
+                const bubble = document.querySelector(".pip-bubble");
+                const rect = bubble.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                bubble.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 11, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                await new Promise((r) => setTimeout(r, 60));
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 11, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                bubble.click();
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-panel:not(.leaving)") !== null`,
+                "plain tap opened PiP",
+            );
+            const afterTap = await inPage<{ assistant: boolean; vibrates: number }>(`
+                return JSON.stringify({
+                    assistant: document.querySelector(".assistant-overlay") !== null,
+                    vibrates: window._vibrateCalls.length,
+                });
+            `);
+
+            assert.equal(afterTap.assistant, false, "plain tap does not open Assistant mode");
+            assert.equal(afterTap.vibrates, 0, "plain tap triggers no haptic tick");
+
+            // Close PiP and wait for its leaving presence to unmount before restoring the unread bubble.
+            await inPage(`(await import("/pip.js")).closePip(); return "null"`);
+            await see(`document.querySelector(".pip-panel") === null`, "PiP panel unmounted");
+            await inPage(`
+                const { store } = await import("/store.js");
+                store.set({ pip: { ...(store.state.pip ?? { id: 999 }), busy: false, endedAt: Date.now() + 120_000 } });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-bubble") !== null`,
+                "PiP bubble back after closing PiP",
+            );
+
+            // 2. Moving finger before the 250ms threshold cancels the pending hold.
+            await inPage(`
+                const bubble = document.querySelector(".pip-bubble");
+                const rect = bubble.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                bubble.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 12, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                await new Promise((r) => setTimeout(r, 60));
+                window.dispatchEvent(new PointerEvent("pointermove", {
+                    pointerId: 12, pointerType: "touch", isPrimary: true, clientX: x, clientY: y - 30, bubbles: true, cancelable: true,
+                }));
+                await new Promise((r) => setTimeout(r, 260));
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 12, pointerType: "touch", isPrimary: true, clientX: x, clientY: y - 30, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".assistant-overlay") !== null)`,
+                ),
+                false,
+                "moving finger before hold threshold cancels pending hold",
+            );
+
+            // 3. Holding past 250ms starts listening with vibrate(10), and dragging finger away cancels without sending.
+            const requestsBeforeCancel = pipRequests.length;
+            const abortsBefore = await inPage<number>(
+                `return JSON.stringify(window.fakeDictation.aborts)`,
+            );
+
+            await inPage(`
+                const bubble = document.querySelector(".pip-bubble");
+                const rect = bubble.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                window._bubbleStart = { x, y };
+                bubble.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 13, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "holding PiP bubble started Assistant listening",
+            );
+            assert.deepEqual(
+                await inPage<unknown[]>(`return JSON.stringify(window._vibrateCalls)`),
+                [10],
+                "light haptic tick fired when listening started",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["cancelled bubble words", true]]);
+                const { x, y } = window._bubbleStart;
+                window.dispatchEvent(new PointerEvent("pointermove", {
+                    pointerId: 13, pointerType: "touch", isPrimary: true, clientX: x - 110, clientY: y, bubbles: true, cancelable: true,
+                }));
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 13, pointerType: "touch", isPrimary: true, clientX: x - 110, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".assistant-overlay") === null`,
+                "drag away closed Assistant mode",
+            );
+            assert.ok(
+                (await inPage<number>(`return JSON.stringify(window.fakeDictation.aborts)`)) >
+                    abortsBefore,
+                "dictation was aborted on drag away",
+            );
+            assert.equal(
+                pipRequests
+                    .slice(requestsBeforeCancel)
+                    .some((each) => each.includes("cancelled bubble words")),
+                false,
+                "drag-away cancelled words were never sent to PiP",
+            );
+
+            // 4. Hold PiP bubble -> listening -> release sends, and synthetic post-hold click does not open PiP.
+            await inPage(`
+                const { store } = await import("/store.js");
+                store.set({ pip: { ...(store.state.pip ?? { id: 999 }), busy: false, endedAt: Date.now() + 180_000 } });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-bubble") !== null`,
+                "PiP bubble visible for step 4",
+            );
+            await inPage(`
+                const bubble = document.querySelector(".pip-bubble");
+                const rect = bubble.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                window._bubbleStart = { x, y };
+                bubble.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 14, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "second PiP bubble hold entered listening",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["mobile bubble question", true]]);
+                const { x, y } = window._bubbleStart;
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 14, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                // Simulate the browser's synthetic click after touch release: must be suppressed.
+                document.querySelector(".pip-bubble")?.click();
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "release sent and PiP replied in Assistant mode",
+            );
+
+            const sentResult = await inPage<{
+                answer: string;
+                pipPanelOpen: boolean;
+                vibrates: unknown[];
+            }>(`
+                return JSON.stringify({
+                    answer: document.querySelector(".assistant-answer")?.textContent ?? "",
+                    pipPanelOpen: document.querySelector(".pip-panel:not(.leaving)") !== null,
+                    vibrates: window._vibrateCalls,
+                });
+            `);
+
+            assert.match(sentResult.answer, /PiP reply to: mobile bubble question/);
+            assert.equal(
+                sentResult.pipPanelOpen,
+                false,
+                "synthetic click after hold did not open PiP panel",
+            );
+            assert.deepEqual(sentResult.vibrates, [10, 10]);
+        } finally {
+            await inPage(`
+                (await import("/assistant-mode.js")).closeAssistant();
+                (await import("/pip.js")).closePip();
+                (await import("/pip.js")).markPipSeen();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "mobile: hold PipRailButton in Tools starts listening and sends on release, tap still opens PiP",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector('.mobile-rail [data-nav="tools"]') !== null`,
+            "mobile rail ready for PipRailButton hold test",
+        );
+
+        try {
+            await page.click({ selector: '.mobile-rail [data-nav="tools"]' });
+            await see(
+                `document.querySelector(".rail-pip") !== null`,
+                "Tools sheet shows PipRailButton",
+            );
+
+            // 1. Plain touch tap (< 250ms) opens PiP.
+            await inPage(`
+                const btn = document.querySelector(".rail-pip");
+                const rect = btn.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                btn.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 21, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                await new Promise((r) => setTimeout(r, 50));
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 21, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                btn.click();
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-panel:not(.leaving)") !== null`,
+                "tap on PipRailButton opened PiP",
+            );
+            await inPage(`(await import("/pip.js")).closePip(); return "null"`);
+            await see(`document.querySelector(".pip-panel") === null`, "PiP closed");
+            // Wait past back.js's 280ms post-transition tap guard before the next trusted click.
+            await new Promise((r) => setTimeout(r, 320));
+
+            // 2. Press and hold PipRailButton >= 250ms closes Tools sheet, starts listening, and release sends.
+            await page.click({ selector: '.mobile-rail [data-nav="tools"]' });
+            await see(`document.querySelector(".rail-pip") !== null`, "Tools sheet reopened");
+            await inPage(`
+                window._railPipVibrate = [];
+                Object.defineProperty(navigator, "vibrate", {
+                    configurable: true,
+                    value: (pattern) => {
+                        window._railPipVibrate.push(pattern);
+                        return true;
+                    },
+                });
+                const btn = document.querySelector(".rail-pip");
+                const rect = btn.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                window._railPipStart = { x, y };
+                btn.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 22, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "holding PipRailButton started listening",
+            );
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify((await import("/store.js")).store.state.sheet === null)`,
+                ),
+                true,
+                "Tools sheet closed when hold started listening",
+            );
+            assert.deepEqual(
+                await inPage<unknown[]>(`return JSON.stringify(window._railPipVibrate)`),
+                [10],
+                "haptic tick fired on PipRailButton hold",
+            );
+
+            await inPage(`
+                window.fakeDictation.current.emit([["tools rail pip voice", true]]);
+                const { x, y } = window._railPipStart;
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 22, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "PipRailButton release sent and received reply",
+            );
+            assert.match(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector(".assistant-answer")?.textContent ?? "")`,
+                ),
+                /PiP reply to: tools rail pip voice/,
+            );
+        } finally {
+            await inPage(`
+                (await import("/assistant-mode.js")).closeAssistant();
+                (await import("/pip.js")).closePip();
+                (await import("/store.js")).closeSheet();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "mobile: bottom rail Assistant button is always visible, taps open ready, holds talk; desktop mouse unchanged",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".mobile-rail .rail-assistant") !== null`,
+            "Assistant button visible in mobile bottom bar on home screen",
+        );
+
+        try {
+            // Check 44px touch target and single-row alignment with the 4 nav destinations.
+            const homeBar = await inPage<{ height: number; navCount: number; sameRow: boolean }>(`
+                const assistant = document.querySelector(".mobile-rail .rail-assistant");
+                const navs = [...document.querySelectorAll(".mobile-rail [data-nav]")];
+                const aRect = assistant.getBoundingClientRect();
+                return JSON.stringify({
+                    height: aRect.height,
+                    navCount: navs.length,
+                    sameRow: navs.every((el) => Math.abs(el.getBoundingClientRect().y - aRect.y) <= 1),
+                });
+            `);
+
+            assert.ok(
+                homeBar.height >= 44,
+                `Assistant rail button is a 44px+ touch target (got ${homeBar.height})`,
+            );
+            assert.equal(homeBar.navCount, 4, "4 primary nav destinations stay intact");
+            assert.equal(
+                homeBar.sameRow,
+                true,
+                "Assistant button aligns on the same row as nav destinations",
+            );
+
+            // Navigate into a session: Assistant button remains always visible.
+            await page.navigate(`${base}/s/${session}`);
+            await see(
+                `document.querySelector(".mobile-rail .rail-assistant") !== null && document.querySelector(".composer textarea") !== null`,
+                "Assistant button visible in mobile bottom bar inside a session",
+            );
+
+            // 1. Tap opens Assistant mode ready (not listening).
+            await page.click({ selector: ".mobile-rail .rail-assistant" });
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null && document.querySelector(".assistant-hold") !== null`,
+                "tap opened Assistant mode ready",
+            );
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(
+                `document.querySelector(".assistant-overlay") === null`,
+                "closed after tap check",
+            );
+
+            // 2. Touch press-and-hold talks at once and release sends.
+            await inPage(`
+                const btn = document.querySelector(".mobile-rail .rail-assistant");
+                const rect = btn.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                window._railAssistStart = { x, y };
+                btn.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "holding rail Assistant button started listening",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["bottom rail quick talk", true]]);
+                const { x, y } = window._railAssistStart;
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 31, pointerType: "touch", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                // Synthetic click must not reset listening/thinking back to ready.
+                document.querySelector(".mobile-rail .rail-assistant")?.click();
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "rail Assistant hold sent and received reply",
+            );
+            assert.match(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector(".assistant-answer")?.textContent ?? "")`,
+                ),
+                /PiP reply to: bottom rail quick talk/,
+            );
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(
+                `document.querySelector(".assistant-overlay") === null`,
+                "closed after hold check",
+            );
+
+            // 3. Disabling Assistant mode hides the bottom bar button cleanly.
+            await inPage(
+                `(await import("/theme.js")).setPrefs({ assistantMode: false }); return "null"`,
+            );
+            await see(
+                `document.querySelector(".mobile-rail .rail-assistant") === null`,
+                "Assistant rail button hidden when disabled in App settings",
+            );
+            await inPage(
+                `(await import("/theme.js")).setPrefs({ assistantMode: true }); return "null"`,
+            );
+            await see(
+                `document.querySelector(".mobile-rail .rail-assistant") !== null`,
+                "Assistant rail button returns when re-enabled",
+            );
+
+            // 4. Desktop behaviour unchanged: no desktop rail Assistant button, and mouse hold on PiP opens PiP (not Assistant).
+            await page.setViewport(VIEWPORTS.desktop);
+            await see(`document.querySelector(".desktop-rail") !== null`, "desktop rail visible");
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".desktop-rail .rail-assistant") !== null)`,
+                ),
+                false,
+                "desktop rail does not add a mobile Assistant button",
+            );
+
+            await inPage(`
+                const { store } = await import("/store.js");
+                const { closePip } = await import("/pip.js");
+                closePip();
+                store.set({ pip: { ...(store.state.pip ?? { id: 999 }), busy: false, endedAt: Date.now() + 180_000 } });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-bubble") !== null`,
+                "desktop PiP bubble visible",
+            );
+            await inPage(`
+                const bubble = document.querySelector(".pip-bubble");
+                const rect = bubble.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                bubble.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 41, pointerType: "mouse", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                await new Promise((r) => setTimeout(r, 340));
+                window.dispatchEvent(new PointerEvent("pointerup", {
+                    pointerId: 41, pointerType: "mouse", isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+                }));
+                bubble.click();
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".pip-panel:not(.leaving)") !== null`,
+                "mouse hold on desktop PiP bubble still opens PiP",
+            );
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".assistant-overlay") !== null)`,
+                ),
+                false,
+                "mouse hold on PiP never triggers touch hold-to-talk",
+            );
+        } finally {
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ assistantMode: true });
+                (await import("/assistant-mode.js")).closeAssistant();
+                (await import("/pip.js")).closePip();
+                (await import("/pip.js")).markPipSeen();
+                return "null";
+            `);
+        }
+    },
+);
+
+test(
+    "mobile: /?assistant=1 home-screen shortcut opens Assistant mode ready and cleans the URL",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.mobile);
+
+        try {
+            await page.navigate(`${base}/?assistant=1`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null && document.querySelector(".assistant-hold") !== null`,
+                "/?assistant=1 opened Assistant mode in ready state",
+            );
+
+            const cleanUrl = await inPage<{ pathname: string; search: string; phase: string }>(`
+                return JSON.stringify({
+                    pathname: location.pathname,
+                    search: location.search,
+                    phase: document.querySelector(".assistant-overlay")?.dataset.state ?? "",
+                });
+            `);
+
+            assert.equal(
+                cleanUrl.phase,
+                "ready",
+                "shortcut opens ready, never listening without a gesture",
+            );
+            assert.equal(cleanUrl.pathname, "/");
+            assert.equal(cleanUrl.search, "", "?assistant=1 removed via history.replaceState");
+
+            // Unrelated query params and hash stay intact while only `assistant` is stripped.
+            await page.navigate(`${base}/?assistant=1&keep=yes#top`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null`,
+                "/?assistant=1&keep=yes#top opened Assistant mode ready",
+            );
+
+            const kept = await inPage<{ search: string; hash: string }>(`
+                return JSON.stringify({ search: location.search, hash: location.hash });
+            `);
+
+            assert.equal(kept.search, "?keep=yes");
+            assert.equal(kept.hash, "#top");
+        } finally {
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "mobile: Android back closes Assistant mode without breaking the app's own back navigation",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/`);
+        await see(
+            `document.querySelector('.home-list .session-row[data-id="${session}"] .session') !== null`,
+            "home session list loaded on phone",
+        );
+
+        try {
+            // Enter the session with a real tap so history has `/` -> `/s/<session>` and user activation is active.
+            await page.click({
+                selector: `.home-list .session-row[data-id="${session}"] .session`,
+            });
+            await see(
+                `location.pathname === "/s/${session}" && document.querySelector(".mobile-rail .rail-assistant") !== null`,
+                "navigated into session on phone",
+            );
+            // Wait past back.js's 280ms post-navigation tap guard before tapping the bottom bar.
+            await new Promise((r) => setTimeout(r, 320));
+
+            // 1. Open Assistant mode ready -> history layer pushed -> Back closes Assistant and stays in the session.
+            await page.click({ selector: ".mobile-rail .rail-assistant" });
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null && (history.state?.pocket?.layers ?? 0) === 1`,
+                "Assistant opened and pushed a back-stack layer",
+            );
+            await page.evaluate(`history.back()`);
+            await see(
+                `document.querySelector(".assistant-overlay") === null && (history.state?.pocket?.layers ?? 0) === 0`,
+                "Android back closed Assistant mode",
+            );
+            assert.equal(
+                await inPage<string>(`return JSON.stringify(location.pathname)`),
+                `/s/${session}`,
+                "Back stayed in the session rather than leaving it",
+            );
+
+            // 2. Back while actively listening aborts dictation without sending and stays in the session.
+            const requestsBeforeBack = pipRequests.length;
+
+            await new Promise((r) => setTimeout(r, 320));
+            await page.click({ selector: ".mobile-rail .rail-assistant" });
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null && (history.state?.pocket?.layers ?? 0) === 1`,
+                "Assistant reopened with back layer",
+            );
+            await inPage(`
+                const hold = document.querySelector(".assistant-hold");
+                hold.dispatchEvent(new PointerEvent("pointerdown", {
+                    pointerId: 51, pointerType: "touch", isPrimary: true, button: 0, clientX: 195, clientY: 740, bubbles: true, cancelable: true,
+                }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening started before back",
+            );
+            await inPage(
+                `window.fakeDictation.current.emit([["aborted by android back", true]]); return "null"`,
+            );
+            await page.evaluate(`history.back()`);
+            await see(
+                `document.querySelector(".assistant-overlay") === null && (history.state?.pocket?.layers ?? 0) === 0`,
+                "Back closed Assistant while listening",
+            );
+            assert.equal(
+                await inPage<string>(`return JSON.stringify(location.pathname)`),
+                `/s/${session}`,
+                "Back while listening still stays in the session",
+            );
+            assert.equal(
+                pipRequests
+                    .slice(requestsBeforeBack)
+                    .some((each) => each.includes("aborted by android back")),
+                false,
+                "Back while listening cancelled without sending",
+            );
+
+            // 3. Closing Assistant via the close button pops its layer cleanly, so the next Back returns to `/`.
+            await new Promise((r) => setTimeout(r, 320));
+            await page.click({ selector: ".mobile-rail .rail-assistant" });
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null && (history.state?.pocket?.layers ?? 0) === 1`,
+                "Assistant opened before × close",
+            );
+            await new Promise((r) => setTimeout(r, 320));
+            await page.click({ selector: ".assistant-close" });
+            await see(
+                `document.querySelector(".assistant-overlay") === null && (history.state?.pocket?.layers ?? 0) === 0`,
+                "× closed Assistant and popped its history entry",
+            );
+
+            // One single Back now navigates cleanly from `/s/<session>` back to `/`!
+            await page.evaluate(`history.back()`);
+            await see(
+                `location.pathname === "/" && document.querySelector('.home-list .session-row[data-id="${session}"]') !== null`,
+                "app's own Back navigation returned cleanly to the session list",
+            );
+        } finally {
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+        }
+    },
+);
