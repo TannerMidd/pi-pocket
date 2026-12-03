@@ -1,6 +1,7 @@
-// Spoken replies through an extension's browser module (`pocket.speech`), and plain-text conversion from Markdown.
-// Pure module with no imports, so `extension-ui.js`, `assistant-mode.js`, sheets, and Node unit tests can share it
-// without import cycles.
+// Spoken replies through an extension's browser module (`pocket.speech`), and plain text for speech from Markdown, read
+// with `marked`'s lexer (the parser that draws the answer). Imports only `marked`, so `extension-ui.js`,
+// `assistant-state.js`, and Node unit tests share it without import cycles.
+import { Lexer } from "marked";
 
 /** What modules added (`pocket.speech`), first in the server's order first: set by `extension-ui.js`, once. */
 let provided = () => [];
@@ -24,116 +25,214 @@ export function unlockSpeech() {
     }
 }
 
-const ENTITIES = {
-    "&amp;": "&",
-    "&lt;": "<",
-    "&gt;": ">",
-    "&quot;": '"',
-    "&#39;": "'",
-    "&nbsp;": " ",
+/** Entities the lexer leaves as they are, and common ones a model writes. */
+const NAMED = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+    hellip: "…",
+    mdash: "—",
+    ndash: "–",
+    lsquo: "‘",
+    rsquo: "’",
+    ldquo: "“",
+    rdquo: "”",
+    copy: "©",
+    reg: "®",
+    trade: "™",
+    times: "×",
+    middot: "·",
+    bull: "•",
+    rarr: "→",
+    larr: "←",
 };
 
-/**
- * Convert PiP's Markdown reply to plain text for speech output: fenced code blocks become `(code)`, links become their
- * visible text, Markdown formatting is stripped, and the result is capped at `maxChars` (about 2,000 characters).
- */
-export function markdownToSpeechText(markdown, maxChars = 2000) {
-    let text = String(markdown ?? "");
+function decodeEntities(text) {
+    return text.replace(
+        /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]{2,8}));/g,
+        (entity, dec, hex, name) => {
+            if (name !== undefined) {
+                return NAMED[name] ?? entity;
+            }
 
-    if (text.trim() === "") {
+            const code = dec === undefined ? parseInt(hex, 16) : Number(dec);
+
+            return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+        },
+    );
+}
+
+/** Remove `<script>` and `<style>` elements with what is in them, in one pass: an unclosed one goes to the end. */
+function withoutScripts(text) {
+    const lower = text.toLowerCase();
+    let out = "";
+    let at = 0;
+
+    for (;;) {
+        const script = lower.indexOf("<script", at);
+        const style = lower.indexOf("<style", at);
+        const start = script === -1 ? style : style === -1 ? script : Math.min(script, style);
+
+        if (start === -1) {
+            return out + text.slice(at);
+        }
+
+        const close = lower.indexOf(start === script ? "</script" : "</style", start);
+
+        out += text.slice(at, start);
+
+        if (close === -1) {
+            return out;
+        }
+
+        const end = lower.indexOf(">", close);
+
+        at = end === -1 ? text.length : end + 1;
+    }
+}
+
+/** Tags that end a line when read aloud; other tags go without a pause. */
+const BREAKS =
+    /^\/?(?:br|p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol|section|article|details|summary)\b/i;
+
+/** HTML as its text, in one pass: tags go (a line break for block tags), and a `<` without a `>` stays as text. */
+function htmlText(html) {
+    let out = "";
+    let at = 0;
+
+    for (;;) {
+        const open = html.indexOf("<", at);
+
+        if (open === -1) {
+            return out + html.slice(at);
+        }
+
+        const close = html.indexOf(">", open + 1);
+
+        // No `>` after this `<`: none after a later one either, so the rest is text.
+        if (close === -1) {
+            return out + html.slice(at);
+        }
+
+        const tag = html.slice(open + 1, close);
+
+        out += html.slice(at, open);
+
+        if (/^[A-Za-z/!]/.test(tag)) {
+            out += BREAKS.test(tag) ? "\n" : "";
+        } else {
+            out += html.slice(open, close + 1);
+        }
+
+        at = close + 1;
+    }
+}
+
+/** Inline tokens as words. */
+function inline(tokens) {
+    let out = "";
+
+    for (const token of tokens ?? []) {
+        switch (token.type) {
+            case "checkbox":
+                break;
+            case "br":
+                out += "\n";
+                break;
+            case "html":
+                out += htmlText(token.text ?? "");
+                break;
+            case "image":
+                out += token.text ?? "";
+                break;
+            case "codespan":
+            case "escape":
+                out += (token.text ?? "").replace(/\n/g, " ");
+                break;
+            default:
+                // A line break inside a paragraph is a space; `<br>` above is the one that ends a line.
+                out += Array.isArray(token.tokens)
+                    ? inline(token.tokens)
+                    : (token.text ?? "").replace(/\n/g, " ");
+        }
+    }
+
+    return out;
+}
+
+/** Block tokens as paragraphs of words; a list item or a table row is a line of its own. */
+function blocks(tokens) {
+    const out = [];
+
+    for (const token of tokens ?? []) {
+        switch (token.type) {
+            case "space":
+            case "def":
+            case "hr":
+            case "checkbox":
+                break;
+            case "code":
+                out.push("(code)");
+                break;
+            case "html":
+                out.push(htmlText(token.text ?? ""));
+                break;
+            case "blockquote":
+                out.push(...blocks(token.tokens));
+                break;
+            case "list":
+                out.push(
+                    (token.items ?? []).map((item) => blocks(item.tokens).join(" ")).join("\n"),
+                );
+                break;
+
+            case "table": {
+                const row = (cells) =>
+                    cells
+                        .map((cell) => inline(cell.tokens).trim())
+                        .filter((cell) => cell !== "")
+                        .join(", ");
+
+                out.push([row(token.header ?? []), ...(token.rows ?? []).map(row)].join("\n"));
+                break;
+            }
+
+            default:
+                out.push(Array.isArray(token.tokens) ? inline(token.tokens) : (token.text ?? ""));
+        }
+    }
+
+    return out;
+}
+
+/**
+ * PiP's Markdown as plain text to speak: code blocks become "(code)", links and images their words, formatting and HTML
+ * go, entities are decoded, and the result is capped at `maxChars` (about 2,000 characters).
+ */
+export function speechText(markdown, maxChars = 2000) {
+    const source = withoutScripts(
+        String(markdown ?? "")
+            .replace(/\r\n?/g, "\n")
+            .replace(/<\/?session-output>/g, "\n"),
+    );
+
+    if (source.trim() === "") {
         return "";
     }
 
-    // Strip internal fencing tags that PiP's replies can contain.
-    text = text.replace(/<\/?session-output>/g, "\n");
-    // Normalize line endings.
-    text = text.replace(/\r\n?/g, "\n");
-
-    // Replace fenced code blocks (``` or ~~~, including an unclosed fence at the end) with "(code)".
-    text = text.replace(
-        /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g,
-        "$1(code)\n",
-    );
-
-    // Remove link reference definitions (`[ref]: https://...`).
-    text = text.replace(/^[ \t]*\[[^\]]+\]:[ \t]+\S+(?:[ \t]+["'(][^"')\n]*["')])?[ \t]*$/gm, "");
-
-    // Replace images `![alt](url)` with their alt text (or empty).
-    text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
-    text = text.replace(/!\[([^\]]*)\]\[[^\]]*\]/g, "$1");
-
-    // Replace Markdown links `[text](url)` and `[text][ref]` with their link text.
-    text = text.replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))*(?:\s+"[^"]*")?\)/g, "$1");
-    text = text.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
-
-    // Replace inline code backticks while keeping the code text inside.
-    text = text.replace(/`+([^`\n]+?)`+/g, "$1");
-
-    // Strip HTML tags and decode basic entities.
-    text = text.replace(/<[^>]+>/g, " ");
-    text = text.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (entity) => ENTITIES[entity] ?? entity);
-
-    // Strip block-level Markdown markers line by line.
-    const lines = text.split("\n").map((line) => {
-        // Horizontal rules and Markdown table separator rows.
-        if (/^[ \t]*(?:[-*_][ \t]*){3,}$/.test(line) || /^[ \t]*\|?[\s:|-]+\|?[ \t]*$/.test(line)) {
-            return "";
-        }
-
-        let clean = line;
-
-        // Blockquotes (possibly nested).
-        clean = clean.replace(/^[ \t]*(?:>[ \t]?)+/, "");
-        // Headings.
-        clean = clean.replace(/^[ \t]*#{1,6}[ \t]+/, "");
-        // Task list checkboxes.
-        clean = clean.replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/, "");
-        // Bullet and ordered list markers.
-        clean = clean.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/, "");
-
-        // Table cell pipes into clean pauses.
-        if (clean.includes("|")) {
-            clean = clean
-                .replace(/^\s*\|/, "")
-                .replace(/\|\s*$/, "")
-                .replace(/\s*\|\s*/g, ", ");
-        }
-
-        // Emphasis, bold, and strikethrough (preserve underscores inside words like foo_bar).
-        clean = clean.replace(/\*\*([^*]+)\*\*/g, "$1");
-        clean = clean.replace(/__([^_]+)__/g, "$1");
-        clean = clean.replace(/~~([^~]+)~~/g, "$1");
-        clean = clean.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1$2");
-        clean = clean.replace(/(^|[^\w_])_([^_\n]+)_(?=$|[^\w_])/g, "$1$2");
-        // Unescape common backslash-escaped punctuation.
-        clean = clean.replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, "$1");
-
-        return clean.trim();
-    });
-
-    // Collapse empty runs and excessive spaces while preserving paragraph breaks as clean pauses.
-    const paragraphs = [];
-    let current = [];
-
-    for (const line of lines) {
-        if (line === "") {
-            if (current.length > 0) {
-                paragraphs.push(current.join(" "));
-                current = [];
-            }
-        } else {
-            current.push(line);
-        }
-    }
-
-    if (current.length > 0) {
-        paragraphs.push(current.join(" "));
-    }
-
-    let plain = paragraphs
-        .join("\n\n")
-        .replace(/[ \t]{2,}/g, " ")
-        .trim();
+    const paragraphs = blocks(new Lexer({ gfm: true }).lex(source))
+        .map((paragraph) =>
+            decodeEntities(paragraph)
+                .split("\n")
+                .map((line) => line.replace(/\s+/g, " ").trim())
+                .filter((line) => line !== "")
+                .join("\n"),
+        )
+        .filter((paragraph) => paragraph !== "");
+    let plain = paragraphs.join("\n\n");
 
     if (plain.length > maxChars) {
         const limit = Math.max(1, maxChars - 1);
