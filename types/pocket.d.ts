@@ -1552,6 +1552,9 @@ export interface ConversationWebRequest extends WebRequest {
 
 /**
  * Answers a route's requests. The value it returns goes back as JSON (`undefined` as `{}`).
+ * Since 0.32.0 (experimental), a handler can also return a Web `Response` to stream binary or chunked data; only
+ * `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded and `3xx` statuses are
+ * refused with a `500`.
  * @since 0.14.0
  */
 export type WebHandler = (request: WebRequest) => unknown;

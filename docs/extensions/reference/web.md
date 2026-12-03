@@ -262,6 +262,8 @@ Since 0.14.0 · Stable
 
 Answers the requests of a route. The value that it returns goes back as JSON, and `undefined` goes back as `{}`. It can be async.
 
+Since 0.32.0 · Experimental: a handler can also return a Web `Response` to stream binary or chunked data. Only `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded (`x-content-type-options: nosniff` is always set), `3xx` redirect statuses are refused with a `500`, and disconnecting cancels the stream.
+
 ### `WebRequest`
 
 ```ts

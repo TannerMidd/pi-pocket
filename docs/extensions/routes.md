@@ -37,6 +37,16 @@ web.route("GET", "items/:id", ({ params }) => {
 
 What the handler returns goes back as JSON. `undefined` goes back as `{}`.
 
+### Streaming a `Response`
+
+Since 0.32.0 · Experimental
+
+A route handler can return a Web `Response` (including one backed by a `ReadableStream`) to stream binary or chunked data directly to the browser.
+
+- Only `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded (`cache-control` defaults to `no-store`, `content-type` defaults to `application/octet-stream`, and `x-content-type-options: nosniff` is always set). Other headers such as `set-cookie`, `www-authenticate`, `clear-site-data`, `location`, `content-length`, and `content-encoding` are dropped.
+- A `3xx` redirect status is refused with a `500` error (the owner sees why; other people see only that the extension failed).
+- When the browser disconnects, `request.signal` aborts and the response stream is cancelled. If the stream errors after headers are sent, the server logs the error and closes that connection.
+
 ## Bind a source conversation
 
 Since 0.16.0, use a distinct capability for routes that start work from a conversation:

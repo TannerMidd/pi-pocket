@@ -156,7 +156,7 @@ export async function extensionRoute(
     }
 
     if (result instanceof Response) {
-        await sendResponse(response, result, clientCancelled.signal, part.file);
+        await sendResponse(response, result, clientCancelled.signal, part.file, user);
 
         return;
     }
@@ -196,15 +196,37 @@ function waitForDrain(response: ServerResponse, signal: AbortSignal): Promise<vo
     });
 }
 
+const ALLOWED_STREAM_HEADERS = new Set(["content-type", "content-disposition", "cache-control"]);
+
+function allowedStreamHeader(name: string): boolean {
+    return (
+        ALLOWED_STREAM_HEADERS.has(name) ||
+        (name.startsWith("x-") && name !== "x-content-type-options")
+    );
+}
+
 /** Stream a Web `Response` returned by an extension route handler, stopping promptly if the client disconnects. */
 async function sendResponse(
     response: ServerResponse,
     webResponse: Response,
     signal: AbortSignal,
     file: string,
+    user: User,
 ): Promise<void> {
     if (signal.aborted || response.destroyed) {
         await webResponse.body?.cancel().catch(() => {});
+
+        return;
+    }
+
+    if (webResponse.status >= 300 && webResponse.status < 400) {
+        await webResponse.body?.cancel().catch(() => {});
+        failed(
+            response,
+            new Error(`a route cannot return a 3xx redirect response (got ${webResponse.status})`),
+            file,
+            user,
+        );
 
         return;
     }
@@ -223,12 +245,7 @@ async function sendResponse(
     webResponse.headers.forEach((value, key) => {
         const lower = key.toLowerCase();
 
-        if (
-            lower === "set-cookie" ||
-            lower === "transfer-encoding" ||
-            lower === "connection" ||
-            lower === "keep-alive"
-        ) {
+        if (!allowedStreamHeader(lower)) {
             return;
         }
 
