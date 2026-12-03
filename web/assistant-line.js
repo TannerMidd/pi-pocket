@@ -1,5 +1,5 @@
 // Assistant mode's full-width Canvas 2D waveform: layered accent strands driven by voice level, output level, and
-// state physics on a single requestAnimationFrame loop that runs only while Assistant mode is mounted (and stays
+// state physics on a single requestAnimationFrame loop that eases to a still frame and stops while idle (and stays
 // completely still under reduced motion).
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
@@ -16,10 +16,10 @@ const STRANDS = 4;
 const ENTER_DELAY_MS = 72;
 
 const TARGET = {
-    exit: { amp: 0, think: 1, mirror: 0, spread: 0, speed: 0.3, reveal: 0, glow: 0 },
-    ready: { amp: 0.04, think: 1, mirror: 0, spread: 0.45, speed: 0.35, reveal: 1, glow: 0.12 },
-    "no-hush": { amp: 0.025, think: 1, mirror: 0, spread: 0.3, speed: 0.2, reveal: 1, glow: 0.08 },
-    error: { amp: 0.03, think: 1, mirror: 0, spread: 0.35, speed: 0.25, reveal: 1, glow: 0.1 },
+    exit: { amp: 0, think: 1, mirror: 0, spread: 0, speed: 0, reveal: 0, glow: 0 },
+    ready: { amp: 0.04, think: 1, mirror: 0, spread: 0.45, speed: 0, reveal: 1, glow: 0.12 },
+    "no-hush": { amp: 0.025, think: 1, mirror: 0, spread: 0.3, speed: 0, reveal: 1, glow: 0.08 },
+    error: { amp: 0.03, think: 1, mirror: 0, spread: 0.35, speed: 0, reveal: 1, glow: 0.1 },
     listening: { amp: 0.06, think: 0, mirror: 0, spread: 1, speed: 1, reveal: 1, glow: 0.2 },
     transcribing: {
         amp: 0.1,
@@ -33,8 +33,10 @@ const TARGET = {
     thinking: { amp: 0.26, think: 1, mirror: 0, spread: 0.7, speed: 0.75, reveal: 1, glow: 0.35 },
     answering: { amp: 0.07, think: 1, mirror: 0, spread: 0.5, speed: 0.5, reveal: 1, glow: 0.2 },
     speaking: { amp: 0.05, think: 0, mirror: 1, spread: 0.6, speed: 0.8, reveal: 1, glow: 0.2 },
-    done: { amp: 0.035, think: 1, mirror: 0, spread: 0.4, speed: 0.3, reveal: 1, glow: 0.1 },
+    done: { amp: 0.035, think: 1, mirror: 0, spread: 0.4, speed: 0, reveal: 1, glow: 0.1 },
 };
+
+const IDLE_STATES = new Set(["exit", "ready", "no-hush", "error", "done"]);
 
 const REDUCED_ALPHA = {
     exit: 0,
@@ -160,13 +162,16 @@ function drawStillLine(ctx, W, H, dpr, palette) {
 
 /**
  * Full-width Canvas 2D line + soft radial halo.
- * Runs one requestAnimationFrame loop while mounted in full motion; draws a static line with CSS opacity cross-fades
- * in reduced motion (no rAF loop). Always stops cleanly on unmount.
+ * Runs one requestAnimationFrame loop in full motion that eases to a still frame and stops once an idle state settles
+ * (restarting on the next state change or audio level); draws a static line with CSS opacity cross-fades in reduced
+ * motion (no rAF loop). Always stops cleanly on unmount.
  */
-export function VoiceLine({ visualState, overlayRef }) {
+export function VoiceLine({ visualState, holdRef }) {
     const canvasRef = useRef(null);
+    const haloRef = useRef(null);
     const probeRef = useRef(null);
     const stateRef = useRef(visualState);
+    const wakeRef = useRef(null);
     const [reduced, setReduced] = useState(isReducedMotion);
 
     stateRef.current = visualState;
@@ -189,6 +194,13 @@ export function VoiceLine({ visualState, overlayRef }) {
         };
     }, []);
 
+    // Wake an idled full-motion loop whenever the visual state changes.
+    useEffect(() => {
+        if (!reduced) {
+            wakeRef.current?.();
+        }
+    }, [reduced, visualState]);
+
     // In reduced motion, update the still line's opacity directly when state changes (cross-fades via CSS).
     useEffect(() => {
         if (!reduced) {
@@ -196,15 +208,19 @@ export function VoiceLine({ visualState, overlayRef }) {
         }
 
         const canvas = canvasRef.current;
-        const overlay = overlayRef.current;
+        const halo = haloRef.current;
+        const hold = holdRef?.current;
 
         if (canvas) {
             canvas.style.opacity = String(REDUCED_ALPHA[visualState] ?? 0.45);
         }
 
-        if (overlay) {
-            overlay.style.setProperty("--lvl", "0");
-            overlay.style.setProperty("--glow", "0");
+        if (halo) {
+            halo.style.setProperty("--glow", "0");
+        }
+
+        if (hold) {
+            hold.style.setProperty("--lvl", "0");
         }
     }, [reduced, visualState]);
 
@@ -232,22 +248,26 @@ export function VoiceLine({ visualState, overlayRef }) {
         let H = 0;
         let dpr = 1;
         let palette = readPalette(probe, tinyCtx);
+        let redrawIdle = null;
 
         const refreshColors = () => {
             palette = readPalette(probe, tinyCtx);
 
             if (reduced) {
                 drawStillLine(ctx, W, H, dpr, palette);
+            } else {
+                redrawIdle?.();
             }
         };
 
         const resize = () => {
-            dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
             const rect = canvas.getBoundingClientRect();
-            const nextW = Math.max(0, Math.round(rect.width * dpr));
-            const nextH = Math.max(0, Math.round(rect.height * dpr));
+            const nextW = Math.max(0, Math.round(rect.width * nextDpr));
+            const nextH = Math.max(0, Math.round(rect.height * nextDpr));
 
-            if (nextW !== W || nextH !== H) {
+            if (nextW !== W || nextH !== H || nextDpr !== dpr) {
+                dpr = nextDpr;
                 W = nextW;
                 H = nextH;
                 canvas.width = W;
@@ -256,6 +276,8 @@ export function VoiceLine({ visualState, overlayRef }) {
 
             if (reduced) {
                 drawStillLine(ctx, W, H, dpr, palette);
+            } else {
+                redrawIdle?.();
             }
         };
 
@@ -263,6 +285,25 @@ export function VoiceLine({ visualState, overlayRef }) {
 
         resizeObserver.observe(canvas);
         resize();
+
+        // Watch for monitor/zoom devicePixelRatio changes that leave CSS box dimensions unchanged.
+        let dprMedia = null;
+
+        const onDprChange = () => {
+            resize();
+            watchDpr();
+        };
+
+        const watchDpr = () => {
+            dprMedia?.removeEventListener?.("change", onDprChange);
+            dprMedia =
+                typeof matchMedia === "function"
+                    ? matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+                    : null;
+            dprMedia?.addEventListener?.("change", onDprChange, { once: true });
+        };
+
+        watchDpr();
 
         const themeObserver = new MutationObserver(refreshColors);
 
@@ -272,10 +313,12 @@ export function VoiceLine({ visualState, overlayRef }) {
         });
 
         if (reduced) {
+            wakeRef.current = null;
             canvas.style.opacity = String(REDUCED_ALPHA[stateRef.current] ?? 0.45);
             drawStillLine(ctx, W, H, dpr, palette);
 
             return () => {
+                dprMedia?.removeEventListener?.("change", onDprChange);
                 resizeObserver.disconnect();
                 themeObserver.disconnect();
             };
@@ -289,16 +332,6 @@ export function VoiceLine({ visualState, overlayRef }) {
         let outLive = hasOutputLevel();
         let outAt = performance.now();
 
-        const unsubVoice = subscribeVoiceLevel((value) => {
-            voiceTarget = value;
-            voiceAt = performance.now();
-        });
-        const unsubOut = subscribeOutputLevel((value, active) => {
-            outTarget = value;
-            outLive = active;
-            outAt = performance.now();
-        });
-
         const P = { amp: 0, think: 0, mirror: 0, spread: 1, speed: 1, reveal: 0, glow: 0 };
         let ph = 0;
         let level = 0;
@@ -307,6 +340,27 @@ export function VoiceLine({ visualState, overlayRef }) {
         let colorsCountdown = 45;
         let rafId = 0;
         let stopped = false;
+        let lastLvlEl = null;
+        let lastLvl = "";
+        let lastGlowEl = null;
+        let lastGlow = "";
+
+        const writeStyleVars = (lvlStr, glowStr) => {
+            const hold = holdRef?.current;
+            const halo = haloRef.current;
+
+            if (hold && (hold !== lastLvlEl || lvlStr !== lastLvl)) {
+                hold.style.setProperty("--lvl", lvlStr);
+                lastLvlEl = hold;
+                lastLvl = lvlStr;
+            }
+
+            if (halo && (halo !== lastGlowEl || glowStr !== lastGlow)) {
+                halo.style.setProperty("--glow", glowStr);
+                lastGlowEl = halo;
+                lastGlow = glowStr;
+            }
+        };
 
         const drawFrame = () => {
             ctx.clearRect(0, 0, W, H);
@@ -385,6 +439,7 @@ export function VoiceLine({ visualState, overlayRef }) {
                 return;
             }
 
+            rafId = 0;
             const dt = Math.min(64, Math.max(0, now - last));
 
             last = now;
@@ -444,35 +499,92 @@ export function VoiceLine({ visualState, overlayRef }) {
             P.reveal += (revealTarget - P.reveal) * kr;
             ph += (dt / 1000) * P.speed * (state === "listening" ? 0.8 + level * 0.9 : 1);
 
-            const overlay = overlayRef.current;
+            const settled =
+                IDLE_STATES.has(state) &&
+                (state === "exit" || rt >= ENTER_DELAY_MS) &&
+                Math.abs(P.speed) < 0.01 &&
+                Math.abs(P.amp - T.amp) < 0.002 &&
+                Math.abs(P.think - T.think) < 0.005 &&
+                Math.abs(P.mirror - T.mirror) < 0.005 &&
+                Math.abs(P.spread - T.spread) < 0.005 &&
+                Math.abs(P.glow - T.glow) < 0.005 &&
+                Math.abs(P.reveal - revealTarget) < 0.008 &&
+                level < 0.005;
 
-            if (overlay) {
-                overlay.style.setProperty("--lvl", state === "listening" ? level.toFixed(3) : "0");
-                const glowVal =
-                    P.glow + (state === "listening" || state === "speaking" ? level * 0.6 : 0);
+            if (settled) {
+                P.amp = T.amp;
+                P.think = T.think;
+                P.mirror = T.mirror;
+                P.spread = T.spread;
+                P.speed = 0;
+                P.glow = T.glow;
+                P.reveal = revealTarget;
+                level = 0;
+                writeStyleVars("0", T.glow.toFixed(3));
+                drawFrame();
 
-                overlay.style.setProperty("--glow", glowVal.toFixed(3));
+                return;
             }
 
+            const glowVal =
+                P.glow + (state === "listening" || state === "speaking" ? level * 0.6 : 0);
+
+            writeStyleVars(state === "listening" ? level.toFixed(3) : "0", glowVal.toFixed(3));
             drawFrame();
             rafId = requestAnimationFrame(frame);
         };
+
+        const wake = () => {
+            if (!stopped && rafId === 0) {
+                last = performance.now();
+                rafId = requestAnimationFrame(frame);
+            }
+        };
+
+        redrawIdle = () => {
+            if (!stopped && rafId === 0) {
+                drawFrame();
+            }
+        };
+
+        wakeRef.current = wake;
+
+        const unsubVoice = subscribeVoiceLevel((value) => {
+            voiceTarget = value;
+            voiceAt = performance.now();
+
+            if (value > 0) {
+                wake();
+            }
+        });
+        const unsubOut = subscribeOutputLevel((value, active) => {
+            outTarget = value;
+            outLive = active;
+            outAt = performance.now();
+
+            if (active || value > 0) {
+                wake();
+            }
+        });
 
         rafId = requestAnimationFrame(frame);
 
         return () => {
             stopped = true;
+            wakeRef.current = null;
+            redrawIdle = null;
             cancelAnimationFrame(rafId);
             rafId = 0;
             unsubVoice();
             unsubOut();
+            dprMedia?.removeEventListener?.("change", onDprChange);
             resizeObserver.disconnect();
             themeObserver.disconnect();
         };
     }, [reduced]);
 
     return html`<div class="assistant-line-wrap" data-part="assistant-line">
-        <div class="assistant-halo" aria-hidden="true"></div>
+        <div class="assistant-halo" ref=${haloRef} aria-hidden="true"></div>
         <canvas class="assistant-line" ref=${canvasRef} aria-hidden="true"></canvas>
         <i class="assistant-color-probe" ref=${probeRef} aria-hidden="true"></i>
     </div>`;

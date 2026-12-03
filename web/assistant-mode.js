@@ -123,7 +123,6 @@ function HintContent({ visualState }) {
 }
 
 function AssistantOverlay({ snap, leaving }) {
-    const overlayRef = useRef(null);
     const stageRef = useRef(null);
     const readingRef = useRef(null);
     const holdRef = useRef(null);
@@ -275,6 +274,12 @@ function AssistantOverlay({ snap, leaving }) {
     };
 
     const openInPip = () => {
+        const appRoot = document.querySelector('.layout[data-part="app"]');
+
+        if (appRoot) {
+            appRoot.inert = false;
+        }
+
         closeAssistant();
         openPip();
     };
@@ -349,7 +354,6 @@ function AssistantOverlay({ snap, leaving }) {
             : "Hold to talk";
 
     return html`<div
-        ref=${overlayRef}
         class=${`assistant-overlay ${isOpen ? "is-open" : ""} ${leaving ? "leaving" : ""} ${isReading ? "is-reading" : ""} ${isListening ? "is-listening" : ""}`}
         data-part="assistant-overlay"
         data-state=${phase}
@@ -421,7 +425,7 @@ function AssistantOverlay({ snap, leaving }) {
                 }
             </div>
 
-            <${VoiceLine} visualState=${canvasState} overlayRef=${overlayRef} />
+            <${VoiceLine} visualState=${canvasState} holdRef=${holdRef} />
 
             <div
                 class="assistant-reading"
@@ -590,27 +594,34 @@ export function AssistantHost() {
     const [kept, leaving] = usePresence(open ? snap : null, leaveMs);
     const active = open ? snap : kept;
 
-    // Recede the app root while Assistant mode shows, and glide it back in reverse order when closing.
+    // Recede the app workspace via `<html data-assistant="open" | "closing">` (safe from Preact class diffs on
+    // `.layout`), and mark `.layout` inert while Assistant mode shows so screen readers and focus cannot reach behind.
     useLayoutEffect(() => {
+        const root = document.documentElement;
         const appRoot = document.querySelector('.layout[data-part="app"]');
-
-        if (!appRoot) {
-            return undefined;
-        }
-
         let restoreTimer = null;
 
         if (open) {
-            appRoot.classList.remove("assistant-restoring");
-            appRoot.classList.add("assistant-receded");
-        } else if (appRoot.classList.contains("assistant-receded")) {
-            appRoot.classList.remove("assistant-receded");
-            appRoot.classList.add("assistant-restoring");
-            const restoreMs = motionLevel() === "reduced" ? 200 : 480;
+            root.dataset.assistant = "open";
 
-            restoreTimer = setTimeout(() => {
-                appRoot.classList.remove("assistant-restoring");
-            }, restoreMs);
+            if (appRoot) {
+                appRoot.inert = true;
+            }
+        } else {
+            if (appRoot) {
+                appRoot.inert = false;
+            }
+
+            if (root.dataset.assistant === "open") {
+                root.dataset.assistant = "closing";
+                const restoreMs = motionLevel() === "reduced" ? 200 : 480;
+
+                restoreTimer = setTimeout(() => {
+                    if (root.dataset.assistant === "closing") {
+                        delete root.dataset.assistant;
+                    }
+                }, restoreMs);
+            }
         }
 
         return () => {
@@ -624,7 +635,11 @@ export function AssistantHost() {
         () => () => {
             const appRoot = document.querySelector('.layout[data-part="app"]');
 
-            appRoot?.classList.remove("assistant-receded", "assistant-restoring");
+            if (appRoot) {
+                appRoot.inert = false;
+            }
+
+            delete document.documentElement.dataset.assistant;
         },
         [],
     );

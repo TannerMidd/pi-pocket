@@ -246,6 +246,18 @@ before(async () => {
             ]);
         }
 
+        if (text.includes("unread dot check")) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 200));
+
+            return fauxAssistantMessage([fauxText("Reply for unread dot verification.")]);
+        }
+
+        if (text.includes("slow plain thinking")) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 350));
+
+            return fauxAssistantMessage([fauxText("Plain reply after thinking briefly.")]);
+        }
+
         if (text.includes("markdown")) {
             return fauxAssistantMessage([
                 fauxText(
@@ -1693,7 +1705,7 @@ test("phone press-and-hold button works from Menu at 390x844", real, async () =>
 });
 
 test(
-    "app root recedes while overlay shows, loses receded class on close, and canvas rAF stops when closed or reduced",
+    "html[data-assistant] survives .layout re-renders, app is inert and background shortcuts are ignored, and canvas rAF stops when closed or reduced",
     real,
     async () => {
         await page.setViewport(VIEWPORTS.desktop);
@@ -1733,11 +1745,15 @@ test(
                 return "null";
             `);
 
-            const beforeOpen = await inPage<boolean>(
-                `return JSON.stringify(document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false)`,
-            );
+            const beforeOpen = await inPage<{ attr: string | null; inert: boolean }>(`
+                return JSON.stringify({
+                    attr: document.documentElement.dataset.assistant ?? null,
+                    inert: Boolean(document.querySelector('[data-part="app"]')?.inert),
+                });
+            `);
 
-            assert.equal(beforeOpen, false, "app root must not be receded before opening");
+            assert.equal(beforeOpen.attr, null, "html[data-assistant] unset before opening");
+            assert.equal(beforeOpen.inert, false, "app root must not be inert before opening");
 
             await inPage(`(await import("/assistant-mode.js")).openAssistant(); return "null"`);
             await see(
@@ -1745,29 +1761,73 @@ test(
                 "overlay opened in ready state",
             );
 
-            // Let a few canvas animation frames execute.
-            await inPage(`await new Promise((resolve) => setTimeout(resolve, 140)); return "null"`);
+            // Force Preact to rewrite `.layout`'s `class` attribute while open (e.g., toggling filing).
+            await inPage(`
+                const { store } = await import("/store.js");
+                store.set({ filesOpen: true });
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                return "null";
+            `);
+
+            // Try background app shortcuts while open: Mod+K (Launcher), Alt+A (PiP), Mod+F (Find), and ?.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true }));
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", altKey: true, bubbles: true, cancelable: true }));
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, bubbles: true, cancelable: true }));
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                return "null";
+            `);
 
             const whileOpen = await inPage<{
-                receded: boolean;
+                attr: string | null;
+                appInert: boolean;
+                overlayInert: boolean;
+                layoutHasFiling: boolean;
+                paneOpacity: string;
+                launcherOpen: boolean;
+                pipOpen: boolean;
+                sheetType: string | null;
                 hasCanvas: boolean;
                 canvasWidth: number;
                 rafRan: number;
             }>(`
+                const { store } = await import("/store.js");
+                const app = document.querySelector('[data-part="app"]');
+                const pane = document.querySelector('[data-part="pane"]');
+                const overlay = document.querySelector(".assistant-overlay");
                 const canvas = document.querySelector("canvas.assistant-line");
                 return JSON.stringify({
-                    receded: document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false,
+                    attr: document.documentElement.dataset.assistant ?? null,
+                    appInert: Boolean(app?.inert),
+                    overlayInert: Boolean(overlay?.closest("[inert]")),
+                    layoutHasFiling: Boolean(app?.classList.contains("filing")),
+                    paneOpacity: pane ? getComputedStyle(pane).opacity : "",
+                    launcherOpen: Boolean(store.state.launcher),
+                    pipOpen: Boolean(store.state.pipOpen),
+                    sheetType: store.state.sheet?.type ?? null,
                     hasCanvas: canvas !== null,
                     canvasWidth: canvas?.width ?? 0,
                     rafRan: window.__rafRan,
                 });
             `);
 
+            assert.equal(whileOpen.attr, "open", "html gets data-assistant='open' while open");
             assert.equal(
-                whileOpen.receded,
+                whileOpen.layoutHasFiling,
                 true,
-                "app root gets receded class while overlay shows",
+                "Preact rewrote .layout class while overlay remained open",
             );
+            assert.equal(
+                whileOpen.paneOpacity,
+                "0",
+                "app pane stays receded after .layout class rewrite",
+            );
+            assert.equal(whileOpen.appInert, true, "app layout is inert while overlay shows");
+            assert.equal(whileOpen.overlayInert, false, "Assistant overlay itself is not inert");
+            assert.equal(whileOpen.launcherOpen, false, "Mod+K ignored while Assistant is open");
+            assert.equal(whileOpen.pipOpen, false, "Alt+A ignored while Assistant is open");
+            assert.equal(whileOpen.sheetType, null, "Mod+F and ? ignored while Assistant is open");
             assert.equal(whileOpen.hasCanvas, true, "Line canvas is mounted");
             assert.ok(whileOpen.canvasWidth > 0, "Line canvas has non-zero backing store width");
             assert.ok(
@@ -1775,40 +1835,56 @@ test(
                 `canvas rAF loop runs while open (ran ${whileOpen.rafRan})`,
             );
 
-            // Close via Escape: receded class comes off, overlay unmounts, and NO rAF keeps running.
+            // Close via Escape: data-assistant transitions to "closing" (reverse animation) and inert comes off immediately.
             await inPage(`
                 window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                await new Promise((resolve) => setTimeout(resolve, 40));
                 return "null";
             `);
+
+            const rightAfterClose = await inPage<{ attr: string | null; appInert: boolean }>(`
+                return JSON.stringify({
+                    attr: document.documentElement.dataset.assistant ?? null,
+                    appInert: Boolean(document.querySelector('[data-part="app"]')?.inert),
+                });
+            `);
+
+            assert.equal(
+                rightAfterClose.attr,
+                "closing",
+                "closing enters data-assistant='closing' for reverse animation even after .layout class change",
+            );
+            assert.equal(
+                rightAfterClose.appInert,
+                false,
+                "app layout loses inert immediately on close",
+            );
+
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay unmounted");
 
             const afterClose = await inPage<{
-                receded: boolean;
-                restoringAfterWait: boolean;
+                attrAfterWait: string | null;
                 assistantRafDelta: number;
                 totalRafAfterRestore: number;
                 activeIds: number;
             }>(`
-                const recededNow = document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false;
                 const assistantStart = window.__assistantRafRan;
-                // Wait for the leave restore class to finish and settle, then confirm zero rAFs of any kind run.
+                // Wait for the leave restore attribute to clear, then confirm zero rAFs of any kind run.
                 await new Promise((resolve) => setTimeout(resolve, 550));
                 const totalStart = window.__rafRan;
                 await new Promise((resolve) => setTimeout(resolve, 350));
                 return JSON.stringify({
-                    receded: recededNow,
-                    restoringAfterWait: document.querySelector('[data-part="app"]')?.classList.contains("assistant-restoring") ?? false,
+                    attrAfterWait: document.documentElement.dataset.assistant ?? null,
                     assistantRafDelta: window.__assistantRafRan - assistantStart,
                     totalRafAfterRestore: window.__rafRan - totalStart,
                     activeIds: window.__activeRafIds.size,
                 });
             `);
 
-            assert.equal(afterClose.receded, false, "app root loses receded class after closing");
             assert.equal(
-                afterClose.restoringAfterWait,
-                false,
-                "temporary restoring class cleans up after leave transition",
+                afterClose.attrAfterWait,
+                null,
+                "data-assistant attribute clears after restore animation",
             );
             assert.equal(
                 afterClose.assistantRafDelta,
@@ -1824,6 +1900,8 @@ test(
 
             // Reduced motion (`data-motion="reduced"`): still line changes opacity by state with zero continuous rAF loop.
             await inPage(`
+                const { store } = await import("/store.js");
+                store.set({ filesOpen: false });
                 (await import("/theme.js")).setPrefs({ motion: "reduced" });
                 (await import("/assistant-mode.js")).openAssistant();
                 return "null";
@@ -1833,7 +1911,8 @@ test(
                 "overlay opened in reduced motion",
             );
             await inPage(`
-                await new Promise((resolve) => setTimeout(resolve, 60));
+                await new Promise((resolve) => setTimeout(resolve, 350));
+                window.__assistantRafRan = 0;
                 window.__rafRan = 0;
                 await new Promise((resolve) => setTimeout(resolve, 240));
                 return "null";
@@ -1841,11 +1920,13 @@ test(
 
             const reducedCheck = await inPage<{
                 readyOpacity: number;
+                assistantRafInReduced: number;
                 rafRanInReduced: number;
             }>(`
                 const canvas = document.querySelector("canvas.assistant-line");
                 return JSON.stringify({
                     readyOpacity: Number(canvas?.style.opacity ?? "0"),
+                    assistantRafInReduced: window.__assistantRafRan,
                     rafRanInReduced: window.__rafRan,
                 });
             `);
@@ -1855,12 +1936,19 @@ test(
                 `reduced motion still line uses muted opacity in ready state (got ${reducedCheck.readyOpacity})`,
             );
             assert.equal(
+                reducedCheck.assistantRafInReduced,
+                0,
+                `reduced motion must not run any assistant-line rAF (ran ${reducedCheck.assistantRafInReduced})`,
+            );
+            assert.equal(
                 reducedCheck.rafRanInReduced,
                 0,
                 `reduced motion must not run a continuous rAF loop (ran ${reducedCheck.rafRanInReduced})`,
             );
         } finally {
             await inPage(`
+                const { store } = await import("/store.js");
+                store.set({ filesOpen: false });
                 (await import("/theme.js")).setPrefs({ motion: "auto" });
                 (await import("/assistant-mode.js")).closeAssistant();
                 if (window.__origRaf) {
@@ -1873,6 +1961,469 @@ test(
                 }
                 return "null";
             `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "idle canvas settles to 0 fps in done, scopes --lvl/--glow off overlay root, and wakes on follow-up",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+            "desktop viewport ready for idle check",
+        );
+
+        try {
+            await inPage(`
+                window.__origClearRect = CanvasRenderingContext2D.prototype.clearRect;
+                window.__lineDraws = 0;
+                CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+                    if (this.canvas?.classList?.contains("assistant-line")) {
+                        window.__lineDraws++;
+                    }
+                    return window.__origClearRect.apply(this, args);
+                };
+                return "null";
+            `);
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening started",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["idle test question", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "turn reached done",
+            );
+
+            // Let the Line waveform ease into its resting still frame, then measure draws over 600ms.
+            const idleCheck = await inPage<{
+                drawsWhileIdle: number;
+                overlayHasLvl: boolean;
+                overlayHasGlow: boolean;
+                haloGlow: string;
+                holdLvl: string;
+            }>(`
+                await new Promise((resolve) => setTimeout(resolve, 2100));
+                const before = window.__lineDraws;
+                await new Promise((resolve) => setTimeout(resolve, 600));
+                const overlay = document.querySelector(".assistant-overlay");
+                const halo = document.querySelector(".assistant-halo");
+                const hold = document.querySelector(".assistant-hold");
+                return JSON.stringify({
+                    drawsWhileIdle: window.__lineDraws - before,
+                    overlayHasLvl: overlay?.style.getPropertyValue("--lvl") !== "",
+                    overlayHasGlow: overlay?.style.getPropertyValue("--glow") !== "",
+                    haloGlow: halo?.style.getPropertyValue("--glow") ?? "",
+                    holdLvl: hold?.style.getPropertyValue("--lvl") ?? "",
+                });
+            `);
+
+            assert.equal(
+                idleCheck.drawsWhileIdle,
+                0,
+                `settled done state must stop drawing canvas frames (drew ${idleCheck.drawsWhileIdle})`,
+            );
+            assert.equal(
+                idleCheck.overlayHasLvl,
+                false,
+                "--lvl must not be written on .assistant-overlay",
+            );
+            assert.equal(
+                idleCheck.overlayHasGlow,
+                false,
+                "--glow must not be written on .assistant-overlay",
+            );
+            assert.notEqual(idleCheck.haloGlow, "", ".assistant-halo receives --glow directly");
+            assert.equal(idleCheck.holdLvl, "0", ".assistant-hold receives --lvl directly");
+
+            // Starting a follow-up + emitting audio level must wake the loop and update --lvl on .assistant-hold.
+            const wakeCheck = await inPage<{
+                drawsAfterWake: number;
+                holdLvlWhileListening: number;
+                overlayStillClean: boolean;
+            }>(`
+                const before = window.__lineDraws;
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                window.fakeDictation.current.level(0.85);
+                await new Promise((resolve) => setTimeout(resolve, 140));
+                const overlay = document.querySelector(".assistant-overlay");
+                const hold = document.querySelector(".assistant-hold");
+                return JSON.stringify({
+                    drawsAfterWake: window.__lineDraws - before,
+                    holdLvlWhileListening: Number(hold?.style.getPropertyValue("--lvl") || "0"),
+                    overlayStillClean:
+                        overlay?.style.getPropertyValue("--lvl") === "" &&
+                        overlay?.style.getPropertyValue("--glow") === "",
+                });
+            `);
+
+            assert.ok(
+                wakeCheck.drawsAfterWake >= 3,
+                `loop must restart on follow-up state/level (drew ${wakeCheck.drawsAfterWake})`,
+            );
+            assert.ok(
+                wakeCheck.holdLvlWhileListening > 0.1,
+                `--lvl on .assistant-hold reacts to voice level (got ${wakeCheck.holdLvlWhileListening})`,
+            );
+            assert.equal(
+                wakeCheck.overlayStillClean,
+                true,
+                ".assistant-overlay stays free of --lvl/--glow during active listening",
+            );
+        } finally {
+            await inPage(`
+                if (window.__origClearRect) {
+                    CanvasRenderingContext2D.prototype.clearRect = window.__origClearRect;
+                    delete window.__origClearRect;
+                }
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test("canvas resizes when devicePixelRatio changes without CSS box resize", real, async () => {
+    await page.setViewport({ ...VIEWPORTS.desktop, scale: 1 });
+    await page.navigate(`${base}/s/${session}`);
+    await see(
+        `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+        "desktop viewport at 1x DPR",
+    );
+
+    try {
+        // Capture `(resolution: ...dppx)` MediaQueryList instances registered by assistant-line.js so we can
+        // verify registration/re-arming and deliver the browser's `change` event after CDP DPR emulation
+        // (headless CDP `Emulation.setDeviceMetricsOverride` updates `devicePixelRatio` without dispatching `change`).
+        await inPage(`
+            window.__origMatchMedia = window.matchMedia.bind(window);
+            window.__dprQueries = [];
+            window.matchMedia = (query) => {
+                const mql = window.__origMatchMedia(query);
+                if (typeof query === "string" && query.includes("resolution:") && query.includes("dppx")) {
+                    window.__dprQueries.push({ query, mql });
+                }
+                return mql;
+            };
+            return "null";
+        `);
+
+        await inPage(`(await import("/assistant-mode.js")).openAssistant(); return "null"`);
+        await see(
+            `document.querySelector('.assistant-overlay[data-state="ready"]') !== null`,
+            "overlay opened at 1x DPR",
+        );
+
+        const at1x = await inPage<{
+            dpr: number;
+            cssW: number;
+            bufW: number;
+            queries: string[];
+        }>(`
+            const c = document.querySelector("canvas.assistant-line");
+            return JSON.stringify({
+                dpr: window.devicePixelRatio,
+                cssW: Math.round(c.getBoundingClientRect().width),
+                bufW: c.width,
+                queries: window.__dprQueries.map((entry) => entry.query),
+            });
+        `);
+
+        assert.equal(at1x.dpr, 1, "initial devicePixelRatio is 1");
+        assert.equal(at1x.bufW, at1x.cssW, "backing width matches 1x DPR");
+        assert.ok(
+            at1x.queries.some((query) => query.includes("1dppx")),
+            `assistant-line.js must watch (resolution: 1dppx) (saw ${JSON.stringify(at1x.queries)})`,
+        );
+
+        // Change ONLY scale (1 -> 2) with identical CSS width/height, then fire the media query change event.
+        await page.setViewport({ ...VIEWPORTS.desktop, scale: 2 });
+        await inPage(`
+            const entry = window.__dprQueries.at(-1);
+            entry?.mql.dispatchEvent(new MediaQueryListEvent("change", { media: entry.query, matches: entry.mql.matches }));
+            return "null";
+        `);
+
+        const at2x = await inPage<{ dpr: number; bufW: number; queries: string[] }>(`
+            const c = document.querySelector("canvas.assistant-line");
+            return JSON.stringify({
+                dpr: window.devicePixelRatio,
+                bufW: c.width,
+                queries: window.__dprQueries.map((entry) => entry.query),
+            });
+        `);
+
+        assert.equal(at2x.dpr, 2, "devicePixelRatio updated to 2");
+        assert.equal(
+            at2x.bufW,
+            at1x.cssW * 2,
+            "canvas backing store doubled on 2x DPR change without CSS resize",
+        );
+        assert.ok(
+            at2x.queries.some((query) => query.includes("2dppx")),
+            `DPR watcher re-armed for (resolution: 2dppx) (saw ${JSON.stringify(at2x.queries)})`,
+        );
+
+        // Change scale back (2 -> 1) and fire the re-armed watcher.
+        await page.setViewport({ ...VIEWPORTS.desktop, scale: 1 });
+        await inPage(`
+            const entry = window.__dprQueries.at(-1);
+            entry?.mql.dispatchEvent(new MediaQueryListEvent("change", { media: entry.query, matches: entry.mql.matches }));
+            return "null";
+        `);
+
+        const backTo1x = await inPage<number>(
+            `return JSON.stringify(document.querySelector("canvas.assistant-line")?.width ?? 0)`,
+        );
+
+        assert.equal(
+            backTo1x,
+            at1x.cssW,
+            "canvas backing store returned to 1x after second DPR change",
+        );
+    } finally {
+        await page.setViewport(VIEWPORTS.desktop);
+        await inPage(`
+            if (window.__origMatchMedia) {
+                window.matchMedia = window.__origMatchMedia;
+                delete window.__origMatchMedia;
+                delete window.__dprQueries;
+            }
+            (await import("/assistant-mode.js")).closeAssistant();
+            return "null";
+        `);
+        await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+    }
+});
+
+test(
+    "completing an Assistant turn leaves no PiP unread dot after close, while a later unseen PiP reply shows it",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+            "desktop viewport ready for PiP unread check",
+        );
+
+        try {
+            // Ensure PiP panel is closed before starting so this test does not depend on prior session state.
+            await inPage(`
+                const { closePip } = await import("/pip.js");
+                closePip();
+                return "null";
+            `);
+
+            // 1) Complete an Assistant turn, wait past the server's 400ms `#scheduleSessions` debounce while reading,
+            //    then close: no unread dot may remain on the rail or corner bubble.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for unread check 1",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["unread dot check 1", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "Assistant turn 1 completed",
+            );
+            await inPage(`
+                await new Promise((resolve) => setTimeout(resolve, 650));
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed 1");
+
+            const afterReadClose = await inPage<{
+                pipEndedAt: number | null;
+                unread: boolean;
+                railDot: boolean;
+                bubbleDot: boolean;
+            }>(`
+                const { store } = await import("/store.js");
+                const { pipUnread } = await import("/pip.js");
+                return JSON.stringify({
+                    pipEndedAt: store.state.pip?.endedAt ?? null,
+                    unread: pipUnread(),
+                    railDot: document.querySelector(".rail .rail-news") !== null,
+                    bubbleDot: document.querySelector(".pip-bubble .pip-dot") !== null,
+                });
+            `);
+
+            assert.ok(afterReadClose.pipEndedAt !== null, "server delivered pip.endedAt");
+            assert.equal(
+                afterReadClose.unread,
+                false,
+                "pipUnread() is false after reading and closing",
+            );
+            assert.equal(
+                afterReadClose.railDot,
+                false,
+                "rail shows no PiP unread dot after read+close",
+            );
+            assert.equal(
+                afterReadClose.bubbleDot,
+                false,
+                "PiP bubble shows no unread dot after read+close",
+            );
+
+            // 2) Complete a second turn and close IMMEDIATELY (before the 400ms debounced `pip` SSE event arrives):
+            //    once `pip.endedAt` arrives, it must still be marked seen.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for unread check 2",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["unread dot check 2", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "Assistant turn 2 completed",
+            );
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed 2");
+
+            // Wait past the server's 400ms `#scheduleSessions` debounce so the new `pip.endedAt` has arrived.
+            const afterClose = await inPage<{
+                pipEndedAt: number | null;
+                unread: boolean;
+                railDot: boolean;
+                bubbleDot: boolean;
+            }>(`
+                await new Promise((resolve) => setTimeout(resolve, 650));
+                const { store } = await import("/store.js");
+                const { pipUnread } = await import("/pip.js");
+                return JSON.stringify({
+                    pipEndedAt: store.state.pip?.endedAt ?? null,
+                    unread: pipUnread(),
+                    railDot: document.querySelector(".rail .rail-news") !== null,
+                    bubbleDot: document.querySelector(".pip-bubble .pip-dot") !== null,
+                });
+            `);
+
+            assert.ok(
+                afterClose.pipEndedAt !== null && afterClose.pipEndedAt > afterReadClose.pipEndedAt,
+                "server delivered newer pip.endedAt for turn 2",
+            );
+            assert.equal(afterClose.unread, false, "pipUnread() is false after immediate close");
+            assert.equal(
+                afterClose.railDot,
+                false,
+                "rail shows no PiP unread dot after immediate close",
+            );
+            assert.equal(afterClose.bubbleDot, false, "PiP corner bubble does not show unread dot");
+
+            // Now send a new unseen PiP message in the background (with both Assistant mode and PiP closed):
+            // that unseen reply MUST show the unread dot on the rail and corner bubble.
+            await inPage(`
+                const { sendToPip } = await import("/pip.js");
+                await sendToPip("[report] Later background news");
+                return "null";
+            `);
+
+            await see(
+                `document.querySelector(".rail .rail-news") !== null && document.querySelector(".pip-bubble .pip-dot") !== null`,
+                "later unseen PiP reply shows the rail and bubble unread dots",
+            );
+        } finally {
+            await inPage(`
+                const { markPipSeen } = await import("/pip.js");
+                markPipSeen();
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
+        }
+    },
+);
+
+test(
+    "activity line shows 'Thought for X.X s' with no tool activity and keeps tool summary format otherwise",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+            "desktop viewport ready for activity check",
+        );
+
+        try {
+            // End-to-end: delayed plain reply (>= 350ms, no tool calls) displays "Thought for X.X s".
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening for activity wording check",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["slow plain thinking", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "delayed plain turn finished",
+            );
+
+            const activityText = await inPage<string>(
+                `return JSON.stringify(document.querySelector(".assistant-activity")?.textContent?.trim() ?? "")`,
+            );
+
+            assert.match(
+                activityText,
+                /^Thought for \d+\.\d s$/,
+                `activity line must say 'Thought for X.X s' without tool activity (got ${JSON.stringify(activityText)})`,
+            );
+
+            // Unit-check `formatActivityDone` directly for all combinations.
+            const formatted = await inPage<Record<string, string>>(`
+                const { formatActivityDone } = await import("/assistant-state.js");
+                return JSON.stringify({
+                    plain: formatActivityDone([], 1.5),
+                    thoughtOnly: formatActivityDone(["Thinking", "Thought"], 1.5),
+                    withTools: formatActivityDone(["Read git log", "checked CI"], 2.4),
+                    tooFast: formatActivityDone([], 0.1),
+                    toolsFast: formatActivityDone(["Read 1 file"], 0.1),
+                });
+            `);
+
+            assert.equal(formatted.plain, "Thought for 1.5 s");
+            assert.equal(formatted.thoughtOnly, "Thought for 1.5 s");
+            assert.equal(formatted.withTools, "Read git log · checked CI · 2.4 s");
+            assert.equal(formatted.tooFast, "");
+            assert.equal(formatted.toolsFast, "Read 1 file");
+        } finally {
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },

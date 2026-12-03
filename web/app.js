@@ -677,9 +677,9 @@ function App() {
         />
         <${QuoteReplyButton} />
         <${LauncherHost} />
-        <${AssistantHost} />
-        <${Notices} />
-    </div>`;
+    </div>
+    <${AssistantHost} />
+    <${Notices} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
@@ -775,6 +775,11 @@ addEventListener("keydown", (event) => {
     // Assistant mode: hold Alt+Space (or Alt+Shift+Space) everywhere, including text fields and macOS Option+Space.
     // Also releases a keyboard hold if a later key event arrives without altKey (lost keyup).
     if (handleAssistantKeyDown(event)) {
+        return;
+    }
+
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc and Alt+Space ran above).
+    if (isAssistantOpen()) {
         return;
     }
 

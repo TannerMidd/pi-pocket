@@ -91,7 +91,33 @@ let turnComplete = false;
 let turnStartedAt = 0;
 let turnActivities = [];
 let turnDoneCaptured = false;
+let turnPrevEndedAt = undefined;
+/** Debounced `pip` event wait: mark a just-finished Assistant turn seen once `#scheduleSessions` delivers `endedAt`. */
+let pendingPipSeen = null;
 let sending = false;
+
+/**
+ * Format the quiet summary line shown above a streaming or completed answer.
+ * With tool activity, keeps the "Read git log · checked CI · 2.4 s" form; with no tool activity, shows
+ * "Thought for 1.5 s" (or empty under 0.2 s) rather than a bare duration.
+ */
+export function formatActivityDone(activities, elapsedSeconds) {
+    const clean = (activities ?? [])
+        .map((item) => String(item ?? "").trim())
+        .filter((item) => item !== "" && item !== "Thinking" && item !== "Thought");
+
+    if (clean.length === 0) {
+        return elapsedSeconds >= 0.2 ? `Thought for ${elapsedSeconds.toFixed(1)} s` : "";
+    }
+
+    const parts = [...clean];
+
+    if (elapsedSeconds >= 0.2) {
+        parts.push(`${elapsedSeconds.toFixed(1)} s`);
+    }
+
+    return parts.join(" · ");
+}
 
 function sameApprovals(a, b) {
     if (a === b) {
@@ -270,6 +296,7 @@ function resetTurnDisplay() {
     turnStartedAt = 0;
     turnActivities = [];
     turnDoneCaptured = false;
+    turnPrevEndedAt = undefined;
 }
 
 function openOverlayBase() {
@@ -561,6 +588,8 @@ async function sendTurn(text, { retrying = false } = {}) {
     turnStartedAt = Date.now();
     turnActivities = [];
     turnDoneCaptured = false;
+    turnPrevEndedAt = undefined;
+    pendingPipSeen = null;
     emit();
 
     const ready = await waitForPipView(VIEW_WAIT_MS);
@@ -579,6 +608,7 @@ async function sendTurn(text, { retrying = false } = {}) {
         turnAnchorId = store.state.pipView.order.at(-1) ?? 0;
     }
 
+    turnPrevEndedAt = store.state.pip?.endedAt;
     const sent = await sendToPip(text, { retry: retrying });
 
     if (state.phase === "closed" || turnSeq !== myTurn) {
@@ -804,6 +834,7 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     if (
         activity &&
         activity !== "Thinking" &&
+        activity !== "Thought" &&
         !activity.startsWith("Waiting for approval") &&
         !turnActivities.includes(activity) &&
         turnActivities.length < 3
@@ -817,13 +848,19 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
     if (!turnDoneCaptured && (answerText.trim() !== "" || completed)) {
         turnDoneCaptured = true;
         const elapsed = turnStartedAt > 0 ? (Date.now() - turnStartedAt) / 1000 : 0;
-        const parts = [...turnActivities];
 
-        if (elapsed >= 0.2) {
-            parts.push(`${elapsed.toFixed(1)} s`);
+        if (turnActivities.length === 0) {
+            const toolSteps = items
+                .filter((item) => item.type === "activity")
+                .flatMap((item) => item.steps)
+                .filter((step) => step.block.type !== "thinking");
+
+            if (toolSteps.length > 0) {
+                turnActivities.push(summarize(toolSteps, false));
+            }
         }
 
-        state.activityDone = parts.join(" · ");
+        state.activityDone = formatActivityDone(turnActivities, elapsed);
     }
 
     state.answer = answerText;
@@ -864,7 +901,25 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
 
     if (completed && !turnComplete) {
         turnComplete = true;
-        markPipSeen();
+
+        if (!hasNextPerson) {
+            const pip = appState.pip;
+            const endedNow =
+                pip?.id === turnPipId &&
+                !pip.busy &&
+                pip.endedAt !== undefined &&
+                pip.endedAt !== turnPrevEndedAt;
+
+            markPipSeen();
+
+            if (!endedNow) {
+                pendingPipSeen = {
+                    pipId: turnPipId,
+                    prevEndedAt: turnPrevEndedAt,
+                    completedAt: Date.now(),
+                };
+            }
+        }
 
         if (
             prefs().assistantSpeak === true &&
@@ -893,6 +948,20 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
 }
 
 store.subscribe((appState) => {
+    if (pendingPipSeen !== null) {
+        if (Date.now() - pendingPipSeen.completedAt > 5000) {
+            pendingPipSeen = null;
+        } else if (
+            appState.pip?.id === pendingPipSeen.pipId &&
+            !appState.pip.busy &&
+            appState.pip.endedAt !== undefined &&
+            appState.pip.endedAt !== pendingPipSeen.prevEndedAt
+        ) {
+            pendingPipSeen = null;
+            markPipSeen();
+        }
+    }
+
     if (state.phase === "closed") {
         lastPipView = appState.pipView;
 

@@ -3,102 +3,100 @@
 
 /* ─── App recession (transforms and opacity only; app stays mounted underneath) ─── */
 
-.layout.assistant-receded > :not(.assistant-overlay):not(.notices) {
+:root[data-assistant="open"] .layout {
     pointer-events: none;
 }
 
-.layout.assistant-receded .rail,
-.layout.assistant-receded .sidebar,
-.layout.assistant-receded .sidebar-clip > :not(.rail),
-.layout.assistant-receded > .pane,
-.layout.assistant-receded > .peeks,
-.layout.assistant-receded > .browser,
-.layout.assistant-receded > .files-tile,
-.layout.assistant-receded > .ext-panel,
-.layout.assistant-receded > .people,
-.layout.assistant-receded > .pip-panel,
-.layout.assistant-receded > .sheet-host,
-.layout.assistant-receded > .drawer,
-.layout.assistant-receded > .quote-reply,
-.layout.assistant-restoring .rail,
-.layout.assistant-restoring .sidebar,
-.layout.assistant-restoring .sidebar-clip > :not(.rail),
-.layout.assistant-restoring > .pane,
-.layout.assistant-restoring > .peeks,
-.layout.assistant-restoring > .browser,
-.layout.assistant-restoring > .files-tile,
-.layout.assistant-restoring > .ext-panel,
-.layout.assistant-restoring > .people,
-.layout.assistant-restoring > .pip-panel,
-.layout.assistant-restoring > .sheet-host,
-.layout.assistant-restoring > .drawer,
-.layout.assistant-restoring > .quote-reply {
+:root[data-assistant="open"] .layout .rail,
+:root[data-assistant="open"] .layout .sidebar,
+:root[data-assistant="open"] .layout .sidebar-clip > :not(.rail),
+:root[data-assistant="open"] .layout > .pane,
+:root[data-assistant="open"] .layout > .peeks,
+:root[data-assistant="open"] .layout > .browser,
+:root[data-assistant="open"] .layout > .files-tile,
+:root[data-assistant="open"] .layout > .ext-panel,
+:root[data-assistant="open"] .layout > .people,
+:root[data-assistant="open"] .layout > .pip-panel,
+:root[data-assistant="open"] .layout > .sheet-host,
+:root[data-assistant="open"] .layout > .drawer,
+:root[data-assistant="open"] .layout > .quote-reply,
+:root[data-assistant="closing"] .layout .rail,
+:root[data-assistant="closing"] .layout .sidebar,
+:root[data-assistant="closing"] .layout .sidebar-clip > :not(.rail),
+:root[data-assistant="closing"] .layout > .pane,
+:root[data-assistant="closing"] .layout > .peeks,
+:root[data-assistant="closing"] .layout > .browser,
+:root[data-assistant="closing"] .layout > .files-tile,
+:root[data-assistant="closing"] .layout > .ext-panel,
+:root[data-assistant="closing"] .layout > .people,
+:root[data-assistant="closing"] .layout > .pip-panel,
+:root[data-assistant="closing"] .layout > .sheet-host,
+:root[data-assistant="closing"] .layout > .drawer,
+:root[data-assistant="closing"] .layout > .quote-reply {
     transition:
         transform var(--t-glide) var(--ease-glide),
         opacity var(--t-glide) var(--ease-glide);
 }
 
 /* Enter stagger: rail -> sessions -> transcript/pane. */
-.layout.assistant-receded .rail {
+:root[data-assistant="open"] .layout .rail {
     transform: translateX(-24px);
     opacity: 0;
     transition-delay: 0ms;
 }
 
-.layout.assistant-receded .sidebar-clip > :not(.rail) {
+:root[data-assistant="open"] .layout .sidebar-clip > :not(.rail) {
     transform: translateX(-48px);
     opacity: 0;
     transition-delay: var(--stagger);
 }
 
-.layout.assistant-receded .sidebar {
+:root[data-assistant="open"] .layout .sidebar {
     opacity: 0;
     transition-delay: calc(var(--stagger) * 2);
 }
 
-.layout.assistant-receded > .pane,
-.layout.assistant-receded > .peeks,
-.layout.assistant-receded > .browser,
-.layout.assistant-receded > .files-tile,
-.layout.assistant-receded > .ext-panel,
-.layout.assistant-receded > .people,
-.layout.assistant-receded > .pip-panel,
-.layout.assistant-receded > .sheet-host,
-.layout.assistant-receded > .drawer,
-.layout.assistant-receded > .quote-reply {
+:root[data-assistant="open"] .layout > .pane,
+:root[data-assistant="open"] .layout > .peeks,
+:root[data-assistant="open"] .layout > .browser,
+:root[data-assistant="open"] .layout > .files-tile,
+:root[data-assistant="open"] .layout > .ext-panel,
+:root[data-assistant="open"] .layout > .people,
+:root[data-assistant="open"] .layout > .pip-panel,
+:root[data-assistant="open"] .layout > .sheet-host,
+:root[data-assistant="open"] .layout > .drawer,
+:root[data-assistant="open"] .layout > .quote-reply {
     transform: translateX(-64px);
     opacity: 0;
     transition-delay: calc(var(--stagger) * 2);
 }
 
 /* Leave stagger in reverse: transcript/pane -> sessions -> rail. */
-.layout.assistant-restoring > .pane,
-.layout.assistant-restoring > .peeks,
-.layout.assistant-restoring > .browser,
-.layout.assistant-restoring > .files-tile,
-.layout.assistant-restoring > .ext-panel,
-.layout.assistant-restoring > .people,
-.layout.assistant-restoring > .pip-panel,
-.layout.assistant-restoring > .sheet-host,
-.layout.assistant-restoring > .drawer,
-.layout.assistant-restoring > .quote-reply {
+:root[data-assistant="closing"] .layout > .pane,
+:root[data-assistant="closing"] .layout > .peeks,
+:root[data-assistant="closing"] .layout > .browser,
+:root[data-assistant="closing"] .layout > .files-tile,
+:root[data-assistant="closing"] .layout > .ext-panel,
+:root[data-assistant="closing"] .layout > .people,
+:root[data-assistant="closing"] .layout > .pip-panel,
+:root[data-assistant="closing"] .layout > .sheet-host,
+:root[data-assistant="closing"] .layout > .drawer,
+:root[data-assistant="closing"] .layout > .quote-reply {
     transition-delay: 0ms;
 }
 
-.layout.assistant-restoring .sidebar,
-.layout.assistant-restoring .sidebar-clip > :not(.rail) {
+:root[data-assistant="closing"] .layout .sidebar,
+:root[data-assistant="closing"] .layout .sidebar-clip > :not(.rail) {
     transition-delay: var(--stagger);
 }
 
-.layout.assistant-restoring .rail {
+:root[data-assistant="closing"] .layout .rail {
     transition-delay: calc(var(--stagger) * 2);
 }
 
 /* ─── Full-screen Line surface ───────────────────────────────────── */
 
 .assistant-overlay {
-    --lvl: 0;
-    --glow: 0;
     --assistant-tap: 44px;
     --assistant-pad-x: calc(24px * var(--space-x));
     --assistant-col: 896px;
@@ -370,6 +368,7 @@
 }
 
 .assistant-halo {
+    --glow: 0;
     position: absolute;
     left: 0;
     right: 0;
@@ -739,6 +738,7 @@ canvas.assistant-line {
 }
 
 .assistant-hold {
+    --lvl: 0;
     width: 72px;
     height: 72px;
     display: grid;
@@ -844,32 +844,32 @@ canvas.assistant-line {
 /* ─── Reduced motion (OS preference + Appearance data-motion="reduced") ─── */
 
 @media (prefers-reduced-motion: reduce) {
-    .layout.assistant-receded .rail,
-    .layout.assistant-receded .sidebar,
-    .layout.assistant-receded .sidebar-clip > :not(.rail),
-    .layout.assistant-receded > .pane,
-    .layout.assistant-receded > .peeks,
-    .layout.assistant-receded > .browser,
-    .layout.assistant-receded > .files-tile,
-    .layout.assistant-receded > .ext-panel,
-    .layout.assistant-receded > .people,
-    .layout.assistant-receded > .pip-panel,
-    .layout.assistant-receded > .sheet-host,
-    .layout.assistant-receded > .drawer,
-    .layout.assistant-receded > .quote-reply,
-    .layout.assistant-restoring .rail,
-    .layout.assistant-restoring .sidebar,
-    .layout.assistant-restoring .sidebar-clip > :not(.rail),
-    .layout.assistant-restoring > .pane,
-    .layout.assistant-restoring > .peeks,
-    .layout.assistant-restoring > .browser,
-    .layout.assistant-restoring > .files-tile,
-    .layout.assistant-restoring > .ext-panel,
-    .layout.assistant-restoring > .people,
-    .layout.assistant-restoring > .pip-panel,
-    .layout.assistant-restoring > .sheet-host,
-    .layout.assistant-restoring > .drawer,
-    .layout.assistant-restoring > .quote-reply {
+    :root[data-assistant="open"] .layout .rail,
+    :root[data-assistant="open"] .layout .sidebar,
+    :root[data-assistant="open"] .layout .sidebar-clip > :not(.rail),
+    :root[data-assistant="open"] .layout > .pane,
+    :root[data-assistant="open"] .layout > .peeks,
+    :root[data-assistant="open"] .layout > .browser,
+    :root[data-assistant="open"] .layout > .files-tile,
+    :root[data-assistant="open"] .layout > .ext-panel,
+    :root[data-assistant="open"] .layout > .people,
+    :root[data-assistant="open"] .layout > .pip-panel,
+    :root[data-assistant="open"] .layout > .sheet-host,
+    :root[data-assistant="open"] .layout > .drawer,
+    :root[data-assistant="open"] .layout > .quote-reply,
+    :root[data-assistant="closing"] .layout .rail,
+    :root[data-assistant="closing"] .layout .sidebar,
+    :root[data-assistant="closing"] .layout .sidebar-clip > :not(.rail),
+    :root[data-assistant="closing"] .layout > .pane,
+    :root[data-assistant="closing"] .layout > .peeks,
+    :root[data-assistant="closing"] .layout > .browser,
+    :root[data-assistant="closing"] .layout > .files-tile,
+    :root[data-assistant="closing"] .layout > .ext-panel,
+    :root[data-assistant="closing"] .layout > .people,
+    :root[data-assistant="closing"] .layout > .pip-panel,
+    :root[data-assistant="closing"] .layout > .sheet-host,
+    :root[data-assistant="closing"] .layout > .drawer,
+    :root[data-assistant="closing"] .layout > .quote-reply {
         transform: none;
         transition: opacity var(--t-fade) linear;
         transition-delay: 0ms;
@@ -943,32 +943,32 @@ canvas.assistant-line {
     }
 }
 
-:root[data-motion="reduced"] .layout.assistant-receded .rail,
-:root[data-motion="reduced"] .layout.assistant-receded .sidebar,
-:root[data-motion="reduced"] .layout.assistant-receded .sidebar-clip > :not(.rail),
-:root[data-motion="reduced"] .layout.assistant-receded > .pane,
-:root[data-motion="reduced"] .layout.assistant-receded > .peeks,
-:root[data-motion="reduced"] .layout.assistant-receded > .browser,
-:root[data-motion="reduced"] .layout.assistant-receded > .files-tile,
-:root[data-motion="reduced"] .layout.assistant-receded > .ext-panel,
-:root[data-motion="reduced"] .layout.assistant-receded > .people,
-:root[data-motion="reduced"] .layout.assistant-receded > .pip-panel,
-:root[data-motion="reduced"] .layout.assistant-receded > .sheet-host,
-:root[data-motion="reduced"] .layout.assistant-receded > .drawer,
-:root[data-motion="reduced"] .layout.assistant-receded > .quote-reply,
-:root[data-motion="reduced"] .layout.assistant-restoring .rail,
-:root[data-motion="reduced"] .layout.assistant-restoring .sidebar,
-:root[data-motion="reduced"] .layout.assistant-restoring .sidebar-clip > :not(.rail),
-:root[data-motion="reduced"] .layout.assistant-restoring > .pane,
-:root[data-motion="reduced"] .layout.assistant-restoring > .peeks,
-:root[data-motion="reduced"] .layout.assistant-restoring > .browser,
-:root[data-motion="reduced"] .layout.assistant-restoring > .files-tile,
-:root[data-motion="reduced"] .layout.assistant-restoring > .ext-panel,
-:root[data-motion="reduced"] .layout.assistant-restoring > .people,
-:root[data-motion="reduced"] .layout.assistant-restoring > .pip-panel,
-:root[data-motion="reduced"] .layout.assistant-restoring > .sheet-host,
-:root[data-motion="reduced"] .layout.assistant-restoring > .drawer,
-:root[data-motion="reduced"] .layout.assistant-restoring > .quote-reply {
+:root[data-motion="reduced"][data-assistant="open"] .layout .rail,
+:root[data-motion="reduced"][data-assistant="open"] .layout .sidebar,
+:root[data-motion="reduced"][data-assistant="open"] .layout .sidebar-clip > :not(.rail),
+:root[data-motion="reduced"][data-assistant="open"] .layout > .pane,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .peeks,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .browser,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .files-tile,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .ext-panel,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .people,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .pip-panel,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .sheet-host,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .drawer,
+:root[data-motion="reduced"][data-assistant="open"] .layout > .quote-reply,
+:root[data-motion="reduced"][data-assistant="closing"] .layout .rail,
+:root[data-motion="reduced"][data-assistant="closing"] .layout .sidebar,
+:root[data-motion="reduced"][data-assistant="closing"] .layout .sidebar-clip > :not(.rail),
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .pane,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .peeks,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .browser,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .files-tile,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .ext-panel,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .people,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .pip-panel,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .sheet-host,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .drawer,
+:root[data-motion="reduced"][data-assistant="closing"] .layout > .quote-reply {
     transform: none;
     transition: opacity var(--t-fade) linear;
     transition-delay: 0ms;

@@ -3601,6 +3601,7 @@ const RAIL_KEYS = [
     "board",
     "pip",
     "pipOpen",
+    "pipSeen",
     "page",
     "extPanel",
     "family",

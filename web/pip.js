@@ -402,6 +402,11 @@ export function markPipSeen() {
 
     if (ended !== undefined && ended > Number(localStorage.getItem(SEEN_KEY) ?? 0)) {
         localStorage.setItem(SEEN_KEY, String(ended));
+        queueMicrotask(() => {
+            if (store.state.pipSeen !== ended) {
+                store.set({ pipSeen: ended });
+            }
+        });
     }
 }
 
