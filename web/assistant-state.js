@@ -1,0 +1,902 @@
+// Assistant mode state machine: local-only dictation (Hush), PiP turn matching, optional spoken replies, and global
+// shortcut / hold-release safeguards. Leaf module (no Preact or view dependency; never creates import cycles).
+import {
+    clearSavedPipDraft,
+    isPipPersonMessage,
+    markPipSeen,
+    pipAvailable,
+    savePipDraft,
+    sendToPip,
+    waitForPipView,
+    watchPip,
+    writtenPipText,
+} from "./pip.js";
+import { markdownToSpeechText, speechAvailable, speechProvider } from "./speech.js";
+import { closeSheet, isRow, notify, store } from "./store.js";
+import { prefs } from "./theme.js";
+import { itemsOf, says, summarize } from "./turns.js";
+import { dictationErrorText, moduleDictationAvailable, startModuleDictation } from "./voice.js";
+
+/** Maximum continuous hold-to-talk duration before auto-releasing and sending. */
+const MAX_HOLD_MS = 60_000;
+/** How long `sendTurn` waits for PiP's live view before giving up on anchoring (never anchors at 0). */
+const VIEW_WAIT_MS = 2500;
+
+const listeners = new Set();
+const levelListeners = new Set();
+
+const state = {
+    /** "closed" | "no-hush" | "ready" | "listening" | "transcribing" | "thinking" | "speaking" | "done" | "error" */
+    phase: "closed",
+    /** Incremented each time the overlay opens from closed, for fresh focus management. */
+    openSeq: 0,
+    /** Element that held focus before Assistant mode opened. */
+    returnTo: null,
+    /** Live settled transcript words while listening/transcribing. */
+    settled: "",
+    /** Live interim transcript words while listening. */
+    interim: "",
+    /** Last sent (or failed-to-send) user prompt. */
+    prompt: "",
+    /** PiP's answer markdown (streaming or complete). */
+    answer: "",
+    /** Whether PiP is still streaming the answer. */
+    streaming: false,
+    /** Compact status while PiP runs tools or thinks. */
+    activity: "",
+    /** Error message if sending or PiP's reply failed. */
+    error: null,
+    /** True if PiP's reply was aborted. */
+    aborted: false,
+    /** True when the prompt was sent to PiP but its live view never arrived in time to anchor. */
+    viewUnavailable: false,
+    /** True while a prompt is in flight between dictation end and `sendToPip` finishing. */
+    sending: false,
+    /** Pending approvals in PiP's view. */
+    approvals: [],
+    /** PiP's conversation id for Markdown links and images. */
+    pipId: null,
+    /** Whether the current hold came from the keyboard or pointer/button. */
+    holdSource: null,
+    /** Screen-reader announcement for discrete state changes (never interim words or streaming chunks). */
+    stateAnnouncement: "",
+    /** Screen-reader announcement for the finished answer, populated once on completion. */
+    answerAnnouncement: "",
+};
+
+let lastSnapshot = { ...state };
+let voiceLevel = 0;
+let activeDictation = null;
+let dictationSeq = 0;
+let dictationHadError = false;
+let holdTimer = null;
+let speechController = null;
+let unwatchPip = null;
+let lastPipView = store.state.pipView;
+let turnSeq = 0;
+/** Entry id in `pipView.order` captured right before sending; `null` when unanchored (never falls back to 0). */
+let turnAnchorId = null;
+let turnPrompt = "";
+let turnPipId = null;
+let turnPrepared = false;
+let turnComplete = false;
+let sending = false;
+
+function sameApprovals(a, b) {
+    if (a === b) {
+        return true;
+    }
+
+    if (a.length !== b.length) {
+        return false;
+    }
+
+    for (let index = 0; index < a.length; index++) {
+        if (
+            a[index] !== b[index] &&
+            (a[index]?.id !== b[index]?.id || a[index]?.tool !== b[index]?.tool)
+        ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function sameSnapshot(a, b) {
+    return (
+        a.phase === b.phase &&
+        a.openSeq === b.openSeq &&
+        a.returnTo === b.returnTo &&
+        a.settled === b.settled &&
+        a.interim === b.interim &&
+        a.prompt === b.prompt &&
+        a.answer === b.answer &&
+        a.streaming === b.streaming &&
+        a.activity === b.activity &&
+        a.error === b.error &&
+        a.aborted === b.aborted &&
+        a.viewUnavailable === b.viewUnavailable &&
+        a.sending === b.sending &&
+        a.pipId === b.pipId &&
+        a.holdSource === b.holdSource &&
+        a.stateAnnouncement === b.stateAnnouncement &&
+        a.answerAnnouncement === b.answerAnnouncement &&
+        sameApprovals(a.approvals, b.approvals)
+    );
+}
+
+function emit() {
+    if (sameSnapshot(lastSnapshot, state)) {
+        return;
+    }
+
+    lastSnapshot = { ...state };
+
+    for (const listener of listeners) {
+        listener(lastSnapshot);
+    }
+}
+
+function setLevel(next) {
+    voiceLevel = next;
+
+    for (const listener of levelListeners) {
+        listener(next);
+    }
+}
+
+/** Current immutable state snapshot for the view. */
+export const getAssistantState = () => lastSnapshot;
+
+/** Current normalized voice level (0..1) while listening. */
+export const getVoiceLevel = () => voiceLevel;
+
+/** Subscribe to Assistant mode state snapshots (emits only when rendered state actually changes). */
+export function subscribeAssistant(listener) {
+    listeners.add(listener);
+
+    return () => listeners.delete(listener);
+}
+
+/** Subscribe to high-frequency voice level updates without re-rendering the overlay. */
+export function subscribeVoiceLevel(listener) {
+    levelListeners.add(listener);
+
+    return () => levelListeners.delete(listener);
+}
+
+function clearHoldTimer() {
+    if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+    }
+}
+
+function ensureWatchingPip() {
+    if (unwatchPip === null && pipAvailable()) {
+        unwatchPip = watchPip();
+    }
+}
+
+function stopWatchingPip() {
+    if (unwatchPip !== null) {
+        const stop = unwatchPip;
+
+        unwatchPip = null;
+        stop();
+    }
+}
+
+function abortSpeech() {
+    if (speechController !== null) {
+        const controller = speechController;
+
+        speechController = null;
+        controller.abort();
+    }
+}
+
+function abortDictation() {
+    clearHoldTimer();
+    dictationSeq++;
+
+    if (activeDictation !== null) {
+        const handle = activeDictation;
+
+        activeDictation = null;
+        handle.abort();
+    }
+
+    state.holdSource = null;
+    setLevel(0);
+}
+
+function resetTurnDisplay() {
+    state.prompt = "";
+    state.answer = "";
+    state.streaming = false;
+    state.activity = "";
+    state.error = null;
+    state.aborted = false;
+    state.viewUnavailable = false;
+    state.sending = false;
+    state.approvals = [];
+    state.answerAnnouncement = "";
+    sending = false;
+    turnAnchorId = null;
+    turnPrompt = "";
+    turnPipId = null;
+    turnPrepared = false;
+    turnComplete = false;
+}
+
+function openOverlayBase() {
+    if (state.phase === "closed") {
+        const active = document.activeElement;
+
+        state.returnTo =
+            active instanceof HTMLElement && !active.closest(".assistant-overlay") ? active : null;
+        state.openSeq++;
+    }
+
+    if (store.state.launcher) {
+        store.set({ launcher: false });
+    }
+}
+
+/** Whether Assistant mode's overlay is currently open. */
+export const isAssistantOpen = () => state.phase !== "closed";
+
+/** Whether Assistant mode is enabled in App settings and PiP is available. */
+export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
+
+/** Close Assistant mode cleanly at any step. Cancels listening without sending; stops speech; PiP keeps working. */
+export function closeAssistant() {
+    if (state.phase === "closed") {
+        return;
+    }
+
+    turnSeq++;
+    abortDictation();
+    abortSpeech();
+    stopWatchingPip();
+    state.phase = "closed";
+    state.settled = "";
+    state.interim = "";
+    state.stateAnnouncement = "";
+    resetTurnDisplay();
+    emit();
+}
+
+/** Stop spoken reply playback while keeping the overlay and answer visible. */
+export function stopSpeaking() {
+    abortSpeech();
+
+    if (state.phase === "speaking") {
+        state.phase = "done";
+        state.stateAnnouncement = "";
+        setFinishedAnswerAnnouncement();
+        emit();
+    }
+}
+
+/** Open Assistant mode from Menu or Launcher (ready state with large hold-to-talk button, or Hush guidance). */
+export function openAssistant() {
+    if (!pipAvailable()) {
+        notify("info", "Assistant mode needs PiP.");
+
+        return;
+    }
+
+    closeSheet();
+    store.set({ launcher: false, drawer: false });
+    openOverlayBase();
+    abortDictation();
+    abortSpeech();
+    turnSeq++;
+    state.settled = "";
+    state.interim = "";
+    resetTurnDisplay();
+
+    if (!moduleDictationAvailable()) {
+        stopWatchingPip();
+        state.phase = "no-hush";
+        state.stateAnnouncement =
+            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        emit();
+
+        return;
+    }
+
+    ensureWatchingPip();
+    state.phase = "ready";
+    state.stateAnnouncement = "Assistant mode ready.";
+    emit();
+}
+
+/** Begin a hold-to-talk dictation (from keyboard shortcut or press-and-hold button). */
+export function startHold(source) {
+    if (!pipAvailable()) {
+        return false;
+    }
+
+    // Never abort a dictation that is still listening, settling ("transcribing"), or being sent to PiP.
+    if (state.phase === "listening" || state.phase === "transcribing" || sending) {
+        return true;
+    }
+
+    openOverlayBase();
+
+    if (!moduleDictationAvailable()) {
+        abortDictation();
+        abortSpeech();
+        stopWatchingPip();
+        state.phase = "no-hush";
+        state.holdSource = null;
+        state.stateAnnouncement =
+            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        emit();
+
+        return true;
+    }
+
+    ensureWatchingPip();
+    abortSpeech();
+    abortDictation();
+    turnSeq++;
+    resetTurnDisplay();
+
+    const myDictation = ++dictationSeq;
+
+    dictationHadError = false;
+    state.settled = "";
+    state.interim = "";
+    state.phase = "listening";
+    state.holdSource = source;
+    state.stateAnnouncement = "Listening";
+    setLevel(0);
+    emit();
+
+    const handle = startModuleDictation({
+        onResult({ settled, interim }) {
+            if (myDictation !== dictationSeq || state.phase === "closed") {
+                return;
+            }
+
+            state.settled = settled;
+            state.interim = interim;
+            emit();
+        },
+        onLevel(level) {
+            if (myDictation !== dictationSeq || state.phase !== "listening") {
+                return;
+            }
+
+            setLevel(level);
+        },
+        onError(event) {
+            if (myDictation !== dictationSeq || state.phase === "closed") {
+                return;
+            }
+
+            if (event?.error === "aborted" || event?.error === "no-speech") {
+                return;
+            }
+
+            dictationHadError = true;
+            notify("error", dictationErrorText(event));
+        },
+        onEnd({ text, aborted }) {
+            if (myDictation !== dictationSeq || aborted || state.phase === "closed") {
+                return;
+            }
+
+            clearHoldTimer();
+            activeDictation = null;
+            state.holdSource = null;
+            setLevel(0);
+
+            const finalText = text.trim();
+
+            if (finalText === "") {
+                const hadError = dictationHadError;
+
+                closeAssistant();
+
+                if (!hadError) {
+                    notify("info", "Heard nothing.");
+                }
+
+                return;
+            }
+
+            void sendTurn(finalText);
+        },
+    });
+
+    if (handle === null) {
+        state.holdSource = null;
+        closeAssistant();
+
+        return false;
+    }
+
+    activeDictation = handle;
+    holdTimer = setTimeout(() => {
+        holdTimer = null;
+
+        if (myDictation === dictationSeq && state.phase === "listening") {
+            notify("info", "Reached the 60-second limit; sending.");
+            releaseHold();
+        }
+    }, MAX_HOLD_MS);
+
+    return true;
+}
+
+/** Release an active hold-to-talk session, letting local dictation settle before sending to PiP. */
+export function releaseHold(source) {
+    if (state.phase !== "listening") {
+        return;
+    }
+
+    if (source && state.holdSource !== source) {
+        return;
+    }
+
+    clearHoldTimer();
+    state.holdSource = null;
+    state.phase = "transcribing";
+    state.stateAnnouncement = "Transcribing";
+    setLevel(0);
+    emit();
+    activeDictation?.stop(false);
+}
+
+/** Retry sending the preserved prompt after a failed send. */
+export function retrySend() {
+    if (sending || state.phase !== "error") {
+        return;
+    }
+
+    const text = state.prompt.trim();
+
+    if (text === "") {
+        return;
+    }
+
+    void sendTurn(text, { retrying: true });
+}
+
+function setFinishedAnswerAnnouncement() {
+    if (state.answerAnnouncement !== "") {
+        return;
+    }
+
+    if (state.error !== null) {
+        state.answerAnnouncement = state.error;
+    } else if (state.aborted) {
+        state.answerAnnouncement = "Stopped";
+    } else if (state.viewUnavailable) {
+        state.answerAnnouncement = "Sent to PiP. Open PiP to follow the reply.";
+    } else {
+        const plain = markdownToSpeechText(state.answer, 2000);
+
+        if (plain !== "") {
+            state.answerAnnouncement = plain;
+        }
+    }
+}
+
+async function sendTurn(text, { retrying = false } = {}) {
+    const myTurn = ++turnSeq;
+
+    sending = true;
+    state.sending = true;
+    state.phase = "thinking";
+    state.prompt = text;
+    state.settled = "";
+    state.interim = "";
+    state.answer = "";
+    state.streaming = false;
+    state.activity = "Thinking";
+    state.error = null;
+    state.aborted = false;
+    state.viewUnavailable = false;
+    state.approvals = [];
+    state.stateAnnouncement = "Thinking";
+    state.answerAnnouncement = "";
+    turnAnchorId = null;
+    turnPrompt = text;
+    turnPipId = null;
+    turnPrepared = false;
+    turnComplete = false;
+    emit();
+
+    const ready = await waitForPipView(VIEW_WAIT_MS);
+
+    if (state.phase === "closed" || turnSeq !== myTurn) {
+        if (turnSeq === myTurn) {
+            sending = false;
+            state.sending = false;
+        }
+
+        return;
+    }
+
+    // Never anchor at 0 when the view is not ready: only capture an anchor from a genuinely loaded view.
+    if (ready) {
+        turnAnchorId = store.state.pipView.order.at(-1) ?? 0;
+    }
+
+    const sent = await sendToPip(text, { retry: retrying });
+
+    if (state.phase === "closed" || turnSeq !== myTurn) {
+        if (turnSeq === myTurn) {
+            sending = false;
+            state.sending = false;
+        }
+
+        return;
+    }
+
+    sending = false;
+    state.sending = false;
+
+    if (!sent.ok) {
+        // Keep the spoken words in the overlay and in PiP's box so nothing is lost.
+        savePipDraft(text);
+        state.phase = "error";
+        state.activity = "";
+        state.error = "Could not send to PiP. Your words are saved in PiP's box.";
+        state.stateAnnouncement = state.error;
+        emit();
+
+        return;
+    }
+
+    if (retrying) {
+        clearSavedPipDraft(text);
+    }
+
+    turnPipId = sent.id;
+    state.pipId = sent.id;
+
+    if (!ready) {
+        // Sent to PiP without a live view anchor: never scan history or speak old replies.
+        state.viewUnavailable = true;
+        state.activity = "";
+        state.phase = "done";
+        state.stateAnnouncement = "";
+        setFinishedAnswerAnnouncement();
+        emit();
+
+        return;
+    }
+
+    lastPipView = store.state.pipView;
+    syncFromPipView(store.state, myTurn);
+}
+
+function startSpeech(plainText, myTurn) {
+    const provider = speechProvider();
+
+    if (!provider) {
+        state.phase = "done";
+        state.stateAnnouncement = "";
+        setFinishedAnswerAnnouncement();
+        emit();
+
+        return;
+    }
+
+    abortSpeech();
+    const controller = new AbortController();
+
+    speechController = controller;
+    state.phase = "speaking";
+    state.stateAnnouncement = "Speaking";
+    emit();
+
+    Promise.resolve()
+        .then(() => provider.speak(plainText, { signal: controller.signal }))
+        .then(
+            () => {
+                if (speechController === controller) {
+                    speechController = null;
+
+                    if (state.phase === "speaking" && turnSeq === myTurn) {
+                        state.phase = "done";
+                        state.stateAnnouncement = "";
+                        setFinishedAnswerAnnouncement();
+                        emit();
+                    }
+                }
+            },
+            (error) => {
+                const wasAborted = controller.signal.aborted || error?.name === "AbortError";
+
+                if (speechController === controller) {
+                    speechController = null;
+
+                    if (state.phase === "speaking" && turnSeq === myTurn) {
+                        state.phase = "done";
+                        state.stateAnnouncement = "";
+                        setFinishedAnswerAnnouncement();
+                        emit();
+                    }
+                }
+
+                if (!wasAborted) {
+                    notify("error", `Spoken reply failed: ${error?.message ?? error}`);
+                }
+            },
+        );
+}
+
+function syncFromPipView(appState, expectedTurn = turnSeq) {
+    if (
+        turnPipId === null ||
+        turnAnchorId === null ||
+        expectedTurn !== turnSeq ||
+        (state.phase !== "thinking" && state.phase !== "speaking" && state.phase !== "done")
+    ) {
+        return;
+    }
+
+    const view = appState.pipView;
+
+    if (view.conversation?.id !== turnPipId) {
+        return;
+    }
+
+    const rowsAfter = view.order
+        .filter((entryId) => entryId > turnAnchorId)
+        .map((entryId) => view.entries.get(entryId))
+        .filter((entry) => entry && isRow(entry));
+    const live = view.live ?? { busy: false };
+    const busy = live.busy === true;
+    const approvals = view.approvals ?? [];
+    // If our exact message is still sitting in PiP's inbox, it has not been committed to entries yet.
+    const myTextQueued = (view.inbox ?? []).some(
+        (item) =>
+            item.by === appState.me?.id &&
+            (item.mode === "steer" || item.mode === "followUp") &&
+            writtenPipText(item.text ?? "").trim() === turnPrompt,
+    );
+
+    // Identify this request's own user entry: the last matching person entry after the anchor.
+    let userIndex = -1;
+
+    if (!myTextQueued) {
+        for (let index = rowsAfter.length - 1; index >= 0; index--) {
+            const entry = rowsAfter[index];
+
+            if (
+                isPipPersonMessage(entry) &&
+                writtenPipText(entry.text ?? "").trim() === turnPrompt
+            ) {
+                userIndex = index;
+                break;
+            }
+        }
+    }
+
+    state.approvals = approvals;
+    state.pipId = turnPipId;
+
+    if (userIndex === -1) {
+        state.answer = "";
+        state.streaming = false;
+        state.activity = approvals.length > 0 ? "Needs approval" : "Thinking";
+        emit();
+
+        return;
+    }
+
+    // Only include rows after this request's user entry and before the next person entry.
+    const afterUser = rowsAfter.slice(userIndex + 1);
+    const nextPersonOffset = afterUser.findIndex(isPipPersonMessage);
+    const hasNextPerson = nextPersonOffset !== -1;
+    const turnRows = hasNextPerson ? afterUser.slice(0, nextPersonOffset) : afterUser;
+    const liveBlocks = hasNextPerson ? [] : (live.generation?.message?.blocks ?? []);
+    const items = itemsOf(
+        turnRows,
+        liveBlocks.length > 0 ? { kind: "assistant", blocks: liveBlocks } : null,
+    );
+    const replies = items.filter((item) => item.type === "reply");
+    const answerText = replies
+        .map((item) => item.blocks.map((each) => each.block.text).join("\n\n"))
+        .filter((part) => part.trim() !== "")
+        .join("\n\n");
+    const speakingNow = liveBlocks.some(says);
+    const lastReply = replies.at(-1);
+    const errorText =
+        lastReply?.entry?.stopReason === "error"
+            ? (lastReply.entry.error ?? "The model request failed.")
+            : null;
+    const abortedReply = lastReply?.entry?.stopReason === "aborted";
+    const lastItem = items.at(-1);
+    let activity = "";
+
+    if (approvals.length > 0 && !hasNextPerson) {
+        activity = `Waiting for approval: ${approvals[0].tool}`;
+    } else if (busy && !hasNextPerson) {
+        if (lastItem?.type === "activity") {
+            const thinking =
+                lastItem.steps.at(-1)?.streaming && lastItem.steps.at(-1).block.type === "thinking";
+
+            activity = summarize(lastItem.steps, thinking);
+        } else if (!speakingNow) {
+            activity = "Thinking";
+        }
+    }
+
+    state.answer = answerText;
+    state.streaming =
+        !hasNextPerson &&
+        busy &&
+        (speakingNow || replies.some((item) => item.blocks.some((b) => b.growing)));
+    state.activity = activity;
+    state.error = errorText;
+    state.aborted = abortedReply;
+
+    const hasAssistant = turnRows.some((entry) => entry.kind === "assistant");
+    const completed = hasAssistant && (hasNextPerson || (!busy && !myTextQueued));
+
+    // Warm up a server-backed speech provider once when PiP's answer first starts streaming.
+    if (
+        !turnPrepared &&
+        !turnComplete &&
+        !completed &&
+        prefs().assistantSpeak === true &&
+        speechAvailable() &&
+        errorText === null &&
+        !abortedReply &&
+        answerText.trim() !== ""
+    ) {
+        const preview = markdownToSpeechText(answerText, 2000);
+
+        if (preview !== "") {
+            turnPrepared = true;
+            const provider = speechProvider();
+
+            if (typeof provider?.prepare === "function") {
+                try {
+                    provider.prepare(preview);
+                } catch (error) {
+                    console.error("Speech prepare failed", error);
+                }
+            }
+        }
+    }
+
+    if (completed && !turnComplete) {
+        turnComplete = true;
+        markPipSeen();
+
+        if (
+            prefs().assistantSpeak === true &&
+            speechAvailable() &&
+            errorText === null &&
+            !abortedReply
+        ) {
+            const plain = markdownToSpeechText(answerText, 2000);
+
+            if (plain !== "") {
+                startSpeech(plain, expectedTurn);
+
+                return;
+            }
+        }
+
+        if (state.phase === "thinking") {
+            state.phase = "done";
+            state.stateAnnouncement = "";
+        }
+
+        setFinishedAnswerAnnouncement();
+    }
+
+    emit();
+}
+
+store.subscribe((appState) => {
+    if (state.phase === "closed") {
+        lastPipView = appState.pipView;
+
+        return;
+    }
+
+    if (appState.server && !pipAvailable()) {
+        lastPipView = appState.pipView;
+        closeAssistant();
+
+        return;
+    }
+
+    if (state.phase === "no-hush" && moduleDictationAvailable()) {
+        ensureWatchingPip();
+        state.phase = "ready";
+        state.stateAnnouncement = "Assistant mode ready.";
+        emit();
+    } else if (state.phase === "ready" && !moduleDictationAvailable()) {
+        state.phase = "no-hush";
+        state.stateAnnouncement =
+            "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+        emit();
+    }
+
+    if (appState.pipView === lastPipView) {
+        return;
+    }
+
+    lastPipView = appState.pipView;
+    syncFromPipView(appState);
+});
+
+if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden && state.phase === "listening") {
+            releaseHold();
+        }
+    });
+}
+
+// ─── Global keyboard hooks (called by app.js) ────────────────────────────────
+
+/**
+ * Handle Alt+Space or Alt+Shift+Space keydown everywhere (including text fields and macOS Option+Space).
+ * Also treats any later key event without `altKey` as release if a keyboard keyup was lost.
+ */
+export function handleAssistantKeyDown(event) {
+    if (state.holdSource === "key" && !event.altKey) {
+        releaseHold("key");
+
+        return false;
+    }
+
+    if (
+        event.code !== "Space" ||
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.getModifierState?.("AltGraph")
+    ) {
+        return false;
+    }
+
+    if (!assistantEnabled()) {
+        return false;
+    }
+
+    if (!isAssistantOpen() && (store.state.sheet || store.state.launcher)) {
+        return false;
+    }
+
+    event.preventDefault();
+
+    if (!event.repeat) {
+        startHold("key");
+    }
+
+    return true;
+}
+
+/** Handle Space, Alt, or any non-Alt keyup to finish a keyboard-initiated hold. */
+export function handleAssistantKeyUp(event) {
+    if (
+        state.holdSource === "key" &&
+        (event.code === "Space" || event.key === "Alt" || !event.altKey)
+    ) {
+        releaseHold("key");
+    }
+}
+
+/** Release any active hold if the browser window loses focus while held. */
+export function handleAssistantBlur() {
+    if (state.phase === "listening") {
+        releaseHold();
+    }
+}
