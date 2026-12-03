@@ -1503,6 +1503,13 @@ test(
                 `document.querySelector('.assistant-overlay[data-state="error"]') !== null`,
                 "the lost answer shows as a failed send",
             );
+            // A line break in a template is no space in htm: the hint must read "Esc closes", not "Esccloses".
+            assert.match(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector(".assistant-hint .assistant-desk")?.textContent ?? "")`,
+                ),
+                /to try again · Esc closes$/,
+            );
             // PiP answered the request all the same.
             await until(
                 () => pipSaidAndIdle("PiP reply to: lost answer request"),
@@ -1518,6 +1525,12 @@ test(
             await see(
                 `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
                 "done after the answer was spoken",
+            );
+            assert.match(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector(".assistant-hint .assistant-desk")?.textContent ?? "")`,
+                ),
+                /to follow up · Esc closes$/,
             );
 
             const check = await inPage<{
