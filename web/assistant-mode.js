@@ -267,7 +267,11 @@ function AssistantOverlay({ snap, leaving }) {
     };
 
     const onHoldKeyDown = (event) => {
-        if ((event.key === " " || event.key === "Enter") && !event.altKey) {
+        if (
+            (event.key === " " || event.key === "Enter") &&
+            !event.altKey &&
+            !event.getModifierState?.("AltGraph")
+        ) {
             event.preventDefault();
 
             if (!holdDisabled && !event.repeat) {
@@ -277,7 +281,11 @@ function AssistantOverlay({ snap, leaving }) {
     };
 
     const onHoldKeyUp = (event) => {
-        if ((event.key === " " || event.key === "Enter") && !event.altKey) {
+        if (
+            (event.key === " " || event.key === "Enter") &&
+            !event.altKey &&
+            !event.getModifierState?.("AltGraph")
+        ) {
             event.preventDefault();
             releaseHold("pointer");
         }
@@ -344,7 +352,12 @@ function AssistantOverlay({ snap, leaving }) {
                                   class="button primary"
                                   onClick=${() => {
                                       closeAssistant();
-                                      openSheet({ type: "extensions" });
+                                      openSheet({
+                                          type: "extension-detail",
+                                          file: "hush.ts",
+                                          tab: "installed",
+                                          origin: "extensions",
+                                      });
                                   }}
                               >
                                   Open Extensions
