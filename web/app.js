@@ -1,6 +1,14 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    AssistantHost,
+    closeAssistant,
+    handleAssistantBlur,
+    handleAssistantKeyDown,
+    handleAssistantKeyUp,
+    isAssistantOpen,
+} from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
@@ -669,6 +677,7 @@ function App() {
         />
         <${QuoteReplyButton} />
         <${LauncherHost} />
+        <${AssistantHost} />
         <${Notices} />
     </div>`;
 }
@@ -745,6 +754,14 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
+        return;
+    }
+
+    // Esc always closes Assistant mode first (cancelling listening or stopping spoken replies).
+    if (event.key === "Escape" && isAssistantOpen()) {
+        event.preventDefault();
+        closeAssistant();
+
         return;
     }
 
@@ -861,6 +878,11 @@ addEventListener("keydown", (event) => {
             return;
         }
 
+        // Assistant mode: hold Alt+Space (or Alt+Shift+Space) to speak to PiP over a dimmed backdrop.
+        if (handleAssistantKeyDown(event)) {
+            return;
+        }
+
         // Dictation into the message box in view: PiP's while it is open, else the session's.
         if (
             event.code === "KeyV" &&
@@ -964,8 +986,17 @@ function stopOnSecondEscape() {
 
 const altUp = () => delete document.documentElement.dataset.alt;
 
-addEventListener("keyup", (event) => event.key === "Alt" && altUp());
-addEventListener("blur", altUp);
+addEventListener("keyup", (event) => {
+    handleAssistantKeyUp(event);
+
+    if (event.key === "Alt") {
+        altUp();
+    }
+});
+addEventListener("blur", () => {
+    altUp();
+    handleAssistantBlur();
+});
 
 // The whole tree re-renders from the store; Preact's diff keeps that cheap. Batched per microtask.
 startTheme();

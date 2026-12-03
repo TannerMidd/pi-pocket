@@ -133,6 +133,8 @@ const SUGGESTIONS = [
 export const pipAvailable = () => store.state.server?.pip === true;
 
 let seq = 0;
+/** Extra watchers of PiP's live `pipview` stream beside the open panel (such as Assistant mode). */
+let watchers = 0;
 /** The connection the panel's last "open" went to: a new one (a reconnect) is told again. */
 let toldConnection = null;
 /** The server's answer to the last "open": PiP's state, with its conversation's id. */
@@ -140,7 +142,10 @@ let opening = null;
 /** PiP's box is to take the focus as it shows, also on a phone (`focusComposer`). */
 let focusWanted = false;
 
-/** Tell the server whether this tab's panel shows: while it does, the server sends PiP's conversation. */
+/** Whether anything in this tab wants PiP's live conversation stream. */
+const pipWanted = (state = store.state) => state.pipOpen || watchers > 0;
+
+/** Tell the server whether this tab wants PiP's conversation stream (`pipview` events). */
 function tellServer(on) {
     const connection = store.state.streamId;
 
@@ -159,7 +164,12 @@ function tellServer(on) {
         },
         (error) => {
             if (on) {
-                closePip();
+                if (store.state.pipOpen) {
+                    closePip();
+                } else {
+                    toldConnection = null;
+                }
+
                 notify("error", error.message ?? String(error));
             }
 
@@ -172,6 +182,66 @@ function tellServer(on) {
     }
 
     return asked;
+}
+
+/**
+ * Watch PiP's live `pipview` stream without opening the PiP panel. Returns a cleanup function.
+ * Cooperates with `pipOpen` and reconnects so neither closes the other's subscription.
+ */
+export function watchPip() {
+    watchers++;
+
+    if (pipAvailable() && store.state.streamId && store.state.streamId !== toldConnection) {
+        tellServer(true);
+    }
+
+    let active = true;
+
+    return () => {
+        if (!active) {
+            return;
+        }
+
+        active = false;
+        watchers = Math.max(0, watchers - 1);
+
+        if (!pipWanted() && toldConnection !== null) {
+            tellServer(false);
+        }
+    };
+}
+
+/** Wait until `store.state.pipView` matches this person's PiP conversation, or `timeoutMs` elapses. */
+export async function waitForPipView(timeoutMs = 1500) {
+    if (!pipAvailable()) {
+        return false;
+    }
+
+    const ready = (state) =>
+        state.pip?.id !== undefined && state.pipView.conversation?.id === state.pip.id;
+
+    if (ready(store.state)) {
+        return true;
+    }
+
+    if (store.state.streamId && store.state.streamId !== toldConnection) {
+        void tellServer(true);
+    }
+
+    return new Promise((resolve) => {
+        const done = (ok) => {
+            clearTimeout(timer);
+            stop();
+            resolve(ok);
+        };
+
+        const stop = store.subscribe((state) => {
+            if (ready(state)) {
+                done(true);
+            }
+        });
+        const timer = setTimeout(() => done(ready(store.state)), timeoutMs);
+    });
 }
 
 /** Where PiP opens, as Appearance says: `"floating"` (the corner, or a phone's sheet), or `"board"`. */
@@ -253,12 +323,16 @@ store.subscribe((state) => {
         }
     }
 
-    if (!state.pipOpen) {
+    if (!pipWanted(state)) {
         return;
     }
 
     if (state.server && !pipAvailable()) {
-        closePip();
+        if (state.pipOpen) {
+            closePip();
+        } else if (toldConnection !== null) {
+            tellServer(false);
+        }
     } else if (state.streamId && state.streamId !== toldConnection) {
         tellServer(true);
     }
@@ -328,8 +402,8 @@ async function pipConversation() {
     if (id === undefined) {
         id = (await tellServer(true))?.id;
 
-        // Asked only for the id: no panel shows, so the server sends no view of it.
-        if (!store.state.pipOpen) {
+        // Asked only for the id: no panel or watcher shows, so the server sends no view of it.
+        if (!pipWanted()) {
             tellServer(false);
         }
     }
@@ -434,7 +508,10 @@ export function closePip() {
     sessionStorage.removeItem(OPEN_KEY);
     markSeen();
     store.set({ pipOpen: false });
-    tellServer(false);
+
+    if (!pipWanted()) {
+        tellServer(false);
+    }
 }
 
 export const togglePip = () => (pipShown() ? closePip() : openPip());
@@ -505,6 +582,45 @@ export async function askPipFrom(source, text, send) {
     }
 
     return { ok: true, sent: await askPip(words) };
+}
+
+/**
+ * Send a message to PiP through its existing submit path without opening the PiP panel.
+ * Returns `{ ok: true, id }` when sent, or `{ ok: false }` when PiP is unavailable or sending failed.
+ */
+export async function sendToPip(text) {
+    if (!pipAvailable()) {
+        return { ok: false };
+    }
+
+    const trimmed = String(text ?? "").trim();
+
+    if (trimmed === "") {
+        return { ok: false };
+    }
+
+    const account = store.state.me?.id;
+    let pip = store.state.pip;
+
+    if (!pip) {
+        pip = (await (opening ?? tellServer(true))) ?? store.state.pip;
+    }
+
+    if (account !== store.state.me?.id || !pip) {
+        if (account === store.state.me?.id && !pip) {
+            notify("error", "PiP is not ready yet. Try again in a moment.");
+        }
+
+        return { ok: false };
+    }
+
+    const busy =
+        store.state.pipView.conversation?.id === pip.id
+            ? store.state.pipView.live.busy === true
+            : pip.busy === true;
+    const ok = await send(pip.id, trimmed, busy);
+
+    return ok ? { ok: true, id: pip.id } : { ok: false };
 }
 
 /** Send PiP a message; false when it did not go (a notice says why). PiP made just now is waited for. */
@@ -592,14 +708,18 @@ function focusComposer() {
     });
 }
 
+/** Mark PiP's latest answer as seen up to now (exported for Assistant mode). */
+export const markPipSeen = markSeen;
+
 /** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
-const written = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
+export const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
+const written = writtenPipText;
 
 /**
  * PiP's words with bare session addresses (`/s/12`, as reports and tool results write them) made links named after
  * their sessions. Links already written stay as they are.
  */
-function linkSessions(text) {
+export function linkPipSessions(text) {
     // What sessions said comes fenced for PiP (`pip.ts`); people read it as it is.
     text = text.replace(/\n?<\/?session-output>\n?/g, "\n");
     // `“Title” (/s/12)`, as reports name a session: one link.
@@ -613,8 +733,10 @@ function linkSessions(text) {
     });
 }
 
+const linkSessions = linkPipSessions;
+
 /** The session a link in PiP's words opens: `/s/12`, written whole or as an address of this app. */
-function sessionOf(anchor) {
+export function pipSessionOf(anchor) {
     const href = anchor.getAttribute("href") ?? "";
     const match = /^(?:https?:\/\/[^/]+)?\/s\/(\d+)\/?$/.exec(href);
 
@@ -622,6 +744,8 @@ function sessionOf(anchor) {
         ? Number(match[1])
         : null;
 }
+
+const sessionOf = pipSessionOf;
 
 // ─── The panel ──────────────────────────────────────────────────────────────
 
