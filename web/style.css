@@ -13396,8 +13396,57 @@ textarea.notes {
     margin-top: 10px;
 }
 
-.spend-team > .spend-row:not(.spend-team-total) {
+.spend-team-members > .spend-row {
     padding-inline-start: 24px;
+}
+
+.spend-team-members > :not(:first-child) {
+    border-top: 1px solid var(--hair);
+}
+
+.spend-team-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: calc(100% + 12px);
+    min-height: 28px;
+    margin: -2px -6px;
+    padding: 2px 6px;
+    border-radius: var(--r-control);
+    color: inherit;
+    font-weight: inherit;
+    text-align: start;
+    transition: background-color var(--t-hover) var(--ease-out);
+}
+
+.spend-team-toggle > .chev {
+    flex: none;
+    color: var(--muted);
+}
+
+.spend-team-name {
+    min-width: 0;
+}
+
+.spend-team-toggle > .muted {
+    flex: none;
+    font-weight: 400;
+    white-space: nowrap;
+}
+
+/* Inside the list, which cuts off a ring drawn outside the button. */
+.spend-team-toggle:focus-visible {
+    outline-offset: -2px;
+}
+
+@media (hover: hover) {
+    .spend-team-toggle:hover {
+        background: var(--hover);
+    }
+}
+
+.spend-team-toggle:active {
+    background: var(--pressed);
 }
 
 .spend-team .grow {
@@ -13413,6 +13462,11 @@ textarea.notes {
     margin: 0;
     font: inherit;
     font-weight: 600;
+}
+
+/* The toggle bleeds 6px and 2px past the heading, so its focus ring and corners show. Beats `.spend-row > .grow`. */
+.spend-team-total > h3.grow {
+    overflow: visible;
 }
 
 .spend-change {
@@ -13452,6 +13506,21 @@ textarea.notes {
     }
     .spend-usage {
         width: 64px;
+    }
+    /* The title gives way, with the count under it, so the bar and the amount stay on its line. */
+    .spend-team-total > .grow {
+        min-width: 0;
+    }
+    .spend-team-toggle {
+        flex-wrap: wrap;
+    }
+    .spend-team-name {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+    .spend-team-toggle > .muted {
+        flex-basis: 100%;
+        padding-inline-start: 20px;
     }
 }
 
@@ -24156,6 +24225,10 @@ button.live-why.open {
         min-height: 40px;
         width: 40px;
         height: 40px;
+    }
+
+    .spend-team-toggle {
+        min-height: 44px;
     }
 
     .spend-change {
