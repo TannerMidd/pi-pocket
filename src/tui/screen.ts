@@ -49,7 +49,7 @@ import {
 } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
-import type { ResumeOutput, StatusOutput } from "./terminal.ts";
+import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 import { theme } from "./theme.ts";
 import { type RowBounds, TranscriptView } from "./transcript.ts";
 import { WaitingCard } from "./waiting-card.ts";
@@ -61,6 +61,8 @@ export interface ScreenOptions {
     live: Live;
     status: StatusOutput;
     resume: ResumeOutput;
+    /** Optional OSC 2 terminal title writer (sets Rex tab title to the active session title). */
+    title?: TitleOutput;
     /** Enable terminal mouse capture for wheel scrolling (default false to keep native Rex text selection). */
     mouse?: boolean;
     /** The resume command for a session, or for the picker. */
@@ -1575,6 +1577,13 @@ export class Screen {
         const status: StatusReport = this.#tracker.status(state.view, state.signIn);
 
         this.#options.status.set(status);
+        this.#options.title?.set(
+            this.#mode === "picker"
+                ? "π Pi Pocket"
+                : state.view !== undefined
+                  ? `π ${state.view.title}`
+                  : `π Session #${state.session ?? ""}`,
+        );
     }
 
     #openSubagentsOverlay(): void {

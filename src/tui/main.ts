@@ -17,7 +17,13 @@ import { credentialsFile, forgetToken, lastServer, savedToken, saveToken } from 
 import { Live } from "./live.ts";
 import { resumeArgv, takeResumeToken } from "./rex.ts";
 import { Screen } from "./screen.ts";
-import { detectStatusSupport, onPath, ResumeOutput, StatusOutput } from "./terminal.ts";
+import {
+    detectStatusSupport,
+    onPath,
+    ResumeOutput,
+    StatusOutput,
+    TitleOutput,
+} from "./terminal.ts";
 
 const HELP = `pocket-tui: Pi Pocket in a terminal.
 
@@ -226,6 +232,7 @@ async function run(
     // pocket-tui reports the status itself: Pi's terminal library must not ask the terminal again, or report.
     process.env.PI_PROGRAM_STATUS = "0";
     const resume = new ResumeOutput(write, resumeToken);
+    const title = new TitleOutput(write);
     const live = new Live(new PocketClient(base, token));
     const found = onPath("pocket-tui");
     let quitting = false;
@@ -234,6 +241,7 @@ async function run(
         live,
         status,
         resume,
+        title,
         mouse,
         resumeCommand: (id) => ({
             argv: resumeArgv({
@@ -252,6 +260,7 @@ async function run(
 
             quitting = true;
             screen.stop();
+            title.clear();
             resume.clear();
             status.clear();
             process.exit(0);

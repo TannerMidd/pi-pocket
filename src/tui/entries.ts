@@ -10,7 +10,7 @@ import {
     visibleWidth,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { formatDuration, formatTime, spinnerFrame, spread } from "./format.ts";
+import { formatDuration, formatTime, linkifyUrls, spinnerFrame, spread } from "./format.ts";
 import type { CallState, Row } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -67,7 +67,9 @@ export function renderUserRow(
     const isOther = row.from !== undefined && row.from !== "" && row.from !== options.me;
     const bar = isOther ? t.magenta("┃") : t.accent("┃");
     const inner = Math.max(10, width - 5);
-    const wrapped = row.text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
+    const wrapped = row.text
+        .split("\n")
+        .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
     const whoLabel = isOther
         ? t.magenta(t.bold(row.from!))
         : options.multiplayer && row.from !== undefined && row.from !== ""
@@ -93,7 +95,7 @@ export function renderUserRow(
     }
 
     if (row.extra !== undefined) {
-        for (const line of wrapTextWithAnsi(t.muted(row.extra), inner)) {
+        for (const line of wrapTextWithAnsi(t.muted(linkifyUrls(row.extra)), inner)) {
             lines.push(`  ${bar} ${line}`);
         }
     }
@@ -328,7 +330,7 @@ export function renderNoticeRow(
     const t = options.activeTheme ?? theme;
     const expandable = row.output !== undefined && row.output !== "";
     const prefix = expandable ? (options.expanded ? "  ▾ " : "  ▸ ") : "  · ";
-    const lines = wrapTextWithAnsi(t.muted(`${prefix}${row.text}`), width);
+    const lines = wrapTextWithAnsi(t.muted(`${prefix}${linkifyUrls(row.text)}`), width);
 
     if (expandable && options.expanded) {
         const inner = Math.max(10, width - 7);
@@ -355,7 +357,7 @@ export function renderErrorRow(
 ): string[] {
     const t = options.activeTheme ?? theme;
     const inner = Math.max(10, width - 6);
-    const wrapped = wrapTextWithAnsi(row.text, inner);
+    const wrapped = wrapTextWithAnsi(linkifyUrls(row.text), inner);
     const lines = wrapped.map((line, index) =>
         index === 0
             ? `  ${t.danger("┃ ✗")} ${t.danger(line)}`

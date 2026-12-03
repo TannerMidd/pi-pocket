@@ -13,8 +13,9 @@ import {
     statusReport,
     statusSupport,
     takeResumeToken,
+    terminalTitle,
 } from "../src/tui/rex.ts";
-import { ResumeOutput, StatusOutput } from "../src/tui/terminal.ts";
+import { ResumeOutput, StatusOutput, TitleOutput } from "../src/tui/terminal.ts";
 
 const OSC = "\x1b]";
 const ST = "\x1b\\";
@@ -274,4 +275,18 @@ test("the resume command names the server and the session, and pocket-tui by nam
         "--url",
         "http://127.0.0.1:8080",
     ]);
+});
+
+test("OSC 2 terminal title sanitizes control chars, deduplicates, and clears on quit", () => {
+    assert.equal(terminalTitle("π Fix\nbuild\x07"), `${OSC}2;π Fix build${ST}`);
+
+    const sent: string[] = [];
+    const output = new TitleOutput((bytes) => sent.push(bytes));
+
+    output.set("π First");
+    output.set("π First");
+    output.set("π Second");
+    output.clear();
+    output.clear();
+    assert.deepEqual(sent, [`${OSC}2;π First${ST}`, `${OSC}2;π Second${ST}`, `${OSC}2;${ST}`]);
 });

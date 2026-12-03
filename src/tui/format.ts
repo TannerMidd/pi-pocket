@@ -3,6 +3,7 @@
  */
 import {
     type Component,
+    hyperlink,
     truncateToWidth,
     visibleWidth,
     wrapTextWithAnsi,
@@ -194,6 +195,39 @@ export function padToWidth(line: string, width: number): string {
     const pad = Math.max(0, width - visibleWidth(shown));
 
     return `${shown}${" ".repeat(pad)}`;
+}
+
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/g;
+
+/** Wrap bare `http://` and `https://` URLs in OSC 8 hyperlinks, keeping trailing punctuation outside the link. */
+export function linkifyUrls(text: string): string {
+    if (!text.includes("http://") && !text.includes("https://")) {
+        return text;
+    }
+
+    // Leave strings that already carry OSC 8 sequences untouched.
+    if (text.includes("\x1b]8;")) {
+        return text;
+    }
+
+    return text.replace(URL_PATTERN, (raw) => {
+        let url = raw;
+        let trail = "";
+
+        while (/[.,;:!?)]$/.test(url)) {
+            if (
+                url.endsWith(")") &&
+                (url.match(/\(/g)?.length ?? 0) >= (url.match(/\)/g)?.length ?? 0)
+            ) {
+                break;
+            }
+
+            trail = url.slice(-1) + trail;
+            url = url.slice(0, -1);
+        }
+
+        return `${hyperlink(url, url)}${trail}`;
+    });
 }
 
 /** One line, drawn for the width it gets, as a component. */

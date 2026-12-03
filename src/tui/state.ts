@@ -869,6 +869,31 @@ export class StatusTracker {
             return blockedBy(waiting);
         }
 
+        const waitingSubagent = view.subagents.find((agent) => agent.waiting === true);
+
+        if (waitingSubagent !== undefined) {
+            const detail =
+                waitingSubagent.approval === undefined
+                    ? `Subagent ${waitingSubagent.name} waits for approval`
+                    : `Subagent ${waitingSubagent.name}: Allow ${waitingSubagent.approval.tool}: ${waitingSubagent.approval.subject}`;
+
+            return { state: "blocked", kind: "permission", msg: detail };
+        }
+
+        if (view.live.limit !== undefined) {
+            return {
+                state: "working",
+                msg: `Waiting for ${view.live.limit.provider}'s limit: ${view.title}`,
+            };
+        }
+
+        if (view.live.generation?.retry !== undefined) {
+            return {
+                state: "working",
+                msg: `Retrying: ${view.live.generation.retry.error}`,
+            };
+        }
+
         if (view.live.busy) {
             const running = (view.live.tools ?? []).find((slot) => slot.status !== "done");
 

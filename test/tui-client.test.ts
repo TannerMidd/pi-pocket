@@ -258,4 +258,22 @@ test("the client configures model/thinking, uploads files, lists files/prompts, 
 
     assert.equal(typing.ok, true);
     await client.setTyping(id, null);
+
+    // Paging route `GET /api/c/:id/context` works on a real session.
+    const live = new Live(client);
+
+    live.open(id);
+
+    try {
+        await until(
+            () => live.state.view !== undefined && live.state.view.order.length > 0,
+            "view",
+        );
+        const lastId = live.state.view!.order.at(-1)!;
+        const earlier = await client.loadEarlier(id, lastId, 10);
+
+        assert.ok(Array.isArray(earlier));
+    } finally {
+        live.stop();
+    }
 });

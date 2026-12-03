@@ -1,112 +1,215 @@
 # pocket-tui: Pi Pocket in a terminal
 
-`pocket-tui` is a terminal client for a Pi Pocket server. It is a second way to use the server, beside the web app. The server does the work, as before. The web app and `pocket-tui` can show the same session at the same time: both see each message, each answer, and each call that waits.
+`pocket-tui` is a modern terminal client for a Pi Pocket server. It is a daily-driver companion to the web app: the server runs the sessions as usual, and the web app and `pocket-tui` can open the same session at the same time — both see every message, streaming reply, tool call, approval, subagent, and person present.
 
-It is made for panes of [Rex](https://www.superlogical.com/rex/docs/what-is-rex), a terminal and multiplexer. It works in other terminals too. In Rex, it also tells the terminal what Pi does, and how to bring `pocket-tui` back after a restart.
+It is designed for [Rex](https://www.superlogical.com/rex/docs/what-is-rex) panes from 40 columns (iPhone) to 200+ columns (desktop), and works in any modern terminal or multiplexer (`tmux`, Ghostty, kitty, iTerm2, Alacritty, WezTerm).
 
-This is a prototype. The sections below say what it does and what it does not do.
+## Install and run
 
-## Run it
+`pocket-tui` ships with Pi Pocket:
 
-`pocket-tui` comes with Pi Pocket. In a git checkout, run `node bin/pocket-tui.js`. An npm install puts `pocket-tui` on your `PATH`.
-
-It needs a running Pi Pocket server, and a sign-in for that server.
+- From an npm install: `pocket-tui` is on your `PATH`.
+- From a git checkout: run `node bin/pocket-tui.js`.
 
 ```sh
-pocket-tui login                       # once: paste a link when it asks
-pocket-tui                             # the session picker
-pocket-tui --session 12                # session 12, at once
-pocket-tui --url http://127.0.0.1:8080 # another server
-pocket-tui logout                      # forget the sign-in
+pocket-tui login                           # once: paste an invite or sign-in link
+pocket-tui                                 # open the session picker
+pocket-tui --session 12                    # open session #12 directly
+pocket-tui --url http://127.0.0.1:8080     # connect to a specific server
+pocket-tui --mouse                         # enable mouse-wheel scrolling
+pocket-tui logout                          # forget the saved sign-in
 ```
 
-The server is `--url`, else `PI_POCKET_URL`, else the server of the last `login`.
+Server selection order: `--url`, then `PI_POCKET_URL`, then the server from your last `pocket-tui login`.
+
+### Options and environment variables
+
+| Flag / env                                         | Default       | Purpose                                                                                                                                              |
+| -------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url URL` / `PI_POCKET_URL`                      | last `login`  | Base URL of the Pi Pocket server                                                                                                                     |
+| `--session ID`, `-s ID`                            | picker        | Open session `#ID` immediately                                                                                                                       |
+| `--mouse` / `--no-mouse` / `POCKET_TUI_MOUSE=1\|0` | off (`false`) | Enable or disable terminal mouse capture for wheel scrolling. Off by default so native drag-to-select works effortlessly in Rex on macOS and iPhone. |
+| `PI_POCKET_TOKEN`                                  | saved file    | Bearer token (skips reading the credentials file)                                                                                                    |
+| `COLORTERM`                                        | auto          | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
+| `NO_COLOR`                                         | unset         | Disables all ANSI color escape codes                                                                                                                 |
+| `POCKET_TUI_STATUS=1\|0`                           | auto-detect   | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
 
 ## Sign in
 
-`pocket-tui login` asks for a link. Paste one of these:
+`pocket-tui login` asks you to paste one of:
 
-- **An invite link** (`…/join/<code>`), from Menu → Invite in the web app. `pocket-tui` asks for your name, and uses the invite. The invite then works no more, as in a browser.
-- **The sign-in link** that Pi Pocket prints when it starts (`…/login?token=…`). This signs in as the owner.
+- **An invite link** (`…/join/<code>`) from Menu → Invite in the web app. `pocket-tui` asks for your name and redeems the invite once.
+- **The owner sign-in link** printed by Pi Pocket at startup (`…/login?token=…`).
 
-Nothing shows as you paste: the link holds a secret. `login` checks the sign-in with the server, then saves the token in `~/.config/pocket-tui/credentials.json` (or under `XDG_CONFIG_HOME`). The file has mode 600, and its folder mode 700. `pocket-tui` refuses to read the file when others can read it.
+Nothing echoes while you paste. After verifying with `/api/me`, `pocket-tui` saves the token to `$XDG_CONFIG_HOME/pocket-tui/credentials.json` (default `~/.config/pocket-tui/credentials.json`) with mode `0600` inside a mode `0700` directory, and refuses to read the file if group or other permissions are open.
 
-You can also give an invite link as an argument: `pocket-tui login https://host/join/abc123`. Do not put the owner's sign-in link on a command line: other users of the machine can see command lines, and the shell keeps them in its history.
+You can pass an invite link as an argument (`pocket-tui login https://host/join/abc123`), but never pass the owner sign-in link on a command line so it stays out of shell history and process lists.
 
-Instead of a saved sign-in, a run can take the token from the `PI_POCKET_TOKEN` environment variable. `pocket-tui` never prints the token, and sends it only in the `Authorization` header.
+## Screens and overlays
 
-## Use it
+### Session picker
 
-The picker lists the sessions you can see, the newest first. Type to filter them by number, title, or folder. A filter also finds archived sessions.
+- Shows every session you can see with live state indicators: `!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished (unseen), `◌` archived, `·` idle.
+- Groups by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`Tab` toggles).
+- Type anywhere to fuzzy-filter across session number, title, and folder (search also matches archived sessions).
+- Press `Ctrl+N` to create a new session, `Ctrl+R` (or `F2`) to rename, `Ctrl+X` to archive/unarchive (with confirmation), and `Ctrl+A` to toggle archived sessions.
+- Switching between sessions remembers your scroll position for each session during the run.
 
-In a session, the transcript shows your messages, Pi's answers as light Markdown, and each tool call as one line with its state. Pi's answer streams in as Pi writes it.
+### New session overlay (`Ctrl+N`)
 
-| Key                     | What it does                                  |
-| ----------------------- | --------------------------------------------- |
-| Enter                   | Send the message                              |
-| Shift+Enter, Ctrl+J     | A new line in the message                     |
-| Esc                     | Stop Pi, while it works                       |
-| Tab                     | Go to the call that waits for you, and back   |
-| PgUp, PgDn, mouse wheel | Scroll the transcript                         |
-| Ctrl+Home, Ctrl+End     | The start and the end of the transcript       |
-| Ctrl+O                  | The session picker                            |
-| Ctrl+C                  | Clear the message box; when it is empty, quit |
-| Ctrl+D                  | Quit, when the message box is empty           |
+Lists the current session's folder, your server-synced favorite folders (`★`), recent folders (`↺`), and subdirectories browsed live via `GET /api/fs`. Type a path directly, press `Tab` to complete/enter folders, press `Ctrl+W` to toggle creating a git worktree, and press `Enter` to start the session with your default model.
 
-When a call waits for approval, a card shows above the message box, and takes the focus if the box is empty. Press `y` to allow it, or `n` to decline it.
+### Session view
 
-When Pi asks you questions (the `ask` tool), the card shows one question at a time. Use the arrows to choose, Space to mark more than one where you can, and Enter to go on. "Type my own answer" lets you type an answer. Ctrl+D declines.
+- **Header:** one calm Tokyo Night surface bar with session title, git branch (`⎇`), shortened `~` folder, and active model chip. Gracefully hides secondary fields down to 40 columns.
+- **Transcript:**
+    - User messages have a colored left bar (`┃`), author label in multiplayer sessions, and quiet `HH:MM` timestamps.
+    - Assistant responses render full Markdown (headings, lists, quotes, width-fitting tables, inline code, and syntax-highlighted fenced code blocks).
+    - Thinking blocks start folded to one dim line (`▸ thought`) and expand on selection.
+    - Tool calls show icon/spinner, tool name, argument summary, state, and duration on one compact row. Expanding (`Enter` in transcript focus or `Alt+E`) shows arguments and output, fetching the full unclipped entry from the server on demand.
+    - Web-only results (artifacts, designs, browser panel, `ui` cards, images) display a clickable OSC 8 link to the session in the web app. Bare URLs in messages and notices are also OSC 8 hyperlinks.
+    - Long sessions connect on protocol 5 (newest entries first) and page earlier entries automatically as you scroll up (`PgUp` / `Ctrl+Home` / selecting near top) without losing your scroll anchor.
+- **Status strip:** priority-ordered single line showing animated spinner / run state, model & thinking level, context %, cost, queued count, active subagents, running background tasks, and who is here or typing.
+- **Waiting card:** appears automatically above the composer for tool approvals (`y` allow, `n` decline) and `ask` question cards (arrows, `Space` for multi-select, `Enter` to submit, free-text "Type my own answer", `Ctrl+D` to decline).
+- **Composer:**
+    - Multi-line input: `Enter` sends; `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, or `\` + `Enter` inserts a newline (so multi-line works in Rex, `tmux`, and every terminal).
+    - While Pi works, `Ctrl+T` cycles delivery mode: `steer` (default), `queue` (`followUp`), or `interrupt`.
+    - Press `Ctrl+Q` (or `/queue`) to open the **Queue overlay** to edit, withdraw, toggle steer/queue, or send held messages where the server permits.
+    - Type `/` for slash-command autocomplete (built-ins, server extension commands, prompt templates, and `/skill:…` skills with descriptions).
+    - Type `@` for fuzzy file-path completion relative to the session's folder (`GET /api/c/:id/files`).
+    - Prefix with `!command` to run a shell command whose output is shared with Pi, or `!!command` for private shell output.
+    - Attach local files via `Alt+A` (or `/attach <path>`); attachments upload through the web app's upload route and appear as chips (`Ctrl+K` removes the last chip when the box is empty).
+    - Press `↑` in an empty composer to recall earlier messages (seeded from the current session's history).
 
-A terminal cannot show some things: artifacts, designs, the Browser panel, `ui` cards, and images. For each, `pocket-tui` shows a line with the session's address in the web app. In a terminal that supports links, you can click it.
+### Model & thinking picker (`Ctrl+L` or `/model`)
 
-## Rex
+Groups available models by provider with fuzzy search, toggles between Pi's scoped `enabledModels` list and all models (`Tab`), and lets you cycle thinking levels (`Ctrl+T` or `←`/`→`) restricted strictly to the selected model's supported levels.
 
-`pocket-tui` uses two of Rex's terminal protocols. Both are open specifications, and other terminals can support them.
+### Subagents (`Alt+S` / `/subagents`) and background tasks (`Alt+G` / `/bg`)
+
+- **Subagents overlay:** lists every subagent in the current session with its live state (`waits`, `working`, `limited`, `failed`, `stopped`, `done`), model, and prompt. Press `Enter` to open a live, scrollable, read-only transcript viewer for that subagent.
+- **Background tasks overlay:** lists background tasks (`GET /api/c/:id/background`) with status and duration; press `Enter` to toggle tail output, `x` to stop a running task, or `r` to refresh.
+
+## Key reference
+
+Press `?` (when the composer or picker filter is empty) or `F1` from anywhere to open the live help overlay generated from the same key table that powers the footer.
+
+### Global
+
+| Key      | Action                                           |
+| -------- | ------------------------------------------------ |
+| `F1`     | Open or close the help overlay                   |
+| `Ctrl+O` | Open the session picker                          |
+| `Ctrl+N` | Start a new session                              |
+| `Ctrl+C` | Close overlay, clear non-empty composer, or quit |
+
+### Session (composer focused)
+
+| Key                                               | Action                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------ |
+| `Enter`                                           | Send message (or run `/` command, `!` / `!!` shell command)  |
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, `\`+`Enter` | Insert a newline                                             |
+| `Esc`                                             | Clear transcript selection, or stop Pi while it works        |
+| `Tab`                                             | Cycle focus: composer → waiting card (if any) → transcript   |
+| `Ctrl+L`                                          | Model and thinking-level picker                              |
+| `Ctrl+Q`                                          | Manage queued and held messages                              |
+| `Ctrl+T`                                          | Cycle busy send mode (`steer` / `queue` / `interrupt`)       |
+| `Ctrl+↑` / `Ctrl+↓` (`Alt+↑` / `Alt+↓`)           | Move transcript entry selection without leaving composer     |
+| `Alt+E` (`Ctrl+E` when empty)                     | Expand or fold the selected (or latest) tool call or thought |
+| `Alt+A` (`Ctrl+U` when empty)                     | Attach a local file by path                                  |
+| `Ctrl+K` (when empty)                             | Remove last attachment chip                                  |
+| `Alt+S`                                           | Open subagents overlay                                       |
+| `Alt+G`                                           | Open background tasks overlay                                |
+| `Alt+P`                                           | Show who is present and typing                               |
+| `PgUp` / `PgDn`, `Ctrl+Home` / `Ctrl+End`         | Scroll transcript (loads earlier pages near top)             |
+| `↑` (when empty)                                  | Recall earlier messages from history                         |
+| `Ctrl+D` (when empty)                             | Quit                                                         |
+
+### Transcript focused
+
+| Key                   | Action                                                               |
+| --------------------- | -------------------------------------------------------------------- |
+| `↑`/`↓` or `k`/`j`    | Select previous or next entry                                        |
+| `Enter`, `Space`, `e` | Expand or fold selected tool call, thinking block, or command output |
+| `c` or `y`            | Copy selected entry to clipboard (OSC 52 + native clipboard)         |
+| `Tab`, `Esc`, `i`     | Return focus to the composer                                         |
+
+### Session picker
+
+| Key                    | Action                                                  |
+| ---------------------- | ------------------------------------------------------- |
+| Type                   | Fuzzy-filter sessions                                   |
+| `↑`/`↓`, `PgUp`/`PgDn` | Move selection                                          |
+| `Enter`                | Open selected session                                   |
+| `Tab` (`Ctrl+G`)       | Toggle Recent vs Folders grouping                       |
+| `Ctrl+N`               | Start a new session                                     |
+| `Ctrl+R` (`F2`)        | Rename selected session                                 |
+| `Ctrl+X`               | Archive or restore selected session (with confirmation) |
+| `Ctrl+A`               | Show or hide archived sessions                          |
+| `Esc`                  | Clear filter, or return to the open session             |
+
+### Waiting card (approvals & `ask`)
+
+| Key                       | Action                                           |
+| ------------------------- | ------------------------------------------------ |
+| `y` / `n`                 | Allow or decline a pending tool approval         |
+| `↑`/`↓`, `Space`, `Enter` | Navigate, multi-select, and submit `ask` answers |
+| `Ctrl+D`                  | Decline an `ask` card                            |
+| `Tab` / `Esc`             | Return focus to the composer                     |
+
+## Rex integration
+
+`pocket-tui` speaks four terminal protocols cleanly with Rex:
 
 ### Program status (OSC 7501)
 
-[Program Status](https://www.superlogical.com/rex/docs/build/program-status) tells the terminal what the program does. Rex shows it in its tabs and its session picker.
+At startup, `pocket-tui` probes OSC 7501 support with the feature query followed by DA1 (`POCKET_TUI_STATUS=1|0` overrides). When supported, it keeps Rex's tabs and session picker updated:
 
-At start, `pocket-tui` asks the terminal if it supports the protocol: it sends the query and then a request for the device attributes. A terminal that replies to the query before the attributes supports it. A terminal that does not gets no reports. `POCKET_TUI_STATUS=1` or `0` turns the reports on or off without the query.
+| State     | Kind         | When                                                                       |
+| --------- | ------------ | -------------------------------------------------------------------------- |
+| `working` | —            | Pi is generating, running a tool, retrying, or waiting on a provider limit |
+| `blocked` | `permission` | A tool approval waits (in this session or a subagent)                      |
+| `blocked` | `question`   | An `ask` card waits for your answer                                        |
+| `blocked` | `auth`       | The server refused the sign-in token (`401`)                               |
+| `done`    | —            | A run finished, until you press a key in `pocket-tui`                      |
+| `error`   | —            | A run ended with an error, until you press a key                           |
+| `idle`    | —            | Idle, stopped by user, or in the session picker                            |
 
-The reports are for the session on the screen:
-
-| State     | When                                                                            |
-| --------- | ------------------------------------------------------------------------------- |
-| `working` | Pi works                                                                        |
-| `blocked` | A call waits for approval (`kind=permission`), or Pi asks you (`kind=question`) |
-| `blocked` | The server refused the sign-in (`kind=auth`)                                    |
-| `done`    | A run ended, until you press a key in `pocket-tui`                              |
-| `error`   | A run failed, until you press a key                                             |
-| `idle`    | At other times, and after you stop a run                                        |
-
-Each report has `app=pocket-tui`, and a `msg` with one line of text in base64: the session's title, the call that waits, or the start of Pi's answer. When you quit, `pocket-tui` removes its record (`state=clear`).
+Exiting intentionally sends `state=clear`.
 
 ### Program resume (OSC 7577)
 
-[Program Resume](https://www.superlogical.com/rex/docs/build/program-resume) tells the terminal which command brings the program back after the terminal restarts.
+When Rex passes `OSC7577_TOKEN`, `pocket-tui` immediately strips it from `process.env` (so child processes never inherit it) and sends signed OSC 7577 reports whenever you switch sessions or resume after `SIGCONT`. On `SIGHUP`/`SIGTERM` (pane close or Rex server restart), the record stays intact so Rex can restore the exact session; on intentional quit (`Ctrl+C`/`Ctrl+D`), `clear=1` removes it.
 
-`pocket-tui` reports only when the terminal gives it a token in `OSC7577_TOKEN`. It takes the token out of its environment at start, so that no program it starts can use it. Each report has the process id, the time, and a `mac`: the SHA-256 of the report and the token. The token itself is never sent.
+Add this rule to `~/.config/rex/init.lua` so Rex trusts `pocket-tui` resume commands automatically:
 
-The command is `pocket-tui --url <server> --session <id>`, or the same without `--session` while the picker shows. When `pocket-tui` is not on the `PATH`, the command names Node and the script by their full paths. It holds no token: the resumed run reads the saved sign-in.
+```lua
+rex.set("resume.trust.pocket-tui", {
+    command = { "pocket-tui" },
+    flags = {
+        ["--url"] = { "keep", values = 1 },
+        ["--session"] = { "keep", values = 1 },
+    },
+})
+```
 
-`pocket-tui` reports again when you open another session, and when it continues after a stop. When you quit, it removes its record (`clear=1`). When the terminal ends it (`SIGHUP`, `SIGTERM`), it keeps the record, so that the terminal can bring it back.
+### Terminal title (OSC 2) and hyperlinks (OSC 8)
 
-## How it works
+- **OSC 2:** sets the pane/tab title to `π <session title>` (or `π Pi Pocket` in the picker) and clears it on quit.
+- **OSC 8:** wraps links to the web app, Markdown links, and bare URLs in messages/notices so Rex makes them clickable.
 
-`pocket-tui` is a client of the server, as a browser tab is. It changes nothing on the server.
+## Architecture
 
-- It signs in with `Authorization: Bearer <token>`. The server takes this header from a request with no cookie.
-- It hears `/api/events` as a tab does, with protocol 3: whole views, and the message Pi writes as what changed. It connects again after a break.
-- It sends with the routes the web app uses: `POST /api/c/<id>/submit`, `POST /api/c/<id>/abort`, and `POST /api/approvals/<id>`. Each has the header `X-Pocket: 1`.
-- It draws with `@earendil-works/pi-tui`, the terminal library of Pi itself, on the alternate screen.
+`pocket-tui` is a pure client of Pi Pocket's existing HTTP/SSE routes — it makes no server changes:
 
-The code is in `src/tui/` ([map.md](map.md#processes)). `bin/pocket-tui.js` runs it, as `bin/pi-pocket.js` runs the launcher: in an npm install, `bin/strip-types.js` strips the types.
+- Authenticates with `Authorization: Bearer <token>` and `X-Pocket: 1`.
+- Streams `/api/events?p=5` for incremental views, live deltas, presence, sessions, and folder favorites, reconnecting with exponential backoff.
+- Draws with `@earendil-works/pi-tui` on the alternate screen, keeping the terminal's own background so text remains readable on both dark and light themes.
+- Source files live in `src/tui/` (see [map.md](map.md#processes)).
 
 ## What it does not do yet
 
-- Attachments, images, and files in a message.
-- Slash commands, `!` commands, and the queue's controls (a queued message shows, and that is all).
-- People's chat, notes, pins, and reactions.
-- Subagents, schedules, settings, models, and providers.
-- Earlier entries of a very long session load all at once: the view does not load them in parts, as the web app does.
+- Inline rendering of images, artifacts, designs, `ui` surfaces, and the built-in browser panel (shows clickable OSC 8 links to the web app instead).
+- People chat sidebar, shared notes editor, pins, reactions, and take-turns controls.
+- Full-session text search (`/find`), git branch switcher sheet (`/branch`), file-diff reviewer (`/changes`), schedules editor, memory sheet, provider OAuth login flows, and PiP panel.
+- Resuming Pi CLI terminal sessions (`~/.pi/agent/sessions/`).

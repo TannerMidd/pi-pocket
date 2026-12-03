@@ -18,6 +18,7 @@ import {
     formatCost,
     formatDuration,
     formatTokens,
+    linkifyUrls,
     shortFolder,
     shortModelName,
 } from "../src/tui/format.ts";
@@ -606,4 +607,13 @@ test("subagents overlay, background count, and typing indicators render cleanly 
     assert.ok(strip.includes("1 sub"));
     assert.ok(strip.includes("2 bg"));
     assert.ok(strip.includes("Bob typing…"));
+
+    const linked = linkifyUrls("See https://example.com/docs.");
+
+    assert.ok(
+        linked.includes(
+            "\x1b]8;;https://example.com/docs\x1b\\https://example.com/docs\x1b]8;;\x1b\\.",
+        ),
+    );
+    assert.equal(linkifyUrls("no links here"), "no links here");
 });

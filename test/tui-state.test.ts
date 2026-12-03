@@ -341,6 +341,52 @@ test("the status says working, blocked, then done until the person looks, and id
         kind: "auth",
         msg: "Pi Pocket refused the sign-in: run pocket-tui login",
     });
+
+    // Subagent waiting for approval reports blocked; provider limit and retry report working.
+    const subWaiting = applyView(
+        shown,
+        view({
+            subagents: [
+                {
+                    name: "worker",
+                    conversationId: 99,
+                    busy: false,
+                    waiting: true,
+                    approval: { tool: "bash", subject: "rm -rf tmp" },
+                },
+            ],
+        }),
+    )!;
+
+    assert.deepEqual(fresh.status(subWaiting), {
+        state: "blocked",
+        kind: "permission",
+        msg: "Subagent worker: Allow bash: rm -rf tmp",
+    });
+
+    const limited = applyView(
+        shown,
+        view({
+            subagents: [],
+            live: {
+                busy: true,
+                limit: {
+                    provider: "anthropic",
+                    scope: "account",
+                    kind: "reset",
+                    until: Date.now() + 60_000,
+                    reason: "rate limit",
+                    tries: 1,
+                    probing: false,
+                },
+            },
+        }),
+    )!;
+
+    assert.deepEqual(fresh.status(limited), {
+        state: "working",
+        msg: "Waiting for anthropic's limit: Fix the build",
+    });
 });
 
 test("the session list is newest first, filtered by every word typed, without archived sessions unless asked", () => {

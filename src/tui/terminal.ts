@@ -15,6 +15,7 @@ import {
     type StatusReport,
     statusReport,
     statusSupport,
+    terminalTitle,
 } from "./rex.ts";
 
 /**
@@ -168,6 +169,34 @@ export class ResumeOutput {
         this.#last = undefined;
         this.#command = undefined;
         this.#write(resumeClear(this.#sender()));
+    }
+}
+
+/** Sends the terminal title (OSC 2) when it changes, so Rex tabs and terminal windows show the active session. */
+export class TitleOutput {
+    readonly #write: (bytes: string) => void;
+    #last: string | undefined;
+
+    constructor(write: (bytes: string) => void) {
+        this.#write = write;
+    }
+
+    set(title: string): void {
+        const bytes = terminalTitle(title);
+
+        if (bytes === this.#last) {
+            return;
+        }
+
+        this.#last = bytes;
+        this.#write(bytes);
+    }
+
+    clear(): void {
+        if (this.#last !== undefined) {
+            this.#last = undefined;
+            this.#write(terminalTitle(""));
+        }
     }
 }
 

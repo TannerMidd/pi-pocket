@@ -35,6 +35,12 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
 const APP = /^[A-Za-z0-9_.+-]{1,32}$/;
 /** Decoded limits: `msg` 2048 bytes (2732 encoded), `title` 192. */
 const MSG_BYTES = 2048;
+const TITLE_BYTES = 192;
+
+/** An OSC 2 terminal title sequence, sanitized to one line within 192 UTF-8 bytes. */
+export function terminalTitle(title: string): string {
+    return `${ESC}]2;${oneLine(title, TITLE_BYTES)}${ST}`;
+}
 
 /**
  * Text as one line a report can carry: control characters (newlines and tabs too) become spaces, runs of spaces
