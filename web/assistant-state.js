@@ -21,6 +21,7 @@ import { dictationErrorText, moduleDictationAvailable, startModuleDictation } fr
 const MAX_HOLD_MS = 60_000;
 /** How long `sendTurn` waits for PiP's live view before giving up on anchoring (never anchors at 0). */
 const VIEW_WAIT_MS = 2500;
+const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 
 const listeners = new Set();
 const levelListeners = new Set();
@@ -849,23 +850,47 @@ if (typeof document !== "undefined") {
 // ─── Global keyboard hooks (called by app.js) ────────────────────────────────
 
 /**
+ * Whether the Alt/Option modifier for Assistant mode is active on `event`.
+ * On Apple platforms, Chromium and Safari map Option to `altKey: true` with `AltGraph: false`, while Firefox
+ * (`widget/cocoa/nsCocoaUtils.mm`) sets both `altKey: true` and `AltGraph: true` for Option; accept either on Apple
+ * while continuing to exclude `AltGraph` (AltGr) on Windows/Linux layouts.
+ */
+function assistantAltActive(event, apple = APPLE) {
+    const altGraph = Boolean(event.getModifierState?.("AltGraph"));
+
+    if (apple) {
+        return Boolean(event.altKey || altGraph);
+    }
+
+    return Boolean(event.altKey) && !altGraph;
+}
+
+/**
+ * True when a keydown event matches Assistant mode's hold-to-talk shortcut:
+ * Alt+Space / Alt+Shift+Space on Windows & Linux (excluding AltGr), or Option+Space / Option+Shift+Space on macOS
+ * (including Firefox's `AltGraph` flag and NBSP `key` value).
+ */
+export function isAssistantShortcut(event, apple = APPLE) {
+    return (
+        event.code === "Space" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        assistantAltActive(event, apple)
+    );
+}
+
+/**
  * Handle Alt+Space or Alt+Shift+Space keydown everywhere (including text fields and macOS Option+Space).
- * Also treats any later key event without `altKey` as release if a keyboard keyup was lost.
+ * Also treats any later key event without Alt/Option as release if a keyboard keyup was lost.
  */
 export function handleAssistantKeyDown(event) {
-    if (state.holdSource === "key" && !event.altKey) {
+    if (state.holdSource === "key" && !assistantAltActive(event)) {
         releaseHold("key");
 
         return false;
     }
 
-    if (
-        event.code !== "Space" ||
-        !event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.getModifierState?.("AltGraph")
-    ) {
+    if (!isAssistantShortcut(event)) {
         return false;
     }
 
@@ -886,11 +911,14 @@ export function handleAssistantKeyDown(event) {
     return true;
 }
 
-/** Handle Space, Alt, or any non-Alt keyup to finish a keyboard-initiated hold. */
+/** Handle Space, Alt/Option, or any non-Alt keyup to finish a keyboard-initiated hold. */
 export function handleAssistantKeyUp(event) {
     if (
         state.holdSource === "key" &&
-        (event.code === "Space" || event.key === "Alt" || !event.altKey)
+        (event.code === "Space" ||
+            event.key === "Alt" ||
+            event.key === "AltGraph" ||
+            !assistantAltActive(event))
     ) {
         releaseHold("key");
     }
