@@ -165,9 +165,11 @@ let base = "";
 let session: ConversationId;
 let pipRequests: string[] = [];
 
-/** Optional gate so a test can hold an earlier PiP turn in flight while Assistant mode submits a new one. */
+/** Optional gates so tests can hold an earlier PiP turn or report turn in flight. */
 let holdEarlyStarted: (() => void) | null = null;
 let releaseEarlyTurn: (() => void) | null = null;
+let holdReportStarted: (() => void) | null = null;
+let releaseReportTurn: (() => void) | null = null;
 
 const inPage = async <T>(script: string): Promise<T> =>
     JSON.parse(await page.evaluate(script)) as T;
@@ -208,6 +210,34 @@ before(async () => {
             releaseEarlyTurn = null;
 
             return fauxAssistantMessage([fauxText("Earlier busy answer that must not show.")]);
+        }
+
+        if (text.includes("earlier queued inbox message")) {
+            return fauxAssistantMessage([
+                fauxText("Earlier queued inbox reply that must not show."),
+            ]);
+        }
+
+        if (text.includes("check report isolation")) {
+            await new Promise<void>((resolve) => {
+                releaseReportTurn = resolve;
+                holdReportStarted?.();
+            });
+            releaseReportTurn = null;
+
+            return fauxAssistantMessage([fauxText("Primary answer for report isolation.")]);
+        }
+
+        if (text.startsWith("[report] Later background")) {
+            return fauxAssistantMessage([
+                fauxText("Second background report reply that must not show."),
+            ]);
+        }
+
+        if (text.startsWith("[report] ")) {
+            return fauxAssistantMessage([
+                fauxText("Background report reply that must never show or speak."),
+            ]);
         }
 
         if (text.includes("markdown")) {
@@ -263,6 +293,7 @@ before(async () => {
 
 after(async () => {
     releaseEarlyTurn?.();
+    releaseReportTurn?.();
     await browsers?.closeAll({ final: true });
     server?.closeAllConnections();
     server?.close();
@@ -317,8 +348,24 @@ test(
             );
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
             await see(
-                `(await import("/store.js")).store.state.sheet?.type === "extensions" && document.querySelector(".sheet-host .sheet") !== null`,
-                "Extensions sheet opened",
+                `(await import("/store.js")).store.state.sheet?.type === "extension-detail" && (await import("/store.js")).store.state.sheet?.file === "hush.ts" && document.querySelector('.library-row[data-file="hush.ts"][aria-current="true"]') !== null`,
+                "Extensions sheet opened directly on Hush",
+            );
+
+            const extDetail = await inPage<{ label: string; text: string }>(`
+                const detail = document.querySelector(".library-detail");
+                return JSON.stringify({
+                    label: detail?.getAttribute("aria-label") ?? "",
+                    text: detail?.textContent ?? "",
+                });
+            `);
+
+            assert.match(extDetail.label, /Hush/i, "inspector selects Hush");
+            assert.match(extDetail.text, /Hush/, "Hush details rendered");
+            assert.doesNotMatch(
+                extDetail.label,
+                /Agent Teams/i,
+                "must not land on the first extension (Agent Teams)",
             );
         } finally {
             await inPage(`
@@ -467,9 +514,90 @@ test(
 );
 
 test(
-    "PiP busy with an earlier request shows only the reply to this Assistant request",
+    "isAssistantShortcut matches platform Option+Space and Alt+Space event shapes",
     real,
     async () => {
+        const results = await inPage<Record<string, boolean>>(`
+        const { isAssistantShortcut } = await import("/assistant-state.js");
+        const ev = ({
+            code = "Space",
+            key = " ",
+            altKey = false,
+            shiftKey = false,
+            ctrlKey = false,
+            metaKey = false,
+            altGraph = false,
+        }) => ({
+            code,
+            key,
+            altKey,
+            shiftKey,
+            ctrlKey,
+            metaKey,
+            getModifierState(name) {
+                if (name === "AltGraph") return altGraph;
+                if (name === "Alt") return altKey;
+                if (name === "Shift") return shiftKey;
+                if (name === "Control") return ctrlKey;
+                if (name === "Meta") return metaKey;
+                return false;
+            },
+        });
+        return JSON.stringify({
+            // Linux & Windows (apple = false)
+            linuxAltSpace: isAssistantShortcut(ev({ altKey: true }), false),
+            linuxAltShiftSpace: isAssistantShortcut(ev({ altKey: true, shiftKey: true }), false),
+            windowsAltGrSpace: isAssistantShortcut(ev({ altKey: true, ctrlKey: true, altGraph: true }), false),
+            linuxAltGrSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: false, altGraph: true }), false),
+            linuxCtrlAltSpace: isAssistantShortcut(ev({ altKey: true, ctrlKey: true }), false),
+            linuxMetaAltSpace: isAssistantShortcut(ev({ altKey: true, metaKey: true }), false),
+            linuxPlainSpace: isAssistantShortcut(ev({}), false),
+            linuxAltA: isAssistantShortcut(ev({ code: "KeyA", key: "a", altKey: true }), false),
+            // macOS (apple = true): Chromium, Safari, Firefox, and AltGraph-only Option shapes
+            macChromiumOptionSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: true, altGraph: false }), true),
+            macSafariOptionShiftSpace: isAssistantShortcut(ev({ key: " ", altKey: true, shiftKey: true, altGraph: false }), true),
+            macFirefoxOptionSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: true, altGraph: true }), true),
+            macFirefoxOptionShiftSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: true, shiftKey: true, altGraph: true }), true),
+            macAltGraphOnlyOptionSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: false, altGraph: true }), true),
+            macCmdOptionSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: true, metaKey: true }), true),
+            macCtrlOptionSpace: isAssistantShortcut(ev({ key: "\\u00a0", altKey: true, ctrlKey: true }), true),
+            macPlainSpace: isAssistantShortcut(ev({}), true),
+            macOptionA: isAssistantShortcut(ev({ code: "KeyA", key: "å", altKey: true, altGraph: true }), true),
+        });
+    `);
+
+        assert.equal(results.linuxAltSpace, true);
+        assert.equal(results.linuxAltShiftSpace, true);
+        assert.equal(results.windowsAltGrSpace, false);
+        assert.equal(results.linuxAltGrSpace, false);
+        assert.equal(results.linuxCtrlAltSpace, false);
+        assert.equal(results.linuxMetaAltSpace, false);
+        assert.equal(results.linuxPlainSpace, false);
+        assert.equal(results.linuxAltA, false);
+
+        assert.equal(results.macChromiumOptionSpace, true);
+        assert.equal(results.macSafariOptionShiftSpace, true);
+        assert.equal(results.macFirefoxOptionSpace, true);
+        assert.equal(results.macFirefoxOptionShiftSpace, true);
+        assert.equal(results.macAltGraphOnlyOptionSpace, true);
+        assert.equal(results.macCmdOptionSpace, false);
+        assert.equal(results.macCtrlOptionSpace, false);
+        assert.equal(results.macPlainSpace, false);
+        assert.equal(results.macOptionA, false);
+    },
+);
+
+test(
+    "PiP busy with an earlier person message queued in inbox shows only the reply to this Assistant request",
+    real,
+    async () => {
+        const origGetSettings = app.settings.getSettings.bind(app.settings);
+
+        app.settings.getSettings = () => ({
+            ...origGetSettings(),
+            steeringMode: "one-at-a-time",
+        });
+
         const earlyStarted = new Promise<void>((resolve) => {
             holdEarlyStarted = resolve;
         });
@@ -484,7 +612,21 @@ test(
         holdEarlyStarted = null;
 
         try {
-            // While PiP is busy with that earlier request, ask a new question in Assistant mode.
+            // Queue a second person message in PiP's inbox BEFORE Assistant mode sends its own request.
+            // Because PiP is busy, this message sits in pipView.inbox (not entries yet) and will be committed
+            // AFTER Assistant mode captures turnAnchorId.
+            await inPage(`
+            const { sendToPip, watchPip } = await import("/pip.js");
+            window.__unwatchBusyTest = watchPip();
+            await sendToPip("earlier queued inbox message");
+            return "null";
+        `);
+            await see(
+                `((await import("/store.js")).store.state.pipView.inbox ?? []).some((item) => (item.text ?? "").includes("earlier queued inbox message"))`,
+                "earlier person message queued in PiP inbox",
+            );
+
+            // Now ask a new question in Assistant mode while the earlier person message is still queued in inbox.
             await inPage(`
             window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
             return "null";
@@ -499,11 +641,12 @@ test(
             return "null";
         `);
             await see(
-                `document.querySelector('.assistant-overlay[data-state="thinking"]') !== null`,
-                "overlay thinking while queued behind earlier request",
+                `document.querySelector('.assistant-overlay[data-state="thinking"]') !== null && ((await import("/store.js")).store.state.pipView.inbox ?? []).some((item) => (item.text ?? "").includes("my urgent request"))`,
+                "Assistant request queued behind earlier inbox message",
             );
 
-            // Release the earlier PiP turn; its reply must NEVER appear in Assistant mode, and then our reply appears.
+            // Release the busy turn: PiP answers the earlier turn, then the queued inbox message (with its own
+            // reply), and finally Assistant mode's request. Only Assistant mode's reply may appear.
             releaseEarlyTurn?.();
 
             await see(
@@ -518,11 +661,184 @@ test(
             assert.ok(answerText.includes("PiP reply to: my urgent request"));
             assert.ok(
                 !answerText.includes("Earlier busy answer that must not show."),
-                "earlier request's reply must not leak into Assistant mode",
+                "earlier busy reply must not leak into Assistant mode",
+            );
+            assert.ok(
+                !answerText.includes("Earlier queued inbox reply that must not show."),
+                "earlier queued inbox message's reply must not leak into Assistant mode",
             );
         } finally {
+            app.settings.getSettings = origGetSettings;
             releaseEarlyTurn?.();
-            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await inPage(`
+            window.__unwatchBusyTest?.();
+            delete window.__unwatchBusyTest;
+            (await import("/assistant-mode.js")).closeAssistant();
+            return "null";
+        `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "reports arriving during or after a turn do not join the overlay answer or get spoken",
+    real,
+    async () => {
+        const origGetSettings = app.settings.getSettings.bind(app.settings);
+
+        app.settings.getSettings = () => ({
+            ...origGetSettings(),
+            steeringMode: "one-at-a-time",
+        });
+
+        const reportTurnStarted = new Promise<void>((resolve) => {
+            holdReportStarted = resolve;
+        });
+
+        await inPage(`
+            window.fakeSpeech.register();
+            (await import("/theme.js")).setPrefs({ assistantSpeak: true });
+            return "null";
+        `);
+        const speechBefore = await inPage<number>(
+            `return JSON.stringify(window.fakeSpeech.calls.length)`,
+        );
+
+        try {
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening before report isolation turn",
+            );
+            await inPage(`
+                window.fakeDictation.current.emit([["check report isolation", true]]);
+                window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
+                return "null";
+            `);
+            await reportTurnStarted;
+            holdReportStarted = null;
+
+            // Queue a [report]-style user entry while PiP is still answering our request.
+            await inPage(`
+                const { sendToPip } = await import("/pip.js");
+                await sendToPip("[report] Session /s/1 finished: build green.");
+                return "null";
+            `);
+            await see(
+                `((await import("/store.js")).store.state.pipView.inbox ?? []).some((item) => (item.text ?? "").startsWith("[report] "))`,
+                "report queued behind active Assistant turn",
+            );
+
+            // Release our request: PiP finishes it and immediately processes the queued [report].
+            releaseReportTurn?.();
+
+            // Wait until PiP has committed and finished replying to the queued [report].
+            await until(
+                () =>
+                    inPage<boolean>(`
+                        const { store } = await import("/store.js");
+                        const view = store.state.pipView;
+                        const entries = [...view.entries.values()];
+                        const hasReportReply = entries.some(
+                            (entry) =>
+                                entry.kind === "assistant" &&
+                                (entry.blocks ?? []).some((block) =>
+                                    (block.text ?? "").includes("Background report reply that must never show or speak."),
+                                ),
+                        );
+                        return JSON.stringify(hasReportReply && !view.live?.busy);
+                    `),
+                "PiP finished replying to queued report",
+                20_000,
+            );
+
+            // Wait for speech to start for the primary answer, then finish playback so overlay enters done.
+            await see(
+                `window.fakeSpeech.calls.length >= ${speechBefore + 1}`,
+                "primary answer spoken",
+            );
+            await inPage(`window.fakeSpeech.finishers.at(-1)?.(); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
+                "overlay settled to done",
+            );
+
+            // Also send a second [report] AFTER the turn completed (tests the turnComplete guard).
+            await inPage(`
+                const { sendToPip } = await import("/pip.js");
+                await sendToPip("[report] Later background update.");
+                return "null";
+            `);
+            await until(
+                () =>
+                    inPage<boolean>(`
+                        const { store } = await import("/store.js");
+                        const view = store.state.pipView;
+                        const entries = [...view.entries.values()];
+                        const hasLaterReply = entries.some(
+                            (entry) =>
+                                entry.kind === "assistant" &&
+                                (entry.blocks ?? []).some((block) =>
+                                    (block.text ?? "").includes("Second background report reply that must not show."),
+                                ),
+                        );
+                        return JSON.stringify(hasLaterReply && !view.live?.busy);
+                    `),
+                "PiP finished replying to later report",
+                20_000,
+            );
+
+            const reportCheck = await inPage<{
+                answer: string;
+                spoken: string[];
+            }>(`
+                return JSON.stringify({
+                    answer: document.querySelector(".assistant-answer")?.textContent ?? "",
+                    spoken: window.fakeSpeech.calls.slice(${speechBefore}).map((call) => call.text),
+                });
+            `);
+
+            assert.ok(
+                reportCheck.answer.includes("Primary answer for report isolation."),
+                "primary answer shown",
+            );
+            assert.ok(
+                !reportCheck.answer.includes("Background report reply"),
+                "queued report reply must not join overlay answer",
+            );
+            assert.ok(
+                !reportCheck.answer.includes("Second background report reply"),
+                "later report reply must not join overlay answer after completion",
+            );
+            assert.equal(reportCheck.spoken.length, 1, "only the primary answer may be spoken");
+            assert.ok(
+                reportCheck.spoken[0]!.includes("Primary answer for report isolation."),
+                "spoken text is the primary answer",
+            );
+            assert.ok(
+                !reportCheck.spoken[0]!.includes("Background report reply"),
+                "queued report reply must not be spoken",
+            );
+            assert.ok(
+                !reportCheck.spoken[0]!.includes("Second background report reply"),
+                "later report reply must not be spoken",
+            );
+        } finally {
+            app.settings.getSettings = origGetSettings;
+            releaseReportTurn?.();
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ assistantSpeak: false });
+                window.fakeSpeech.unregister();
+                window.fakeSpeech.prepared.length = 0;
+                window.fakeSpeech.calls.length = 0;
+                window.fakeSpeech.finishers.length = 0;
+                (await import("/assistant-mode.js")).closeAssistant();
+                return "null";
+            `);
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
         }
     },
@@ -726,8 +1042,52 @@ test(
                 `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: released by hidden tab")`,
                 "visibilitychange released hold and sent",
             );
+            // 4) 60-second maximum hold limit auto-releases, notifies, and sends without a keyup.
+            await inPage(`
+            window.__origSetTimeout = window.setTimeout;
+            window.__holdLimitDelay = null;
+            window.setTimeout = (fn, delay, ...args) => {
+                if (delay === 60_000) {
+                    window.__holdLimitDelay = delay;
+                    return window.__origSetTimeout(fn, 80, ...args);
+                }
+                return window.__origSetTimeout(fn, delay, ...args);
+            };
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+            return "null";
+        `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening before 60-second hold limit",
+            );
+            await inPage(`
+            window.fakeDictation.current.emit([["released by hold limit", true]]);
+            return "null";
+        `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: released by hold limit")`,
+                "60-second limit released hold and sent",
+            );
+            await see(
+                `document.querySelector(".notices")?.textContent?.includes("Reached the 60-second limit; sending.")`,
+                "60-second limit notice shown",
+            );
+
+            const holdLimitDelay = await inPage<number | null>(
+                `return JSON.stringify(window.__holdLimitDelay)`,
+            );
+
+            assert.equal(
+                holdLimitDelay,
+                60_000,
+                "hold limit timer must be scheduled for 60,000 ms",
+            );
         } finally {
             await inPage(`
+            if (window.__origSetTimeout) {
+                window.setTimeout = window.__origSetTimeout;
+                delete window.__origSetTimeout;
+            }
             delete document.hidden;
             (await import("/assistant-mode.js")).closeAssistant();
             return "null";
@@ -775,10 +1135,120 @@ test(
     },
 );
 
-test("failed send preserves transcript, saves to PiP box, and Retry works", real, async () => {
-    try {
-        // Make the next /submit request fail with 500.
-        await inPage(`
+test(
+    "shortcut opens Assistant mode over App settings sheet and launcher, and logs console.debug when ignored",
+    real,
+    async () => {
+        try {
+            // 1) With App settings open (desktop side-panel sheet), Alt+Space opens Assistant mode over it.
+            await inPage(`
+                (await import("/store.js")).openSheet({ type: "menu", section: "settings" });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".sheet-host .sheet") !== null`,
+                "App settings sheet opened",
+            );
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "Assistant overlay opened while App settings sheet is open",
+            );
+
+            // Escape closes Assistant mode only, keeping App settings open underneath.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".assistant-overlay") === null`,
+                "Assistant overlay closed by Escape",
+            );
+            await see(
+                `document.querySelector(".sheet-host .sheet") !== null`,
+                "App settings sheet remained open underneath",
+            );
+
+            // 2) With the launcher open, Alt+Space closes the launcher and opens Assistant mode.
+            await inPage(`
+                const { closeSheet, store } = await import("/store.js");
+                closeSheet();
+                store.set({ launcher: true });
+                return "null";
+            `);
+            await see(`document.querySelector(".launcher-overlay") !== null`, "launcher opened");
+
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "Assistant overlay opened from launcher",
+            );
+
+            const launcherClosed = await inPage<boolean>(
+                `return JSON.stringify((await import("/store.js")).store.state.launcher === false)`,
+            );
+
+            assert.equal(launcherClosed, true, "launcher closes when Assistant mode opens");
+
+            await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+
+            // 3) When Assistant mode is disabled, a matched Alt+Space logs why via console.debug.
+            const debugLogs = await inPage<string[]>(`
+                const { setPrefs } = await import("/theme.js");
+                const logs = [];
+                const origDebug = console.debug;
+                console.debug = (...args) => {
+                    logs.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+                };
+                try {
+                    setPrefs({ assistantMode: false });
+                    window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
+                } finally {
+                    console.debug = origDebug;
+                    setPrefs({ assistantMode: true });
+                }
+                return JSON.stringify(logs);
+            `);
+
+            assert.ok(
+                debugLogs.some(
+                    (line) =>
+                        line.includes("Assistant shortcut ignored") && line.includes("disabled"),
+                ),
+                `expected console.debug reason when disabled, got: ${JSON.stringify(debugLogs)}`,
+            );
+        } finally {
+            await inPage(`
+                const { closeSheet, store } = await import("/store.js");
+                (await import("/theme.js")).setPrefs({ assistantMode: true });
+                (await import("/assistant-mode.js")).closeAssistant();
+                closeSheet();
+                store.set({ launcher: false });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".assistant-overlay") === null && document.querySelector(".sheet-host .sheet") === null`,
+                "overlay and sheet closed",
+            );
+        }
+    },
+);
+
+test(
+    "failed send preserves transcript, saves to PiP box, and Retry clears the saved draft",
+    real,
+    async () => {
+        try {
+            // Make the next /submit request fail with 500.
+            await inPage(`
             window.__origFetch = window.fetch;
             window.__failNextSubmit = true;
             window.fetch = async (input, init) => {
@@ -795,30 +1265,30 @@ test("failed send preserves transcript, saves to PiP box, and Retry works", real
             return "null";
         `);
 
-        await inPage(`
+            await inPage(`
             window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
             return "null";
         `);
-        await see(
-            `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
-            "listening before failed send",
-        );
-        await inPage(`
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="listening"]') !== null`,
+                "listening before failed send",
+            );
+            await inPage(`
             window.fakeDictation.current.emit([["save these spoken words", true]]);
             window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
             return "null";
         `);
 
-        await see(
-            `document.querySelector('.assistant-overlay[data-state="error"]') !== null`,
-            "overlay shows error state on failed send",
-        );
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="error"]') !== null`,
+                "overlay shows error state on failed send",
+            );
 
-        const failedState = await inPage<{
-            words: string;
-            hasRetry: boolean;
-            pipDraft: string;
-        }>(`
+            const failedState = await inPage<{
+                words: string;
+                hasRetry: boolean;
+                pipDraft: string;
+            }>(`
             const { personStorage } = await import("/person-storage.js");
             return JSON.stringify({
                 words: document.querySelector(".assistant-words")?.textContent ?? "",
@@ -827,21 +1297,32 @@ test("failed send preserves transcript, saves to PiP box, and Retry works", real
             });
         `);
 
-        assert.equal(failedState.words, "save these spoken words", "transcript preserved");
-        assert.equal(failedState.hasRetry, true, "Retry button offered");
-        assert.ok(
-            failedState.pipDraft.includes("save these spoken words"),
-            "words saved in PiP's box",
-        );
+            assert.equal(failedState.words, "save these spoken words", "transcript preserved");
+            assert.equal(failedState.hasRetry, true, "Retry button offered");
+            assert.ok(
+                failedState.pipDraft.includes("save these spoken words"),
+                "words saved in PiP's box",
+            );
 
-        // Click Retry: send succeeds and PiP's reply renders.
-        await inPage(`document.querySelector(".assistant-retry").click(); return "null"`);
-        await see(
-            `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: save these spoken words")`,
-            "Retry succeeded and rendered reply",
-        );
-    } finally {
-        await inPage(`
+            // Click Retry: send succeeds, PiP's reply renders, and the saved draft is removed from PiP's box.
+            await inPage(`document.querySelector(".assistant-retry").click(); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="done"]') !== null && document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: save these spoken words")`,
+                "Retry succeeded and rendered reply",
+            );
+
+            const pipDraftAfterRetry = await inPage<string>(`
+            const { personStorage } = await import("/person-storage.js");
+            return JSON.stringify(personStorage.get("pip.draft") ?? "");
+        `);
+
+            assert.equal(
+                pipDraftAfterRetry,
+                "",
+                "successful Retry must clear the saved draft from PiP's box",
+            );
+        } finally {
+            await inPage(`
             if (window.__origFetch) {
                 window.fetch = window.__origFetch;
                 delete window.__origFetch;
@@ -849,9 +1330,10 @@ test("failed send preserves transcript, saves to PiP box, and Retry works", real
             (await import("/assistant-mode.js")).closeAssistant();
             return "null";
         `);
-        await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
-    }
-});
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
 
 test("failed /api/pip while watching does not retry in a loop", real, async () => {
     try {
