@@ -2,6 +2,8 @@
 // sidebar, the drawer, and a phone's home screen; and the order and archiving of sessions.
 import { Component } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useTouchHoldToTalk } from "./assistant-hold.js";
+import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar, folderColor, initials } from "./avatar.js";
 import { goBack, goHome, routeUnder, useBack } from "./back.js";
 import {
@@ -3432,6 +3434,8 @@ function Rail({ folded = false, mobile = false }) {
     const role = me?.role === "owner" ? "owner" : me?.role === "viewer" ? "view only" : "guest";
     const more = useScrollMore();
     const root = useRef(null);
+    const assistantHold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
+    const showAssistant = mobile && assistantEnabled();
 
     if (
         !sheet ||
@@ -3566,6 +3570,22 @@ function Rail({ folded = false, mobile = false }) {
                 .filter(Boolean)
                 .join(", "),
         })}
+        ${
+            showAssistant &&
+            html`<button
+                type="button"
+                class="rail-button rail-assistant"
+                data-part="rail-button"
+                data-assistant-trigger="rail"
+                title="Assistant"
+                aria-label="Assistant: tap to open, hold to talk"
+                onPointerDown=${assistantHold.onPointerDown}
+                onClick=${openAssistant}
+            >
+                <${Icon} name="mic" size=${19} />
+                <span class="rail-label">Assistant</span>
+            </button>`
+        }
         ${place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
             news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
         })}
