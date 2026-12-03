@@ -56,8 +56,8 @@ test("a server with no model check lists the models without one", async () => {
 test("a session leads by default: it answers first and hands long work to linked sessions", async () => {
     const text = await sectionFor({});
 
-    assert.match(text, /^You lead\./m);
-    assert.match(text, /Answer the person first/);
+    assert.match(text, /^You lead,/m);
+    assert.match(text, /Answer first/);
 });
 
 test("with Lead turned off, the section has no lead part", async () => {
@@ -82,6 +82,6 @@ test("with Lead turned off, the section has no lead part", async () => {
         } as never),
     );
 
-    assert.doesNotMatch(text, /You lead\./);
+    assert.doesNotMatch(text, /You lead/);
     assert.match(text, /Use the team tool/);
 });

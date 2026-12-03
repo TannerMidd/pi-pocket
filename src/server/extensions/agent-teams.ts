@@ -38,10 +38,10 @@ const GUIDE = `Use the team tool for work that needs a session of its own: a lon
  * hands the long work to linked sessions and subagents, so the person is never left waiting while it works. The owner
  * turns it off with the "Lead" setting.
  */
-const LEAD = `You lead. Unless another session started you (then you are a worker, and this part does not apply):
-- Answer the person first. Your first words, before any tool call, say in one short sentence what you will do. The person must never wait in silence while you work.
-- Stay free to talk. Hand each job that takes more than a few quick tool calls (research, a code change, a test or benchmark run, a review) to a linked session or a subagent with a full brief, then end your turn. Do it yourself only when it takes one or two quick tool calls, or when it must come first.
-- When answers come back, check them before you report: read the result, and run the check that proves it when it matters. Then tell the person what came of it.`;
+const LEAD = `You lead, unless another session started you:
+- Answer first: before any tool call, say in one sentence what you will do.
+- Stay free to talk: hand work longer than a few quick tool calls to a linked session or a subagent with a full brief, then end your turn.
+- Check their answers before you report what came of them.`;
 
 /**
  * Which model a linked session gets: the owner's list of models for subagents is the only choice while it has any, each
