@@ -28,7 +28,8 @@ const pageVisible = () => typeof document === "undefined" || document.visibility
 /**
  * Follow a turn from its first snapshot until it is terminal: `onSnapshot` gets each new one, its rows whole (they only
  * grow). `onStop` gets the error that ends it early (401, 403, 404). At most one poll is open at a time, and each gives
- * up after `timeoutMs`. Returns a handle whose `close` stops it, and `poll` to poll again at once.
+ * up after `timeoutMs`. Returns a handle whose `close` stops it, and `poll` to poll again at once. Its page listeners
+ * go when it ends, by itself or by `close`.
  */
 export function followTurn(
     first,
@@ -39,12 +40,12 @@ export function followTurn(
     let v = first.v;
     let state = first.state;
     let closed = false;
-    let controller = null;
-    let restart = false;
+    /** The poll open now: how to abort it, and whether `poll` asked for a new one (then its end is no failure). */
+    let attempt = null;
     let failures = 0;
     let wake = null;
 
-    const sleep = (ms) =>
+    const pause = (ms) =>
         new Promise((resolve) => {
             const timer = setTimeout(done, ms);
 
@@ -60,69 +61,12 @@ export function followTurn(
     const poll = () => {
         failures = 0;
 
-        if (controller !== null) {
-            restart = true;
-            controller.abort();
+        if (attempt !== null) {
+            attempt.restarted = true;
+            attempt.controller.abort();
         }
 
         wake?.();
-    };
-
-    const loop = async () => {
-        while (!closed && !TERMINAL.has(state)) {
-            const have = rows.length;
-            const ask = new AbortController();
-            const timeout = setTimeout(() => ask.abort(), timeoutMs);
-
-            controller = ask;
-
-            try {
-                const snapshot = await api(
-                    `pip/turns/${first.turn}?have=${have}&v=${encodeURIComponent(v)}&visible=${visible() ? 1 : 0}`,
-                    undefined,
-                    { signal: ask.signal },
-                );
-
-                if (closed) {
-                    return;
-                }
-
-                failures = 0;
-
-                // Rows past what this had: the server's count is lower only for a turn read late, which keeps them.
-                if (snapshot.count >= have) {
-                    rows = [...rows.slice(0, have), ...snapshot.rows];
-                }
-
-                v = snapshot.v;
-                state = snapshot.state;
-                onSnapshot({ ...snapshot, rows });
-            } catch (error) {
-                if (closed) {
-                    return;
-                }
-
-                if (restart) {
-                    restart = false;
-                    continue;
-                }
-
-                if (FINAL_STATUS.has(error?.status)) {
-                    closed = true;
-                    onStop(error);
-
-                    return;
-                }
-
-                await sleep(BACKOFF_MS[Math.min(failures++, BACKOFF_MS.length - 1)]);
-            } finally {
-                clearTimeout(timeout);
-
-                if (controller === ask) {
-                    controller = null;
-                }
-            }
-        }
     };
 
     // Back from sleep, a network change, or a change of visibility (the server counts visible polls): poll again now.
@@ -133,20 +77,84 @@ export function followTurn(
         addEventListener("online", poll);
     }
 
-    void loop();
+    const detach = () => {
+        if (listening) {
+            listening = false;
+            document.removeEventListener("visibilitychange", poll);
+            removeEventListener("online", poll);
+        }
+    };
+
+    const once = async () => {
+        const have = rows.length;
+        const ask = { controller: new AbortController(), restarted: false };
+        const timeout = setTimeout(() => ask.controller.abort(), timeoutMs);
+
+        attempt = ask;
+
+        try {
+            const snapshot = await api(
+                `pip/turns/${first.turn}?have=${have}&v=${encodeURIComponent(v)}&visible=${visible() ? 1 : 0}`,
+                undefined,
+                { signal: ask.controller.signal },
+            );
+
+            if (closed) {
+                return;
+            }
+
+            failures = 0;
+
+            // Rows past what this had: the server's count is lower only for a turn read late, which keeps them.
+            if (snapshot.count >= have) {
+                rows = [...rows.slice(0, have), ...snapshot.rows];
+            }
+
+            v = snapshot.v;
+            state = snapshot.state;
+            onSnapshot({ ...snapshot, rows });
+        } catch (error) {
+            if (closed || ask.restarted) {
+                return;
+            }
+
+            if (FINAL_STATUS.has(error?.status)) {
+                closed = true;
+                onStop(error);
+
+                return;
+            }
+
+            await pause(BACKOFF_MS[Math.min(failures++, BACKOFF_MS.length - 1)]);
+        } finally {
+            clearTimeout(timeout);
+
+            if (attempt === ask) {
+                attempt = null;
+            }
+        }
+    };
+
+    const follow = async () => {
+        try {
+            while (!closed && !TERMINAL.has(state)) {
+                await once();
+            }
+        } finally {
+            // Over (the turn ended, it was stopped, or closed): nothing more to poll for.
+            detach();
+        }
+    };
+
+    void follow();
 
     return {
         poll,
         close() {
             closed = true;
-            controller?.abort();
+            attempt?.controller.abort();
             wake?.();
-
-            if (listening) {
-                listening = false;
-                document.removeEventListener("visibilitychange", poll);
-                removeEventListener("online", poll);
-            }
+            detach();
         },
     };
 }
