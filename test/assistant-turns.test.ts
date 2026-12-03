@@ -959,12 +959,47 @@ test("a read scans only the entries after the last one it read, however long the
         "eight tool rounds",
     );
 
+    const counting = countScans();
+
+    try {
+        const fresh = new AssistantTurns(app);
+        const perRead: number[] = [];
+
+        for (let read = 0; read < 4; read++) {
+            const before = counting.scanned();
+
+            await fresh.read(owner(app), asked.turn, 0);
+            perRead.push(counting.scanned() - before);
+        }
+
+        assert.ok(perRead[0]! >= 16, `the first read scans the turn: ${perRead[0]}`);
+        assert.deepEqual(perRead.slice(1), [0, 0, 0], "later reads scan nothing old");
+        fresh.close();
+    } finally {
+        counting.restore();
+    }
+
+    gate("g1").open();
+
+    const done = await settled(asked.turn);
+
+    assert.equal(done.count, 9);
+    assert.equal(replyText(done.rows.slice(-1)), "All rounds done.");
+});
+
+/**
+ * Count the entries every scan gives and the scans asked for, through `harness.commit`; `before` runs as a commit
+ * starts. `restore` puts the commit back.
+ */
+function countScans(before: () => void = () => {}) {
     const commit = app.harness.commit.bind(app.harness);
     let scanned = 0;
+    let scans = 0;
 
-    // Counts the entries every scan of a commit gives.
-    app.harness.commit = ((change: (tx: unknown) => unknown, ...rest: unknown[]) =>
-        (commit as (...args: unknown[]) => unknown)(
+    app.harness.commit = ((change: (tx: unknown) => unknown, ...rest: unknown[]) => {
+        before();
+
+        return (commit as (...args: unknown[]) => unknown)(
             (tx: Record<string, unknown>) =>
                 change(
                     new Proxy(tx, {
@@ -977,6 +1012,7 @@ test("a read scans only the entries after the last one it read, however long the
                                         value as (...a: unknown[]) => Promise<{ items: unknown[] }>
                                     ).apply(target, args);
 
+                                    scans++;
                                     scanned += page.items.length;
 
                                     return page;
@@ -988,30 +1024,58 @@ test("a read scans only the entries after the last one it read, however long the
                     }),
                 ),
             ...rest,
-        )) as typeof app.harness.commit;
+        );
+    }) as typeof app.harness.commit;
+
+    return {
+        scanned: () => scanned,
+        scans: () => scans,
+        restore: () => {
+            app.harness.commit = commit;
+        },
+    };
+}
+
+test("a turn's scan that goes from memory while a read waits keeps every row it had", async () => {
+    await idle();
+    const asked = await turns().ask(owner(app), "toolwait:k1 keep rows", rid());
+
+    gate("k1").open();
+
+    const whole = await settled(asked.turn);
+    const fresh = new AssistantTurns(app);
+
+    assert.equal((await fresh.read(owner(app), whole.turn, 0)).count, 2);
+
+    // The scan leaves memory as the next read's commit starts (as when 50 other turns are read, or the server closes).
+    const counting = countScans(() => fresh.close());
 
     try {
-        const fresh = new AssistantTurns(app);
-        const perRead: number[] = [];
+        const again = await fresh.read(owner(app), whole.turn, 0);
 
-        for (let read = 0; read < 4; read++) {
-            const before = scanned;
-
-            await fresh.read(owner(app), asked.turn, 0);
-            perRead.push(scanned - before);
-        }
-
-        assert.ok(perRead[0]! >= 16, `the first read scans the turn: ${perRead[0]}`);
-        assert.deepEqual(perRead.slice(1), [0, 0, 0], "later reads scan nothing old");
-        fresh.close();
+        assert.equal(again.count, 2);
+        assert.equal(again.v, whole.v);
     } finally {
-        app.harness.commit = commit;
+        counting.restore();
     }
+});
 
-    gate("g1").open();
+test("a done turn read again asks for no scan", async () => {
+    await idle();
+    const done = await settled((await turns().ask(owner(app), "read me twice", rid())).turn);
+    const fresh = new AssistantTurns(app);
 
-    const done = await settled(asked.turn);
+    await fresh.read(owner(app), done.turn, 0);
 
-    assert.equal(done.count, 9);
-    assert.equal(replyText(done.rows.slice(-1)), "All rounds done.");
+    const counting = countScans();
+
+    try {
+        const again = await fresh.read(owner(app), done.turn, 0);
+
+        assert.equal(again.v, done.v);
+        assert.equal(counting.scans(), 0);
+    } finally {
+        counting.restore();
+        fresh.close();
+    }
 });

@@ -359,8 +359,14 @@ export class AssistantTurns {
             let runStart = scannedTo === undefined ? undefined : known?.runStart;
 
             // Only what this turn's reads have not scanned yet; a later reader needs nothing past the next run's start.
-            if (range !== undefined && !(range.stopAt !== undefined && runStart !== undefined)) {
-                const start = Math.max(Number(range.from), scannedTo ?? 0) + 1;
+            const start = Math.max(Number(range?.from ?? 0), scannedTo ?? 0) + 1;
+            // Nothing to scan: a later reader past the next run's start, or a done turn read up to its answer.
+            const skip =
+                range === undefined ||
+                (range.stopAt !== undefined && runStart !== undefined) ||
+                (range.to !== undefined && start > Number(range.to));
+
+            if (range !== undefined && !skip) {
                 let cursor: Parameters<typeof tx.scanEntries>[2];
 
                 scan: do {
@@ -411,10 +417,15 @@ export class AssistantTurns {
             return "stranded";
         }
 
-        const scan = range === undefined ? undefined : this.#remember(turn, range.from, found);
+        const scan =
+            range === undefined ? undefined : this.#remember(turn, range.from, known, found);
         const answer = record.status === "done" ? Number(record.answer) : Infinity;
         const runStart = range?.stopAt === undefined ? Infinity : (scan?.runStart ?? Infinity);
-        const rows = (scan?.rows ?? []).filter((row) => row.id <= answer && row.id < runStart);
+        // What this read saw: a read that finished later may have added rows past it, for a later state.
+        const seen = found.scannedTo ?? Number(range?.from ?? 0);
+        const rows = (scan?.rows ?? []).filter(
+            (row) => row.id <= answer && row.id < runStart && row.id <= seen,
+        );
         const ours = live?.run?.inputs.includes(record.id) === true;
         const partial = ours ? projectLive(live).generation?.message?.blocks : undefined;
         const approvals = ours
@@ -448,9 +459,12 @@ export class AssistantTurns {
     #remember(
         turn: number,
         from: EntryId,
+        known: TurnScan | undefined,
         found: { fresh: EntryRecord[]; scannedTo?: number; runStart?: number },
     ): TurnScan {
-        let scan = this.#scans.get(turn);
+        // The scan this read started from, if it went from the map meanwhile (more turns read, or closing): this read
+        // scanned only past it, so its rows are kept.
+        let scan = this.#scans.get(turn) ?? (known?.from === Number(from) ? known : undefined);
 
         if (scan === undefined || scan.from !== Number(from)) {
             scan = { from: Number(from), scannedTo: Number(from), rows: [] };
@@ -465,7 +479,16 @@ export class AssistantTurns {
         }
 
         scan.scannedTo = Math.max(scan.scannedTo, found.scannedTo ?? 0);
-        scan.runStart ??= found.runStart;
+        // The earliest, whichever read finished first.
+        scan.runStart =
+            scan.runStart === undefined || found.runStart === undefined
+                ? (scan.runStart ?? found.runStart)
+                : Math.min(scan.runStart, found.runStart);
+
+        if (this.#closed) {
+            return scan;
+        }
+
         // The newest read last; the oldest goes past the bound.
         this.#scans.delete(turn);
         this.#scans.set(turn, scan);
