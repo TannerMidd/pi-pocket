@@ -1,0 +1,689 @@
+// Pippen voice: manifest pinning, HTTPS redirect rules, server-side text normalization, access control, streaming
+// PCM16 synthesis with abort/preemption using the fake ONNX runtime, and an optional real-model synthesis check when
+// `PIPPEN_VOICE_TEST_MODELS` points at a downloaded model + runtime directory.
+import { type App, cleanUp, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { createHandler } from "../src/server/http.ts";
+import {
+    DEFAULT_MODELS_URL,
+    fetchKeepingHttps,
+    MODEL_FILES,
+    normalizeSpeechText,
+    PINNED_MANIFEST,
+    readManifest,
+    swapIn,
+} from "../src/server/extensions/pippen-voice.ts";
+import { fakeEngine, fakeReleaseBuffers, fakeRuntime, setFakeConfig } from "./pippen-voice-fake.ts";
+
+const dataDir = join(root, "data");
+const pippenDir = join(dataDir, "models", "pippen-voice");
+let app: App;
+let server: Server;
+let base = "";
+const people: Record<string, { token: string }> = {};
+
+/** A mock release HTTP server serving `release` buffers, which tests can tamper with. */
+let release: Record<string, Buffer> = fakeReleaseBuffers("0.0.1");
+const releaseHost = createServer((request, response) => {
+    const file = (request.url ?? "").split("/").at(-1) ?? "";
+    const body = release[file];
+
+    response.writeHead(body === undefined ? 404 : 200).end(body);
+});
+
+async function api(
+    who: string,
+    path: string,
+    options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+) {
+    return fetch(`${base}/api/x/pippen-voice/${path}`, {
+        method: options.method ?? (options.body === undefined ? "GET" : "POST"),
+        headers: {
+            authorization: `Bearer ${people[who]!.token}`,
+            "x-pocket": "1",
+            ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+}
+
+async function settledStatus(): Promise<{
+    state: string;
+    detail: string;
+    version?: string;
+    latestVersion: string;
+    updateAvailable?: boolean;
+    updateError?: string;
+}> {
+    let latest: {
+        state: string;
+        detail: string;
+        version?: string;
+        latestVersion: string;
+        updateAvailable?: boolean;
+        updateError?: string;
+    } = { state: "installing", detail: "", latestVersion: PINNED_MANIFEST.version };
+
+    await until(
+        async () => {
+            const response = await api("owner", "status");
+
+            latest = (await response.json()) as typeof latest;
+
+            return latest.state !== "installing";
+        },
+        "Pippen voice setup settles",
+        10_000,
+    );
+
+    return latest;
+}
+
+before(async () => {
+    await new Promise<void>((resolve) => releaseHost.listen(0, "127.0.0.1", resolve));
+
+    const releasePort = (releaseHost.address() as { port: number }).port;
+
+    process.env.PI_POCKET_PIPPEN_VOICE_URL = `http://127.0.0.1:${releasePort}`;
+
+    app = await openApp(scriptedModel(), dataDir);
+    people.owner = { token: app.config.ownerToken };
+    people.guest = app.config.addUser("Guest", "guest");
+    people.viewer = app.config.addUser("Viewer", "viewer");
+
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+});
+
+after(async () => {
+    delete process.env.PI_POCKET_PIPPEN_VOICE_URL;
+    delete process.env.PIPPEN_FAKE_STEP_MS;
+    delete process.env.PIPPEN_FAKE_FRAMES;
+    delete process.env.PIPPEN_VOICE_IDLE_MS;
+    server.closeAllConnections();
+    server.close();
+    releaseHost.closeAllConnections();
+    releaseHost.close();
+    await app.close();
+    cleanUp();
+});
+
+// ─── Pure unit tests ─────────────────────────────────────────────────────────
+
+test("normalizeSpeechText handles plain prose, numbers, units, versions, URLs, paths, and caps length", () => {
+    assert.equal(
+        normalizeSpeechText("Good evening, sir. All systems are quiet and ready."),
+        "Good evening, sir. All systems are quiet and ready.",
+    );
+
+    assert.equal(
+        normalizeSpeechText("CPU is at 42% and memory is 36.32 MiB."),
+        "CPU is at forty-two percent and memory is thirty-six point three two megabytes.",
+    );
+
+    assert.equal(
+        normalizeSpeechText("Latency was 35 ms at 24 kHz, running 7.9x real time."),
+        "Latency was thirty-five milliseconds at twenty-four kilohertz, running seven point nine times real time.",
+    );
+
+    assert.equal(
+        normalizeSpeechText("Release v0.1.0 is 1,424 bytes ($12.50)."),
+        "Release version zero point one point zero is one thousand four hundred twenty-four bytes (twelve dollars and fifty cents).",
+    );
+
+    assert.equal(
+        normalizeSpeechText("Check src/server/extensions/hush.ts, max_frames, and modelDir."),
+        "Check src server extensions hush dot ts, max frames, and model dir.",
+    );
+
+    assert.equal(
+        normalizeSpeechText("See https://github.com/TannerMidd/pippen-voice for details."),
+        "See github dot com for details.",
+    );
+
+    assert.equal(
+        normalizeSpeechText("I checked the 1st, 2nd, 3rd, and 21st items at -5°C."),
+        "I checked the first, second, third, and twenty-first items at minus five degrees Celsius.",
+    );
+
+    assert.equal(normalizeSpeechText("a => b && x !== y"), "a to b && x not equal to y");
+
+    assert.equal(normalizeSpeechText("   \u0000\u0007  "), "");
+
+    const long = "word ".repeat(600);
+    const capped = normalizeSpeechText(long, 2000);
+
+    assert.ok(capped.length <= 2000, `expected <= 2000 chars, got ${capped.length}`);
+});
+
+test("readManifest pins byte size and SHA-256 for the default release URL", async () => {
+    const validObj = {
+        schemaVersion: 1,
+        version: "0.1.0",
+        files: Object.fromEntries(
+            MODEL_FILES.map((name) => [name, { bytes: 123, sha256: "a".repeat(64) }]),
+        ),
+    };
+    const validRaw = Buffer.from(`${JSON.stringify(validObj, null, 2)}\n`);
+    const validPin = {
+        version: "0.1.0",
+        bytes: validRaw.length,
+        sha256: createHash("sha256").update(validRaw).digest("hex"),
+    };
+
+    const serveBuffer =
+        (buf: Buffer): typeof fetch =>
+        async () =>
+            new Response(new Uint8Array(buf), { status: 200 });
+
+    // Exact match passes.
+    const parsed = await readManifest(DEFAULT_MODELS_URL, AbortSignal.timeout(2000), {
+        fetchImpl: serveBuffer(validRaw),
+        pin: validPin,
+    });
+
+    assert.equal(parsed.version, "0.1.0");
+
+    // Wrong byte size refused.
+    const longer = Buffer.concat([validRaw, Buffer.from(" ")]);
+
+    await assert.rejects(
+        () =>
+            readManifest(DEFAULT_MODELS_URL, AbortSignal.timeout(2000), {
+                fetchImpl: serveBuffer(longer),
+                pin: validPin,
+            }),
+        /pinned checksum/,
+    );
+
+    // Same byte size, different SHA-256 refused.
+    const tampered = Buffer.from(validRaw);
+    const idx = tampered.indexOf("a".repeat(64));
+
+    tampered[idx] = "b".charCodeAt(0);
+    assert.equal(tampered.length, validRaw.length);
+
+    await assert.rejects(
+        () =>
+            readManifest(DEFAULT_MODELS_URL, AbortSignal.timeout(2000), {
+                fetchImpl: serveBuffer(tampered),
+                pin: validPin,
+            }),
+        /pinned checksum/,
+    );
+
+    // Missing required file entry refused even on a mirror URL.
+    const incomplete = Buffer.from(
+        JSON.stringify({
+            schemaVersion: 1,
+            version: "0.1.0",
+            files: { "bundle.json": { bytes: 10, sha256: "a".repeat(64) } },
+        }),
+    );
+
+    await assert.rejects(
+        () =>
+            readManifest("https://mirror.example/v0.1.0", AbortSignal.timeout(2000), {
+                fetchImpl: serveBuffer(incomplete),
+            }),
+        /no valid entry/,
+    );
+});
+
+test("fetchKeepingHttps follows HTTPS redirects and refuses downgrades, non-HTTP schemes, and loops", async () => {
+    // HTTPS -> HTTPS succeeds.
+    let hops = 0;
+    const ok = await fetchKeepingHttps(
+        "https://github.com/TannerMidd/pippen-voice/releases/download/v0.1.0/manifest.json",
+        AbortSignal.timeout(2000),
+        async (url) => {
+            hops++;
+
+            if (hops === 1) {
+                return new Response(null, {
+                    status: 302,
+                    headers: { location: "https://objects.githubusercontent.com/file" },
+                });
+            }
+
+            assert.equal(String(url), "https://objects.githubusercontent.com/file");
+
+            return new Response("ok", { status: 200 });
+        },
+    );
+
+    assert.equal(await ok.text(), "ok");
+    assert.equal(hops, 2);
+
+    // HTTPS -> HTTP downgrade refused.
+    await assert.rejects(
+        () =>
+            fetchKeepingHttps(
+                "https://github.com/release/manifest.json",
+                AbortSignal.timeout(2000),
+                async () =>
+                    new Response(null, {
+                        status: 302,
+                        headers: { location: "http://insecure.example/manifest.json" },
+                    }),
+            ),
+        /redirected off HTTPS/,
+    );
+
+    // Non-HTTP(S) scheme refused.
+    await assert.rejects(
+        () =>
+            fetchKeepingHttps(
+                "https://github.com/release/manifest.json",
+                AbortSignal.timeout(2000),
+                async () =>
+                    new Response(null, {
+                        status: 302,
+                        headers: { location: "file:///etc/passwd" },
+                    }),
+            ),
+        /redirected off HTTPS/,
+    );
+
+    // Too many redirects refused.
+    await assert.rejects(
+        () =>
+            fetchKeepingHttps(
+                "https://github.com/loop",
+                AbortSignal.timeout(2000),
+                async () =>
+                    new Response(null, {
+                        status: 302,
+                        headers: { location: "https://github.com/loop" },
+                    }),
+            ),
+        /more than 5 redirects/,
+    );
+});
+
+test("swapIn restores the previous folder on failure and refuses symlinks", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "pippen-swap-"));
+
+    try {
+        const target = join(parent, "model");
+
+        mkdirSync(target);
+        writeFileSync(join(target, "keep.txt"), "original");
+
+        await assert.rejects(
+            () =>
+                swapIn(target, async (folder) => {
+                    writeFileSync(join(folder, "partial.txt"), "bad");
+
+                    throw new Error("boom");
+                }),
+            /boom/,
+        );
+
+        assert.equal(readFileSync(join(target, "keep.txt"), "utf8"), "original");
+        assert.ok(!existsSync(join(target, "partial.txt")));
+
+        const realDir = join(parent, "real");
+        const link = join(parent, "link");
+
+        mkdirSync(realDir);
+        symlinkSync(realDir, link);
+
+        await assert.rejects(() => swapIn(link, async () => {}), /symbolic link/);
+    } finally {
+        rmSync(parent, { recursive: true, force: true });
+    }
+});
+
+// ─── Route, setup, streaming, abort, and preemption tests ────────────────────
+
+test("Pippen voice is off by default, enforces access control, verifies checksums on setup, and reuses Hush runtime", async () => {
+    const listed = (await app.extensions(owner(app))).modules.find(
+        (mod) => mod.file === "pippen-voice.ts",
+    );
+
+    assert.ok(listed !== undefined, "pippen-voice.ts is a built-in extension");
+    assert.equal(listed.enabled, false, "off by default");
+    assert.ok(!existsSync(pippenDir), "nothing downloaded while off");
+
+    await app.setExtensionEnabled(owner(app), "pippen-voice.ts", true);
+
+    // Viewer cannot reach any route; guest can reach status/prepare/speak but not setup.
+    assert.equal((await api("viewer", "status")).status, 404);
+    assert.equal((await api("viewer", "speak", { body: { text: "hi" } })).status, 404);
+    assert.equal((await api("guest", "status")).status, 200);
+    assert.equal((await api("guest", "setup", { method: "POST", body: {} })).status, 404);
+    assert.equal((await api("guest", "setup", { method: "DELETE" })).status, 404);
+
+    // Before setup: prepare and speak answer 409.
+    assert.equal((await api("owner", "prepare", { body: {} })).status, 409);
+    assert.equal((await api("owner", "speak", { body: { text: "hello" } })).status, 409);
+
+    // Pre-place a fake runtime in Hush's runtime folder to verify zero-extra-download reuse.
+    fakeRuntime(join(dataDir, "models", "hush", "runtime"));
+
+    const beforeStatus = (await (await api("owner", "status")).json()) as {
+        state: string;
+        detail: string;
+    };
+
+    assert.equal(beforeStatus.state, "missing");
+    assert.match(beforeStatus.detail, /reuses the local ONNX runtime/);
+
+    // Tamper with one file in the mock release: setup must fail and leave no half-done model folder.
+    release = fakeReleaseBuffers("0.0.1");
+    const goodBundle = release["bundle.json"]!;
+
+    release["bundle.json"] = Buffer.from(`${goodBundle.toString("utf8").slice(0, -1)}X`);
+    await api("owner", "setup", { method: "POST", body: {} });
+
+    const badHash = await settledStatus();
+
+    assert.equal(badHash.state, "failed");
+    assert.match(badHash.detail, /checksum/);
+    assert.ok(!existsSync(join(pippenDir, PINNED_MANIFEST.version)), "nothing half-done left");
+
+    // Oversized file also refused cleanly.
+    release["bundle.json"] = Buffer.concat([goodBundle, Buffer.from("extra bytes")]);
+    await api("owner", "setup", { method: "POST", body: {} });
+
+    const tooLarge = await settledStatus();
+
+    assert.equal(tooLarge.state, "failed");
+    assert.match(tooLarge.detail, /larger than it should be/);
+    assert.ok(!existsSync(join(pippenDir, PINNED_MANIFEST.version)));
+
+    // Fix release and set up: succeeds, reports updateAvailable because mock version is 0.0.1 vs pinned 0.1.0.
+    release["bundle.json"] = goodBundle;
+    await api("owner", "setup", { method: "POST", body: {} });
+
+    const readyOld = await settledStatus();
+
+    assert.equal(readyOld.state, "ready");
+    assert.equal(readyOld.version, "0.0.1");
+    assert.equal(readyOld.updateAvailable, true);
+
+    // Update to pinned version 0.1.0.
+    release = fakeReleaseBuffers(PINNED_MANIFEST.version);
+    await api("owner", "setup", { method: "POST", body: {} });
+
+    const readyLatest = await settledStatus();
+
+    assert.equal(readyLatest.state, "ready");
+    assert.equal(readyLatest.version, PINNED_MANIFEST.version);
+    assert.equal(readyLatest.updateAvailable, undefined);
+});
+
+test("POST speak streams PCM16LE chunks progressively, stops on abort, and preempts same-user requests", async () => {
+    // Ensure fake runtime + model are installed cleanly.
+    fakeEngine(pippenDir);
+
+    // Invalid input -> 400.
+    assert.equal((await api("owner", "speak", { body: { text: 123 } })).status, 400);
+
+    // Empty/whitespace text -> 200 empty stream.
+    const emptyRes = await api("owner", "speak", { body: { text: "   " } });
+
+    assert.equal(emptyRes.status, 200);
+    assert.equal((await emptyRes.arrayBuffer()).byteLength, 0);
+
+    // Warm the engine via prepare.
+    const prepRes = await api("owner", "prepare", { body: {} });
+
+    assert.equal(prepRes.status, 200);
+    assert.deepEqual(await prepRes.json(), { ready: true, sampleRate: 24_000 });
+
+    // Stream progressively with a small per-step delay so we observe multiple chunks arriving over time.
+    setFakeConfig(pippenDir, { stepMs: 15, frames: 14 });
+
+    const t0 = performance.now();
+    const res = await api("guest", "speak", {
+        body: { text: "Good evening, sir. All systems are quiet." },
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/octet-stream");
+    assert.equal(res.headers.get("x-sample-rate"), "24000");
+    assert.equal(res.headers.get("x-channels"), "1");
+    assert.equal(res.headers.get("x-sample-format"), "pcm-s16le");
+    assert.ok(res.body !== null);
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let firstChunkAt = 0;
+
+    for (;;) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+            break;
+        }
+
+        if (value && value.byteLength > 0) {
+            if (firstChunkAt === 0) {
+                firstChunkAt = performance.now() - t0;
+            }
+
+            chunks.push(value);
+        }
+    }
+
+    const totalMs = performance.now() - t0;
+    const totalBytes = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+
+    assert.ok(chunks.length >= 2, `expected streamed chunks, got ${chunks.length}`);
+    assert.ok(
+        firstChunkAt < totalMs - 40,
+        `first chunk (${firstChunkAt.toFixed(0)}ms) should arrive well before end (${totalMs.toFixed(0)}ms)`,
+    );
+    // 14 frames * 1920 samples/frame * 2 bytes/sample = 53,760 bytes.
+    assert.equal(totalBytes, 14 * 1920 * 2);
+
+    // Abort mid-stream: a very long synthesis (100 frames * 30ms = 3s) must stop promptly on client abort.
+    setFakeConfig(pippenDir, { stepMs: 30, frames: 100 });
+
+    const abortController = new AbortController();
+    const slowRes = await api("owner", "speak", {
+        body: { text: "This synthesis should be aborted right after its first chunk." },
+        signal: abortController.signal,
+    });
+
+    assert.equal(slowRes.status, 200);
+    const slowReader = slowRes.body!.getReader();
+    const first = await slowReader.read();
+
+    assert.equal(first.done, false);
+    assert.ok((first.value?.byteLength ?? 0) > 0);
+
+    const tAbort = performance.now();
+
+    abortController.abort();
+    await slowReader.cancel().catch(() => {});
+
+    // Immediately fire a quick synthesis: if the aborted job did NOT stop, this would wait ~3 seconds.
+    setFakeConfig(pippenDir, { stepMs: 5, frames: 6 });
+
+    const afterAbort = await api("owner", "speak", { body: { text: "Quick follow up." } });
+
+    assert.equal(afterAbort.status, 200);
+    const afterBuf = await afterAbort.arrayBuffer();
+    const elapsedAfterAbort = performance.now() - tAbort;
+
+    assert.equal(afterBuf.byteLength, 6 * 1920 * 2);
+    assert.ok(
+        elapsedAfterAbort < 1500,
+        `expected aborted synthesis to stop promptly, took ${elapsedAfterAbort.toFixed(0)}ms`,
+    );
+
+    // Same-user preemption: starting a second request for the same person aborts their first one.
+    setFakeConfig(pippenDir, { stepMs: 25, frames: 80 });
+
+    const firstReq = await api("owner", "speak", {
+        body: { text: "First long message that will be preempted." },
+    });
+    const firstReader = firstReq.body!.getReader();
+    const firstChunk = await firstReader.read();
+
+    assert.equal(firstChunk.done, false);
+
+    setFakeConfig(pippenDir, { stepMs: 5, frames: 6 });
+
+    const secondReq = await api("owner", "speak", {
+        body: { text: "Second message takes over." },
+    });
+
+    // First stream must close early (fewer bytes than 80 frames).
+    let firstBytes = firstChunk.value?.byteLength ?? 0;
+
+    for (;;) {
+        const next = await firstReader.read();
+
+        if (next.done) {
+            break;
+        }
+
+        firstBytes += next.value?.byteLength ?? 0;
+    }
+
+    const secondBytes = (await secondReq.arrayBuffer()).byteLength;
+
+    assert.ok(firstBytes < 80 * 1920 * 2, `first stream should end early, got ${firstBytes} bytes`);
+    assert.equal(secondBytes, 6 * 1920 * 2);
+
+    // DELETE setup removes the model folder cleanly.
+    const removed = await api("owner", "setup", { method: "DELETE" });
+
+    assert.equal(removed.status, 200);
+    assert.equal(((await removed.json()) as { state: string }).state, "missing");
+    assert.ok(!existsSync(pippenDir));
+});
+
+// ─── Optional real-model test (skipped unless model is already downloaded) ───
+
+const realModelsDir = process.env.PIPPEN_VOICE_TEST_MODELS;
+const realModelDir =
+    realModelsDir === undefined ? undefined : join(realModelsDir, PINNED_MANIFEST.version);
+const realRuntimeDir = realModelsDir === undefined ? undefined : join(realModelsDir, "runtime");
+const hasRealModel =
+    realModelDir !== undefined &&
+    realRuntimeDir !== undefined &&
+    existsSync(join(realRuntimeDir, "package.json")) &&
+    MODEL_FILES.every((name) => existsSync(join(realModelDir, name)));
+
+test(
+    "real Pippen model synthesizes non-silent audio of expected length",
+    {
+        skip: hasRealModel
+            ? false
+            : "real Pippen model not downloaded (set PIPPEN_VOICE_TEST_MODELS)",
+    },
+    async () => {
+        const sentence = "Good evening, sir. All systems are quiet and ready.";
+        const child = spawn(
+            process.execPath,
+            [
+                join("src", "server", "extensions", "pippen-voice", "engine.cjs"),
+                realRuntimeDir!,
+                realModelDir!,
+            ],
+            { stdio: ["pipe", "pipe", "pipe"] },
+        );
+
+        const pcmChunks: Buffer[] = [];
+        let sampleRate = 24_000;
+
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const rl = createInterface({ input: child.stdout });
+
+                child.once("error", reject);
+                child.once("exit", (code) => {
+                    if (code !== 0) {
+                        reject(new Error(`engine exited with ${code}`));
+                    }
+                });
+
+                rl.on("line", (line) => {
+                    let msg: {
+                        ready?: boolean;
+                        sampleRate?: number;
+                        fatal?: string;
+                        id?: number;
+                        chunk?: string;
+                        done?: boolean;
+                        error?: string;
+                    };
+
+                    try {
+                        msg = JSON.parse(line) as typeof msg;
+                    } catch {
+                        return;
+                    }
+
+                    if (msg.ready) {
+                        sampleRate = msg.sampleRate ?? 24_000;
+                        child.stdin.write(
+                            `${JSON.stringify({ id: 1, op: "speak", text: normalizeSpeechText(sentence) })}\n`,
+                        );
+                    } else if (msg.fatal) {
+                        reject(new Error(msg.fatal));
+                    } else if (msg.id === 1 && typeof msg.chunk === "string") {
+                        pcmChunks.push(Buffer.from(msg.chunk, "base64"));
+                    } else if (msg.id === 1 && msg.done) {
+                        resolve();
+                    } else if (msg.id === 1 && msg.error) {
+                        reject(new Error(msg.error));
+                    }
+                });
+            });
+        } finally {
+            child.kill();
+        }
+
+        const raw = Buffer.concat(pcmChunks);
+        const sampleCount = raw.byteLength / 2;
+        const durationSec = sampleCount / sampleRate;
+
+        assert.equal(sampleRate, 24_000);
+        assert.ok(pcmChunks.length >= 2, `expected multiple chunks, got ${pcmChunks.length}`);
+        assert.ok(
+            durationSec >= 1.5 && durationSec <= 6.5,
+            `expected ~2-5s duration for 9-word sentence, got ${durationSec.toFixed(2)}s`,
+        );
+
+        let sumSq = 0;
+        let peak = 0;
+
+        for (let i = 0; i < sampleCount; i++) {
+            const s = raw.readInt16LE(i * 2) / 32768;
+
+            sumSq += s * s;
+            peak = Math.max(peak, Math.abs(s));
+        }
+
+        const rms = Math.sqrt(sumSq / sampleCount);
+
+        assert.ok(rms > 0.015, `audio appears silent (RMS ${rms.toFixed(4)})`);
+        assert.ok(peak > 0.1, `audio peak too low (${peak.toFixed(4)})`);
+    },
+);

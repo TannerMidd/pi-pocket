@@ -601,21 +601,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         CODE_EXTENSIONS.has(String(ext).toLowerCase()) ? `${stem} dot ${ext}` : match,
     );
 
-    // snake_case and camelCase identifiers into spoken words (without splitting ALLCAPS acronyms).
-    text = text.replace(/\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g, (id) =>
-        id.replace(/_+/g, " "),
-    );
-    text = text.replace(/\b[A-Za-z][A-Za-z0-9]*\b/g, (word) => {
-        if (!/[a-z][A-Z]/.test(word)) {
-            return word;
-        }
-
-        return word
-            .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-            .replace(/([a-z])([A-Z])/g, "$1 $2")
-            .toLowerCase();
-    });
-
     // Currency: $12.50 or $42.
     text = text.replace(
         /(-?)\$(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?\b/g,
@@ -662,7 +647,7 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         (_match, lead: string, num: string) => `${lead}${numberToWords(num)} times`,
     );
 
-    // Numeric measurements with units (36.32 MiB, 80 MB, 35 ms, 24 kHz, 30 s).
+    // Numeric measurements with units (36.32 MiB, 80 MB, 35 ms, 24 kHz, 30 s) — run before camelCase splitting.
     text = text.replace(
         /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg|s)\b/g,
         (_match, lead: string, num: string, unit: string) =>
@@ -673,6 +658,21 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
     text = text.replace(/\b(\d{1,3}(?:,\d{3})*|\d+)(?:st|nd|rd|th)\b/gi, (_match, num: string) =>
         ordinalToWords(num),
     );
+
+    // snake_case and camelCase identifiers into spoken words (without splitting ALLCAPS acronyms).
+    text = text.replace(/\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g, (id) =>
+        id.replace(/_+/g, " "),
+    );
+    text = text.replace(/\b[A-Za-z][A-Za-z0-9]*\b/g, (word) => {
+        if (!/[a-z][A-Z]/.test(word)) {
+            return word;
+        }
+
+        return word
+            .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+            .replace(/([a-z])([A-Z])/g, "$1 $2")
+            .toLowerCase();
+    });
 
     // Remaining plain integers and decimals.
     text = text.replace(
