@@ -237,7 +237,10 @@ function openOverlayBase() {
         const active = document.activeElement;
 
         state.returnTo =
-            active instanceof HTMLElement && !active.closest(".assistant-overlay") ? active : null;
+            active instanceof HTMLElement &&
+            !active.closest(".assistant-overlay, .launcher-overlay")
+                ? active
+                : null;
         state.openSeq++;
     }
 
@@ -880,8 +883,8 @@ export function isAssistantShortcut(event, apple = APPLE) {
 }
 
 /**
- * Handle Alt+Space or Alt+Shift+Space keydown everywhere (including text fields and macOS Option+Space).
- * Also treats any later key event without Alt/Option as release if a keyboard keyup was lost.
+ * Handle Alt+Space or Alt+Shift+Space keydown everywhere (including text fields, sheets, launcher, and macOS
+ * Option+Space). Also treats any later key event without Alt/Option as release if a keyboard keyup was lost.
  */
 export function handleAssistantKeyDown(event) {
     if (state.holdSource === "key" && !assistantAltActive(event)) {
@@ -891,14 +894,36 @@ export function handleAssistantKeyDown(event) {
     }
 
     if (!isAssistantShortcut(event)) {
+        if (event.code === "Space" && (event.altKey || event.getModifierState?.("AltGraph"))) {
+            const reason = event.ctrlKey
+                ? "ctrlKey held"
+                : event.metaKey
+                  ? "metaKey held"
+                  : "AltGraph on non-Apple platform";
+
+            console.debug("Assistant shortcut ignored:", reason, {
+                key: event.key,
+                code: event.code,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey,
+                ctrlKey: event.ctrlKey,
+                metaKey: event.metaKey,
+                altGraph: Boolean(event.getModifierState?.("AltGraph")),
+            });
+        }
+
         return false;
     }
 
-    if (!assistantEnabled()) {
+    if (!pipAvailable()) {
+        console.debug("Assistant shortcut ignored: PiP is unavailable.");
+
         return false;
     }
 
-    if (!isAssistantOpen() && (store.state.sheet || store.state.launcher)) {
+    if (prefs().assistantMode === false) {
+        console.debug("Assistant shortcut ignored: disabled in App settings.");
+
         return false;
     }
 

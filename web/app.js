@@ -754,6 +754,13 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
+        if (event.code === "Space" && (event.altKey || event.getModifierState?.("AltGraph"))) {
+            console.debug(
+                "Assistant shortcut ignored:",
+                !store.state.me ? "not signed in" : "defaultPrevented",
+            );
+        }
+
         return;
     }
 
