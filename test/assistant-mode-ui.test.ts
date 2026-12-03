@@ -118,8 +118,14 @@ export default function (pocket) {
                 prepare(text) {
                     state.prepared.push({ text, callsAtPrepare: state.calls.length });
                 },
-                speak(text, { signal }) {
-                    const record = { text, aborted: false, settled: false };
+                speak(text, { signal, onlevel }) {
+                    const record = {
+                        text,
+                        aborted: false,
+                        settled: false,
+                        hasOnLevel: typeof onlevel === "function",
+                        emitLevel: (value) => onlevel?.(value),
+                    };
                     state.calls.push(record);
                     return new Promise((resolve, reject) => {
                         const finish = () => {
@@ -411,16 +417,19 @@ test(
         );
 
         const srListening = await inPage<{
-            transcriptLive: string | null;
+            questionLive: string | null;
+            labelLive: string | null;
             srStatus: string;
         }>(`
         return JSON.stringify({
-            transcriptLive: document.querySelector(".assistant-transcript")?.getAttribute("aria-live") ?? null,
+            questionLive: document.querySelector(".assistant-question")?.getAttribute("aria-live") ?? null,
+            labelLive: document.querySelector(".assistant-state-label")?.getAttribute("aria-live") ?? null,
             srStatus: document.querySelector('.assistant-sr[role="status"]')?.textContent?.trim() ?? "",
         });
     `);
 
-        assert.equal(srListening.transcriptLive, null, "transcript must not be aria-live");
+        assert.equal(srListening.questionLive, null, "live question must not be aria-live");
+        assert.equal(srListening.labelLive, null, "state label must not be aria-live");
         assert.equal(srListening.srStatus, "Listening", "discrete Listening state announced");
 
         await inPage(`
@@ -1441,9 +1450,26 @@ test(
 
         const speech = await inPage<{
             prepared: { text: string; callsAtPrepare: number }[];
-            calls: { text: string; aborted: boolean; settled: boolean }[];
+            calls: { text: string; aborted: boolean; settled: boolean; hasOnLevel: boolean }[];
+            outputLevelBefore: number;
+            outputLevelAfter: number;
+            hasOutputLevelAfter: boolean;
         }>(`
-        return JSON.stringify({ prepared: window.fakeSpeech.prepared, calls: window.fakeSpeech.calls });
+        const stateMod = await import("/assistant-state.js");
+        const before = stateMod.getOutputLevel();
+        window.fakeSpeech.calls.at(-1)?.emitLevel(0.68);
+        return JSON.stringify({
+            prepared: window.fakeSpeech.prepared,
+            calls: window.fakeSpeech.calls.map(({ text, aborted, settled, hasOnLevel }) => ({
+                text,
+                aborted,
+                settled,
+                hasOnLevel,
+            })),
+            outputLevelBefore: before,
+            outputLevelAfter: stateMod.getOutputLevel(),
+            hasOutputLevelAfter: stateMod.hasOutputLevel(),
+        });
     `);
 
         assert.equal(speech.prepared.length, 1, "prepare called once when streaming started");
@@ -1454,6 +1480,10 @@ test(
         );
         assert.ok(speech.prepared[0]!.text.length > 0, "prepare received streaming text so far");
         assert.equal(speech.calls.length, 1, "speak called once on completion");
+        assert.equal(speech.calls[0]!.hasOnLevel, true, "speak receives onlevel callback");
+        assert.equal(speech.outputLevelBefore, 0);
+        assert.equal(speech.outputLevelAfter, 0.68, "onlevel updates output level while speaking");
+        assert.equal(speech.hasOutputLevelAfter, true, "hasOutputLevel tracks live speech level");
         assert.ok(speech.calls[0]!.text.includes("Here is status with a link"));
         assert.ok(speech.calls[0]!.text.includes("(code)"));
         assert.ok(!speech.calls[0]!.text.includes("console.log"));
@@ -1466,15 +1496,25 @@ test(
             "speaking stopped cleanly",
         );
 
-        const afterStop = await inPage<{ aborted: boolean; overlayOpen: boolean }>(`
+        const afterStop = await inPage<{
+            aborted: boolean;
+            overlayOpen: boolean;
+            outputLevel: number;
+            hasOutputLevel: boolean;
+        }>(`
+        const stateMod = await import("/assistant-state.js");
         return JSON.stringify({
             aborted: window.fakeSpeech.calls[0].aborted,
             overlayOpen: document.querySelector(".assistant-overlay") !== null,
+            outputLevel: stateMod.getOutputLevel(),
+            hasOutputLevel: stateMod.hasOutputLevel(),
         });
     `);
 
         assert.equal(afterStop.aborted, true, "AbortSignal aborted on Stop");
         assert.equal(afterStop.overlayOpen, true, "answer remains visible after Stop");
+        assert.equal(afterStop.outputLevel, 0, "output level resets on Stop");
+        assert.equal(afterStop.hasOutputLevel, false, "hasOutputLevel resets on Stop");
 
         // Clean up for next test.
         await inPage(`
@@ -1648,4 +1688,192 @@ test("phone press-and-hold button works from Menu at 390x844", real, async () =>
         `document.querySelector(".assistant-answer")?.textContent?.includes("PiP reply to: phone check")`,
         "phone PiP answer rendered",
     );
+    await inPage(`(await import("/assistant-mode.js")).closeAssistant(); return "null"`);
+    await see(`document.querySelector(".assistant-overlay") === null`, "phone overlay closed");
 });
+
+test(
+    "app root recedes while overlay shows, loses receded class on close, and canvas rAF stops when closed or reduced",
+    real,
+    async () => {
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${session}`);
+        await see(
+            `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+            "desktop viewport reloaded",
+        );
+
+        try {
+            // Spy on requestAnimationFrame / cancelAnimationFrame to verify the canvas loop lifecycle.
+            await inPage(`
+                window.__origRaf = window.requestAnimationFrame.bind(window);
+                window.__origCancelRaf = window.cancelAnimationFrame.bind(window);
+                window.__rafScheduled = 0;
+                window.__rafRan = 0;
+                window.__assistantRafRan = 0;
+                window.__activeRafIds = new Set();
+                window.requestAnimationFrame = (cb) => {
+                    window.__rafScheduled++;
+                    const fromAssistant = (new Error("raf").stack ?? "").includes("assistant-line.js");
+                    const id = window.__origRaf((ts) => {
+                        window.__activeRafIds.delete(id);
+                        window.__rafRan++;
+                        if (fromAssistant) {
+                            window.__assistantRafRan++;
+                        }
+                        cb(ts);
+                    });
+                    window.__activeRafIds.add(id);
+                    return id;
+                };
+                window.cancelAnimationFrame = (id) => {
+                    window.__activeRafIds.delete(id);
+                    return window.__origCancelRaf(id);
+                };
+                return "null";
+            `);
+
+            const beforeOpen = await inPage<boolean>(
+                `return JSON.stringify(document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false)`,
+            );
+
+            assert.equal(beforeOpen, false, "app root must not be receded before opening");
+
+            await inPage(`(await import("/assistant-mode.js")).openAssistant(); return "null"`);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null`,
+                "overlay opened in ready state",
+            );
+
+            // Let a few canvas animation frames execute.
+            await inPage(`await new Promise((resolve) => setTimeout(resolve, 140)); return "null"`);
+
+            const whileOpen = await inPage<{
+                receded: boolean;
+                hasCanvas: boolean;
+                canvasWidth: number;
+                rafRan: number;
+            }>(`
+                const canvas = document.querySelector("canvas.assistant-line");
+                return JSON.stringify({
+                    receded: document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false,
+                    hasCanvas: canvas !== null,
+                    canvasWidth: canvas?.width ?? 0,
+                    rafRan: window.__rafRan,
+                });
+            `);
+
+            assert.equal(
+                whileOpen.receded,
+                true,
+                "app root gets receded class while overlay shows",
+            );
+            assert.equal(whileOpen.hasCanvas, true, "Line canvas is mounted");
+            assert.ok(whileOpen.canvasWidth > 0, "Line canvas has non-zero backing store width");
+            assert.ok(
+                whileOpen.rafRan >= 3,
+                `canvas rAF loop runs while open (ran ${whileOpen.rafRan})`,
+            );
+
+            // Close via Escape: receded class comes off, overlay unmounts, and NO rAF keeps running.
+            await inPage(`
+                window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay unmounted");
+
+            const afterClose = await inPage<{
+                receded: boolean;
+                restoringAfterWait: boolean;
+                assistantRafDelta: number;
+                totalRafAfterRestore: number;
+                activeIds: number;
+            }>(`
+                const recededNow = document.querySelector('[data-part="app"]')?.classList.contains("assistant-receded") ?? false;
+                const assistantStart = window.__assistantRafRan;
+                // Wait for the leave restore class to finish and settle, then confirm zero rAFs of any kind run.
+                await new Promise((resolve) => setTimeout(resolve, 550));
+                const totalStart = window.__rafRan;
+                await new Promise((resolve) => setTimeout(resolve, 350));
+                return JSON.stringify({
+                    receded: recededNow,
+                    restoringAfterWait: document.querySelector('[data-part="app"]')?.classList.contains("assistant-restoring") ?? false,
+                    assistantRafDelta: window.__assistantRafRan - assistantStart,
+                    totalRafAfterRestore: window.__rafRan - totalStart,
+                    activeIds: window.__activeRafIds.size,
+                });
+            `);
+
+            assert.equal(afterClose.receded, false, "app root loses receded class after closing");
+            assert.equal(
+                afterClose.restoringAfterWait,
+                false,
+                "temporary restoring class cleans up after leave transition",
+            );
+            assert.equal(
+                afterClose.assistantRafDelta,
+                0,
+                `no assistant-line requestAnimationFrame may run after closing (got ${afterClose.assistantRafDelta})`,
+            );
+            assert.equal(
+                afterClose.totalRafAfterRestore,
+                0,
+                `no requestAnimationFrame may run after close settles (got ${afterClose.totalRafAfterRestore})`,
+            );
+            assert.equal(afterClose.activeIds, 0, "no dangling rAF ids remain after closing");
+
+            // Reduced motion (`data-motion="reduced"`): still line changes opacity by state with zero continuous rAF loop.
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ motion: "reduced" });
+                (await import("/assistant-mode.js")).openAssistant();
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="ready"]') !== null`,
+                "overlay opened in reduced motion",
+            );
+            await inPage(`
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                window.__rafRan = 0;
+                await new Promise((resolve) => setTimeout(resolve, 240));
+                return "null";
+            `);
+
+            const reducedCheck = await inPage<{
+                readyOpacity: number;
+                rafRanInReduced: number;
+            }>(`
+                const canvas = document.querySelector("canvas.assistant-line");
+                return JSON.stringify({
+                    readyOpacity: Number(canvas?.style.opacity ?? "0"),
+                    rafRanInReduced: window.__rafRan,
+                });
+            `);
+
+            assert.ok(
+                reducedCheck.readyOpacity > 0 && reducedCheck.readyOpacity < 0.7,
+                `reduced motion still line uses muted opacity in ready state (got ${reducedCheck.readyOpacity})`,
+            );
+            assert.equal(
+                reducedCheck.rafRanInReduced,
+                0,
+                `reduced motion must not run a continuous rAF loop (ran ${reducedCheck.rafRanInReduced})`,
+            );
+        } finally {
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ motion: "auto" });
+                (await import("/assistant-mode.js")).closeAssistant();
+                if (window.__origRaf) {
+                    window.requestAnimationFrame = window.__origRaf;
+                    delete window.__origRaf;
+                }
+                if (window.__origCancelRaf) {
+                    window.cancelAnimationFrame = window.__origCancelRaf;
+                    delete window.__origCancelRaf;
+                }
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);

@@ -1,7 +1,7 @@
 // Assistant mode's full-width Canvas 2D waveform: layered accent strands driven by voice level, output level, and
 // state physics on a single requestAnimationFrame loop that runs only while Assistant mode is mounted (and stays
 // completely still under reduced motion).
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     getOutputLevel,
     getVoiceLevel,
@@ -208,7 +208,7 @@ export function VoiceLine({ visualState, overlayRef }) {
         }
     }, [reduced, visualState]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const canvas = canvasRef.current;
         const probe = probeRef.current;
 
