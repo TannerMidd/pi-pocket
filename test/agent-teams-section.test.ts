@@ -52,3 +52,36 @@ test("a server with no model check lists the models without one", async () => {
     assert.match(text, /^- a\/mine: your model$/m);
     assert.match(text, /^- b\/other$/m);
 });
+
+test("a session leads by default: it answers first and hands long work to linked sessions", async () => {
+    const text = await sectionFor({});
+
+    assert.match(text, /^You lead,/m);
+    assert.match(text, /Answer first/);
+});
+
+test("with Lead turned off, the section has no lead part", async () => {
+    const web = {
+        settings: () => {},
+        client: () => {},
+        route: () => {},
+        setting: (name: string) => (name === "lead" ? false : undefined),
+    };
+    const extension = createAgentTeams(
+        {
+            linkedSessions: {},
+            text: {},
+            thinkingLevels: ["off", "low", "high"],
+        } as unknown as PocketHost,
+        web as never,
+    );
+    const [section] = (Array.isArray(extension) ? extension[0] : extension).sections ?? [];
+    const text = String(
+        await section!.render({
+            agent: { model: { provider: "a", modelId: "mine" }, tools: [], callable: [] },
+        } as never),
+    );
+
+    assert.doesNotMatch(text, /You lead/);
+    assert.match(text, /Use the team tool/);
+});
