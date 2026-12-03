@@ -640,6 +640,7 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
         turnPipId === null ||
         turnAnchorId === null ||
         expectedTurn !== turnSeq ||
+        turnComplete ||
         (state.phase !== "thinking" && state.phase !== "speaking" && state.phase !== "done")
     ) {
         return;
@@ -695,9 +696,10 @@ function syncFromPipView(appState, expectedTurn = turnSeq) {
         return;
     }
 
-    // Only include rows after this request's user entry and before the next person entry.
+    // Only include rows after this request's user entry and before the next user entry of any kind: a report, a
+    // scheduled message, or a webhook starts a turn of its own, and PiP's reply to it is not this answer.
     const afterUser = rowsAfter.slice(userIndex + 1);
-    const nextPersonOffset = afterUser.findIndex(isPipPersonMessage);
+    const nextPersonOffset = afterUser.findIndex((entry) => entry.kind === "user");
     const hasNextPerson = nextPersonOffset !== -1;
     const turnRows = hasNextPerson ? afterUser.slice(0, nextPersonOffset) : afterUser;
     const liveBlocks = hasNextPerson ? [] : (live.generation?.message?.blocks ?? []);
