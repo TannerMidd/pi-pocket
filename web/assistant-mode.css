@@ -16,7 +16,7 @@
 }
 
 :root[data-mode="light"] .assistant-overlay {
-    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    background: color-mix(in srgb, var(--text) 24%, color-mix(in srgb, var(--bg) 56%, transparent));
 }
 
 .assistant-overlay.leaving {
@@ -500,10 +500,14 @@
     cursor: default;
 }
 
-.assistant-hold:focus-visible,
-.assistant-stage:focus-visible {
+.assistant-hold:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+}
+
+.assistant-stage:focus,
+.assistant-stage:focus-visible {
+    outline: none;
 }
 
 .assistant-stop {
