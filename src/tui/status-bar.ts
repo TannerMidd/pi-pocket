@@ -12,7 +12,9 @@ import { theme, type TuiTheme } from "./theme.ts";
 export interface StatusStripOptions {
     tick: number;
     backgroundCount?: number;
+    subagentCount?: number;
     typingText?: string;
+    peopleCount?: number;
     activeTheme?: TuiTheme;
 }
 
@@ -109,16 +111,22 @@ export function formatStatusStrip(
         segments.push(t.accent(`${queuedCount} queued`));
     }
 
-    // 6. Background tasks.
+    // 6. Subagents & background tasks.
+    if ((options.subagentCount ?? 0) > 0) {
+        segments.push(t.magenta(`${options.subagentCount} sub`));
+    }
+
     if ((options.backgroundCount ?? 0) > 0) {
         segments.push(t.cyan(`${options.backgroundCount} bg`));
     }
 
     // 7. People here / typing.
+    const peopleCount = options.peopleCount ?? view.viewers.length;
+
     if (options.typingText !== undefined && options.typingText !== "") {
         segments.push(t.muted(options.typingText));
-    } else if (view.viewers.length > 1) {
-        segments.push(t.muted(`${view.viewers.length} here`));
+    } else if (peopleCount > 1) {
+        segments.push(t.muted(`${peopleCount} here`));
     }
 
     const inner = Math.max(8, width - 2);

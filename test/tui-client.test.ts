@@ -249,4 +249,13 @@ test("the client configures model/thinking, uploads files, lists files/prompts, 
     const shellRes = await client.runShell(id, "echo tui-shell-ok", false);
 
     assert.ok(shellRes.taskId > 0);
+
+    const bg = await client.backgroundTasks(id);
+
+    assert.ok(Array.isArray(bg.tasks));
+
+    const typing = await client.setTyping(id, "pi");
+
+    assert.equal(typing.ok, true);
+    await client.setTyping(id, null);
 });

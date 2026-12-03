@@ -40,6 +40,20 @@ export interface UploadedAttachment {
     sha256?: string;
 }
 
+/** One background task returned by `GET /api/c/:id/background`. */
+export interface BackgroundTask {
+    id: string;
+    taskId?: number;
+    command: string;
+    cwd: string;
+    status: string;
+    outcome?: string;
+    code: number | null;
+    notify?: boolean;
+    startedAt: number;
+    endedAt: number | null;
+}
+
 /**
  * Reads an event stream (`text/event-stream`) as its chunks come: each `push` gives the events its text completed.
  * Comments, `retry`, and `id` lines are skipped; an event's `data` is JSON, and one that is not is skipped.
@@ -398,6 +412,32 @@ export class PocketClient {
     /** Load earlier entries of the active context before `before` (protocol 4/5 paging). */
     loadEarlier(session: number, before: number, rows = 80): Promise<unknown[]> {
         return this.api(`c/${session}/context?before=${before}&rows=${rows}`);
+    }
+
+    /** List background tasks in `session`. */
+    backgroundTasks(session: number): Promise<{ tasks: BackgroundTask[] }> {
+        return this.api(`c/${session}/background`);
+    }
+
+    /** Read output of a background task in `session`. */
+    backgroundOutput(
+        session: number,
+        taskId: string,
+        chars = 3000,
+    ): Promise<{ text: string; from: number; to: number; skipped?: boolean }> {
+        return this.api(
+            `c/${session}/background/${encodeURIComponent(taskId)}/output?chars=${chars}`,
+        );
+    }
+
+    /** Stop a running background task in `session`. */
+    stopBackgroundTask(session: number, taskId: string | number): Promise<{ ok: boolean }> {
+        return this.api(`c/${session}/background/${encodeURIComponent(String(taskId))}/stop`, {});
+    }
+
+    /** Report typing indicator (`"pi"` or `null`) for `session`. */
+    setTyping(session: number, where: "pi" | null): Promise<{ ok: boolean }> {
+        return this.api(`c/${session}/typing`, { where });
     }
 
     /** Upload a local file as an attachment for `session`. */

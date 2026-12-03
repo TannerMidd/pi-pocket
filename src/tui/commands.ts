@@ -81,6 +81,7 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
         { name: "resume", description: "Switch to another session", source: "builtin" },
         { name: "subagents", description: "Inspect this session's subagents", source: "builtin" },
         { name: "bg", description: "Inspect running background tasks", source: "builtin" },
+        { name: "people", description: "Show who is present in this session", source: "builtin" },
         { name: "help", description: "Show keyboard shortcuts", source: "builtin" },
     ];
 

@@ -38,6 +38,7 @@ import {
 } from "../src/tui/picker.ts";
 import { applyView, rowCopyText, transcript, type ViewEvent } from "../src/tui/state.ts";
 import { formatFooter, formatStatusStrip } from "../src/tui/status-bar.ts";
+import { SubagentsOverlay, subagentState } from "../src/tui/subagents-overlay.ts";
 import { createTheme, detectColorMode } from "../src/tui/theme.ts";
 import { TranscriptView } from "../src/tui/transcript.ts";
 
@@ -543,4 +544,66 @@ test("transcript view caches frames in O(1) across repeated renders with thousan
     for (const line of narrow.slice(0, 40)) {
         assert.ok(visibleWidth(line) <= 40);
     }
+});
+
+test("subagents overlay, background count, and typing indicators render cleanly at 42 and 120 cols", () => {
+    const subagents = [
+        {
+            name: "researcher",
+            conversationId: 21,
+            busy: true,
+            asked: "Check API endpoints",
+            runsOn: { name: "Sonnet 4.5" },
+        },
+        {
+            name: "tester",
+            conversationId: 22,
+            busy: false,
+            waiting: true,
+            asked: "Run migration",
+        },
+        {
+            name: "linter",
+            conversationId: 23,
+            busy: false,
+            failed: true,
+            error: "Lint failed",
+        },
+    ];
+
+    assert.equal(subagentState(subagents[0]!).kind, "working");
+    assert.equal(subagentState(subagents[1]!).kind, "waiting");
+    assert.equal(subagentState(subagents[2]!).kind, "failed");
+
+    const overlay = new SubagentsOverlay({
+        getSubagents: () => subagents,
+        onOpen: () => {},
+        onClose: () => {},
+        onRender: () => {},
+    });
+
+    for (const width of [42, 90]) {
+        for (const line of overlay.render(width)) {
+            assert.ok(visibleWidth(line) <= width);
+        }
+    }
+
+    const view = sampleView();
+    const strip = stripTerminalSequences(
+        formatStatusStrip(
+            { connection: "open", signIn: false, error: undefined, missing: undefined, view },
+            120,
+            {
+                tick: 0,
+                backgroundCount: 2,
+                subagentCount: 1,
+                typingText: "Bob typing…",
+                activeTheme: createTheme("none"),
+            },
+        ),
+    );
+
+    assert.ok(strip.includes("1 sub"));
+    assert.ok(strip.includes("2 bg"));
+    assert.ok(strip.includes("Bob typing…"));
 });

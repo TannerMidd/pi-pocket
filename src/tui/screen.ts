@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, resolve } from "node:path";
 import type { ClientEntry } from "../server/projection.ts";
+import { BackgroundOverlay } from "./background-overlay.ts";
 import {
     allSlashCommands,
     parseShellCommand,
@@ -43,9 +44,11 @@ import {
     type Row,
     rowCopyText,
     StatusTracker,
+    type SubagentSummary,
     transcript,
 } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
+import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
 import type { ResumeOutput, StatusOutput } from "./terminal.ts";
 import { theme } from "./theme.ts";
 import { type RowBounds, TranscriptView } from "./transcript.ts";
@@ -99,6 +102,9 @@ export class Screen {
         { session: number; cwd: string; version: string; at: number; files: string[] } | undefined;
     /** In-flight earlier-entries page request (deduplicated per session). */
     #loadingEarlierSession: number | undefined;
+    /** Last time we sent a typing indicator to the server (ms). */
+    #lastTypingSent = 0;
+    #typingActive = false;
     readonly #onResize = () => {
         this.#header.invalidate();
         this.#statusStrip.invalidate();
@@ -118,6 +124,7 @@ export class Screen {
         });
         this.overlays = new OverlayManager(this.tui);
         this.#composer = new Composer(this.tui, (text) => void this.#send(text));
+        this.#composer.editor.onChange = (text) => this.#onComposerChange(text);
         this.#composer.setAutocompleteProvider(
             new PocketAutocompleteProvider(
                 () => this.#slashCommands(),
@@ -885,7 +892,7 @@ export class Screen {
             this.#spinnerTimer = setInterval(() => {
                 this.#spinnerTick = (this.#spinnerTick + 1) % 10;
                 this.#transcript.tick = this.#spinnerTick;
-                this.#statusStrip.update(this.#live.state, { tick: this.#spinnerTick });
+                this.#statusStrip.update(this.#live.state, this.#statusStripOptions());
                 this.tui.requestRender();
             }, 100);
             this.#spinnerTimer.unref();
@@ -999,8 +1006,29 @@ export class Screen {
             return { consume: true };
         }
 
-        if (matchesKey(data, "ctrl+e")) {
+        if (
+            matchesKey(data, "alt+e") ||
+            (matchesKey(data, "ctrl+e") && this.#composer.getText() === "")
+        ) {
             this.#transcript.toggleSelectedOrLatest();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "alt+s")) {
+            this.#openSubagentsOverlay();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "alt+g")) {
+            this.#openBackgroundOverlay();
+
+            return { consume: true };
+        }
+
+        if (matchesKey(data, "alt+p")) {
+            this.#showPeopleFlash();
 
             return { consume: true };
         }
@@ -1026,13 +1054,20 @@ export class Screen {
             return { consume: true };
         }
 
-        if (matchesKey(data, "ctrl+u")) {
+        if (
+            matchesKey(data, "alt+a") ||
+            (matchesKey(data, "ctrl+u") && this.#composer.getText() === "")
+        ) {
             this.#openAttachPrompt();
 
             return { consume: true };
         }
 
-        if (matchesKey(data, "ctrl+k") && this.#composer.attachments.length > 0) {
+        if (
+            matchesKey(data, "ctrl+k") &&
+            this.#composer.getText() === "" &&
+            this.#composer.attachments.length > 0
+        ) {
             const removed = this.#composer.removeLastAttachment();
 
             if (removed !== undefined) {
@@ -1376,6 +1411,18 @@ export class Screen {
                     this.#showPicker();
                     break;
 
+                case "subagents":
+                    this.#openSubagentsOverlay();
+                    break;
+
+                case "bg":
+                    this.#openBackgroundOverlay();
+                    break;
+
+                case "people":
+                    this.#showPeopleFlash();
+                    break;
+
                 case "help":
                     this.#openHelp();
                     break;
@@ -1435,7 +1482,7 @@ export class Screen {
         const view = state.view;
 
         this.#header.update(this.#mode, state);
-        this.#statusStrip.update(state, { tick: this.#spinnerTick });
+        this.#statusStrip.update(state, this.#statusStripOptions());
         this.#updateFooter();
 
         if (this.#mode === "picker") {
@@ -1528,6 +1575,122 @@ export class Screen {
         const status: StatusReport = this.#tracker.status(state.view, state.signIn);
 
         this.#options.status.set(status);
+    }
+
+    #openSubagentsOverlay(): void {
+        if (this.overlays.open || this.#live.state.view === undefined) {
+            return;
+        }
+
+        const overlay = new SubagentsOverlay({
+            getSubagents: () => this.#live.state.view?.subagents ?? [],
+            onOpen: (agent) => this.#openSubagentTranscript(agent),
+            onClose: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+        });
+
+        this.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    #openSubagentTranscript(agent: SubagentSummary): void {
+        const viewer = new SubagentTranscriptOverlay({
+            client: this.#live.client,
+            agent,
+            onClose: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+        });
+
+        this.overlays.show(viewer, { width: "92%", minWidth: 36, maxHeight: "88%" }, () =>
+            viewer.dispose(),
+        );
+    }
+
+    #openBackgroundOverlay(): void {
+        const session = this.#live.state.session;
+
+        if (this.overlays.open || session === undefined) {
+            return;
+        }
+
+        const overlay = new BackgroundOverlay({
+            client: this.#live.client,
+            session,
+            onClose: () => this.overlays.closeTop(),
+            onRender: () => this.tui.requestRender(),
+            onFlash: (msg) => this.tui.flash(msg),
+        });
+
+        this.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    #showPeopleFlash(): void {
+        const state = this.#live.state;
+        const people = state.presence;
+
+        if (people.length === 0) {
+            const viewers = state.view?.viewers ?? [];
+
+            this.tui.flash(viewers.length === 0 ? "Only you here." : `Here: ${viewers.join(", ")}`);
+
+            return;
+        }
+
+        const described = people.map((person) => {
+            const tag =
+                person.typing !== undefined ? " (typing)" : person.away === true ? " (away)" : "";
+
+            return `${person.name}${tag}`;
+        });
+
+        this.tui.flash(`Here (${people.length}): ${described.join(", ")}`);
+    }
+
+    #onComposerChange(text: string): void {
+        const session = this.#live.state.session;
+
+        if (session === undefined || this.#mode !== "session") {
+            return;
+        }
+
+        const hasText = text.trim() !== "";
+        const now = Date.now();
+
+        if (hasText) {
+            if (!this.#typingActive || now - this.#lastTypingSent >= 4000) {
+                this.#typingActive = true;
+                this.#lastTypingSent = now;
+                void this.#live.client.setTyping(session, "pi").catch(() => {});
+            }
+        } else if (this.#typingActive) {
+            this.#typingActive = false;
+            void this.#live.client.setTyping(session, null).catch(() => {});
+        }
+    }
+
+    #statusStripOptions() {
+        const state = this.#live.state;
+        const summary = state.sessions.find((session) => session.id === state.session);
+        const backgroundCount = summary?.background ?? 0;
+        const subagentCount = (state.view?.subagents ?? []).filter(
+            (agent) => agent.busy || agent.waiting === true || agent.reporting === true,
+        ).length;
+        const othersTyping = state.presence
+            .filter((person) => person.id !== state.me?.id && person.typing !== undefined)
+            .map((person) => person.name);
+        const typingText =
+            othersTyping.length === 0
+                ? undefined
+                : `${othersTyping.slice(0, 2).join(", ")} typing…`;
+        const peopleCount =
+            state.presence.length > 0 ? state.presence.length : (state.view?.viewers.length ?? 0);
+
+        return {
+            tick: this.#spinnerTick,
+            backgroundCount,
+            subagentCount,
+            peopleCount,
+            ...(typingText === undefined ? {} : { typingText }),
+        };
     }
 
     /** Stop drawing: the terminal is the shell's again. */

@@ -160,9 +160,15 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
-        key: "Ctrl+U / Ctrl+K",
+        key: "Alt+A / Ctrl+U",
         short: "attach",
-        description: "Attach a local file by path, or remove the last attachment chip",
+        description: "Attach a local file by path (Ctrl+K removes last chip when empty)",
+    },
+    {
+        context: "session",
+        key: "Alt+S / Alt+G",
+        short: "sub/bg",
+        description: "Open subagents list (Alt+S) or background tasks (Alt+G); Alt+P shows people",
     },
     {
         context: "session",
@@ -184,7 +190,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
-        key: "Ctrl+E",
+        key: "Alt+E / Ctrl+E",
         short: "expand",
         description: "Open or fold the selected (or latest) tool call or thought",
     },
