@@ -33,10 +33,10 @@ export { type ApprovalContext, type ApprovalRights, approvalRights, type Approva
 export class WaitingCard implements Component, Focusable {
     #focused = false;
     /**
-     * Finding 4: when an external view update replaces the active approval ID while this card is already focused,
-     * refuse consent until the person explicitly re-focuses or switches cards to review the new ID.
+     * Finding 4 & 64: the exact approval/question ID explicitly reviewed by the user (Tab into card or cycling).
+     * Invalidated on any replacement regardless of focus/overlays; focus gain alone never grants review.
      */
-    #requiresFreshReview = false;
+    #reviewedApprovalId: string | undefined;
     approval: Approval | undefined;
     onAnswer: (approval: Approval, allow: boolean, values?: Record<string, string>) => void =
         () => {};
@@ -57,11 +57,26 @@ export class WaitingCard implements Component, Focusable {
     }
 
     set focused(value: boolean) {
-        if (value && !this.#focused) {
-            this.#requiresFreshReview = false;
-        }
-
         this.#focused = value;
+    }
+
+    /** True only when the currently displayed approval/question ID was explicitly reviewed by the user. */
+    get isReviewed(): boolean {
+        return this.approval !== undefined && this.#reviewedApprovalId === this.approval.id;
+    }
+
+    get reviewedApprovalId(): string | undefined {
+        return this.#reviewedApprovalId;
+    }
+
+    /** Explicitly mark the currently displayed approval/question as reviewed (e.g. Tab into card). */
+    markReviewed(): void {
+        this.#reviewedApprovalId = this.approval?.id;
+    }
+
+    /** Clear reviewed-approval identity (e.g. leaving card, modal replacement, or session/identity reset). */
+    clearReviewed(): void {
+        this.#reviewedApprovalId = undefined;
     }
 
     /** Scoped pending token for an in-flight answer submission (finding 42: older finishes cannot clear newer ones). */
@@ -150,14 +165,12 @@ export class WaitingCard implements Component, Focusable {
 
     /** Show all pending approvals in `approvals`, defaulting to the first actionable one (finding 23). */
     showAll(approvals: readonly Approval[], context: ApprovalContext = {}): void {
-        const prevId = this.approval?.id;
-
         this.#approvals = approvals;
         this.#context = context;
 
         if (approvals.length === 0) {
             this.#selectedId = undefined;
-            this.#requiresFreshReview = false;
+            this.#reviewedApprovalId = undefined;
             this.#activate(undefined);
 
             return;
@@ -178,9 +191,12 @@ export class WaitingCard implements Component, Focusable {
         this.#selectedId = target?.id;
         this.#activate(target);
 
-        // Finding 4: an external replacement of the focused approval must never inherit consent for the prior ID.
-        if (this.#focused && prevId !== undefined && this.approval?.id !== prevId) {
-            this.#requiresFreshReview = true;
+        // Findings 4 & 64: invalidate reviewed ID whenever the active approval changes, regardless of focus/modals.
+        if (
+            this.#reviewedApprovalId !== undefined &&
+            this.approval?.id !== this.#reviewedApprovalId
+        ) {
+            this.#reviewedApprovalId = undefined;
         }
     }
 
@@ -217,9 +233,9 @@ export class WaitingCard implements Component, Focusable {
         const next =
             this.#approvals[(start + delta + this.#approvals.length) % this.#approvals.length]!;
 
-        this.#requiresFreshReview = false;
         this.#selectedId = next.id;
         this.#activate(next);
+        this.#reviewedApprovalId = next.id;
         this.onSelectChange?.();
     }
 
@@ -382,8 +398,8 @@ export class WaitingCard implements Component, Focusable {
             }
         }
 
-        // Finding 4: do not accept decisions while pending or on a replacement approval until freshly reviewed.
-        if (this.isPending || this.#requiresFreshReview) {
+        // Findings 4 & 64: refuse all decisions while pending or unless this exact approval/question ID was reviewed.
+        if (this.isPending || !this.isReviewed) {
             if (!repeat && matchesKey(data, "escape")) {
                 this.onLeave();
             }

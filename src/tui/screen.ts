@@ -447,7 +447,10 @@ export class Screen {
                 this.#focusGeneration++;
 
                 if (next.target === "card") {
+                    this.#card.markReviewed();
                     this.#replacedWaitNotice = undefined;
+                } else {
+                    this.#card.clearReviewed();
                 }
 
                 this.tui.setFocus(

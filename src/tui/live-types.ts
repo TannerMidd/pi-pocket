@@ -110,6 +110,32 @@ export interface LiveState {
     reconnectAttempt: number;
 }
 
+/** Build a fresh empty `LiveState` snapshot at `now`. */
+export function createInitialLiveState(now: number): LiveState {
+    return {
+        connection: "connecting",
+        me: undefined,
+        users: [],
+        models: [],
+        server: undefined,
+        folderFavorites: [],
+        sessions: [],
+        sessionsLoaded: false,
+        session: undefined,
+        view: undefined,
+        viewPersonId: undefined,
+        authGeneration: 0,
+        presence: [],
+        runningShells: [],
+        seenAt: new Map(),
+        sinceServer: now,
+        missing: undefined,
+        signIn: false,
+        error: undefined,
+        reconnectAttempt: 0,
+    };
+}
+
 /** The newest first: the session list as the picker shows it. */
 export function newestFirst(sessions: readonly SessionSummary[]): SessionSummary[] {
     return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);

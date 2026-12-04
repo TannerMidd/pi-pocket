@@ -19,6 +19,7 @@ import { fitSegments, tilde, truncate, wrapIndented } from "./format.ts";
 import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { resolveLocalAttachPath } from "./session-controller.ts";
+import type { Scope } from "./scope.ts";
 import { theme } from "./theme.ts";
 
 /** Frame lines inside a clean rounded Tokyo Night border with a title and optional priority-fitted footer hints. */
@@ -64,10 +65,18 @@ export function frameBox(
     return lines;
 }
 
+interface OverlayEntry {
+    component: Component;
+    handle: OverlayHandle;
+    onClose?: () => void;
+    unsubScope?: () => void;
+}
+
 /** Manages modal overlays shown on a `TuiAltScreen`. */
 export class OverlayManager {
     readonly #tui: TuiAltScreen;
-    readonly #stack: { component: Component; handle: OverlayHandle; onClose?: () => void }[] = [];
+    readonly #stack: OverlayEntry[] = [];
+    onAfterClose?: () => void;
 
     constructor(tui: TuiAltScreen) {
         this.#tui = tui;
@@ -81,8 +90,13 @@ export class OverlayManager {
         return this.#stack.at(-1)?.component;
     }
 
-    /** Push an overlay onto the stack. */
-    show(component: Component, options: OverlayOptions = {}, onClose?: () => void): OverlayHandle {
+    /** Push an overlay onto the stack, optionally binding its lifetime to `scope`. */
+    show(
+        component: Component,
+        options: OverlayOptions = {},
+        onClose?: () => void,
+        scope?: Scope,
+    ): OverlayHandle {
         const handle = this.#tui.showOverlay(component, {
             anchor: "center",
             width: "84%",
@@ -91,24 +105,47 @@ export class OverlayManager {
             margin: 1,
             ...options,
         });
+        const entry: OverlayEntry = {
+            component,
+            handle,
+            ...(onClose === undefined ? {} : { onClose }),
+        };
 
-        this.#stack.push({ component, handle, ...(onClose === undefined ? {} : { onClose }) });
+        this.#stack.push(entry);
+
+        if (scope !== undefined) {
+            entry.unsubScope = scope.onClose(() => this.#remove(entry));
+        }
+
         this.#tui.requestRender();
 
         return handle;
     }
 
+    #remove(entry: OverlayEntry): void {
+        const idx = this.#stack.indexOf(entry);
+
+        if (idx < 0) {
+            return;
+        }
+
+        this.#stack.splice(idx, 1);
+        entry.unsubScope?.();
+        entry.handle.hide();
+        entry.onClose?.();
+        this.onAfterClose?.();
+        this.#tui.requestRender();
+    }
+
     /** Close the topmost overlay. */
     closeTop(): boolean {
-        const top = this.#stack.pop();
+        const top = this.#stack.at(-1);
 
         if (top === undefined) {
             return false;
         }
 
-        top.handle.hide();
-        top.onClose?.();
-        this.#tui.requestRender();
+        this.#remove(top);
 
         return true;
     }
@@ -118,10 +155,12 @@ export class OverlayManager {
         while (this.#stack.length > 0) {
             const top = this.#stack.pop()!;
 
+            top.unsubScope?.();
             top.handle.hide();
             top.onClose?.();
         }
 
+        this.onAfterClose?.();
         this.#tui.requestRender();
     }
 }

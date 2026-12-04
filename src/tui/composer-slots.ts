@@ -19,6 +19,12 @@ import type { FailedOperation, PendingUpload, SendMode, StashedDraft } from "./c
 import { sanitizeMultiline } from "./sanitize.ts";
 
 let keybindingsConfigured = false;
+let draftSeq = 1;
+
+/** Allocate a unique stable ID for a single draft (composer text, queue edit, or stashed draft; finding 65). */
+export function nextDraftId(): string {
+    return `draft-${draftSeq++}`;
+}
 
 /** Ensure Shift+Enter, Alt+Enter, and Ctrl+J all insert newlines in pi-tui's Editor (plus `\`+Enter fallback). */
 export function configureEditorKeybindings(): void {
@@ -37,15 +43,23 @@ export function configureEditorKeybindings(): void {
     );
 }
 
-/** Stable per-session composer slot object that survives key rekeying (findings 38 & 44). */
+/** Stable per-session composer slot object that survives key rekeying (findings 38, 44 & 65). */
 export interface DraftSlotHandle {
     readonly editor: Editor;
     readonly disposed: boolean;
+    readonly draftId: string;
+    readonly sending: boolean;
+    readonly revision: number;
+    readonly sendMode: SendMode;
+    readonly sendModeRevision: number;
+    readonly attachments: readonly UploadedAttachment[];
+    readonly pendingUploads: readonly PendingUpload[];
 }
 
 export interface SessionDraftSlot {
     key: string;
     disposed: boolean;
+    draftId: string;
     editor: Editor;
     attachments: UploadedAttachment[];
     pendingUploads: PendingUpload[];
@@ -208,9 +222,45 @@ export function takeMatchingEditorRetryFromSlot(
     return op;
 }
 
+function buildStashed(
+    label: string,
+    text: string,
+    attachments: readonly UploadedAttachment[],
+    pendingUploads: readonly PendingUpload[],
+    id: string,
+    editorRetry?: FailedOperation,
+): StashedDraft {
+    return {
+        id,
+        label,
+        text,
+        attachments: [...attachments],
+        pendingUploads: [...pendingUploads],
+        ...(editorRetry === undefined ? {} : { editorRetry }),
+    };
+}
+
+function findDraft(
+    slot: SessionDraftSlot,
+    draftId: string,
+):
+    | {
+          active: boolean;
+          target: { attachments: UploadedAttachment[]; pendingUploads: PendingUpload[] };
+      }
+    | undefined {
+    if (slot.draftId === draftId) {
+        return { active: true, target: slot };
+    }
+
+    const stashed = slot.stashedDrafts.find((each) => each.id === draftId);
+
+    return stashed === undefined ? undefined : { active: false, target: stashed };
+}
+
 /**
  * Apply a queued/held message edit into `slot` without ever destroying an existing non-empty draft or its
- * attachments (findings 1 & 5).
+ * attachments (findings 1, 5, 65 & 68).
  */
 export function applyQueuedEditToSlot(
     slot: SessionDraftSlot,
@@ -224,12 +274,14 @@ export function applyQueuedEditToSlot(
 
     const cleanText = sanitizeMultiline(edited.text);
     const currentText = slot.editor.getText();
-    const hasExisting = currentText.trim() !== "" || slot.attachments.length > 0;
-    const unchangedDuringAwait = slot.revision === expectedRevision;
+    const hasExisting =
+        currentText.trim() !== "" || slot.attachments.length > 0 || slot.pendingUploads.length > 0;
 
     const apply = (text: string, attachments: readonly UploadedAttachment[]) => {
+        slot.draftId = nextDraftId();
         setTextQuietly(slot, text);
         slot.attachments = [...attachments];
+        slot.pendingUploads = [];
         slot.editorRetry = undefined;
     };
 
@@ -239,10 +291,17 @@ export function applyQueuedEditToSlot(
         return "loaded";
     }
 
-    if (unchangedDuringAwait) {
+    if (slot.revision === expectedRevision) {
         slot.stashedDrafts = [
             ...slot.stashedDrafts,
-            { label: "previous draft", text: currentText, attachments: [...slot.attachments] },
+            buildStashed(
+                "previous draft",
+                currentText,
+                slot.attachments,
+                slot.pendingUploads,
+                slot.draftId,
+                slot.editorRetry?.op,
+            ),
         ];
         apply(cleanText, edited.attachments);
 
@@ -251,7 +310,7 @@ export function applyQueuedEditToSlot(
 
     slot.stashedDrafts = [
         ...slot.stashedDrafts,
-        { label: "queued edit", text: cleanText, attachments: [...edited.attachments] },
+        buildStashed("queued edit", cleanText, edited.attachments, [], nextDraftId()),
     ];
 
     return "stashed-incoming";
@@ -270,20 +329,92 @@ export function restoreStashedDraftOnSlot(
     const rest = slot.stashedDrafts.slice(0, -1);
     const currentText = slot.editor.getText();
 
-    if (currentText.trim() !== "" || slot.attachments.length > 0) {
-        rest.push({
-            label: "previous draft",
-            text: currentText,
-            attachments: [...slot.attachments],
-        });
+    if (
+        currentText.trim() !== "" ||
+        slot.attachments.length > 0 ||
+        slot.pendingUploads.length > 0
+    ) {
+        rest.push(
+            buildStashed(
+                "previous draft",
+                currentText,
+                slot.attachments,
+                slot.pendingUploads,
+                slot.draftId,
+                slot.editorRetry?.op,
+            ),
+        );
     }
 
     slot.stashedDrafts = rest;
+    slot.draftId = next.id;
     setTextQuietly(slot, next.text);
     slot.attachments = [...next.attachments];
-    slot.editorRetry = undefined;
+    slot.pendingUploads = [...next.pendingUploads];
+    slot.editorRetry =
+        next.editorRetry === undefined
+            ? undefined
+            : { op: next.editorRetry, revision: slot.revision };
 
     return next;
+}
+
+/** Attach a pending upload strictly to the originating `draftId` (active or stashed; finding 65). */
+export function addPendingUploadToDraft(
+    slot: SessionDraftSlot,
+    draftId: string,
+    upload: PendingUpload,
+): boolean {
+    const found = slot.disposed ? undefined : findDraft(slot, draftId);
+
+    if (found === undefined) {
+        upload.abort();
+
+        return false;
+    }
+
+    found.target.pendingUploads = [...found.target.pendingUploads, upload];
+
+    return true;
+}
+
+/** Remove a finished or cancelled pending upload from whichever draft (active or stashed) owns it. */
+export function removePendingUploadFromDraft(slot: SessionDraftSlot, uploadId: string): boolean {
+    for (const target of [slot, ...slot.stashedDrafts]) {
+        const next = target.pendingUploads.filter((each) => each.id !== uploadId);
+
+        if (next.length !== target.pendingUploads.length) {
+            target.pendingUploads = next;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/** Attach a finished upload strictly to its originating `draftId` (active or stashed), never another draft. */
+export function addAttachmentToDraft(
+    slot: SessionDraftSlot,
+    draftId: string,
+    attachment: UploadedAttachment,
+): "active" | "stashed" | "dropped" {
+    const found = slot.disposed ? undefined : findDraft(slot, draftId);
+
+    if (found === undefined) {
+        return "dropped";
+    }
+
+    found.target.attachments = [...found.target.attachments, attachment];
+
+    if (found.active) {
+        slot.revision++;
+        slot.editorRetry = undefined;
+
+        return "active";
+    }
+
+    return "stashed";
 }
 
 /** Dispose a retired slot, aborting uploads and wiping drafts/retries/stashes (finding 37). */
@@ -293,8 +424,10 @@ export function disposeSlot(
 ): void {
     slot.disposed = true;
 
-    for (const upload of slot.pendingUploads) {
-        upload.abort();
+    for (const target of [slot, ...slot.stashedDrafts]) {
+        for (const upload of target.pendingUploads) {
+            upload.abort();
+        }
     }
 
     slot.pendingUploads = [];

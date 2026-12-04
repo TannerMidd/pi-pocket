@@ -6,14 +6,18 @@
 import { type AutocompleteProvider, Editor, type TUI } from "@earendil-works/pi-tui";
 import type { UploadedAttachment } from "./client.ts";
 import {
+    addAttachmentToDraft,
+    addPendingUploadToDraft,
     applyQueuedEditToSlot,
     cancelSlotPendingUploads,
     configureEditorKeybindings,
     disposeSlot,
     type DraftSlotHandle,
     EditorSlot,
+    nextDraftId,
     recordFailedOpOnSlot,
     removeLastSlotAttachment,
+    removePendingUploadFromDraft,
     restoreStashedDraftOnSlot,
     seedSlotHistory,
     type SessionDraftSlot,
@@ -112,6 +116,7 @@ export class Composer {
         slot = {
             key,
             disposed: false,
+            draftId: nextDraftId(),
             editor,
             attachments: [],
             pendingUploads: [],
@@ -164,11 +169,6 @@ export class Composer {
     /** Stable handle for the currently active or named session slot (survives `rekeySession`; finding 38). */
     slotFor(key: string = this.#activeKey): DraftSlotHandle {
         return this.#getOrCreateSlot(key);
-    }
-
-    /** False once an identity change cleared and retired `slot` (finding 37). */
-    isSlotAlive(slot: DraftSlotHandle): boolean {
-        return !(slot as SessionDraftSlot).disposed;
     }
 
     /** Enable or disable editor submission based on authenticated view readiness (findings 37 & 38). */
@@ -335,22 +335,6 @@ export class Composer {
         this.#refreshIfActive(slot);
     }
 
-    isSlotSending(handle: DraftSlotHandle): boolean {
-        return (handle as SessionDraftSlot).sending;
-    }
-
-    slotAttachments(handle: DraftSlotHandle): readonly UploadedAttachment[] {
-        return (handle as SessionDraftSlot).attachments;
-    }
-
-    slotSendMode(handle: DraftSlotHandle): SendMode {
-        return (handle as SessionDraftSlot).sendMode;
-    }
-
-    slotSendModeRevision(handle: DraftSlotHandle): number {
-        return (handle as SessionDraftSlot).sendModeRevision;
-    }
-
     setSlotSendMode(handle: DraftSlotHandle, mode: SendMode): SendMode {
         const slot = handle as SessionDraftSlot;
 
@@ -365,14 +349,6 @@ export class Composer {
         return mode;
     }
 
-    slotHasPendingUploads(handle: DraftSlotHandle): boolean {
-        return (handle as SessionDraftSlot).pendingUploads.length > 0;
-    }
-
-    slotRevision(handle: DraftSlotHandle): number {
-        return (handle as SessionDraftSlot).revision;
-    }
-
     addToSlotHistory(handle: DraftSlotHandle, text: string): void {
         const slot = handle as SessionDraftSlot;
 
@@ -381,40 +357,42 @@ export class Composer {
         }
     }
 
-    addPendingUploadToSlot(handle: DraftSlotHandle, upload: PendingUpload): void {
+    addPendingUploadToDraft(
+        handle: DraftSlotHandle,
+        draftId: string,
+        upload: PendingUpload,
+    ): boolean {
         const slot = handle as SessionDraftSlot;
+        const added = addPendingUploadToDraft(slot, draftId, upload);
 
-        if (slot.disposed) {
-            upload.abort();
-
-            return;
+        if (added) {
+            this.#refreshIfActive(slot);
         }
 
-        slot.pendingUploads = [...slot.pendingUploads, upload];
-        this.#refreshIfActive(slot);
+        return added;
     }
 
     removePendingUploadFromSlot(handle: DraftSlotHandle, id: string): void {
         const slot = handle as SessionDraftSlot;
-        const next = slot.pendingUploads.filter((each) => each.id !== id);
 
-        if (next.length !== slot.pendingUploads.length) {
-            slot.pendingUploads = next;
+        if (removePendingUploadFromDraft(slot, id)) {
             this.#refreshIfActive(slot);
         }
     }
 
-    addAttachmentToSlot(handle: DraftSlotHandle, attachment: UploadedAttachment): void {
+    addAttachmentToDraft(
+        handle: DraftSlotHandle,
+        draftId: string,
+        attachment: UploadedAttachment,
+    ): "active" | "stashed" | "dropped" {
         const slot = handle as SessionDraftSlot;
+        const placed = addAttachmentToDraft(slot, draftId, attachment);
 
-        if (slot.disposed) {
-            return;
+        if (placed !== "dropped") {
+            this.#refreshIfActive(slot);
         }
 
-        slot.attachments = [...slot.attachments, attachment];
-        slot.revision++;
-        slot.editorRetry = undefined;
-        this.#refreshIfActive(slot);
+        return placed;
     }
 
     setSlotText(handle: DraftSlotHandle, text: string): void {
@@ -428,7 +406,13 @@ export class Composer {
     clearSlotAttachments(handle: DraftSlotHandle): void {
         const slot = handle as SessionDraftSlot;
 
-        if (slot.disposed || slot.attachments.length === 0) {
+        if (slot.disposed) {
+            return;
+        }
+
+        slot.draftId = nextDraftId();
+
+        if (slot.attachments.length === 0) {
             return;
         }
 

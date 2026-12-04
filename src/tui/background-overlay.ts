@@ -16,6 +16,7 @@ import { formatDuration, spread, truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { Scope } from "./scope.ts";
 import { theme } from "./theme.ts";
 
 export class BackgroundOverlay implements Component, Focusable {
@@ -23,11 +24,13 @@ export class BackgroundOverlay implements Component, Focusable {
     readonly capturesViewportInput = true;
     readonly #client: PocketTransport;
     readonly #session: number;
+    readonly #scope: Scope;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
     readonly #onFlash: (msg: string) => void;
     readonly #maxHeight: () => number;
     readonly #list = new ScrollableList<BackgroundTask>();
+    #outputScope: Scope | undefined;
     #tasks: BackgroundTask[] = [];
     #loading = true;
     #error: string | undefined;
@@ -38,6 +41,7 @@ export class BackgroundOverlay implements Component, Focusable {
     constructor(options: {
         client: PocketTransport;
         session: number;
+        scope?: Scope;
         onClose: () => void;
         onRender: () => void;
         onFlash: (msg: string) => void;
@@ -45,6 +49,7 @@ export class BackgroundOverlay implements Component, Focusable {
     }) {
         this.#client = options.client;
         this.#session = options.session;
+        this.#scope = options.scope ?? new Scope();
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
         this.#onFlash = options.onFlash;
@@ -53,34 +58,45 @@ export class BackgroundOverlay implements Component, Focusable {
     }
 
     async #refresh(): Promise<void> {
+        const scope = this.#scope;
+
         this.#loading = true;
         this.#error = undefined;
         this.#onRender();
 
-        try {
-            const res = await this.#client.backgroundTasks(this.#session);
+        const res = await scope.run(this.#client.backgroundTasks(this.#session, scope.signal));
 
-            this.#tasks = res.tasks ?? [];
-            this.#loading = false;
-            this.#list.sync(this.#tasks, (task) => task.id);
+        if (res === undefined) {
+            return;
+        }
 
-            if (
-                this.#confirmStop !== undefined &&
-                !this.#tasks.some(
-                    (task) => task.id === this.#confirmStop!.id && task.status === "running",
-                )
-            ) {
-                this.#confirmStop = undefined;
-            }
-        } catch (error) {
-            this.#loading = false;
-            this.#error = (error as Error).message;
+        this.#loading = false;
+
+        if (!res.ok) {
+            this.#error = (res.error as Error).message;
+            this.#onRender();
+
+            return;
+        }
+
+        this.#tasks = res.value.tasks ?? [];
+        this.#list.sync(this.#tasks, (task) => task.id);
+
+        if (
+            this.#confirmStop !== undefined &&
+            !this.#tasks.some(
+                (task) => task.id === this.#confirmStop!.id && task.status === "running",
+            )
+        ) {
+            this.#confirmStop = undefined;
         }
 
         this.#onRender();
     }
 
     async #toggleOutput(task: BackgroundTask): Promise<void> {
+        this.#outputScope?.close();
+
         if (this.#expandedId === task.id) {
             this.#expandedId = undefined;
             this.#outputText = "";
@@ -89,20 +105,26 @@ export class BackgroundOverlay implements Component, Focusable {
             return;
         }
 
+        const outputScope = this.#scope.child();
+
+        this.#outputScope = outputScope;
         this.#expandedId = task.id;
         this.#outputText = "Loading output…";
         this.#onRender();
 
-        try {
-            const res = await this.#client.backgroundOutput(this.#session, task.id, 3000);
+        const res = await outputScope.run(
+            this.#client.backgroundOutput(this.#session, task.id, 3000, outputScope.signal),
+        );
 
-            if (this.#expandedId === task.id) {
-                this.#outputText = res.text.trim() === "" ? "(no output)" : res.text.trimEnd();
-            }
-        } catch (error) {
-            if (this.#expandedId === task.id) {
-                this.#outputText = `Error: ${(error as Error).message}`;
-            }
+        if (res === undefined) {
+            return;
+        }
+
+        if (res.ok) {
+            this.#outputText =
+                res.value.text.trim() === "" ? "(no output)" : res.value.text.trimEnd();
+        } else {
+            this.#outputText = `Error: ${(res.error as Error).message}`;
         }
 
         this.#onRender();
@@ -113,15 +135,24 @@ export class BackgroundOverlay implements Component, Focusable {
             return;
         }
 
+        const scope = this.#scope;
         const label = sanitizeLine(task.command.replace(/\s+/g, " "));
+        const res = await scope.run(
+            this.#client.stopBackgroundTask(this.#session, task.taskId ?? task.id, scope.signal),
+        );
 
-        try {
-            await this.#client.stopBackgroundTask(this.#session, task.taskId ?? task.id);
-            this.#onFlash(`Stopped background task: ${label}`);
-            await this.#refresh();
-        } catch (error) {
-            this.#onFlash(`Cannot stop task: ${(error as Error).message}`);
+        if (res === undefined) {
+            return;
         }
+
+        if (!res.ok) {
+            this.#onFlash(`Cannot stop task: ${(res.error as Error).message}`);
+
+            return;
+        }
+
+        this.#onFlash(`Stopped background task: ${label}`);
+        await this.#refresh();
     }
 
     handleInput(data: string): void {

@@ -12,6 +12,7 @@ import {
 import { formatDuration } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { Scope } from "./scope.ts";
 import { fullEntryIdsToFetch } from "./session-controller.ts";
 import type { Row } from "./state.ts";
 import { theme } from "./theme.ts";
@@ -145,6 +146,7 @@ export class DetailOverlay implements Component, Focusable {
     readonly capturesViewportInput = true;
     readonly #getRow: () => Row | undefined;
     readonly #fetchFull: (row: Row) => Promise<{ fetched: boolean; error?: string }>;
+    readonly #scope: Scope;
     readonly #onCopy: (row: Row) => void;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
@@ -161,6 +163,7 @@ export class DetailOverlay implements Component, Focusable {
         row: Row;
         getRow: () => Row | undefined;
         fetchFull: (row: Row) => Promise<{ fetched: boolean; error?: string }>;
+        scope?: Scope;
         onCopy: (row: Row) => void;
         onClose: () => void;
         onRender: () => void;
@@ -169,6 +172,7 @@ export class DetailOverlay implements Component, Focusable {
         this.#fallbackRow = options.row;
         this.#getRow = options.getRow;
         this.#fetchFull = options.fetchFull;
+        this.#scope = options.scope ?? new Scope();
         this.#onCopy = options.onCopy;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
@@ -194,10 +198,14 @@ export class DetailOverlay implements Component, Focusable {
         this.#fetchError = undefined;
         this.#onRender();
 
-        const res = await this.#fetchFull(row);
+        const res = await this.#scope.run(this.#fetchFull(row));
+
+        if (res === undefined) {
+            return;
+        }
 
         this.#loading = false;
-        this.#fetchError = res.error;
+        this.#fetchError = res.ok ? res.value.error : (res.error as Error).message;
         this.#onRender();
     }
 

@@ -6,6 +6,7 @@ import { ApiError, type PocketTransport, type ServerEvent } from "./client.ts";
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import {
     type CompletedShellInfo,
+    createInitialLiveState,
     type ExtensionCommand,
     isSessionUnread,
     type LiveState,
@@ -18,6 +19,7 @@ import {
     type SessionSummary,
     SHELL_PENDING_MS,
 } from "./live-types.ts";
+import { Scope } from "./scope.ts";
 import { applyView, type SessionView, type ViewEvent } from "./state.ts";
 
 export {
@@ -59,32 +61,34 @@ export class Live {
     #stalledReason: string | undefined;
     #completedShellsSession: number | undefined;
     #completedShells = new Map<number, CompletedShellInfo>();
+    #authScope = new Scope();
+    #sessionScope: Scope = this.#authScope.child();
 
     constructor(client: PocketTransport, clock: Clock = systemClock) {
         this.client = client;
         this.#clock = clock;
-        this.state = {
-            connection: "connecting",
-            me: undefined,
-            users: [],
-            models: [],
-            server: undefined,
-            folderFavorites: [],
-            sessions: [],
-            sessionsLoaded: false,
-            session: undefined,
-            view: undefined,
-            viewPersonId: undefined,
-            authGeneration: 0,
-            presence: [],
-            runningShells: [],
-            seenAt: new Map(),
-            sinceServer: clock.now(),
-            missing: undefined,
-            signIn: false,
-            error: undefined,
-            reconnectAttempt: 0,
-        };
+        this.state = createInitialLiveState(clock.now());
+    }
+
+    /** Scope for the current authenticated person (closed on 401, reload, person switch, or stop). */
+    get authScope(): Scope {
+        return this.#authScope;
+    }
+
+    /** Scope for the current (auth generation, open session); child of `authScope`. */
+    get scope(): Scope {
+        return this.#sessionScope;
+    }
+
+    #resetScopes(auth: boolean): void {
+        if (auth) {
+            this.#authScope.close();
+            this.#authScope = new Scope();
+        } else {
+            this.#sessionScope.close();
+        }
+
+        this.#sessionScope = this.#authScope.child();
     }
 
     #clearCompletedShells(): void {
@@ -130,18 +134,7 @@ export class Live {
         );
     }
 
-    #recordCompletedShell(entry: ViewEvent["entries"][number]): void {
-        if (entry.kind === "shell" && entry.taskId !== undefined) {
-            this.#completedShells.set(entry.taskId, {
-                command: entry.command,
-                status: entry.status,
-                ...(entry.code === undefined ? {} : { code: entry.code }),
-            });
-        }
-    }
-
-    /** Incrementally maintain the committed-shell completion index (O(delta) on deltas, O(N) only on full views). */
-    #indexCompletedShells(view: SessionView, event: ViewEvent): void {
+    #reconcileShells(view: SessionView, event: ViewEvent, announceOutcome: boolean): void {
         const source =
             event.full === true || this.#completedShellsSession !== view.id
                 ? ((this.#completedShellsSession = view.id),
@@ -150,13 +143,14 @@ export class Live {
                 : event.entries;
 
         for (const entry of source) {
-            this.#recordCompletedShell(entry);
+            if (entry.kind === "shell" && entry.taskId !== undefined) {
+                this.#completedShells.set(entry.taskId, {
+                    command: entry.command,
+                    status: entry.status,
+                    ...(entry.code === undefined ? {} : { code: entry.code }),
+                });
+            }
         }
-    }
-
-    /** Reconcile tracked running shell tasks against the incremental completion index (findings 20, 52 & 56). */
-    #reconcileShells(view: SessionView, event: ViewEvent, announceOutcome: boolean): void {
-        this.#indexCompletedShells(view, event);
 
         if (this.state.runningShells.length === 0) {
             return;
@@ -230,10 +224,12 @@ export class Live {
         }
 
         this.state.authGeneration++;
+        this.#resetScopes(true);
     }
 
     /** Show `session` (undefined: only the list): a new connection that names it. */
     open(session: number | undefined): void {
+        this.#resetScopes(false);
         this.state.session = session;
         this.state.missing = undefined;
         this.state.presence = [];
@@ -271,26 +267,27 @@ export class Live {
 
     stop(): void {
         this.#stopped = true;
+        this.#authScope.close();
         this.#clearTimers();
         this.#abort?.abort();
     }
 
-    #clearTimeout(timer: TimerHandle | undefined): undefined {
-        if (timer !== undefined) {
-            this.#clock.clearTimeout(timer);
+    #clearTimers(): void {
+        if (this.#reconnectTimer !== undefined) {
+            this.#clock.clearTimeout(this.#reconnectTimer);
         }
 
-        return undefined;
-    }
-
-    #clearTimers(): void {
-        this.#reconnectTimer = this.#clearTimeout(this.#reconnectTimer);
-        this.#firstDataTimer = this.#clearTimeout(this.#firstDataTimer);
+        if (this.#firstDataTimer !== undefined) {
+            this.#clock.clearTimeout(this.#firstDataTimer);
+        }
 
         if (this.#watchdogTimer !== undefined) {
             this.#clock.clearInterval(this.#watchdogTimer);
-            this.#watchdogTimer = undefined;
         }
+
+        this.#reconnectTimer = undefined;
+        this.#firstDataTimer = undefined;
+        this.#watchdogTimer = undefined;
     }
 
     #startWatchdog(generation: number, abort: AbortController): void {
@@ -325,7 +322,11 @@ export class Live {
         }
 
         this.#settled = true;
-        this.#firstDataTimer = this.#clearTimeout(this.#firstDataTimer);
+
+        if (this.#firstDataTimer !== undefined) {
+            this.#clock.clearTimeout(this.#firstDataTimer);
+            this.#firstDataTimer = undefined;
+        }
 
         const reconnected = this.state.reconnectAttempt > 0;
 

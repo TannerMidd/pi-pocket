@@ -167,8 +167,10 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
                 !overlays.open &&
                 live.state.session === scope.sessionId &&
                 deps.getFocusGeneration() === scope.focusGeneration &&
-                tui.getFocusedComponent() === card
+                tui.getFocusedComponent() === card &&
+                card.approval?.id === scope.approvalId
             ) {
+                card.clearReviewed();
                 deps.bumpFocusGeneration();
                 tui.setFocus(composer.editor);
             }

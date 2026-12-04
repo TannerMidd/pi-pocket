@@ -15,6 +15,7 @@ import {
     userHistoryMessages,
 } from "./local-attach.ts";
 import type { ScreenMode } from "./rex-bridge.ts";
+import type { Scope } from "./scope.ts";
 import { loadedFrom, mergeEarlierEntries, mergeFullEntry, type Row } from "./state.ts";
 import type { ScrollAnchor } from "./transcript.ts";
 
@@ -31,6 +32,14 @@ export interface SavedScroll {
     scrollTop: number;
     followingEnd: boolean;
     anchor?: ScrollAnchor;
+}
+
+interface OpenSessionState {
+    promptsCache?: { session: number; cwd: string; at: number; list: PromptCommand[] };
+    filesCache?: { session: number; cwd: string; version: string; at: number; files: string[] };
+    loadingEarlierSession?: number;
+    /** Finding 43: latch failed or no-progress page loads until explicit new user scroll/key input. */
+    latchedPage?: { sessionId: number; before: number; reason: "error" | "empty" };
 }
 
 export interface SessionControllerHooks {
@@ -56,12 +65,8 @@ export class SessionController {
     readonly #clock: Clock;
     readonly #scrollPositions = new Map<number, SavedScroll>();
     #pendingScrollRestore: ({ session: number } & SavedScroll) | undefined;
-    #promptsCache: { session: number; cwd: string; at: number; list: PromptCommand[] } | undefined;
-    #filesCache:
-        { session: number; cwd: string; version: string; at: number; files: string[] } | undefined;
-    #loadingEarlierSession: number | undefined;
-    /** Finding 43: latch failed or no-progress page loads until explicit new user scroll/key input. */
-    #latchedPage: { sessionId: number; before: number; reason: "error" | "empty" } | undefined;
+    #sessionScope: Scope | undefined;
+    #sessionState: OpenSessionState = {};
     #lastTypingSent = 0;
     #typingActive = false;
     #typingSession: number | undefined;
@@ -72,14 +77,22 @@ export class SessionController {
         this.#clock = clock;
     }
 
+    /** Return transient per-open-session state, rebuilding it from empty whenever the active scope changes. */
+    #state(): OpenSessionState {
+        if (this.#sessionScope !== this.#live.scope) {
+            this.#sessionScope = this.#live.scope;
+            this.#sessionState = {};
+        }
+
+        return this.#sessionState;
+    }
+
     /** Clear all person/session-scoped caches and scroll memory on identity loss or change (finding 37). */
     resetIdentityState(): void {
         this.#scrollPositions.clear();
         this.#pendingScrollRestore = undefined;
-        this.#promptsCache = undefined;
-        this.#filesCache = undefined;
-        this.#loadingEarlierSession = undefined;
-        this.#latchedPage = undefined;
+        this.#sessionScope = this.#live.scope;
+        this.#sessionState = {};
         this.#typingActive = false;
         this.#typingSession = undefined;
         this.#lastTypingSent = 0;
@@ -90,7 +103,11 @@ export class SessionController {
         if (this.#typingActive && this.#typingSession !== undefined) {
             const prev = this.#typingSession;
 
-            void this.#live.client.setTyping(prev, null).catch(() => {});
+            if (!this.#live.state.signIn && this.#live.state.me?.id) {
+                void this.#live.client
+                    .setTyping(prev, null, this.#live.authScope.signal)
+                    .catch(() => {});
+            }
         }
 
         this.#typingActive = false;
@@ -124,14 +141,12 @@ export class SessionController {
 
         if (!sameSession) {
             this.clearTyping();
-            this.#promptsCache = undefined;
-            this.#filesCache = undefined;
-            this.#latchedPage = undefined;
             const saved = this.#scrollPositions.get(id);
 
             this.#pendingScrollRestore =
                 saved === undefined ? undefined : { session: id, ...saved };
             this.#live.open(id);
+            this.#state();
         }
 
         return { sameSession, hasSavedScroll: this.#pendingScrollRestore !== undefined };
@@ -166,8 +181,9 @@ export class SessionController {
         anchor: ScrollAnchor,
         expectedScrollSeq: number,
     ): Promise<void> {
+        const scope = this.#live.scope;
+        const s = this.#state();
         const targetId = anchor.entryId;
-
         const viewNow = this.#live.state.view;
 
         if (targetId === undefined || viewNow?.entries.has(targetId) === true) {
@@ -191,91 +207,103 @@ export class SessionController {
             return;
         }
 
-        this.#loadingEarlierSession = sessionId;
-        const maxPages = 12;
+        s.loadingEarlierSession = sessionId;
         let pagesLoaded = 0;
 
-        try {
-            for (let pages = 0; pages < maxPages; pages++) {
-                const view = this.#live.state.view;
-
-                if (
-                    view === undefined ||
-                    view.id !== sessionId ||
-                    this.#hooks.getScrollSeq() !== expectedScrollSeq
-                ) {
-                    return;
-                }
-
-                if (view.entries.has(targetId)) {
-                    break;
-                }
-
-                const start = loadedFrom(view);
-
-                if (start <= 0) {
-                    break;
-                }
-
-                const before = view.order[start]!;
-                const earlier = (await this.#live.client.loadEarlier(
-                    sessionId,
-                    before,
-                    80,
-                )) as ClientEntry[];
-
-                if (earlier.length === 0) {
-                    break;
-                }
-
-                const fresh = this.#live.state.view;
-
-                if (fresh === undefined || fresh.id !== sessionId) {
-                    return;
-                }
-
-                this.#live.state.view = mergeEarlierEntries(fresh, earlier);
-                pagesLoaded++;
-                this.#hooks.onViewMutated();
-            }
-
-            const finalView = this.#live.state.view;
+        for (let pages = 0; pages < 12; pages++) {
+            const view = this.#live.state.view;
 
             if (
-                finalView !== undefined &&
-                finalView.id === sessionId &&
-                this.#hooks.getScrollSeq() === expectedScrollSeq
+                !scope.alive ||
+                view === undefined ||
+                view.id !== sessionId ||
+                this.#hooks.getScrollSeq() !== expectedScrollSeq
             ) {
-                if (finalView.entries.has(targetId)) {
-                    this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
-                } else {
-                    // Finding 17: stop with an explicit recoverable outcome when the target wasn't reached in budget.
-                    this.#hooks.anchorScroll(0);
-                    this.#hooks.flash(
-                        pagesLoaded > 0
-                            ? `Saved reading position is further back (loaded ${pagesLoaded} page${pagesLoaded === 1 ? "" : "s"}; PgUp to load more).`
-                            : "Could not reach saved reading position (PgUp to load earlier entries).",
-                    );
+                if (scope.alive) {
+                    s.loadingEarlierSession = undefined;
                 }
 
-                this.#hooks.requestRender();
+                return;
             }
-        } catch (error) {
-            this.#hooks.flash(
-                `Failed to load earlier entries: ${(error as Error).message} (PgUp to retry)`,
+
+            if (view.entries.has(targetId)) {
+                break;
+            }
+
+            const start = loadedFrom(view);
+
+            if (start <= 0) {
+                break;
+            }
+
+            const before = view.order[start]!;
+            const res = await scope.run(
+                this.#live.client.loadEarlier(sessionId, before, 80, scope.signal) as Promise<
+                    ClientEntry[]
+                >,
             );
-            this.#hooks.requestRender();
-        } finally {
-            if (this.#loadingEarlierSession === sessionId) {
-                this.#loadingEarlierSession = undefined;
+
+            if (res === undefined) {
+                return;
             }
+
+            if (!res.ok) {
+                s.loadingEarlierSession = undefined;
+                this.#hooks.flash(
+                    `Failed to load earlier entries: ${(res.error as Error).message} (PgUp to retry)`,
+                );
+                this.#hooks.requestRender();
+
+                return;
+            }
+
+            if (res.value.length === 0) {
+                break;
+            }
+
+            const fresh = this.#live.state.view;
+
+            if (fresh === undefined || fresh.id !== sessionId) {
+                s.loadingEarlierSession = undefined;
+
+                return;
+            }
+
+            this.#live.state.view = mergeEarlierEntries(fresh, res.value);
+            pagesLoaded++;
+            this.#hooks.onViewMutated();
+        }
+
+        s.loadingEarlierSession = undefined;
+        const finalView = this.#live.state.view;
+
+        if (
+            finalView !== undefined &&
+            finalView.id === sessionId &&
+            this.#hooks.getScrollSeq() === expectedScrollSeq
+        ) {
+            if (finalView.entries.has(targetId)) {
+                this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+            } else {
+                // Finding 17: stop with an explicit recoverable outcome when the target wasn't reached in budget.
+                this.#hooks.anchorScroll(0);
+                this.#hooks.flash(
+                    pagesLoaded > 0
+                        ? `Saved reading position is further back (loaded ${pagesLoaded} page${pagesLoaded === 1 ? "" : "s"}; PgUp to load more).`
+                        : "Could not reach saved reading position (PgUp to load earlier entries).",
+                );
+            }
+
+            this.#hooks.requestRender();
         }
     }
 
     /** Load the next page of earlier entries when scrolled near the top of a long session. */
     maybeLoadEarlier(userInitiated = false): void {
+        const s = this.#state();
+
         if (userInitiated) {
-            this.#latchedPage = undefined;
+            s.latchedPage = undefined;
         }
 
         const view = this.#live.state.view;
@@ -283,7 +311,7 @@ export class SessionController {
         const before = shouldLoadEarlier(
             this.#hooks.getMode(),
             view,
-            this.#loadingEarlierSession,
+            s.loadingEarlierSession,
             scroll.scrollTop,
             this.#hooks.getSelectedIndex(),
         );
@@ -295,84 +323,91 @@ export class SessionController {
         // Finding 43: never auto-retry a failed or no-progress page on layout passes; wait for new user input.
         if (
             !userInitiated &&
-            this.#latchedPage !== undefined &&
-            this.#latchedPage.sessionId === view.id &&
-            this.#latchedPage.before === before
+            s.latchedPage !== undefined &&
+            s.latchedPage.sessionId === view.id &&
+            s.latchedPage.before === before
         ) {
             return;
         }
 
-        this.#loadingEarlierSession = view.id;
-        void this.#loadEarlierPage(view.id, before);
+        s.loadingEarlierSession = view.id;
+        void this.#loadEarlierPage(this.#live.scope, s, view.id, before);
     }
 
-    async #loadEarlierPage(sessionId: number, before: number): Promise<void> {
+    async #loadEarlierPage(
+        scope: Scope,
+        s: OpenSessionState,
+        sessionId: number,
+        before: number,
+    ): Promise<void> {
         const anchor = this.#hooks.captureAnchor();
         const prevScrollSeq = this.#hooks.getScrollSeq();
         const prevLines = this.#hooks.getTranscriptLineCount();
         const prevTop = this.#hooks.getScrollState().scrollTop;
+        const res = await scope.run(
+            this.#live.client.loadEarlier(sessionId, before, 80, scope.signal) as Promise<
+                ClientEntry[]
+            >,
+        );
 
-        try {
-            const earlier = (await this.#live.client.loadEarlier(
-                sessionId,
-                before,
-                80,
-            )) as ClientEntry[];
-            const view = this.#live.state.view;
+        if (res === undefined) {
+            return;
+        }
 
-            if (view === undefined || view.id !== sessionId) {
-                return;
-            }
+        s.loadingEarlierSession = undefined;
 
-            const prevStart = loadedFrom(view);
-            const merged = earlier.length === 0 ? view : mergeEarlierEntries(view, earlier);
-
-            if (earlier.length === 0 || loadedFrom(merged) >= prevStart) {
-                // Finding 43: guard against empty or no-progress pages causing repeated layout-driven loads.
-                this.#latchedPage = { sessionId, before, reason: "empty" };
-
-                return;
-            }
-
-            this.#latchedPage = undefined;
-            this.#live.state.view = merged;
-            this.#hooks.onViewMutated();
-
-            // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
-            // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
-            if (this.#hooks.getScrollSeq() === prevScrollSeq) {
-                if (anchor !== undefined) {
-                    this.#hooks.schedulePostLayoutAnchor(anchor, prevScrollSeq);
-                } else {
-                    const nextLines = this.#hooks.renderTranscriptLines();
-                    const delta = Math.max(0, nextLines - prevLines);
-
-                    this.#hooks.anchorScroll(prevTop + delta);
-                }
-            }
-
-            this.#hooks.requestRender();
-        } catch (error) {
+        if (!res.ok) {
             // Findings 17 & 43: latch this failed page and surface ONE clear error until new user input retries.
-            this.#latchedPage = { sessionId, before, reason: "error" };
+            s.latchedPage = { sessionId, before, reason: "error" };
             this.#hooks.flash(
-                `Failed to load earlier entries: ${(error as Error).message} (scroll up / PgUp to retry)`,
+                `Failed to load earlier entries: ${(res.error as Error).message} (scroll up / PgUp to retry)`,
             );
             this.#hooks.requestRender();
-        } finally {
-            if (this.#loadingEarlierSession === sessionId) {
-                this.#loadingEarlierSession = undefined;
+
+            return;
+        }
+
+        const view = this.#live.state.view;
+
+        if (view === undefined || view.id !== sessionId) {
+            return;
+        }
+
+        const earlier = res.value;
+        const prevStart = loadedFrom(view);
+        const merged = earlier.length === 0 ? view : mergeEarlierEntries(view, earlier);
+
+        if (earlier.length === 0 || loadedFrom(merged) >= prevStart) {
+            // Finding 43: guard against empty or no-progress pages causing repeated layout-driven loads.
+            s.latchedPage = { sessionId, before, reason: "empty" };
+
+            return;
+        }
+
+        s.latchedPage = undefined;
+        this.#live.state.view = merged;
+        this.#hooks.onViewMutated();
+
+        // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
+        // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
+        if (this.#hooks.getScrollSeq() === prevScrollSeq) {
+            if (anchor !== undefined) {
+                this.#hooks.schedulePostLayoutAnchor(anchor, prevScrollSeq);
+            } else {
+                const nextLines = this.#hooks.renderTranscriptLines();
+                const delta = Math.max(0, nextLines - prevLines);
+
+                this.#hooks.anchorScroll(prevTop + delta);
             }
         }
+
+        this.#hooks.requestRender();
     }
 
     /** Fetch the full entry from the server when a partial or clipped row is expanded, viewed, or copied. */
-    async fetchFullIfNeeded(
-        row: Row,
-        expectedSession?: number,
-    ): Promise<{ fetched: boolean; error?: string }> {
-        const session = expectedSession ?? this.#live.state.session;
-        const authGen = this.#live.state.authGeneration;
+    async fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }> {
+        const scope = this.#live.scope;
+        const session = this.#live.state.session;
 
         if (session === undefined) {
             return { fetched: false };
@@ -388,22 +423,27 @@ export class SessionController {
         let lastError: string | undefined;
 
         for (const entryId of ids) {
-            try {
-                const entry = await this.#live.client.api<ClientEntry>(
+            const res = await scope.run(
+                this.#live.client.api<ClientEntry>(
                     `c/${session}/entry/${entryId}`,
-                );
+                    undefined,
+                    scope.signal,
+                ),
+            );
 
-                if (
-                    this.#live.state.authGeneration === authGen &&
-                    this.#live.state.session === session &&
-                    this.#live.state.view !== undefined
-                ) {
-                    this.#live.state.view = mergeFullEntry(this.#live.state.view, entry);
-                    this.#hooks.onViewMutated();
-                    fetched = true;
-                }
-            } catch (error) {
-                lastError = (error as Error).message;
+            if (res === undefined) {
+                return { fetched: false };
+            }
+
+            if (!res.ok) {
+                lastError = (res.error as Error).message;
+                continue;
+            }
+
+            if (this.#live.state.view !== undefined) {
+                this.#live.state.view = mergeFullEntry(this.#live.state.view, res.value);
+                this.#hooks.onViewMutated();
+                fetched = true;
             }
         }
 
@@ -415,18 +455,19 @@ export class SessionController {
         const state = this.#live.state;
         const session = state.session;
         const cwd = state.view?.agent?.cwd ?? state.view?.cwd ?? "";
+        const s = this.#state();
 
         if (
             session !== undefined &&
-            (this.#promptsCache === undefined ||
-                this.#promptsCache.session !== session ||
-                this.#promptsCache.cwd !== cwd ||
-                this.#clock.now() - this.#promptsCache.at > 30_000)
+            (s.promptsCache === undefined ||
+                s.promptsCache.session !== session ||
+                s.promptsCache.cwd !== cwd ||
+                this.#clock.now() - s.promptsCache.at > 30_000)
         ) {
-            void this.#refreshPrompts(session, cwd);
+            void this.#refreshPrompts(this.#live.scope, s, session, cwd);
         }
 
-        const cached = this.#promptsCache;
+        const cached = s.promptsCache;
         const prompts =
             cached !== undefined && cached.session === session && cached.cwd === cwd
                 ? cached.list
@@ -439,27 +480,32 @@ export class SessionController {
         });
     }
 
-    async #refreshPrompts(session: number, cwd: string): Promise<void> {
+    async #refreshPrompts(
+        scope: Scope,
+        s: OpenSessionState,
+        session: number,
+        cwd: string,
+    ): Promise<void> {
         const prev =
-            this.#promptsCache?.session === session && this.#promptsCache.cwd === cwd
-                ? this.#promptsCache.list
+            s.promptsCache?.session === session && s.promptsCache.cwd === cwd
+                ? s.promptsCache.list
                 : [];
 
-        this.#promptsCache = { session, cwd, at: this.#clock.now(), list: prev };
+        s.promptsCache = { session, cwd, at: this.#clock.now(), list: prev };
 
-        try {
-            const list = await this.#live.client.prompts(session);
+        const res = await scope.run(this.#live.client.prompts(session, scope.signal));
 
-            if (this.#live.state.session === session) {
-                this.#promptsCache = { session, cwd, at: this.#clock.now(), list };
-            }
-        } catch {
-            // Optional route / transient failure.
+        if (res === undefined || !res.ok) {
+            return;
         }
+
+        s.promptsCache = { session, cwd, at: this.#clock.now(), list: res.value };
     }
 
     /** Load and cache workspace file paths for `@` completion in the open session. */
     async loadSessionFiles(): Promise<readonly string[]> {
+        const scope = this.#live.scope;
+        const s = this.#state();
         const session = this.#live.state.session;
         const cwd = this.#live.state.view?.agent?.cwd ?? this.#live.state.view?.cwd ?? "";
 
@@ -467,7 +513,7 @@ export class SessionController {
             return [];
         }
 
-        const cached = this.#filesCache;
+        const cached = s.filesCache;
 
         if (
             cached !== undefined &&
@@ -478,28 +524,39 @@ export class SessionController {
             return cached.files;
         }
 
-        try {
-            const since =
-                cached !== undefined && cached.session === session && cached.cwd === cwd
-                    ? cached.version
-                    : undefined;
-            const res = await this.#live.client.files(session, since);
-            const files =
-                res.same === true && cached !== undefined ? cached.files : (res.files ?? []);
+        const since =
+            cached !== undefined && cached.session === session && cached.cwd === cwd
+                ? cached.version
+                : undefined;
+        const res = await scope.run(this.#live.client.files(session, since, scope.signal));
 
-            this.#filesCache = { session, cwd, version: res.version, at: this.#clock.now(), files };
+        if (res === undefined) {
+            return [];
+        }
 
-            return files;
-        } catch {
+        if (!res.ok) {
             return cached?.files ?? [];
         }
+
+        const files =
+            res.value.same === true && cached !== undefined
+                ? cached.files
+                : (res.value.files ?? []);
+
+        s.filesCache = { session, cwd, version: res.value.version, at: this.#clock.now(), files };
+
+        return files;
     }
 
     /** Report throttled outgoing typing indicators as composer text changes. */
     onComposerChange(text: string): void {
         const session = this.#live.state.session;
 
-        if (session === undefined || this.#hooks.getMode() !== "session") {
+        if (
+            session === undefined ||
+            this.#hooks.getMode() !== "session" ||
+            !this.#live.isSessionAuthenticated(session)
+        ) {
             return;
         }
 
@@ -507,6 +564,7 @@ export class SessionController {
             this.clearTyping();
         }
 
+        const scope = this.#live.scope;
         const hasText = text.trim() !== "";
         const now = this.#clock.now();
 
@@ -515,12 +573,12 @@ export class SessionController {
                 this.#typingActive = true;
                 this.#typingSession = session;
                 this.#lastTypingSent = now;
-                void this.#live.client.setTyping(session, "pi").catch(() => {});
+                void this.#live.client.setTyping(session, "pi", scope.signal).catch(() => {});
             }
         } else if (this.#typingActive) {
             this.#typingActive = false;
             this.#typingSession = undefined;
-            void this.#live.client.setTyping(session, null).catch(() => {});
+            void this.#live.client.setTyping(session, null, scope.signal).catch(() => {});
         }
     }
 }

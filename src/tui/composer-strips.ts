@@ -64,9 +64,12 @@ export type FailedOperation =
       };
 
 export interface StashedDraft {
+    readonly id: string;
     readonly label: string;
     readonly text: string;
-    readonly attachments: readonly UploadedAttachment[];
+    attachments: UploadedAttachment[];
+    pendingUploads: PendingUpload[];
+    readonly editorRetry?: FailedOperation;
 }
 
 export interface ComposerStripItem {
@@ -154,12 +157,16 @@ export function buildComposerStripItems(options: {
         const rawPreview =
             stashed.text !== ""
                 ? stashed.text
-                : `(${stashed.attachments.length} attachment${stashed.attachments.length === 1 ? "" : "s"})`;
+                : stashed.attachments.length > 0
+                  ? `(${stashed.attachments.length} attachment${stashed.attachments.length === 1 ? "" : "s"})`
+                  : `(${stashed.pendingUploads.length} uploading)`;
         const preview = sanitizeLine(rawPreview.replace(/\s+/g, " "));
         const attSuffix =
             stashed.attachments.length > 0
                 ? ` [+${stashed.attachments.length} file${stashed.attachments.length === 1 ? "" : "s"}]`
-                : "";
+                : stashed.pendingUploads.length > 0
+                  ? ` [⏳ ${stashed.pendingUploads.length}]`
+                  : "";
 
         items.push({
             firstPrefix: "  ",

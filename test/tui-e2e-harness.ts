@@ -240,6 +240,7 @@ export class FakeTerminal implements Terminal {
 export interface RecordedCall {
     method: string;
     args: unknown[];
+    signal?: AbortSignal;
 }
 
 export interface Deferred<T = unknown> {
@@ -343,8 +344,13 @@ export class FakePocketClient implements PocketTransport {
         }
     }
 
-    #invoke<T>(method: string, args: unknown[], fallback: () => T): Promise<T> {
-        this.calls.push({ method, args });
+    #invoke<T>(
+        method: string,
+        args: unknown[],
+        fallback: () => T,
+        signal?: AbortSignal,
+    ): Promise<T> {
+        this.calls.push({ method, args, ...(signal === undefined ? {} : { signal }) });
 
         const queue = this.#deferredQueues.get(method);
 
@@ -407,7 +413,7 @@ export class FakePocketClient implements PocketTransport {
     }
 
     api<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-        return this.#invoke("api", [path, body, signal], () => ({}) as T);
+        return this.#invoke("api", [path, body, signal], () => ({}) as T, signal);
     }
 
     submit(
@@ -419,47 +425,72 @@ export class FakePocketClient implements PocketTransport {
             attachments?: UploadedAttachment[];
             inlineFiles?: boolean;
         },
+        signal?: AbortSignal,
     ): Promise<{ submissionId: number }> {
-        return this.#invoke("submit", [session, text, requestId, options], () => ({
-            submissionId: this.#nextSubmissionId++,
-        }));
+        return this.#invoke(
+            "submit",
+            [session, text, requestId, options],
+            () => ({
+                submissionId: this.#nextSubmissionId++,
+            }),
+            signal,
+        );
     }
 
-    stop(session: number): Promise<unknown> {
-        return this.#invoke("stop", [session], () => ({ ok: true }));
+    stop(session: number, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("stop", [session], () => ({ ok: true }), signal);
     }
 
-    answer(id: string, allow: boolean, values?: Record<string, string>): Promise<unknown> {
-        return this.#invoke("answer", [id, allow, values], () => ({ ok: true }));
+    answer(
+        id: string,
+        allow: boolean,
+        values?: Record<string, string>,
+        signal?: AbortSignal,
+    ): Promise<unknown> {
+        return this.#invoke("answer", [id, allow, values], () => ({ ok: true }), signal);
     }
 
-    createSession(options: {
-        cwd?: string;
-        title?: string;
-        worktree?: boolean;
-    }): Promise<{ id: number; title?: string; cwd: string }> {
-        return this.#invoke("createSession", [options], () => ({
-            id: 99,
-            ...(options.title === undefined ? {} : { title: options.title }),
-            cwd: options.cwd ?? "/tmp/project",
-        }));
+    createSession(
+        options: {
+            cwd?: string;
+            title?: string;
+            worktree?: boolean;
+        },
+        signal?: AbortSignal,
+    ): Promise<{ id: number; title?: string; cwd: string }> {
+        return this.#invoke(
+            "createSession",
+            [options],
+            () => ({
+                id: 99,
+                ...(options.title === undefined ? {} : { title: options.title }),
+                cwd: options.cwd ?? "/tmp/project",
+            }),
+            signal,
+        );
     }
 
     updateSession(
         session: number,
         patch: { title?: string; archived?: boolean },
+        signal?: AbortSignal,
     ): Promise<{ ok: boolean; repeating?: number }> {
-        return this.#invoke("updateSession", [session, patch], () => ({ ok: true }));
+        return this.#invoke("updateSession", [session, patch], () => ({ ok: true }), signal);
     }
 
-    listFolders(path?: string, hidden = false): Promise<FolderListing> {
-        return this.#invoke("listFolders", [path, hidden], () => ({
-            path: path ?? "/tmp",
-            parent: "/",
-            home: "/home/user",
-            dirs: [],
-            recent: [],
-        }));
+    listFolders(path?: string, hidden = false, signal?: AbortSignal): Promise<FolderListing> {
+        return this.#invoke(
+            "listFolders",
+            [path, hidden],
+            () => ({
+                path: path ?? "/tmp",
+                parent: "/",
+                home: "/home/user",
+                dirs: [],
+                recent: [],
+            }),
+            signal,
+        );
     }
 
     configure(
@@ -469,38 +500,57 @@ export class FakePocketClient implements PocketTransport {
             thinkingLevel?: string;
             cwd?: string;
         },
+        signal?: AbortSignal,
     ): Promise<unknown> {
-        return this.#invoke("configure", [session, patch], () => ({ ok: true }));
+        return this.#invoke("configure", [session, patch], () => ({ ok: true }), signal);
     }
 
-    withdrawQueued(session: number, submissionId: number): Promise<unknown> {
-        return this.#invoke("withdrawQueued", [session, submissionId], () => ({ ok: true }));
+    withdrawQueued(session: number, submissionId: number, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke(
+            "withdrawQueued",
+            [session, submissionId],
+            () => ({ ok: true }),
+            signal,
+        );
     }
 
     editQueued(
         session: number,
         submissionId: number,
+        signal?: AbortSignal,
     ): Promise<{ text: string; attachments?: UploadedAttachment[] }> {
-        return this.#invoke("editQueued", [session, submissionId], () => ({
-            text: "",
-            attachments: [],
-        }));
+        return this.#invoke(
+            "editQueued",
+            [session, submissionId],
+            () => ({
+                text: "",
+                attachments: [],
+            }),
+            signal,
+        );
     }
 
     moveQueued(
         session: number,
         submissionId: number,
         mode: "steer" | "followUp",
+        signal?: AbortSignal,
     ): Promise<unknown> {
-        return this.#invoke("moveQueued", [session, submissionId, mode], () => ({ ok: true }));
+        return this.#invoke(
+            "moveQueued",
+            [session, submissionId, mode],
+            () => ({ ok: true }),
+            signal,
+        );
     }
 
     heldAction(
         session: number,
         action: "send" | "drop" | "edit",
         key?: string,
+        signal?: AbortSignal,
     ): Promise<{ text?: string; attachments?: UploadedAttachment[]; sent?: number; ok?: boolean }> {
-        return this.#invoke("heldAction", [session, action, key], () => ({ ok: true }));
+        return this.#invoke("heldAction", [session, action, key], () => ({ ok: true }), signal);
     }
 
     runShell(
@@ -508,20 +558,27 @@ export class FakePocketClient implements PocketTransport {
         command: string,
         context: boolean,
         requestId?: string,
+        signal?: AbortSignal,
     ): Promise<{ taskId: number }> {
-        return this.#invoke("runShell", [session, command, context, requestId], () => ({
-            taskId: this.#nextTaskId++,
-        }));
+        return this.#invoke(
+            "runShell",
+            [session, command, context, requestId],
+            () => ({
+                taskId: this.#nextTaskId++,
+            }),
+            signal,
+        );
     }
 
-    stopShell(session: number, taskId: number): Promise<{ ok: boolean }> {
-        return this.#invoke("stopShell", [session, taskId], () => ({ ok: true }));
+    stopShell(session: number, taskId: number, signal?: AbortSignal): Promise<{ ok: boolean }> {
+        return this.#invoke("stopShell", [session, taskId], () => ({ ok: true }), signal);
     }
 
     prompts(
         session: number,
+        signal?: AbortSignal,
     ): Promise<{ name: string; description: string; argumentHint?: string; skill?: boolean }[]> {
-        return this.#invoke("prompts", [session], () => []);
+        return this.#invoke("prompts", [session], () => [], signal);
     }
 
     extensionCommand(
@@ -529,70 +586,97 @@ export class FakePocketClient implements PocketTransport {
         commandId: string,
         args: string,
         requestId?: string,
+        signal?: AbortSignal,
     ): Promise<{ taskId: number; type?: string; level?: string; message?: string }> {
-        return this.#invoke("extensionCommand", [session, commandId, args, requestId], () => ({
-            taskId: this.#nextTaskId++,
-            type: "toast",
-            message: "ok",
-        }));
+        return this.#invoke(
+            "extensionCommand",
+            [session, commandId, args, requestId],
+            () => ({
+                taskId: this.#nextTaskId++,
+                type: "toast",
+                message: "ok",
+            }),
+            signal,
+        );
     }
 
     files(
         session: number,
         since?: string,
+        signal?: AbortSignal,
     ): Promise<{ files?: string[]; truncated?: boolean; version: string; same?: boolean }> {
-        return this.#invoke("files", [session, since], () => ({
-            files: [],
-            version: "v1",
-        }));
+        return this.#invoke(
+            "files",
+            [session, since],
+            () => ({
+                files: [],
+                version: "v1",
+            }),
+            signal,
+        );
     }
 
-    compact(session: number, instructions?: string): Promise<unknown> {
-        return this.#invoke("compact", [session, instructions], () => ({ ok: true }));
+    compact(session: number, instructions?: string, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("compact", [session, instructions], () => ({ ok: true }), signal);
     }
 
-    reset(session: number, note?: string): Promise<unknown> {
-        return this.#invoke("reset", [session, note], () => ({ ok: true }));
+    reset(session: number, note?: string, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("reset", [session, note], () => ({ ok: true }), signal);
     }
 
-    setPlan(session: number, on: boolean): Promise<unknown> {
-        return this.#invoke("setPlan", [session, on], () => ({ ok: true }));
+    setPlan(session: number, on: boolean, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("setPlan", [session, on], () => ({ ok: true }), signal);
     }
 
-    setInstructions(session: number, text: string): Promise<unknown> {
-        return this.#invoke("setInstructions", [session, text], () => ({ ok: true }));
+    setInstructions(session: number, text: string, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("setInstructions", [session, text], () => ({ ok: true }), signal);
     }
 
-    setGoal(session: number, command: string): Promise<unknown> {
-        return this.#invoke("setGoal", [session, command], () => ({ ok: true }));
+    setGoal(session: number, command: string, signal?: AbortSignal): Promise<unknown> {
+        return this.#invoke("setGoal", [session, command], () => ({ ok: true }), signal);
     }
 
-    loadEarlier(session: number, before: number, rows = 80): Promise<unknown[]> {
-        return this.#invoke("loadEarlier", [session, before, rows], () => []);
+    loadEarlier(
+        session: number,
+        before: number,
+        rows = 80,
+        signal?: AbortSignal,
+    ): Promise<unknown[]> {
+        return this.#invoke("loadEarlier", [session, before, rows], () => [], signal);
     }
 
-    backgroundTasks(session: number): Promise<{ tasks: BackgroundTask[] }> {
-        return this.#invoke("backgroundTasks", [session], () => ({ tasks: [] }));
+    backgroundTasks(session: number, signal?: AbortSignal): Promise<{ tasks: BackgroundTask[] }> {
+        return this.#invoke("backgroundTasks", [session], () => ({ tasks: [] }), signal);
     }
 
     backgroundOutput(
         session: number,
         taskId: string,
         chars = 3000,
+        signal?: AbortSignal,
     ): Promise<{ text: string; from: number; to: number; skipped?: boolean }> {
-        return this.#invoke("backgroundOutput", [session, taskId, chars], () => ({
-            text: "",
-            from: 0,
-            to: 0,
-        }));
+        return this.#invoke(
+            "backgroundOutput",
+            [session, taskId, chars],
+            () => ({
+                text: "",
+                from: 0,
+                to: 0,
+            }),
+            signal,
+        );
     }
 
-    stopBackgroundTask(session: number, taskId: string | number): Promise<{ ok: boolean }> {
-        return this.#invoke("stopBackgroundTask", [session, taskId], () => ({ ok: true }));
+    stopBackgroundTask(
+        session: number,
+        taskId: string | number,
+        signal?: AbortSignal,
+    ): Promise<{ ok: boolean }> {
+        return this.#invoke("stopBackgroundTask", [session, taskId], () => ({ ok: true }), signal);
     }
 
-    setTyping(session: number, where: "pi" | null): Promise<{ ok: boolean }> {
-        return this.#invoke("setTyping", [session, where], () => ({ ok: true }));
+    setTyping(session: number, where: "pi" | null, signal?: AbortSignal): Promise<{ ok: boolean }> {
+        return this.#invoke("setTyping", [session, where], () => ({ ok: true }), signal);
     }
 
     uploadFile(
@@ -602,13 +686,18 @@ export class FakePocketClient implements PocketTransport {
         mime = "application/octet-stream",
         signal?: AbortSignal,
     ): Promise<UploadedAttachment> {
-        return this.#invoke("uploadFile", [session, name, bytes, mime, signal], () => ({
-            id: `att-${name}`,
-            name,
-            mime,
-            size: bytes.byteLength,
-            path: `/uploads/${name}`,
-        }));
+        return this.#invoke(
+            "uploadFile",
+            [session, name, bytes, mime, signal],
+            () => ({
+                id: `att-${name}`,
+                name,
+                mime,
+                size: bytes.byteLength,
+                path: `/uploads/${name}`,
+            }),
+            signal,
+        );
     }
 }
 

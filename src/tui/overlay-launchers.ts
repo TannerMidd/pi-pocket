@@ -3,6 +3,7 @@
  * Help, New session, Rename, Archive confirm, Model picker, Queue manager, Attach local file, Subagents, and
  * Background tasks overlays.
  */
+import { type Component, type OverlayOptions } from "@earendil-works/pi-tui";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { BackgroundOverlay } from "./background-overlay.ts";
@@ -25,6 +26,7 @@ import {
 } from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import { sanitizeLine } from "./sanitize.ts";
+import type { Scope } from "./scope.ts";
 import { readLocalFileBounded } from "./session-controller.ts";
 import type { Row, SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
@@ -53,6 +55,8 @@ export interface OverlayHost {
 /** Opens modal overlays and performs their backing server mutations. */
 export class OverlayLaunchers {
     readonly #host: OverlayHost;
+    readonly #close = () => this.#host.overlays.closeTop();
+    readonly #render = () => this.#host.requestRender();
 
     constructor(host: OverlayHost) {
         this.#host = host;
@@ -62,185 +66,222 @@ export class OverlayLaunchers {
         return () => Math.max(4, Math.floor(this.#host.getTerminalRows() * 0.82) - chrome);
     }
 
-    openActionMenu(title: string, items: readonly ActionMenuItem[]): void {
-        if (this.#host.overlays.open || items.length === 0) {
+    #open(build: (scope: Scope) => Component, options: OverlayOptions, child = false): void {
+        if (this.#host.overlays.open) {
             return;
         }
 
-        const overlay = new ActionMenuOverlay({
-            title,
-            items,
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            maxHeight: this.#listMaxHeight(5),
-        });
+        const scope = child ? this.#host.live.scope.child() : this.#host.live.scope;
 
-        this.#host.overlays.show(overlay, { width: "80%", minWidth: 34, maxHeight: "82%" });
+        this.#host.overlays.show(
+            build(scope),
+            options,
+            child ? () => scope.close() : undefined,
+            scope,
+        );
+    }
+
+    openActionMenu(title: string, items: readonly ActionMenuItem[]): void {
+        if (items.length === 0) {
+            return;
+        }
+
+        this.#open(
+            () =>
+                new ActionMenuOverlay({
+                    title,
+                    items,
+                    onClose: this.#close,
+                    onRender: this.#render,
+                    maxHeight: this.#listMaxHeight(5),
+                }),
+            { width: "80%", minWidth: 34, maxHeight: "82%" },
+        );
     }
 
     openDetailOverlay(row: Row): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
-        const overlay = new DetailOverlay({
-            row,
-            getRow: () => this.#host.getRowByKey(row.key),
-            fetchFull: (target) => this.#host.fetchFullIfNeeded(target),
-            onCopy: (target) => this.#host.copyRow(target),
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            maxHeight: this.#listMaxHeight(5),
-        });
-
-        this.#host.overlays.show(overlay, { width: "92%", minWidth: 34, maxHeight: "88%" });
+        this.#open(
+            (scope) =>
+                new DetailOverlay({
+                    row,
+                    scope,
+                    getRow: () => this.#host.getRowByKey(row.key),
+                    fetchFull: (target) => this.#host.fetchFullIfNeeded(target),
+                    onCopy: (target) => this.#host.copyRow(target),
+                    onClose: this.#close,
+                    onRender: this.#render,
+                    maxHeight: this.#listMaxHeight(5),
+                }),
+            { width: "92%", minWidth: 34, maxHeight: "88%" },
+            true,
+        );
     }
 
     openFindOverlay(initialQuery?: string): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
-        const overlay = new FindOverlay({
-            getRows: () => this.#host.getTranscriptRows(),
-            ...(initialQuery === undefined ? {} : { initialQuery }),
-            onJump: (row) => {
-                this.#host.overlays.closeTop();
-                this.#host.jumpToRow(row);
-            },
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            onSelectionVanished: () =>
-                this.#host.flash("Matches changed; press again to jump to the highlighted match."),
-            maxHeight: this.#listMaxHeight(6),
-        });
-
-        this.#host.overlays.show(overlay, { width: "86%", minWidth: 34, maxHeight: "82%" });
+        this.#open(
+            () =>
+                new FindOverlay({
+                    getRows: () => this.#host.getTranscriptRows(),
+                    ...(initialQuery === undefined ? {} : { initialQuery }),
+                    onJump: (row) => {
+                        this.#close();
+                        this.#host.jumpToRow(row);
+                    },
+                    onClose: this.#close,
+                    onRender: this.#render,
+                    onSelectionVanished: () =>
+                        this.#host.flash(
+                            "Matches changed; press again to jump to the highlighted match.",
+                        ),
+                    maxHeight: this.#listMaxHeight(6),
+                }),
+            { width: "86%", minWidth: 34, maxHeight: "82%" },
+        );
     }
 
     openHelp(): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
-        const help = new HelpOverlay(
-            () => this.#host.overlays.closeTop(),
-            helpBindings(undefined, this.#host.keyOverrides),
-            () => Math.max(6, Math.floor(this.#host.getTerminalRows() * 0.82) - 4),
-            this.#host.getHelpContext?.(),
+        this.#open(
+            () =>
+                new HelpOverlay(
+                    this.#close,
+                    helpBindings(undefined, this.#host.keyOverrides),
+                    () => Math.max(6, Math.floor(this.#host.getTerminalRows() * 0.82) - 4),
+                    this.#host.getHelpContext?.(),
+                ),
+            { width: "84%", minWidth: 36, maxHeight: "82%" },
         );
-
-        this.#host.overlays.show(help, { width: "84%", minWidth: 36, maxHeight: "82%" });
     }
 
     openNewSession(): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
+        this.#open(
+            (scope) => {
+                const state = this.#host.live.state;
+                const initialCwd =
+                    state.view?.agent?.cwd ?? state.view?.cwd ?? state.server?.defaultCwd;
+                const recent = [...new Set(state.sessions.map((s) => s.cwd))].slice(0, 8);
 
-        const state = this.#host.live.state;
-        const initialCwd = state.view?.agent?.cwd ?? state.view?.cwd ?? state.server?.defaultCwd;
-        const recent = [...new Set(state.sessions.map((session) => session.cwd))].slice(0, 8);
-        const overlay = new NewSessionOverlay({
-            client: this.#host.live.client,
-            favorites: state.folderFavorites,
-            recent,
-            ...(initialCwd === undefined ? {} : { initialCwd }),
-            ...(state.server?.home === undefined ? {} : { home: state.server.home }),
-            onCreate: (cwd, worktree) => {
-                this.#host.overlays.closeTop();
-                void this.createSession(cwd, worktree);
+                return new NewSessionOverlay({
+                    client: this.#host.live.client,
+                    scope,
+                    favorites: state.folderFavorites,
+                    recent,
+                    ...(initialCwd === undefined ? {} : { initialCwd }),
+                    ...(state.server?.home === undefined ? {} : { home: state.server.home }),
+                    onCreate: (cwd, worktree) => {
+                        this.#close();
+                        void this.createSession(cwd, worktree);
+                    },
+                    onCancel: this.#close,
+                    onRender: this.#render,
+                    maxHeight: this.#listMaxHeight(8),
+                });
             },
-            onCancel: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            maxHeight: this.#listMaxHeight(8),
-        });
-
-        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+            { width: "84%", minWidth: 36, maxHeight: "82%" },
+            true,
+        );
     }
 
     async createSession(cwd: string, worktree: boolean): Promise<void> {
-        try {
-            const created = await this.#host.live.client.createSession({
-                cwd,
-                ...(worktree ? { worktree: true } : {}),
-            });
+        const scope = this.#host.live.scope;
+        const res = await scope.run(
+            this.#host.live.client.createSession(
+                { cwd, ...(worktree ? { worktree: true } : {}) },
+                scope.signal,
+            ),
+        );
 
-            this.#host.openSession(created.id);
-        } catch (error) {
-            this.#host.flash(`Could not create session: ${(error as Error).message}`);
+        if (res === undefined) {
+            return;
+        }
+
+        if (res.ok) {
+            this.#host.openSession(res.value.id);
+        } else {
+            this.#host.flash(`Could not create session: ${(res.error as Error).message}`);
         }
     }
 
     openRenameSession(session: SessionSummary): void {
-        if (this.#host.overlays.open) {
+        this.#open(
+            () =>
+                new InputOverlay({
+                    title: `Rename #${session.id}`,
+                    initialValue: sanitizeLine(session.title ?? ""),
+                    placeholder: "Session title",
+                    onSubmit: (value) => {
+                        this.#close();
+                        const title = value.trim();
+
+                        if (title !== "") {
+                            void this.renameSession(session.id, title);
+                        }
+                    },
+                    onCancel: this.#close,
+                }),
+            { width: "76%", minWidth: 34 },
+        );
+    }
+
+    async #scopedFlash<T>(
+        work: (signal: AbortSignal) => Promise<T>,
+        okMessage: string | ((value: T) => string),
+        errPrefix = "",
+    ): Promise<void> {
+        const scope = this.#host.live.scope;
+        const res = await scope.run(work(scope.signal));
+
+        if (res === undefined) {
             return;
         }
 
-        const overlay = new InputOverlay({
-            title: `Rename #${session.id}`,
-            // Finding 1: sanitize server-provided session titles before populating the editable Input buffer.
-            initialValue: sanitizeLine(session.title ?? ""),
-            placeholder: "Session title",
-            onSubmit: (value) => {
-                this.#host.overlays.closeTop();
-                const title = value.trim();
-
-                if (title !== "") {
-                    void this.renameSession(session.id, title);
-                }
-            },
-            onCancel: () => this.#host.overlays.closeTop(),
-        });
-
-        this.#host.overlays.show(overlay, { width: "76%", minWidth: 34 });
+        this.#host.flash(
+            res.ok
+                ? typeof okMessage === "function"
+                    ? okMessage(res.value)
+                    : okMessage
+                : `${errPrefix}${(res.error as Error).message}`,
+        );
+        this.#render();
     }
 
     async renameSession(id: number, title: string): Promise<void> {
-        try {
-            await this.#host.live.client.updateSession(id, { title });
-            this.#host.flash(`Renamed #${id}.`);
-        } catch (error) {
-            this.#host.flash(`Could not rename: ${(error as Error).message}`);
-        }
+        await this.#scopedFlash(
+            (signal) => this.#host.live.client.updateSession(id, { title }, signal),
+            `Renamed #${id}.`,
+            "Could not rename: ",
+        );
     }
 
     openArchiveConfirm(session: SessionSummary): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
         const archive = session.archived !== true;
         const name = session.title ?? `Session #${session.id}`;
-        const overlay = new ConfirmOverlay(
-            archive ? "Archive session?" : "Restore session?",
-            `${archive ? "Archive" : "Unarchive"} #${session.id} "${name}"?`,
-            (confirmed) => {
-                this.#host.overlays.closeTop();
 
-                if (confirmed) {
-                    void this.#setArchived(session.id, archive);
-                }
-            },
+        this.#open(
+            () =>
+                new ConfirmOverlay(
+                    archive ? "Archive session?" : "Restore session?",
+                    `${archive ? "Archive" : "Unarchive"} #${session.id} "${name}"?`,
+                    (confirmed) => {
+                        this.#host.overlays.closeTop();
+
+                        if (confirmed) {
+                            void this.#setArchived(session.id, archive);
+                        }
+                    },
+                ),
+            { width: "72%", minWidth: 34 },
         );
-
-        this.#host.overlays.show(overlay, { width: "72%", minWidth: 34 });
     }
 
     async #setArchived(id: number, archived: boolean): Promise<void> {
-        try {
-            await this.#host.live.client.updateSession(id, { archived });
-            this.#host.flash(archived ? `Archived #${id}.` : `Restored #${id}.`);
-        } catch (error) {
-            this.#host.flash(`Could not update session: ${(error as Error).message}`);
-        }
+        await this.#scopedFlash(
+            (signal) => this.#host.live.client.updateSession(id, { archived }, signal),
+            archived ? `Archived #${id}.` : `Restored #${id}.`,
+            "Could not update session: ",
+        );
     }
 
     openModelPicker(initialQuery?: string): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
         const state = this.#host.live.state;
         const session = state.session;
 
@@ -248,45 +289,45 @@ export class OverlayLaunchers {
             return;
         }
 
-        const overlay = new ModelPickerOverlay({
-            models: state.models,
-            currentModel: state.view?.agent?.model ?? null,
-            currentThinking: state.view?.agent?.thinkingLevel ?? "off",
-            ...(initialQuery === undefined ? {} : { initialQuery }),
-            onSelect: (model, thinkingLevel) => {
-                this.#host.overlays.closeTop();
-                void this.applyModel(session, model, thinkingLevel);
-            },
-            onCancel: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            maxHeight: this.#listMaxHeight(8),
-        });
-
-        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+        this.#open(
+            () =>
+                new ModelPickerOverlay({
+                    models: state.models,
+                    currentModel: state.view?.agent?.model ?? null,
+                    currentThinking: state.view?.agent?.thinkingLevel ?? "off",
+                    ...(initialQuery === undefined ? {} : { initialQuery }),
+                    onSelect: (model, thinkingLevel) => {
+                        this.#host.overlays.closeTop();
+                        void this.applyModel(session, model, thinkingLevel);
+                    },
+                    onCancel: () => this.#host.overlays.closeTop(),
+                    onRender: () => this.#host.requestRender(),
+                    maxHeight: this.#listMaxHeight(8),
+                }),
+            { width: "84%", minWidth: 36, maxHeight: "82%" },
+        );
     }
 
     async applyModel(session: number, model: ModelSummary, thinkingLevel?: string): Promise<void> {
-        try {
-            // Finding 31: omit thinkingLevel unless explicitly changed so the server preserves its remembered level.
-            await this.#host.live.client.configure(session, {
-                model: { provider: model.provider, modelId: model.id },
-                ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-            });
-            this.#host.flash(
-                thinkingLevel === undefined
-                    ? `Model: ${shortModelName(model.name)}`
-                    : `Model: ${shortModelName(model.name)} (thinking: ${thinkingLevel})`,
-            );
-        } catch (error) {
-            this.#host.flash(`Could not switch model: ${(error as Error).message}`);
-        }
+        await this.#scopedFlash(
+            (signal) =>
+                // Finding 31: omit thinkingLevel unless explicitly changed so the server preserves its remembered level.
+                this.#host.live.client.configure(
+                    session,
+                    {
+                        model: { provider: model.provider, modelId: model.id },
+                        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+                    },
+                    signal,
+                ),
+            thinkingLevel === undefined
+                ? `Model: ${shortModelName(model.name)}`
+                : `Model: ${shortModelName(model.name)} (thinking: ${thinkingLevel})`,
+            "Could not switch model: ",
+        );
     }
 
     openQueueOverlay(): void {
-        if (this.#host.overlays.open) {
-            return;
-        }
-
         const session = this.#host.live.state.session;
 
         if (session === undefined) {
@@ -296,144 +337,133 @@ export class OverlayLaunchers {
         const getEntries = (): QueueEntry[] => {
             const view = this.#host.live.state.view;
 
-            if (view === undefined) {
-                return [];
-            }
-
-            return [
-                ...view.inbox.map((item): QueueEntry => ({ kind: "queued", item })),
-                ...view.held.map((item): QueueEntry => ({ kind: "held", item })),
-            ];
+            return view === undefined
+                ? []
+                : [
+                      ...view.inbox.map((item): QueueEntry => ({ kind: "queued", item })),
+                      ...view.held.map((item): QueueEntry => ({ kind: "held", item })),
+                  ];
         };
 
-        const overlay = new QueueOverlay(getEntries, {
-            onEditQueued: (item) => {
-                this.#host.overlays.closeTop();
-                void this.#editPending(session, "queued", () =>
-                    this.#host.live.client.editQueued(session, item.id),
-                );
-            },
-            onWithdrawQueued: (item) => {
-                void this.#queueAction(
-                    () => this.#host.live.client.withdrawQueued(session, item.id),
-                    "Withdrawn from queue.",
-                );
-            },
-            onMoveQueued: (item, nextMode) => {
-                void this.#queueAction(
-                    () => this.#host.live.client.moveQueued(session, item.id, nextMode),
-                    `Moved to ${nextMode === "steer" ? "steer" : "follow-up"}.`,
-                );
-            },
-            onEditHeld: (item) => {
-                this.#host.overlays.closeTop();
-                void this.#editPending(session, "held", () =>
-                    this.#host.live.client.heldAction(session, "edit", item.key),
-                );
-            },
-            onDropHeld: (item) => {
-                void this.#queueAction(
-                    () => this.#host.live.client.heldAction(session, "drop", item.key),
-                    "Dropped held message.",
-                );
-            },
-            onSendAllHeld: () => {
-                this.#host.overlays.closeTop();
-                void this.#sendAllHeld(session);
-            },
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            onSelectionVanished: () =>
-                this.#host.flash("Queue changed; press again to act on the highlighted message."),
-            maxHeight: this.#listMaxHeight(6),
-        });
-
-        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "75%" });
-    }
-
-    async #queueAction(work: () => Promise<unknown>, okMessage: string): Promise<void> {
-        try {
-            await work();
-            this.#host.flash(okMessage);
-        } catch (error) {
-            this.#host.flash((error as Error).message);
-        }
-
-        this.#host.requestRender();
+        this.#open(
+            () =>
+                new QueueOverlay(getEntries, {
+                    onEditQueued: (item) => {
+                        this.#close();
+                        void this.#editPending(session, "queued", (s) =>
+                            this.#host.live.client.editQueued(session, item.id, s),
+                        );
+                    },
+                    onWithdrawQueued: (item) =>
+                        void this.#scopedFlash(
+                            (s) => this.#host.live.client.withdrawQueued(session, item.id, s),
+                            "Withdrawn from queue.",
+                        ),
+                    onMoveQueued: (item, nextMode) =>
+                        void this.#scopedFlash(
+                            (s) => this.#host.live.client.moveQueued(session, item.id, nextMode, s),
+                            `Moved to ${nextMode === "steer" ? "steer" : "follow-up"}.`,
+                        ),
+                    onEditHeld: (item) => {
+                        this.#close();
+                        void this.#editPending(session, "held", (s) =>
+                            this.#host.live.client.heldAction(session, "edit", item.key, s),
+                        );
+                    },
+                    onDropHeld: (item) =>
+                        void this.#scopedFlash(
+                            (s) => this.#host.live.client.heldAction(session, "drop", item.key, s),
+                            "Dropped held message.",
+                        ),
+                    onSendAllHeld: () => {
+                        this.#close();
+                        void this.#scopedFlash(
+                            (s) => this.#host.live.client.heldAction(session, "send", undefined, s),
+                            (res) => `Sent ${res.sent ?? 0} held message(s).`,
+                        );
+                    },
+                    onClose: this.#close,
+                    onRender: this.#render,
+                    onSelectionVanished: () =>
+                        this.#host.flash(
+                            "Queue changed; press again to act on the highlighted message.",
+                        ),
+                    maxHeight: this.#listMaxHeight(6),
+                }),
+            { width: "84%", minWidth: 36, maxHeight: "75%" },
+        );
     }
 
     async #editPending(
         session: number,
         label: "queued" | "held",
-        fetch: () => Promise<{ text?: string; attachments?: readonly UploadedAttachment[] }>,
+        fetch: (
+            signal: AbortSignal,
+        ) => Promise<{ text?: string; attachments?: readonly UploadedAttachment[] }>,
     ): Promise<void> {
+        const authScope = this.#host.live.authScope;
+        const uiScope = this.#host.live.scope;
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
-        const revision = this.#host.composer.slotRevision(slot);
+        const revision = slot.revision;
+        const res = await authScope.run(fetch(authScope.signal));
 
-        try {
-            const edited = await fetch();
+        if (res === undefined) {
+            return;
+        }
 
-            if (!this.#host.composer.isSlotAlive(slot)) {
-                return;
+        if (!res.ok) {
+            if (uiScope.alive) {
+                this.#host.flash((res.error as Error).message);
+                this.#host.requestRender();
             }
 
-            const outcome = this.#host.composer.applyQueuedEdit(
-                slot,
-                { text: edited.text ?? "", attachments: edited.attachments ?? [] },
-                revision,
+            return;
+        }
+
+        const outcome = this.#host.composer.applyQueuedEdit(
+            slot,
+            { text: res.value.text ?? "", attachments: res.value.attachments ?? [] },
+            revision,
+        );
+
+        if (uiScope.alive) {
+            this.#host.focusComposer();
+            this.#host.flash(
+                outcome === "stashed-previous"
+                    ? `Loaded ${label} message; previous draft saved aside (/restore-draft).`
+                    : outcome === "stashed-incoming"
+                      ? `Kept your newer typing; ${label} message saved aside (/restore-draft).`
+                      : `Moved ${label} message into composer.`,
             );
-
-            if (this.#host.live.state.session === session) {
-                this.#host.focusComposer();
-                this.#host.flash(
-                    outcome === "stashed-previous"
-                        ? `Loaded ${label} message; previous draft saved aside (/restore-draft).`
-                        : outcome === "stashed-incoming"
-                          ? `Kept your newer typing; ${label} message saved aside (/restore-draft).`
-                          : `Moved ${label} message into composer.`,
-                );
-            }
-        } catch (error) {
-            this.#host.flash((error as Error).message);
+            this.#render();
         }
-
-        this.#host.requestRender();
-    }
-
-    async #sendAllHeld(session: number): Promise<void> {
-        try {
-            const res = await this.#host.live.client.heldAction(session, "send");
-
-            this.#host.flash(`Sent ${res.sent ?? 0} held message(s).`);
-        } catch (error) {
-            this.#host.flash((error as Error).message);
-        }
-
-        this.#host.requestRender();
     }
 
     openAttachPrompt(initialValue?: string): void {
-        if (this.#host.overlays.open || this.#host.live.state.session === undefined) {
+        if (this.#host.live.state.session === undefined) {
             return;
         }
 
         const view = this.#host.live.state.view;
         const serverCwd = view?.agent?.cwd ?? view?.cwd;
         const serverHome = this.#host.live.state.server?.home;
-        const overlay = new AttachOverlay({
-            localCwd: this.#host.localCwd,
-            ...(serverCwd === undefined ? {} : { serverCwd }),
-            ...(serverHome === undefined ? {} : { serverHome }),
-            ...(initialValue === undefined ? {} : { initialValue }),
-            onSubmit: (resolvedPath) => {
-                this.#host.overlays.closeTop();
-                void this.attachLocalFile(resolvedPath);
-            },
-            onCancel: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-        });
 
-        this.#host.overlays.show(overlay, { width: "84%", minWidth: 34 });
+        this.#open(
+            () =>
+                new AttachOverlay({
+                    localCwd: this.#host.localCwd,
+                    ...(serverCwd === undefined ? {} : { serverCwd }),
+                    ...(serverHome === undefined ? {} : { serverHome }),
+                    ...(initialValue === undefined ? {} : { initialValue }),
+                    onSubmit: (resolvedPath) => {
+                        this.#close();
+                        void this.attachLocalFile(resolvedPath);
+                    },
+                    onCancel: this.#close,
+                    onRender: this.#render,
+                }),
+            { width: "84%", minWidth: 34 },
+        );
     }
 
     async attachLocalFile(fullPath: string, maxBytes?: number): Promise<void> {
@@ -443,113 +473,128 @@ export class OverlayLaunchers {
             return;
         }
 
+        const authScope = this.#host.live.authScope;
+        const uiScope = this.#host.live.scope;
+        const uploadScope = authScope.child();
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+        const draftId = slot.draftId;
         const name = basename(fullPath) || "attachment";
         const uploadId = randomUUID();
-        const abort = new AbortController();
 
-        this.#host.composer.addPendingUploadToSlot(slot, {
+        this.#host.composer.addPendingUploadToDraft(slot, draftId, {
             id: uploadId,
             name,
             resolvedPath: fullPath,
-            abort: () => abort.abort(),
+            abort: () => uploadScope.close(),
         });
         this.#host.flash(`Uploading ${fullPath}…`);
         this.#host.requestRender();
 
-        try {
-            const bytes = await readLocalFileBounded(fullPath, {
+        const res = await uploadScope.run(
+            readLocalFileBounded(fullPath, {
                 ...(maxBytes === undefined ? {} : { maxBytes }),
-                signal: abort.signal,
-            });
-            const uploaded = await this.#host.live.client.uploadFile(
-                session,
-                name,
-                bytes,
-                "application/octet-stream",
-                abort.signal,
-            );
+                signal: uploadScope.signal,
+            }).then((bytes) =>
+                this.#host.live.client.uploadFile(
+                    session,
+                    name,
+                    bytes,
+                    "application/octet-stream",
+                    uploadScope.signal,
+                ),
+            ),
+        );
 
-            if (!abort.signal.aborted && this.#host.composer.isSlotAlive(slot)) {
-                this.#host.composer.addAttachmentToSlot(slot, uploaded);
-                this.#host.flash(
-                    this.#host.live.state.session === session
-                        ? `Attached ${uploaded.name} (${fullPath}).`
-                        : `Attached ${uploaded.name} to #${session}.`,
-                );
-            }
-        } catch (error) {
-            if (!this.#host.composer.isSlotAlive(slot)) {
-                return;
-            }
-
-            if ((error as Error).name === "AbortError" || abort.signal.aborted) {
-                this.#host.flash(`Cancelled upload of ${name}.`);
-            } else {
-                this.#host.flash(`Could not attach file: ${(error as Error).message}`);
-            }
-        } finally {
-            this.#host.composer.removePendingUploadFromSlot(slot, uploadId);
-            this.#host.requestRender();
-        }
-    }
-
-    openSubagentsOverlay(): void {
-        if (this.#host.overlays.open || this.#host.live.state.view === undefined) {
+        if (!authScope.alive) {
             return;
         }
 
-        const overlay = new SubagentsOverlay({
-            getSubagents: () => this.#host.live.state.view?.subagents ?? [],
-            onOpen: (agent) => this.#openSubagentTranscript(agent),
-            onOpenSession: (agent) => {
-                this.#host.overlays.closeAll();
-                this.#host.openSession(agent.conversationId);
-            },
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            onSelectionVanished: () =>
-                this.#host.flash("Subagents changed; press again to act on the highlighted agent."),
-            maxHeight: this.#listMaxHeight(6),
-        });
+        this.#host.composer.removePendingUploadFromSlot(slot, uploadId);
 
-        this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+        if (res !== undefined) {
+            if (!res.ok) {
+                if (uiScope.alive && slot.draftId === draftId) {
+                    this.#host.flash(`Could not attach file: ${(res.error as Error).message}`);
+                }
+            } else if (
+                this.#host.composer.addAttachmentToDraft(slot, draftId, res.value) === "active" &&
+                uiScope.alive
+            ) {
+                this.#host.flash(`Attached ${res.value.name} (${fullPath}).`);
+            }
+        }
+
+        this.#render();
+    }
+
+    openSubagentsOverlay(): void {
+        if (this.#host.live.state.view === undefined) {
+            return;
+        }
+
+        this.#open(
+            () =>
+                new SubagentsOverlay({
+                    getSubagents: () => this.#host.live.state.view?.subagents ?? [],
+                    onOpen: (agent) => this.#openSubagentTranscript(agent),
+                    onOpenSession: (agent) => {
+                        this.#host.overlays.closeAll();
+                        this.#host.openSession(agent.conversationId);
+                    },
+                    onClose: () => this.#host.overlays.closeTop(),
+                    onRender: () => this.#host.requestRender(),
+                    onSelectionVanished: () =>
+                        this.#host.flash(
+                            "Subagents changed; press again to act on the highlighted agent.",
+                        ),
+                    maxHeight: this.#listMaxHeight(6),
+                }),
+            { width: "86%", minWidth: 36, maxHeight: "82%" },
+        );
     }
 
     #openSubagentTranscript(agent: SubagentSummary): void {
-        const viewer = new SubagentTranscriptOverlay({
-            client: this.#host.live.client,
-            agent,
-            onOpenSession: () => {
-                this.#host.overlays.closeAll();
-                this.#host.openSession(agent.conversationId);
-            },
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            maxHeight: this.#listMaxHeight(6),
-        });
+        const scope = this.#host.live.scope.child();
 
-        this.#host.overlays.show(viewer, { width: "92%", minWidth: 36, maxHeight: "88%" }, () =>
-            viewer.dispose(),
+        this.#host.overlays.show(
+            new SubagentTranscriptOverlay({
+                client: this.#host.live.client,
+                agent,
+                scope,
+                onOpenSession: () => {
+                    this.#host.overlays.closeAll();
+                    this.#host.openSession(agent.conversationId);
+                },
+                onClose: () => this.#host.overlays.closeTop(),
+                onRender: () => this.#host.requestRender(),
+                maxHeight: this.#listMaxHeight(6),
+            }),
+            { width: "92%", minWidth: 36, maxHeight: "88%" },
+            () => scope.close(),
+            scope,
         );
     }
 
     openBackgroundOverlay(): void {
         const session = this.#host.live.state.session;
 
-        if (this.#host.overlays.open || session === undefined) {
+        if (session === undefined) {
             return;
         }
 
-        const overlay = new BackgroundOverlay({
-            client: this.#host.live.client,
-            session,
-            onClose: () => this.#host.overlays.closeTop(),
-            onRender: () => this.#host.requestRender(),
-            onFlash: (msg) => this.#host.flash(msg),
-            maxHeight: this.#listMaxHeight(6),
-        });
-
-        this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+        this.#open(
+            (scope) =>
+                new BackgroundOverlay({
+                    client: this.#host.live.client,
+                    session,
+                    scope,
+                    onClose: () => this.#host.overlays.closeTop(),
+                    onRender: () => this.#host.requestRender(),
+                    onFlash: (msg) => this.#host.flash(msg),
+                    maxHeight: this.#listMaxHeight(6),
+                }),
+            { width: "86%", minWidth: 36, maxHeight: "82%" },
+            true,
+        );
     }
 }

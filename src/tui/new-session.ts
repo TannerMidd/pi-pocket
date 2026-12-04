@@ -15,6 +15,7 @@ import type { FolderListing, PocketTransport } from "./client.ts";
 import { shortFolder, tilde, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
+import { Scope } from "./scope.ts";
 import { theme } from "./theme.ts";
 
 export interface FolderChoice {
@@ -67,6 +68,7 @@ export class NewSessionOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
     readonly #client: PocketTransport;
+    readonly #scope: Scope;
     readonly #favorites: readonly string[];
     readonly #recentFallback: readonly string[];
     readonly #currentCwd: string | undefined;
@@ -76,16 +78,17 @@ export class NewSessionOverlay implements Component, Focusable {
     readonly #onRender: () => void;
     readonly #maxHeight: () => number;
     readonly #input: Input;
+    #browseScope: Scope | undefined;
     #listing: FolderListing | undefined;
     #loading = true;
     #error: string | undefined;
     #cursor = 0;
     #top = 0;
     #worktree = false;
-    #browseSeq = 0;
 
     constructor(options: {
         client: PocketTransport;
+        scope?: Scope;
         favorites: readonly string[];
         recent: readonly string[];
         initialCwd?: string;
@@ -96,6 +99,7 @@ export class NewSessionOverlay implements Component, Focusable {
         maxHeight?: () => number;
     }) {
         this.#client = options.client;
+        this.#scope = options.scope ?? new Scope();
         this.#favorites = options.favorites;
         this.#recentFallback = options.recent;
         this.#currentCwd = options.initialCwd;
@@ -116,29 +120,29 @@ export class NewSessionOverlay implements Component, Focusable {
     }
 
     async #browse(path: string): Promise<void> {
-        const seq = ++this.#browseSeq;
+        this.#browseScope?.close();
+        const browseScope = this.#scope.child();
 
+        this.#browseScope = browseScope;
         this.#loading = true;
         this.#error = undefined;
         this.#onRender();
 
-        try {
-            const listing = await this.#client.listFolders(path);
+        const res = await browseScope.run(
+            this.#client.listFolders(path, false, browseScope.signal),
+        );
 
-            if (seq !== this.#browseSeq) {
-                return;
-            }
+        if (res === undefined) {
+            return;
+        }
 
-            this.#listing = listing;
-            this.#loading = false;
+        this.#loading = false;
+
+        if (res.ok) {
+            this.#listing = res.value;
             this.#error = undefined;
-        } catch (error) {
-            if (seq !== this.#browseSeq) {
-                return;
-            }
-
-            this.#loading = false;
-            this.#error = (error as Error).message;
+        } else {
+            this.#error = (res.error as Error).message;
         }
 
         this.#onRender();

@@ -16,6 +16,7 @@ import { ScrollableList } from "./list-view.ts";
 import { Live } from "./live.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
+import type { Scope } from "./scope.ts";
 import { type SessionView, type SubagentSummary, transcriptParts } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 import { TranscriptView } from "./transcript.ts";
@@ -249,6 +250,7 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     constructor(options: {
         client: PocketTransport;
         agent: SubagentSummary;
+        scope?: Scope;
         onOpenSession?: () => void;
         onClose: () => void;
         onRender: () => void;
@@ -267,6 +269,7 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
         this.#live = new Live(options.client);
         this.#live.onChange = () => this.#onRender();
         this.#live.open(options.agent.conversationId);
+        options.scope?.onClose(() => this.dispose());
     }
 
     dispose(): void {

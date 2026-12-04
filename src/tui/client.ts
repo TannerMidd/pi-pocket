@@ -243,55 +243,73 @@ export class PocketClient {
             attachments?: UploadedAttachment[];
             inlineFiles?: boolean;
         } = {},
+        signal?: AbortSignal,
     ): Promise<{ submissionId: number }> {
-        const answer = await this.api(`c/${session}/submit`, {
-            text,
-            requestId,
-            ...(options.mode === undefined ? {} : { mode: options.mode }),
-            ...(options.attachments === undefined || options.attachments.length === 0
-                ? {}
-                : { attachments: options.attachments }),
-            ...(options.inlineFiles === undefined ? {} : { inlineFiles: options.inlineFiles }),
-        });
+        const answer = await this.api(
+            `c/${session}/submit`,
+            {
+                text,
+                requestId,
+                ...(options.mode === undefined ? {} : { mode: options.mode }),
+                ...(options.attachments === undefined || options.attachments.length === 0
+                    ? {}
+                    : { attachments: options.attachments }),
+                ...(options.inlineFiles === undefined ? {} : { inlineFiles: options.inlineFiles }),
+            },
+            signal,
+        );
 
         return requireReceipt<{ submissionId: number }>(answer, "submissionId");
     }
 
     /** Stop the run in `session`. */
-    stop(session: number): Promise<unknown> {
-        return this.api(`c/${session}/abort`, {});
+    stop(session: number, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/abort`, {}, signal);
     }
 
     /** Allow or decline a call that waits, or answer an ask's card with `values`. */
-    answer(id: string, allow: boolean, values?: Record<string, string>): Promise<unknown> {
+    answer(
+        id: string,
+        allow: boolean,
+        values?: Record<string, string>,
+        signal?: AbortSignal,
+    ): Promise<unknown> {
         const path = id.split("/").map(encodeURIComponent).join("/");
 
-        return this.api(`approvals/${path}`, {
-            allow,
-            source: "app",
-            ...(values === undefined ? {} : { values }),
-        });
+        return this.api(
+            `approvals/${path}`,
+            {
+                allow,
+                source: "app",
+                ...(values === undefined ? {} : { values }),
+            },
+            signal,
+        );
     }
 
     /** Start a new session in `cwd` (same route as the web app's New session sheet). */
-    createSession(options: {
-        cwd?: string;
-        title?: string;
-        worktree?: boolean;
-    }): Promise<{ id: number; title?: string; cwd: string }> {
-        return this.api("sessions", options);
+    createSession(
+        options: {
+            cwd?: string;
+            title?: string;
+            worktree?: boolean;
+        },
+        signal?: AbortSignal,
+    ): Promise<{ id: number; title?: string; cwd: string }> {
+        return this.api("sessions", options, signal);
     }
 
     /** Rename or archive/unarchive a session. */
     updateSession(
         session: number,
         patch: { title?: string; archived?: boolean },
+        signal?: AbortSignal,
     ): Promise<{ ok: boolean; repeating?: number }> {
-        return this.api(`sessions/${session}`, patch);
+        return this.api(`sessions/${session}`, patch, signal);
     }
 
     /** Browse folders and fetch recent folders from the server. */
-    listFolders(path?: string, hidden = false): Promise<FolderListing> {
+    listFolders(path?: string, hidden = false, signal?: AbortSignal): Promise<FolderListing> {
         const params = new URLSearchParams();
 
         if (path !== undefined && path !== "") {
@@ -304,7 +322,7 @@ export class PocketClient {
 
         const qs = params.toString();
 
-        return this.api(`fs${qs === "" ? "" : `?${qs}`}`);
+        return this.api(`fs${qs === "" ? "" : `?${qs}`}`, undefined, signal);
     }
 
     /** Change model, thinking level, or folder for `session`. */
@@ -315,21 +333,23 @@ export class PocketClient {
             thinkingLevel?: string;
             cwd?: string;
         },
+        signal?: AbortSignal,
     ): Promise<unknown> {
-        return this.api(`c/${session}/configure`, patch);
+        return this.api(`c/${session}/configure`, patch, signal);
     }
 
     /** Withdraw a queued message from `session`. */
-    withdrawQueued(session: number, submissionId: number): Promise<unknown> {
-        return this.api(`c/${session}/withdraw`, { submissionId });
+    withdrawQueued(session: number, submissionId: number, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/withdraw`, { submissionId }, signal);
     }
 
     /** Pull a queued message back into the composer for editing. */
     editQueued(
         session: number,
         submissionId: number,
+        signal?: AbortSignal,
     ): Promise<{ text: string; attachments?: UploadedAttachment[] }> {
-        return this.api(`c/${session}/edit-queued`, { submissionId });
+        return this.api(`c/${session}/edit-queued`, { submissionId }, signal);
     }
 
     /** Change a queued message's delivery mode (`steer` or `followUp`). */
@@ -337,8 +357,9 @@ export class PocketClient {
         session: number,
         submissionId: number,
         mode: "steer" | "followUp",
+        signal?: AbortSignal,
     ): Promise<unknown> {
-        return this.api(`c/${session}/move`, { submissionId, mode });
+        return this.api(`c/${session}/move`, { submissionId, mode }, signal);
     }
 
     /** Act on messages held by a Stop (`send`, `drop`, or `edit`). */
@@ -346,11 +367,16 @@ export class PocketClient {
         session: number,
         action: "send" | "drop" | "edit",
         key?: string,
+        signal?: AbortSignal,
     ): Promise<{ text?: string; attachments?: UploadedAttachment[]; sent?: number; ok?: boolean }> {
-        return this.api(`c/${session}/held`, {
-            action,
-            ...(key === undefined ? {} : { key }),
-        });
+        return this.api(
+            `c/${session}/held`,
+            {
+                action,
+                ...(key === undefined ? {} : { key }),
+            },
+            signal,
+        );
     }
 
     /** Run a `!` (context: true) or `!!` (context: false) shell command in `session`. */
@@ -359,22 +385,28 @@ export class PocketClient {
         command: string,
         context: boolean,
         requestId: string = randomUUID(),
+        signal?: AbortSignal,
     ): Promise<{ taskId: number }> {
-        const answer = await this.api(`c/${session}/shell`, { command, context, requestId });
+        const answer = await this.api(
+            `c/${session}/shell`,
+            { command, context, requestId },
+            signal,
+        );
 
         return requireReceipt<{ taskId: number }>(answer, "taskId");
     }
 
     /** Stop a running `!` / `!!` shell task in `session` (finding 26: distinct from stopping Pi). */
-    stopShell(session: number, taskId: number): Promise<{ ok: boolean }> {
-        return this.api(`c/${session}/shell/${taskId}/stop`, {});
+    stopShell(session: number, taskId: number, signal?: AbortSignal): Promise<{ ok: boolean }> {
+        return this.api(`c/${session}/shell/${taskId}/stop`, {}, signal);
     }
 
     /** Fetch prompt templates and skills for `session`. */
     prompts(
         session: number,
+        signal?: AbortSignal,
     ): Promise<{ name: string; description: string; argumentHint?: string; skill?: boolean }[]> {
-        return this.api(`c/${session}/prompts`);
+        return this.api(`c/${session}/prompts`, undefined, signal);
     }
 
     /** Run an extension slash command in `session` (finding 15: sends `commandId` and checks `taskId` receipt). */
@@ -383,12 +415,17 @@ export class PocketClient {
         commandId: string,
         args: string,
         requestId: string = randomUUID(),
+        signal?: AbortSignal,
     ): Promise<{ taskId: number; type?: string; level?: string; message?: string }> {
-        const answer = await this.api(`c/${session}/extension-commands`, {
-            commandId,
-            args,
-            requestId,
-        });
+        const answer = await this.api(
+            `c/${session}/extension-commands`,
+            {
+                commandId,
+                args,
+                requestId,
+            },
+            signal,
+        );
 
         return requireReceipt<{ taskId: number; type?: string; level?: string; message?: string }>(
             answer,
@@ -400,45 +437,55 @@ export class PocketClient {
     files(
         session: number,
         since?: string,
+        signal?: AbortSignal,
     ): Promise<{ files?: string[]; truncated?: boolean; version: string; same?: boolean }> {
         const qs = since === undefined ? "" : `?since=${encodeURIComponent(since)}`;
 
-        return this.api(`c/${session}/files${qs}`);
+        return this.api(`c/${session}/files${qs}`, undefined, signal);
     }
 
     /** Compact the session context. */
-    compact(session: number, instructions?: string): Promise<unknown> {
-        return this.api(`c/${session}/compact`, instructions === undefined ? {} : { instructions });
+    compact(session: number, instructions?: string, signal?: AbortSignal): Promise<unknown> {
+        return this.api(
+            `c/${session}/compact`,
+            instructions === undefined ? {} : { instructions },
+            signal,
+        );
     }
 
     /** Start a fresh context in `session`. */
-    reset(session: number, note?: string): Promise<unknown> {
-        return this.api(`c/${session}/reset`, note === undefined ? {} : { note });
+    reset(session: number, note?: string, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/reset`, note === undefined ? {} : { note }, signal);
     }
 
     /** Toggle plan mode in `session`. */
-    setPlan(session: number, on: boolean): Promise<unknown> {
-        return this.api(`c/${session}/plan`, { on });
+    setPlan(session: number, on: boolean, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/plan`, { on }, signal);
     }
 
     /** Set session instructions for Pi. */
-    setInstructions(session: number, text: string): Promise<unknown> {
-        return this.api(`c/${session}/instructions`, { text });
+    setInstructions(session: number, text: string, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/instructions`, { text }, signal);
     }
 
     /** Set a `/until` goal check command. */
-    setGoal(session: number, command: string): Promise<unknown> {
-        return this.api(`c/${session}/goal`, { command });
+    setGoal(session: number, command: string, signal?: AbortSignal): Promise<unknown> {
+        return this.api(`c/${session}/goal`, { command }, signal);
     }
 
     /** Load earlier entries of the active context before `before` (protocol 4/5 paging). */
-    loadEarlier(session: number, before: number, rows = 80): Promise<unknown[]> {
-        return this.api(`c/${session}/context?before=${before}&rows=${rows}`);
+    loadEarlier(
+        session: number,
+        before: number,
+        rows = 80,
+        signal?: AbortSignal,
+    ): Promise<unknown[]> {
+        return this.api(`c/${session}/context?before=${before}&rows=${rows}`, undefined, signal);
     }
 
     /** List background tasks in `session`. */
-    backgroundTasks(session: number): Promise<{ tasks: BackgroundTask[] }> {
-        return this.api(`c/${session}/background`);
+    backgroundTasks(session: number, signal?: AbortSignal): Promise<{ tasks: BackgroundTask[] }> {
+        return this.api(`c/${session}/background`, undefined, signal);
     }
 
     /** Read output of a background task in `session`. */
@@ -446,20 +493,31 @@ export class PocketClient {
         session: number,
         taskId: string,
         chars = 3000,
+        signal?: AbortSignal,
     ): Promise<{ text: string; from: number; to: number; skipped?: boolean }> {
         return this.api(
             `c/${session}/background/${encodeURIComponent(taskId)}/output?chars=${chars}`,
+            undefined,
+            signal,
         );
     }
 
     /** Stop a running background task in `session`. */
-    stopBackgroundTask(session: number, taskId: string | number): Promise<{ ok: boolean }> {
-        return this.api(`c/${session}/background/${encodeURIComponent(String(taskId))}/stop`, {});
+    stopBackgroundTask(
+        session: number,
+        taskId: string | number,
+        signal?: AbortSignal,
+    ): Promise<{ ok: boolean }> {
+        return this.api(
+            `c/${session}/background/${encodeURIComponent(String(taskId))}/stop`,
+            {},
+            signal,
+        );
     }
 
     /** Report typing indicator (`"pi"` or `null`) for `session`. */
-    setTyping(session: number, where: "pi" | null): Promise<{ ok: boolean }> {
-        return this.api(`c/${session}/typing`, { where });
+    setTyping(session: number, where: "pi" | null, signal?: AbortSignal): Promise<{ ok: boolean }> {
+        return this.api(`c/${session}/typing`, { where }, signal);
     }
 
     /** Upload a local file as an attachment for `session`. */

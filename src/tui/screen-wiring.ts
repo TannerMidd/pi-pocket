@@ -130,15 +130,29 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
     card.onAnswer = (approval, allow, values) => void actions.answer(approval, allow, values);
 
     card.onSelectChange = () => {
+        cb.bumpFocusGeneration();
         refs.updateFooter();
         tui.requestRender();
     };
 
     card.onLeave = () => {
+        card.clearReviewed();
         cb.bumpFocusGeneration();
         tui.setFocus(composer.editor);
         refs.updateFooter();
         tui.requestRender();
+    };
+
+    // Finding 64: when a modal closes and the previously reviewed approval ID was replaced or gone,
+    // return focus to the composer so no decision is possible until a fresh explicit review action.
+    refs.overlays.onAfterClose = () => {
+        if (!refs.overlays.open && tui.getFocusedComponent() === card && !card.isReviewed) {
+            cb.bumpFocusGeneration();
+            tui.setFocus(composer.editor);
+            cb.refreshStatusStrip();
+            refs.updateFooter();
+            tui.requestRender();
+        }
     };
 
     tui.addInputListener((data) => cb.handleKey(data));
@@ -219,6 +233,7 @@ export function syncSessionViewState(
     }
 
     const prevCardId = card.approval?.id;
+    const prevReviewedId = card.reviewedApprovalId;
     const cardWasFocused = !overlays.open && tui.getFocusedComponent() === card;
 
     card.showAll(approvals, {
@@ -227,9 +242,16 @@ export function syncSessionViewState(
         approvalRule: state.server?.approvalRule,
     });
     const waiting = card.approval;
+    const replacedReviewed = prevReviewedId !== undefined && waiting?.id !== prevReviewedId;
 
-    if (cardWasFocused && prevCardId !== undefined && waiting?.id !== prevCardId) {
-        tui.setFocus(composer.editor);
+    if (
+        replacedReviewed ||
+        (cardWasFocused && prevCardId !== undefined && waiting?.id !== prevCardId)
+    ) {
+        if (cardWasFocused) {
+            tui.setFocus(composer.editor);
+        }
+
         cardFor = waiting?.id;
 
         if (waiting !== undefined) {
