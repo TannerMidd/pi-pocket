@@ -1,0 +1,754 @@
+.agy-sheet {
+    display: grid;
+    gap: 14px;
+}
+
+.agy-sheet p {
+    margin: 0;
+}
+
+.agy-section {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.agy-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.agy-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-row select,
+.agy-row input {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.agy-number {
+    width: 96px;
+}
+
+.agy-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.agy-runs {
+    display: grid;
+    gap: 8px;
+}
+
+.agy-run {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+}
+
+.agy-run-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-run-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.agy-badge {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+}
+
+.agy-badge-running {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.agy-badge-ok {
+    color: var(--ok);
+}
+
+.agy-badge-err {
+    color: var(--err);
+}
+
+/* The run viewer: a virtual agy TUI, in the app's own colors (light themes too). */
+/* The viewer fills the sheet: the sheet's own safe-area padding comes off its height, not the toolbar. */
+.sheet:has(> .sheet-body > .agt) {
+    height: 92dvh;
+    max-height: 92dvh;
+}
+
+@media (min-width: 700px) {
+    .sheet:has(> .sheet-body > .agt) {
+        height: min(92dvh, 1024px);
+    }
+}
+
+.sheet-body:has(> .agt) {
+    padding: 0;
+    overflow: hidden;
+}
+
+.agt {
+    --agt-size: 12px;
+    --agt-pad: 12px;
+    --agt-tap: 44px;
+
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--code-bg);
+    color: var(--body);
+    font-family: var(--mono);
+    font-size: var(--agt-size);
+    line-height: 1.65;
+}
+
+@media (min-width: 700px) {
+    .agt {
+        --agt-size: 13px;
+        --agt-pad: 16px;
+    }
+}
+
+.agt-loading {
+    align-items: center;
+    justify-content: center;
+}
+
+.agt-screen {
+    flex: 1;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px var(--agt-pad) 16px;
+}
+
+.agt-screen:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+}
+
+/* Lines are drawn from templates, whose own line breaks are not text: only a line of one string keeps its breaks. */
+.agt-ln {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.agt-pre {
+    white-space: pre-wrap;
+}
+
+.agt-dim {
+    color: var(--muted);
+}
+
+.agt-br {
+    color: var(--text);
+}
+
+.agt-g {
+    color: var(--ok);
+}
+
+.agt-r {
+    color: var(--err);
+}
+
+.agt-y {
+    color: var(--warn);
+}
+
+.agt-m {
+    color: var(--spark);
+}
+
+.agt-c {
+    color: var(--o-cyan);
+}
+
+.agt-b {
+    color: var(--accent);
+}
+
+.agt-o {
+    color: var(--brand);
+}
+
+/* The run's name stays at the top while the steps scroll under it. */
+.agt-banner {
+    flex: none;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 10px;
+    padding: 6px 10px;
+    margin: 10px var(--agt-pad) 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+}
+
+.agt-logo {
+    grid-row: span 2;
+    color: var(--spark);
+    font-weight: 700;
+}
+
+.agt-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.agt-user {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 8px;
+    margin-bottom: 6px;
+}
+
+.agt-pr {
+    color: var(--accent);
+    font-weight: 700;
+}
+
+.agt-user .agt-txt {
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.agt-clip {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.agt-more,
+.agt-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--agt-tap);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+}
+
+.agt-link {
+    min-height: 0;
+    text-decoration: underline;
+}
+
+.agt-more:hover,
+.agt-link:hover {
+    color: var(--text);
+}
+
+.agt-blk {
+    margin: 2px 0;
+}
+
+.agt-hdr {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: var(--agt-tap);
+    margin: 0;
+    padding: 4px;
+    border: 0;
+    border-radius: var(--r-row);
+    background: transparent;
+    color: var(--body);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.agt-hdr:hover {
+    background: var(--hover);
+}
+
+.agt-hdr:focus-visible,
+.agt-key:focus-visible,
+.agt-fold:focus-visible,
+.agt-more:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.agt-tw {
+    flex: none;
+    width: 1ch;
+    color: var(--muted);
+}
+
+.agt-mk {
+    flex: none;
+}
+
+.agt-nm {
+    flex: none;
+    color: var(--o-cyan);
+    font-weight: 600;
+}
+
+.agt-ar {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.agt-rt {
+    flex: none;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.agt-body {
+    margin: 0 0 4px 16px;
+    padding-left: 12px;
+    border-left: 1px solid var(--line-strong);
+}
+
+.agt-under {
+    padding-left: 24px;
+}
+
+.agt-akey {
+    color: var(--muted);
+}
+
+.agt-out {
+    margin: 2px 0;
+    max-height: 360px;
+    overflow: auto;
+    color: var(--muted);
+    font: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.agt-diff {
+    margin: 2px 0;
+    overflow-x: auto;
+}
+
+.agt-dl {
+    min-width: max-content;
+    white-space: pre;
+}
+
+.agt-dl.a {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.agt-dl.d {
+    background: var(--err-soft);
+    color: var(--err);
+}
+
+.agt-dl.h {
+    color: var(--o-cyan);
+}
+
+.agt-note {
+    margin-top: 4px;
+    white-space: normal;
+}
+
+.agt-say-wrap {
+    margin: 8px 0;
+}
+
+.agt-say {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 8px;
+}
+
+.agt-dia {
+    color: var(--accent);
+}
+
+.agt-say .agt-txt {
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.agt-strike {
+    text-decoration: line-through;
+}
+
+.agt-thought {
+    color: var(--spark);
+    font-style: italic;
+}
+
+.agt-spin::before {
+    content: "⠋";
+    display: inline-block;
+    animation: agt-braille 0.8s steps(1) infinite;
+}
+
+@keyframes agt-braille {
+    0% {
+        content: "⠋";
+    }
+    12% {
+        content: "⠙";
+    }
+    25% {
+        content: "⠹";
+    }
+    37% {
+        content: "⠸";
+    }
+    50% {
+        content: "⠼";
+    }
+    62% {
+        content: "⠴";
+    }
+    75% {
+        content: "⠦";
+    }
+    87% {
+        content: "⠧";
+    }
+}
+
+.agt-cursor {
+    display: inline-block;
+    width: 1ch;
+    height: 1.1em;
+    margin-left: 1px;
+    vertical-align: text-bottom;
+    background: var(--body);
+    animation: agt-blink 1s steps(1) infinite;
+}
+
+@keyframes agt-blink {
+    50% {
+        opacity: 0;
+    }
+}
+
+.agt-fold,
+.agt-gone {
+    display: block;
+    width: 100%;
+    min-height: var(--agt-tap);
+    margin: 8px 0;
+    padding: 4px 8px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--r-row);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    text-align: left;
+}
+
+.agt-fold {
+    cursor: pointer;
+}
+
+.agt-fold:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.agt-gone {
+    display: flex;
+    align-items: center;
+    border-color: var(--warn-line);
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.agt-box {
+    position: relative;
+    margin: 16px 0 8px;
+    padding: 16px 12px 12px;
+    border: 1px solid var(--ok);
+    border-radius: var(--r-row);
+}
+
+.agt-box.err {
+    border-color: var(--err);
+}
+
+.agt-box.warn {
+    border-color: var(--warn);
+}
+
+.agt-legend {
+    position: absolute;
+    top: -0.85em;
+    left: 8px;
+    padding: 0 4px;
+    background: var(--code-bg);
+    color: var(--ok);
+    font-weight: 700;
+}
+
+.agt-box.err .agt-legend {
+    color: var(--err);
+}
+
+.agt-box.warn .agt-legend {
+    color: var(--warn);
+}
+
+.agt-box h4 {
+    margin: 12px 0 4px;
+    color: var(--warn);
+    font-size: inherit;
+    font-weight: 600;
+}
+
+.agt-kv {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 8px;
+    overflow-wrap: anywhere;
+}
+
+.agt-raw .agt-out {
+    max-height: none;
+    color: var(--body);
+}
+
+.agt-foot {
+    display: grid;
+    gap: 6px;
+    padding: 8px var(--agt-pad);
+    border-top: 1px solid var(--hair);
+    background: var(--code-bg);
+}
+
+.agt-prompt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--agt-tap);
+    padding: 0 4px 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-row);
+}
+
+.agt-prompt:focus-within {
+    border-color: var(--accent);
+}
+
+.agt-prompt input {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--agt-tap);
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: var(--agt-size);
+    outline: none;
+    box-shadow: none;
+    padding: 0;
+}
+
+.agt-prompt input::placeholder {
+    color: var(--muted);
+}
+
+.agt-prompt.off {
+    overflow: hidden;
+}
+
+.agt-prompt.off .agt-dim {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 699px) {
+    /* 16px keeps a phone from zooming in on the field. */
+    .agt-prompt input {
+        font-size: 16px;
+    }
+}
+
+.agt-sline {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 12px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.agt-sl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+}
+
+.agt-state.ok {
+    color: var(--ok);
+}
+
+.agt-state.warn {
+    color: var(--warn);
+}
+
+.agt-state.err {
+    color: var(--err);
+}
+
+.agt-state.spark {
+    color: var(--spark);
+}
+
+.agt-keys {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.agt-inbox {
+    margin-top: 12px;
+}
+
+.agt-key {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--agt-tap);
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-row);
+    background: var(--panel);
+    color: var(--body);
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.agt-key:hover {
+    background: var(--raised);
+    color: var(--text);
+}
+
+.agt-key:active {
+    background: var(--pressed);
+}
+
+.agt-key[aria-pressed="true"] {
+    border-color: var(--accent-line);
+    color: var(--accent);
+}
+
+.agt-key kbd {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10.5px;
+}
+
+@media (pointer: coarse), (max-width: 699px) {
+    .agt-key kbd {
+        display: none;
+    }
+}
+
+/* A phone: the keys fit in a row, and wrap on a narrower one rather than run off its edge. */
+@media (max-width: 699px) {
+    .agt-keys {
+        flex-wrap: wrap;
+    }
+
+    .agt-key {
+        padding: 0 9px;
+    }
+}
+
+.agt-key.stop {
+    border-color: var(--err-line);
+    color: var(--err);
+}
+
+.agt-key.stop.armed {
+    background: var(--err-soft);
+}
+
+.agt-key:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+}
+
+.agt-jump {
+    position: absolute;
+    right: var(--agt-pad);
+    bottom: 150px;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--agt-tap);
+    padding: 0 12px;
+    border: 1px solid var(--accent);
+    border-radius: var(--r-row);
+    background: var(--code-bg);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+    box-shadow: var(--shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .agt-spin::before {
+        content: "⠿";
+        animation: none;
+    }
+
+    .agt-cursor {
+        animation: none;
+    }
+}
+
+:root[data-motion="reduced"] .agt-spin::before {
+    content: "⠿";
+    animation: none;
+}

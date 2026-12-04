@@ -28,5 +28,17 @@
             "type": "image/png",
             "purpose": "maskable"
         }
+    ],
+    "shortcuts": [
+        {
+            "name": "Talk to PiP",
+            "short_name": "Talk to PiP",
+            "description": "Open Assistant mode to speak to PiP",
+            "url": "/?assistant=1",
+            "icons": [
+                { "src": "/icon-assistant-96.png", "sizes": "96x96", "type": "image/png" },
+                { "src": "/icon-assistant.svg", "sizes": "any", "type": "image/svg+xml" }
+            ]
+        }
     ]
 }

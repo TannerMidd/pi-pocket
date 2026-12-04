@@ -73,6 +73,53 @@ export default function (_host, web) {
 	web.route("POST", "steer", () => ({ ok: true }), { access: "steer" });
 	web.route("GET", "leaky", () => { throw Object.assign(new Error("Incorrect API key sk-123"), { status: 401 }); }, { access: "view" });
 	web.route("GET", "broken", () => { throw new Error("a secret detail"); }, { access: "view" });
+	web.route("GET", "json-empty", () => undefined, { access: "view" });
+	web.route("GET", "stream-headers", () => {
+		const enc = new TextEncoder();
+		const stream = new ReadableStream({
+			start(controller) {
+				controller.enqueue(enc.encode("hello "));
+				controller.enqueue(enc.encode("stream"));
+				controller.close();
+			},
+		});
+		return new Response(stream, {
+			status: 200,
+			headers: {
+				"content-type": "text/plain; charset=utf-8",
+				"content-disposition": 'attachment; filename="reply.txt"',
+				"cache-control": "private, max-age=60",
+				"x-sample-rate": "24000",
+				"x-content-type-options": "sniff",
+				"www-authenticate": 'Basic realm="pocket"',
+				"clear-site-data": '"cookies"',
+				location: "https://evil.example/",
+				"content-length": "999999",
+				"content-encoding": "gzip",
+				"set-cookie": "session=hijacked",
+			},
+		});
+	});
+	web.route("GET", "stream-redirect", () => new Response(null, {
+		status: 302,
+		headers: { location: "https://evil.example/login" },
+	}), { access: "view" });
+	web.route("GET", "stream-error", () => {
+		const enc = new TextEncoder();
+		let step = 0;
+		const stream = new ReadableStream({
+			async pull(controller) {
+				if (step === 0) {
+					step = 1;
+					controller.enqueue(enc.encode("chunk-1"));
+					return;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				controller.error(new Error("boom mid-stream"));
+			},
+		});
+		return new Response(stream, { status: 200, headers: { "content-type": "text/plain" } });
+	});
 	web.client("panel-web", { access: "view" });
 	web.onDispose(() => { globalThis.panelGone = (globalThis.panelGone ?? 0) + 1; });
 	globalThis.panelWeb = web;
@@ -951,4 +998,101 @@ test("human starts recheck the allowed model after model checks", async (t) => {
     );
 
     assert.equal(answer.status, 403);
+});
+
+test("streamed Response routes filter headers, refuse 3xx redirects, close cleanly on mid-stream error, and keep JSON routes unchanged", async () => {
+    writeFileSync(join(dropIns, "panel.ts"), panel(3));
+    await app.setExtensionEnabled(owner(app), "panel.ts", true);
+
+    try {
+        // Header allowlist: only content-type, content-disposition, cache-control, and x-* (preserving nosniff) pass.
+        const streamed = await call("owner", "/api/x/panel/stream-headers");
+
+        assert.equal(streamed.status, 200);
+        assert.equal(streamed.data, "hello stream");
+        assert.equal(streamed.headers.get("content-type"), "text/plain; charset=utf-8");
+        assert.equal(
+            streamed.headers.get("content-disposition"),
+            'attachment; filename="reply.txt"',
+        );
+        assert.equal(streamed.headers.get("cache-control"), "private, max-age=60");
+        assert.equal(streamed.headers.get("x-sample-rate"), "24000");
+        assert.equal(streamed.headers.get("x-content-type-options"), "nosniff");
+
+        for (const blocked of [
+            "www-authenticate",
+            "clear-site-data",
+            "location",
+            "content-length",
+            "content-encoding",
+            "set-cookie",
+        ]) {
+            assert.equal(streamed.headers.get(blocked), null, `${blocked} must be stripped`);
+        }
+
+        // 3xx redirect responses are refused with a 500 (owner sees why; non-owner gets generic notice, never Location).
+        const ownerRedirect = await fetch(`${base}/api/x/panel/stream-redirect`, {
+            redirect: "manual",
+            headers: {
+                authorization: `Bearer ${people.owner!.token}`,
+                "x-pocket": "1",
+            },
+        });
+
+        assert.equal(ownerRedirect.status, 500);
+        assert.equal(ownerRedirect.headers.get("location"), null);
+        assert.match(JSON.stringify(await ownerRedirect.json()), /panel\.ts.*302|redirect.*302/i);
+
+        const guestRedirect = await fetch(`${base}/api/x/panel/stream-redirect`, {
+            redirect: "manual",
+            headers: {
+                authorization: `Bearer ${people.Gale!.token}`,
+                "x-pocket": "1",
+            },
+        });
+
+        assert.equal(guestRedirect.status, 500);
+        assert.equal(guestRedirect.headers.get("location"), null);
+        assert.deepEqual(await guestRedirect.json(), { error: "The extension failed to answer." });
+
+        // Error mid-stream: client receives the first chunk, then the connection closes with an error, and the server survives.
+        const brokenStream = await fetch(`${base}/api/x/panel/stream-error`, {
+            headers: {
+                authorization: `Bearer ${people.owner!.token}`,
+                "x-pocket": "1",
+            },
+        });
+
+        assert.equal(brokenStream.status, 200);
+        const reader = brokenStream.body!.getReader();
+        const decoder = new TextDecoder();
+        const first = await reader.read();
+
+        assert.equal(first.done, false);
+        assert.equal(decoder.decode(first.value), "chunk-1");
+        await assert.rejects(async () => {
+            for (;;) {
+                const next = await reader.read();
+
+                if (next.done) {
+                    break;
+                }
+            }
+        });
+
+        // Server survives and ordinary JSON routes remain unchanged.
+        const statusAfter = await call("owner", "/api/x/panel/status");
+
+        assert.equal(statusAfter.status, 200);
+        assert.equal(statusAfter.headers.get("content-type"), "application/json");
+        assert.deepEqual(statusAfter.data, { version: 3 });
+
+        const emptyJson = await call("owner", "/api/x/panel/json-empty");
+
+        assert.equal(emptyJson.status, 200);
+        assert.equal(emptyJson.headers.get("content-type"), "application/json");
+        assert.deepEqual(emptyJson.data, {});
+    } finally {
+        await app.setExtensionEnabled(owner(app), "panel.ts", false);
+    }
 });

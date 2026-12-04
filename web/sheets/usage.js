@@ -1,6 +1,6 @@
 // Usage: how much of each provider's limits remains, from its last response (the owner's `usage` events) or checked on
 // demand for subscription providers when opened. A popover above the status line on wide screens, a bottom sheet on
-// phones. The status line's item (`core:usage`, composer.js) and the model sheet's row open it.
+// phones. The status line's item (`core:usage`, status-line.js) and the model sheet's row open it.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, openSheet, serverClockOffset, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";

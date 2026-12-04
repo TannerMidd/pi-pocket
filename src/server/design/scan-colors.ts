@@ -22,8 +22,6 @@ export const slug = (text: string) =>
         .replace(/^-+|-+$/g, "")
         .slice(0, 64);
 
-export const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
-
 export function hexOf(text: string | undefined): string | undefined {
     const color = text === undefined ? undefined : parseColor(text);
 

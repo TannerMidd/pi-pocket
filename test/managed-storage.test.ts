@@ -169,6 +169,71 @@ test("unavailable birth times do not count as persistent identity or a detected 
     }
 });
 
+/** Stats as one platform shows them: `android` reports the change time as the birth time. */
+function birthTimes(t: TestContext, mode: () => string, replaced?: string) {
+    const original = fs.lstatSync;
+    let clock = 1n;
+    const mock = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof original>) => {
+        const stat = original(...args);
+
+        if (stat && "birthtimeNs" in stat) {
+            if (mode() === "android") {
+                stat.ctimeNs = stat.birthtimeNs = clock++;
+            } else {
+                stat.birthtimeNs += mode() === "replaced" && args[0] === replaced ? 7n : 0n;
+                stat.ctimeNs = stat.birthtimeNs + (mode() === "fresh" ? 0n : 1n);
+            }
+        }
+
+        return stat;
+    });
+
+    syncBuiltinESMExports();
+    t.after(() => {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+    });
+}
+
+test("a birth time that follows the change time keeps live pins without a persistent proof", (t) => {
+    const data = fixture(t);
+
+    birthTimes(t, () => "android");
+    mkdirSync(data);
+    const storage = new ManagedStorage(data);
+
+    assert.equal(storage.uploadFolder(12, true), join(data, "uploads", "12"));
+    assert.equal(storage.uploadFolder(13, true), join(data, "uploads", "13"));
+    assert.equal(storage.uploadFolder(12), join(data, "uploads", "12"));
+    assert.equal(storage.capture("uploads", "12").state, "unknown");
+});
+
+test("a pin taken before its device shows birth times gains only the birth time it saw", (t) => {
+    const data = fixture(t);
+    const folder = join(data, "uploads", "12");
+    let mode = "fresh";
+
+    birthTimes(t, () => mode, folder);
+    mkdirSync(data);
+    const storage = new ManagedStorage(data);
+
+    assert.equal(storage.uploadFolder(12, true), folder);
+    assert.equal(storage.capture("uploads", "12").state, "unknown");
+    const other = new ManagedStorage(data);
+    const late = new ManagedStorage(data);
+
+    mode = "proven";
+    const proof = storage.capture("uploads", "12");
+
+    assert.equal(proof.state, "verified");
+    assert.equal(late.verifiedFolder("uploads", "12", proof), folder);
+    assert.equal(storage.uploadFolder(12), folder);
+
+    mode = "replaced";
+    assert.throws(() => other.uploadFolder(12), /expected/);
+    assert.throws(() => storage.uploadFolder(12), /expected/);
+});
+
 test("legacy and malformed proofs cannot even confirm absence", (t) => {
     const data = fixture(t);
 

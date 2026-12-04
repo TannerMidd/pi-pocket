@@ -1,6 +1,17 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    AssistantHost,
+    assistantEnabled,
+    closeAssistant,
+    handleAssistantBlur,
+    handleAssistantKeyDown,
+    handleAssistantKeyUp,
+    isAssistantOpen,
+    isAssistantShortcut,
+    openAssistant,
+} from "./assistant-mode.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
@@ -669,8 +680,9 @@ function App() {
         />
         <${QuoteReplyButton} />
         <${LauncherHost} />
-        <${Notices} />
-    </div>`;
+    </div>
+    <${AssistantHost} />
+    <${Notices} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
@@ -710,6 +722,13 @@ document.addEventListener("pointerover", focusWindow, true);
 document.addEventListener("pointerdown", focusWindow, true);
 document.addEventListener("focusin", focusWindow, true);
 
+/** What Option+1…9 types on a Mac's US and ABC layouts. */
+const OPTION_DIGITS = ["¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
+/**
+ * Whether an Option digit here typed another sign than `OPTION_DIGITS`: a layout such as British shares some signs
+ * (`¡`) but not others (`#`), so from then on a session opened by number leaves its message box unfocused.
+ */
+let otherOptionDigits = false;
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -731,6 +750,43 @@ function step(by) {
     navigate(next);
 }
 
+/** Whether the keys go to App settings' Shortcut field, which records them instead. */
+const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"]') != null;
+
+// Assistant mode's shortcut, before any field, button, or list sees the keys (capture): a combination it allows, such
+// as Alt+Enter or Ctrl+Alt+J, must not send a message or move a selection. Its own keys never go further.
+addEventListener(
+    "keydown",
+    (event) => {
+        if (event.isComposing || recordingKeys(event)) {
+            return;
+        }
+
+        if (!store.state.me) {
+            if (isAssistantShortcut(event)) {
+                console.debug("Assistant shortcut ignored: not signed in");
+            }
+
+            return;
+        }
+
+        if (handleAssistantKeyDown(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
+addEventListener(
+    "keyup",
+    (event) => {
+        if (!recordingKeys(event) && handleAssistantKeyUp(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
 addEventListener("keydown", (event) => {
     if (event.isComposing) {
         return;
@@ -745,6 +801,19 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
+        return;
+    }
+
+    // Esc always closes Assistant mode first (cancelling listening or stopping spoken replies).
+    if (event.key === "Escape" && isAssistantOpen()) {
+        event.preventDefault();
+        closeAssistant();
+
+        return;
+    }
+
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc ran above, its shortcut in capture).
+    if (isAssistantOpen()) {
         return;
     }
 
@@ -784,25 +853,49 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Option types characters on Apple keyboards, and AltGr does on many layouts: no Alt shortcuts there while typing.
-    const altTypes = event.getModifierState?.("AltGraph") || (APPLE && typingIn(event.target));
+    // Option types characters on Apple keyboards, and AltGr does on many layouts.
+    const altShortcut =
+        event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState?.("AltGraph");
+    const altTypes = APPLE && typingIn(event.target);
+    const digit = altShortcut && /^Digit([1-9])$/.exec(event.code);
+    const inBox =
+        event.target === document.activeElement &&
+        event.target instanceof HTMLTextAreaElement &&
+        event.target.matches(".composer textarea");
 
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !altTypes) {
-        const digit = /^Digit([1-9])$/.exec(event.code);
+    // In the Mac message box, take only an unshifted Option digit that names a session, and only where it types the
+    // US or ABC layout's sign (`OPTION_DIGITS`): other layouts type `#`, `@`, `[`, or `{` with it.
+    if (
+        digit &&
+        (!altTypes ||
+            (inBox &&
+                !event.shiftKey &&
+                event.keyCode !== 229 &&
+                event.key === OPTION_DIGITS[Number(digit[1]) - 1]))
+    ) {
+        const session = workspaceOrder()[Number(digit[1]) - 1];
 
-        if (digit) {
-            const session = workspaceOrder()[Number(digit[1]) - 1];
-
+        if (session || !altTypes) {
             event.preventDefault();
 
             if (session) {
-                openingByAlt(session.id);
+                // Where Option+digit types another sign, the box cannot take the next one: leave it unfocused.
+                if (event.key !== OPTION_DIGITS[Number(digit[1]) - 1] && !event.shiftKey) {
+                    otherOptionDigits = true;
+                }
+
+                if (otherOptionDigits) {
+                    openingByAlt(session.id);
+                }
+
                 navigate(session.id);
             }
 
             return;
         }
+    }
 
+    if (altShortcut && !altTypes) {
         if (event.code === "ArrowDown" || event.code === "ArrowUp") {
             event.preventDefault();
             step(event.code === "ArrowDown" ? 1 : -1);
@@ -964,8 +1057,15 @@ function stopOnSecondEscape() {
 
 const altUp = () => delete document.documentElement.dataset.alt;
 
-addEventListener("keyup", (event) => event.key === "Alt" && altUp());
-addEventListener("blur", altUp);
+addEventListener("keyup", (event) => {
+    if (event.key === "Alt") {
+        altUp();
+    }
+});
+addEventListener("blur", () => {
+    altUp();
+    handleAssistantBlur();
+});
 
 // The whole tree re-renders from the store; Preact's diff keeps that cheap. Batched per microtask.
 startTheme();
@@ -1038,6 +1138,37 @@ if (new URLSearchParams(location.search).has("pip")) {
             openPip();
         }
     });
+}
+
+// Home-screen shortcut: `/?assistant=1` opens Assistant mode ready (never listening without a gesture), then cleans
+// the parameter from the URL with `history.replaceState`.
+{
+    const params = new URLSearchParams(location.search);
+
+    if (params.has("assistant")) {
+        params.delete("assistant");
+        const nextSearch = params.toString();
+
+        replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
+
+        const openWhenReady = () => {
+            if (store.state.me && store.state.server) {
+                stop();
+
+                if (assistantEnabled()) {
+                    openAssistant();
+                } else if (pipAvailable()) {
+                    notify("info", "Assistant mode is turned off in App settings.");
+                } else {
+                    notify("info", "Assistant mode needs PiP.");
+                }
+            }
+        };
+
+        const stop = store.subscribe(openWhenReady);
+
+        openWhenReady();
+    }
 }
 
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).

@@ -8,7 +8,7 @@
  * Only the owner sees it (`PocketApp.usageFor`): the same people who may open the Providers sheet.
  */
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { responseFacts } from "./limits.ts";
+import { responseFacts, retryAfter } from "./limits.ts";
 
 /** A window is low under this many percent left. */
 export const LOW_AT = 15;
@@ -664,10 +664,10 @@ async function readBoundedText(response: Response, limit: number): Promise<strin
     return Buffer.concat(chunks).toString("utf8");
 }
 
-function retryAfterMs(headers: Headers, baseCooldownMs: number): number {
-    const millis = numberOf(headers.get("retry-after-ms") ?? undefined);
-    const seconds = numberOf(headers.get("retry-after") ?? undefined);
-    const ms = millis ?? (seconds === undefined ? undefined : seconds * 1000);
+/** How long a 429 asks to wait, read as limits.ts reads it (seconds, a date, or ms), and kept in bounds. */
+function retryAfterMs(headers: Headers, baseCooldownMs: number, now: number): number {
+    const at = retryAfter(Object.fromEntries(headers), now);
+    const ms = at === undefined ? undefined : at - now;
 
     if (ms === undefined || ms <= baseCooldownMs) {
         return baseCooldownMs;
@@ -839,7 +839,7 @@ export class UsageRefresher {
             }
 
             if (response.status === 429) {
-                const waitMs = retryAfterMs(response.headers, this.#cooldownMs);
+                const waitMs = retryAfterMs(response.headers, this.#cooldownMs, at);
 
                 this.#cooldownUntil.set(providerId, at + waitMs);
                 await response.body?.cancel().catch(() => {});

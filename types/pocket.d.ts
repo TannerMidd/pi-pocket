@@ -1552,6 +1552,9 @@ export interface ConversationWebRequest extends WebRequest {
 
 /**
  * Answers a route's requests. The value it returns goes back as JSON (`undefined` as `{}`).
+ * Since 0.32.0 (experimental), a handler can also return a Web `Response` to stream binary or chunked data; only
+ * `content-type`, `content-disposition`, `cache-control`, and `x-*` headers are forwarded and `3xx` statuses are
+ * refused with a `500`.
  * @since 0.14.0
  */
 export type WebHandler = (request: WebRequest) => unknown;
@@ -2526,8 +2529,8 @@ export type SessionActionSpec = (
      */
     access?: "steer" | "view";
     /**
-     * The name of one of the app's icons. Rows draw no buttons on hover (since 0.31.0): the action shows by its label
-     * in the row's menu, its long-press sheet, and the selection bar.
+     * The name of one of the app's icons. It draws on rows only with `row: true`: otherwise the action shows by its
+     * label in the row's menu, its long-press sheet, and the selection bar.
      * @since 0.20.0
      * @experimental
      */
@@ -2538,6 +2541,14 @@ export type SessionActionSpec = (
      * @experimental
      */
     iconPath?: string;
+    /**
+     * Also draws the action as a button with its icon at the right end of each session row, shown on hover or keyboard
+     * focus in the row (not on touch screens, where the long-press sheet has it). A row shows the first 2. Its `run`
+     * gets `[id]`, that row's session.
+     * @since 0.32.0
+     * @experimental
+     */
+    row?: boolean;
 };
 
 /**
@@ -2770,6 +2781,185 @@ export interface ComposerKeySpec {
      * @experimental
      */
     run: (box: ComposerBox) => unknown;
+}
+
+/**
+ * A recognizer for the mic in the message boxes, the session's and PiP's. While a module gives one, dictation uses it
+ * in place of the browser's own speech recognition, and the mic shows in browsers that have none.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationSpec {
+    /**
+     * The recognizer's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, for the mic's tooltip: "Dictate with <label>".
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Makes a new recognizer for one dictation.
+     * @since 0.32.0
+     * @experimental
+     */
+    recognition: () => DictationRecognition;
+}
+
+/**
+ * The part of the Web Speech API's `SpeechRecognition` that dictation uses. The app sets `lang`, `continuous`, and
+ * `interimResults`, sets the handlers, then calls `start`. `stop` ends it and keeps what is heard until `onend`;
+ * `abort` ends it at once.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationRecognition {
+    /**
+     * The language the browser is set to, such as `"en-US"`.
+     * @since 0.32.0
+     * @experimental
+     */
+    lang: string;
+    /**
+     * Always `true`: it listens until it is stopped.
+     * @since 0.32.0
+     * @experimental
+     */
+    continuous: boolean;
+    /**
+     * Always `true`: give results that may still change.
+     * @since 0.32.0
+     * @experimental
+     */
+    interimResults: boolean;
+    /**
+     * Gets all the results so far, each settled (`isFinal`) or not; settled ones come first and do not change.
+     * @since 0.32.0
+     * @experimental
+     */
+    onresult: ((event: DictationResultEvent) => void) | null;
+    /**
+     * Optional normalized microphone level (`0` to `1`), called while listening so visuals such as Assistant mode can
+     * react to the voice without opening a second microphone stream.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: ((level: number) => void) | null;
+    /**
+     * Gets an error: a Web Speech API code such as `"not-allowed"` or `"audio-capture"`, and words of its own if it
+     * wants. `"aborted"` shows nothing.
+     * @since 0.32.0
+     * @experimental
+     */
+    onerror: ((event: { error: string; message?: string }) => void) | null;
+    /**
+     * Called once when it stops listening, after the last results.
+     * @since 0.32.0
+     * @experimental
+     */
+    onend: (() => void) | null;
+    /**
+     * Starts listening.
+     * @since 0.32.0
+     * @experimental
+     */
+    start(): void;
+    /**
+     * Stops listening, and gives what is still coming as results before `onend`.
+     * @since 0.32.0
+     * @experimental
+     */
+    stop(): void;
+    /**
+     * Stops at once; results that come later are not used.
+     * @since 0.32.0
+     * @experimental
+     */
+    abort(): void;
+}
+
+/**
+ * The results a recognizer gives: each a list of alternatives, of which the app reads the first.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface DictationResultEvent {
+    /**
+     * All results so far, as `SpeechRecognitionResultList` has them.
+     * @since 0.32.0
+     * @experimental
+     */
+    results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+
+/**
+ * A speech provider for Assistant mode's spoken replies. When several modules register one, the first in the server's
+ * order is used.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechSpec {
+    /**
+     * The provider's id in the module.
+     * @since 0.32.0
+     * @experimental
+     */
+    id: string;
+    /**
+     * Its name, shown in App settings beside Spoken replies.
+     * @since 0.32.0
+     * @experimental
+     */
+    label: string;
+    /**
+     * Speaks plain text (Markdown stripped, code blocks replaced by "a code block", capped at about 2,000 characters).
+     * Resolves when playback finishes; aborting `options.signal` must stop playback at once. Reject with an error whose
+     * `name` is `"NotAllowedError"` when the device blocks sound until a tap: the app then keeps the words for a tap
+     * to play, with no error notice. Any other rejection (not an abort) shows an error notice.
+     * @since 0.32.0
+     * @experimental
+     */
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    /**
+     * Optional hint called once when PiP's answer first starts streaming (with the plain text so far) so a
+     * server-backed speech engine can warm up, and with `{ prefetch: true }` when a second spoken part is ready
+     * while an earlier acknowledgement is still playing so playback can continue without a gap.
+     * @since 0.32.0
+     * @experimental
+     */
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
+    /**
+     * Optional hook called synchronously inside user gestures (holding to talk or turning Spoken replies on) so a
+     * Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+     * @since 0.32.0
+     * @experimental
+     */
+    unlock?: () => void;
+}
+
+/**
+ * Options passed to `SpeechSpec.speak`.
+ * @since 0.32.0
+ * @experimental
+ */
+export interface SpeechOptions {
+    /**
+     * Aborted when the user clicks Stop, presses Escape, closes Assistant mode, or starts a follow-up.
+     * @since 0.32.0
+     * @experimental
+     */
+    signal: AbortSignal;
+    /**
+     * Optional callback for the spoken output level (`0` to `1`, around 30 times a second) so Assistant mode's
+     * waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
+     * @since 0.32.0
+     * @experimental
+     */
+    onlevel?: (level: number) => void;
 }
 
 /**
@@ -3167,6 +3357,19 @@ export interface Pocket {
      */
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
+     * How long ago a time (ms since the epoch) was, as the app says it: "just now", "5 minutes ago", "3 hours ago",
+     * "2 days ago".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatAgo(at: number): string;
+    /**
+     * A span of time in ms, short, as the app shows it: "18s", "2m 04s", "1h 02m".
+     * @since 0.32.0
+     * @experimental
+     */
+    formatDuration(ms: number): string;
+    /**
      * The person who uses this tab, or null before sign-in.
      * @since 0.14.0
      */
@@ -3180,10 +3383,14 @@ export interface Pocket {
      * Opens a conversation through normal navigation. The server still checks access. With `options.artifact`, it then
      * opens the app's viewer on that artifact of the conversation (at `options.version`, a positive integer, or the
      * latest). It does not say whether the artifact exists: a missing one fails as in the Artifacts sheet. A bad
-     * `artifact` or `version` is ignored.
+     * `artifact` or `version` is ignored. With `options.dictate` (since 0.32.0, experimental), it then starts dictation
+     * in the session's message box once the box shows; a notice says when it cannot.
      * @since 0.16.0
      */
-    openConversation(id: number | string, options?: { artifact?: string; version?: number }): void;
+    openConversation(
+        id: number | string,
+        options?: { artifact?: string; version?: number; dictate?: boolean },
+    ): void;
     /**
      * Hears which session the tab shows: the listener gets its id, or null, now and on each change. Returns how to stop.
      * @since 0.20.0
@@ -3338,6 +3545,18 @@ export interface Pocket {
      * @experimental
      */
     composerKey(spec: ComposerKeySpec): Added<ComposerKeySpec>;
+    /**
+     * Gives the mic a recognizer of the module's, in place of the browser's speech recognition.
+     * @since 0.32.0
+     * @experimental
+     */
+    dictation(spec: DictationSpec): Added<DictationSpec>;
+    /**
+     * Registers a speech provider for spoken replies in Assistant mode.
+     * @since 0.32.0
+     * @experimental
+     */
+    speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

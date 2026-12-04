@@ -71,7 +71,6 @@ const RULE_ORDER: CheckRule[] = [
     "missing-pid",
 ];
 
-export { MOTION_MS } from "./lint-analyze-page.ts";
 export { colorRoleOf };
 
 interface ModeView {

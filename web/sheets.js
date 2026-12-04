@@ -26,6 +26,7 @@ import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
+import { ModelsSheet } from "./sheets/models.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
@@ -147,7 +148,7 @@ let focusRoot = null;
 let lastFocus = null;
 
 addEventListener("focusin", (event) => {
-    if (!event.target.closest?.(".sheet-host, .launcher-overlay")) {
+    if (!event.target.closest?.(".sheet-host, .launcher-overlay, .assistant-overlay")) {
         lastFocus = event.target;
     }
 });
@@ -320,6 +321,9 @@ function sheetBody(sheet) {
             break;
         case "providers":
             body = html`<${ProvidersSheet} />`;
+            break;
+        case "models":
+            body = html`<${ModelsSheet} focus=${sheet.focus ?? null} />`;
             break;
         // Only the owner has any: the menu's Providers is theirs too.
         case "usage":

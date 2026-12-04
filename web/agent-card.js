@@ -111,7 +111,7 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
                     aria-label=${go.label}
                     onClick=${go.run}
                 >
-                    Open
+                    ${go.text ?? "Open"}
                     <${Icon} path="M5 12h14M13 6l6 6-6 6" size=${14} />
                 </button>`
             }

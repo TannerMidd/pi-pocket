@@ -135,10 +135,11 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
 
                 try {
                     authorize();
-                    // Only link complete bytes after their receipt is durable. Never fall back to an overwriting rename or a partial copy.
-                    linkSync(stage, target);
 
-                    if (!ours(target)) {
+                    // Only place complete bytes after their receipt is durable. Never overwrite a file.
+                    if (!linked(stage, target)) {
+                        await copyUpload(stage, target, file.size, sha256);
+                    } else if (!ours(target)) {
                         throw notIssued();
                     }
                 } catch (error) {
@@ -155,17 +156,6 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
                             delete issued.files[name];
                         }
                     }, BACKGROUND_CONTEXT);
-
-                    if (
-                        ["EXDEV", "ENOTSUP", "EOPNOTSUPP"].includes(
-                            (error as NodeJS.ErrnoException).code ?? "",
-                        )
-                    ) {
-                        throw new HttpError(
-                            500,
-                            "The upload store must support hard links on the same filesystem as the data folder.",
-                        );
-                    }
 
                     throw error;
                 }
@@ -186,6 +176,72 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
         };
     } catch (error) {
         await handle.close();
+
+        throw error;
+    }
+}
+
+/** Android app data and some mounts refuse hard links. Those uploads fall back to a copy. */
+function linked(stage: string, target: string): boolean {
+    try {
+        linkSync(stage, target);
+
+        return true;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+
+        if (["EPERM", "EACCES", "EXDEV", "ENOTSUP", "EOPNOTSUPP"].includes(code)) {
+            return false;
+        }
+
+        throw error;
+    }
+}
+
+/** The copy never replaces a file, and its bytes must match the receipt before it counts. */
+async function copyUpload(stage: string, target: string, size: number, sha256: string) {
+    const out = await open(target, "wx", 0o600);
+    const made = await out.stat({ bigint: true }).catch(async (error: unknown) => {
+        await out.close();
+
+        throw error;
+    });
+
+    // Remove only the file this copy made.
+    const remove = () => {
+        try {
+            const found = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+
+            if (found?.dev === made.dev && found.ino === made.ino) {
+                unlinkSync(target);
+            }
+        } catch {
+            // Nothing of this copy is left to remove.
+        }
+    };
+
+    try {
+        try {
+            const source = await openNoFollow(stage);
+
+            try {
+                for await (const chunk of source.createReadStream()) {
+                    await out.write(chunk as Buffer);
+                }
+            } finally {
+                await source.close();
+            }
+
+            await out.sync();
+        } finally {
+            await out.close();
+        }
+
+        if ((await fileDigest(target, target, size)) !== sha256) {
+            throw notIssued();
+        }
+    } catch (error) {
+        remove();
 
         throw error;
     }

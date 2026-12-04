@@ -16,6 +16,8 @@ import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
+import { assistantEnabled, openAssistant } from "./assistant-mode.js";
+import { shortcutKeys } from "./assistant-shortcut.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { markRead, setArchived, toggleBoard } from "./sessions.js";
@@ -59,6 +61,7 @@ import {
     varsStyle,
 } from "./theme.js";
 import { trustAvailable } from "./trust.js";
+import { moduleDictationAvailable } from "./voice.js";
 import {
     APPLE,
     BOTTOM_SHEETS,
@@ -469,6 +472,29 @@ function actionItems() {
             icon: "pip",
             keys: "Alt A",
             run: () => openPip(),
+        },
+        assistantEnabled() && {
+            label: "Assistant",
+            detail: "talk to PiP by voice with Hush",
+            keywords: "voice assistant mode speak talk hush",
+            icon: "mic",
+            keys: shortcutKeys().join(" "),
+            run: () => openAssistant(),
+        },
+        pipAvailable() &&
+            !moduleDictationAvailable() && {
+                label: "Set up Assistant",
+                detail: "dictation and spoken replies, in Pocket Models",
+                keywords: "assistant voice hush pippen setup dictation",
+                icon: "mic",
+                run: () => openSheet({ type: "models", focus: "assistant" }),
+            },
+        {
+            label: "Pocket Models",
+            detail: "local models on this server",
+            keywords: "hush pippen voice pulse nano lancet guard download setup assistant",
+            icon: "download",
+            run: () => openSheet({ type: "models" }),
         },
         {
             label: "Running now",

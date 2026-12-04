@@ -1,0 +1,15 @@
+.hush-setup {
+    display: grid;
+    gap: 14px;
+}
+
+.hush-setup p {
+    margin: 0;
+}
+
+.hush-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}

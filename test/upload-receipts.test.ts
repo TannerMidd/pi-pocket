@@ -11,7 +11,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import {
+import fs, {
     mkdirSync,
     mkdtempSync,
     readdirSync,
@@ -22,6 +22,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
@@ -172,6 +173,48 @@ test("a pending upload stays private and never replaces an existing file", async
     assert.deepEqual((await app.harness.snapshot(IssuedUploadsDoc, id, context))?.files ?? {}, {});
     assert.deepEqual(
         readdirSync(app.dataDir).filter((file) => file.startsWith(".upload-")),
+        [],
+    );
+});
+
+test("an upload store that refuses hard links gets a checked copy", async (t) => {
+    const id = await newSession(app);
+    const name = "photo.png";
+    const bytes = Buffer.from("android image");
+    const dir = app.workspace.uploadDirectory(id);
+    const mock = t.mock.method(fs, "linkSync", () => {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    });
+
+    syncBuiltinESMExports();
+    t.after(() => {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+    });
+
+    const pending = await createUpload(app, id, name);
+    let file: Attachment;
+
+    try {
+        await pending.handle.writeFile(bytes);
+        file = await pending.accept(
+            owner(app).id,
+            { name, mime: "image/png", size: bytes.length },
+            createHash("sha256").update(bytes).digest("hex"),
+        );
+    } finally {
+        await pending.close();
+    }
+
+    assert.equal(mock.mock.callCount(), 1);
+    assert.deepEqual(readFileSync(join(dir, name)), bytes);
+    assert.equal(file.path, join(dir, name));
+    assert.equal(
+        Object.keys((await app.harness.snapshot(IssuedUploadsDoc, id, context))!.files).length,
+        1,
+    );
+    assert.deepEqual(
+        readdirSync(app.dataDir).filter((stage) => stage.startsWith(".upload-")),
         [],
     );
 });

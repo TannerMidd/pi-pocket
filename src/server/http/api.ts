@@ -426,6 +426,52 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { pip: app.pip.state(user) });
         }
 
+        // Assistant mode asks PiP: once for each request id, answered with the turn's first snapshot.
+        if (first === "pip" && second === "ask" && third === undefined && method === "POST") {
+            const body = await readJson<{ text?: unknown; requestId?: unknown }>(request);
+
+            return json(
+                response,
+                200,
+                await app.assistantTurns.ask(user, body.text, body.requestId),
+            );
+        }
+
+        // One turn of assistant mode, as a long poll: it answers when the turn differs from `v`, or after a while.
+        if (
+            first === "pip" &&
+            second === "turns" &&
+            third !== undefined &&
+            fourth === undefined &&
+            method === "GET"
+        ) {
+            const turn = /^\d{1,16}$/.test(third) ? Number(third) : NaN;
+            const have = Number(url.searchParams.get("have") ?? 0);
+            const gone = new AbortController();
+
+            if (!Number.isSafeInteger(turn) || turn <= 0) {
+                throw new HttpError(404, "No such turn");
+            }
+
+            response.on("close", () => gone.abort());
+
+            const snapshot = await app.assistantTurns.wait(
+                user,
+                turn,
+                Number.isSafeInteger(have) && have > 0 ? have : 0,
+                (url.searchParams.get("v") ?? "").slice(0, 32),
+                url.searchParams.get("visible") === "1",
+                gone.signal,
+            );
+
+            // The browser went away while it waited: nothing to answer.
+            if (response.destroyed || response.writableEnded) {
+                return;
+            }
+
+            return json(response, 200, snapshot);
+        }
+
         // Webhooks: the ones this person may manage, with the address to give other services; making and removing one.
         if (first === "hooks" && second === undefined && method === "GET") {
             return json(response, 200, await app.commands.hooks(user));

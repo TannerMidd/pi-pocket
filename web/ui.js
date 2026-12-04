@@ -732,17 +732,44 @@ const FILE_TYPES = new Set(
 
 /**
  * Whether inline code names a file: `src/app.ts`, `./run.sh`, `~/notes.md`, `app.ts:42`, `package.json`. A path with
- * folders needs an extension of some kind; a bare name needs a common one.
+ * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
+ * (`reports/2026/`). A name can hold single spaces (`~/Documents/Q2 review/plan/`, `notes/Site visit.md`), as many
+ * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
+ * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
+ * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
+ * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names.
  */
-function looksLikePath(text) {
+function looksLikePath(text, linked = false) {
     if (text.length > 300) {
         return false;
     }
 
-    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`.
+    const spaced = text.includes(" ");
+
+    if (spaced && !linked) {
+        const first = /^(?:~|\.{1,2})\//.test(text) ? "" : text.replace(/^\//, "").split("/")[0];
+
+        // A path ends with its file's extension or a folder's `/`, and a name with an extension ends its path: so
+        // `./run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, and `/etc/hosts (read-only)` stay code.
+        if (
+            first.includes(" ") ||
+            /(?:^| )--?\w/.test(text) ||
+            /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
+            !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
+        ) {
+            return false;
+        }
+    }
+
+    // A name: no space at its start or end, and never two in a row.
+    const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
+    const line = "(?::\\d+(?:-\\d+)?)?";
+
+    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`, `~/Documents/Q2 review/`.
     if (
-        /^(?:~|\.{1,2}|)\/[\w@.+-]+(?:\/[\w@.+-]+)*(?::\d+(?:-\d+)?)?$/.test(text) &&
-        text !== "/"
+        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
+        text !== "/" &&
+        (!spaced || !text.startsWith("/") || text.replace(/\/$/, "").split("/").length > 2)
     ) {
         return true;
     }
@@ -751,10 +778,18 @@ function looksLikePath(text) {
         return true;
     }
 
-    const match =
-        /^((?:[\w@.+-]+\/)*)([\w@+-][\w@.+-]*\.([A-Za-z0-9]{1,10}))(?::\d+(?:-\d+)?)?$/.exec(text);
+    // A folder by its ending `/`, with a folder before it: `reports/Q2 review/plan/`.
+    if (new RegExp(`^${name}(?:\\/${name})+\\/$`).test(text)) {
+        return true;
+    }
 
-    return match !== null && (match[1] !== "" || FILE_TYPES.has(match[3].toLowerCase()));
+    const match = new RegExp(
+        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))${line}$`,
+    ).exec(text);
+
+    return (
+        match !== null && (match[1] !== "" || (!spaced && FILE_TYPES.has(match[3].toLowerCase())))
+    );
 }
 
 /** A local file link, using the same path recognition as inline code. App routes and URL schemes stay links. */
@@ -776,7 +811,7 @@ function linkedPath(href) {
         return null;
     }
 
-    return looksLikePath(path) ? path : null;
+    return looksLikePath(path, true) ? path : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */
@@ -1015,6 +1050,42 @@ export function formatTokens(count) {
     }
 
     return String(count);
+}
+
+/** How long ago `at` (ms) was, in words: "just now", "5 minutes ago", "3 hours ago", "2 days ago". */
+export function formatAgo(at) {
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+
+    if (minutes < 1) {
+        return "just now";
+    }
+
+    if (minutes < 60) {
+        return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+    }
+
+    const hours = Math.round(minutes / 60);
+
+    if (hours < 48) {
+        return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    }
+
+    return `${Math.round(hours / 24)} days ago`;
+}
+
+/** A span of time (ms), short: "18s", "2m 04s", "1h 02m". */
+export function formatDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+
+    if (seconds < 60) {
+        return `${seconds}s`;
+    }
+
+    if (seconds < 3600) {
+        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+    }
+
+    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
 }
 
 export function formatBytes(bytes) {

@@ -1,4 +1,5 @@
 // The keyboard shortcuts, as a list. The keys themselves are handled in app.js.
+import { shortcutChords } from "../assistant-shortcut.js";
 import { boxKeyRows } from "../box-keys.js";
 import { closeSheet } from "../store.js";
 import { html, Keys, Sheet } from "../ui.js";
@@ -35,6 +36,11 @@ const SHORTCUTS = [
             ["Alt B", "Open or close the browser"],
             ["Alt E", "Open or close the Files tile: the folder's files, and what changed"],
             ["Alt A", "Open or close PiP, your assistant"],
+            [
+                // The person's own keys, or the platform's default, read as the sheet draws.
+                shortcutChords,
+                "Hold for Assistant mode: speak to PiP (works in text fields too; App settings changes the keys)",
+            ],
             ["Alt P", "Show or hide peek tiles"],
             ["Alt T", "Show thinking: turn the live disclosure on or off"],
             ["Mod F", "Find in this session"],
@@ -73,6 +79,9 @@ const SHORTCUTS = [
     ],
 ];
 
+/** A row's keys: written out, or a function that reads them. */
+const chordsOf = (keys) => (typeof keys === "function" ? keys() : keys);
+
 /** Keys as chips, each key of a chord in its own, with the "or" and "…" between chords left plain. */
 function Chords({ keys }) {
     return keys
@@ -99,7 +108,7 @@ export function ShortcutsSheet() {
                 <div class="group-title">${title}</div>
                 <dl class="shortcuts">
                     ${rows.map(
-                        ([keys, text]) => html`<dt><${Chords} keys=${keys} /></dt>
+                        ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
                         <dd>${text}</dd>`,
                     )}
                 </dl>

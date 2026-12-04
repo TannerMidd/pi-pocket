@@ -33,6 +33,7 @@ import {
     BRANCH,
     BRANCH_EVENTS,
     type Gh,
+    GhViewers,
     login as loginOf,
     mentionsPi,
     parseRepo,
@@ -185,7 +186,7 @@ export class RepoWatches {
     /** When each watch's recent messages went, for the hourly limit. Memory only: a restart forgives. */
     readonly #sent = new Map<string, number[]>();
     /** Who `gh` is signed in as on each host, and when that was asked. */
-    readonly #viewers = new Map<string, { login: string; at: number }>();
+    readonly #viewers = new GhViewers();
     readonly task: Task<WatchInput, WatchState, null, object>;
 
     constructor(app: PocketApp) {
@@ -443,20 +444,8 @@ export class RepoWatches {
     // ─── Looking ────────────────────────────────────────────────────────────
 
     /** Who `gh` is signed in as on a repository's host, asked at most hourly. */
-    async #login(repo: string): Promise<string> {
-        const now = this.#app.now();
-        const key = repoArgs(repo).host ?? "github.com";
-        let viewer = this.#viewers.get(key);
-
-        if (viewer === undefined || now - viewer.at > 3_600_000) {
-            viewer = {
-                login: (await this.#gh(apiArgs(repo, "user", "--jq", ".login"))).trim(),
-                at: now,
-            };
-            this.#viewers.set(key, viewer);
-        }
-
-        return viewer.login;
+    #login(repo: string): Promise<string> {
+        return this.#viewers.login(this.#gh, repoArgs(repo).host, this.#app.now());
     }
 
     async #get<T>(watch: RepoWatch, path: string): Promise<T> {

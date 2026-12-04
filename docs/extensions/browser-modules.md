@@ -131,6 +131,10 @@ These, and slots, came in 0.19.0, and are experimental: they can change in a min
 
 **`composerKey({ id, keys, label, run(box) })`** adds a key in the message boxes, the session's and PiP's: Ctrl+W to delete a word, Alt+Backspace, keys of an editor you are used to. It comes before the box's own keys. `run` gets the box's `text`, its selection (`start`, `end`), and `set(text, caret)`, which edits the box as typing does. It came in 0.20.0, and is experimental. A browser tab never gets some keys, such as Ctrl+W, which closes the tab: they reach the page only in an installed app's window, if at all.
 
+**`dictation({ id, label, recognition })`** gives the mic in the message boxes a recognizer of the module's, in place of the browser's own speech recognition: a speech engine on the server, say. `recognition()` makes one object for each dictation, with the part of the Web Speech API's `SpeechRecognition` that the app uses (`start`, `stop`, `abort`, `onresult`, `onerror`, `onend`); the app does the rest, as with the browser's. The mic then shows in browsers that have no speech recognition, such as Firefox. It came in 0.32.0, and is experimental. The built-in Hush module (`src/server/extensions/hush.ts`) uses it.
+
+**`speech({ id, label, speak, prepare })`** gives Assistant mode a speech output provider when the person turns on **Spoken replies** in App settings. `speak(text, { signal, onlevel })` returns a promise that resolves when playback finishes, stops at once when `signal` aborts, and may report live playback levels (`0`–`1`) through `onlevel`. An optional `prepare(text)` hint runs once as PiP's answer starts streaming so a local engine can warm up before `speak`. The built-in Pippen voice module (`src/server/extensions/pippen-voice.ts`) uses it.
+
 **`onConversation(listener)`**, **`messages({ before, limit, signal })`**, and **`reveal(id)`** let a module follow the session the tab shows, read its people's messages a page at a time, and scroll the transcript to one: an outline of a long session, a list of its questions. The app loads earlier history for `reveal`, and the server checks access for each page. They came in 0.20.0, and are experimental.
 
 **`replyAction({ id, label, run(reply) or sheet })`** adds an action under Pi's answers, before More: "Send to Linear", "Read aloud". `run` gets the answer as `{ id, text, conversationId }`, and a sheet gets it as the prop `reply`.
@@ -142,11 +146,35 @@ These came in 0.20.0, and are experimental. Check that they are there (`typeof p
 - **`sessionChips({ id, chips(session) })`** puts chips under the titles of rows: `chips` gives `[{ label, title, run }]` for a session. A chip with `run` is a button. A row with chips is taller, and the space beside them opens the session.
 - **`sessionSearch({ id, words(session) })`** gives words that the session list's search and the launcher match, after the title and the folder. A row that only a word matches shows the word.
 - **`sessionFilter({ id, title, icon or iconPath, badge, match, … })`** adds a button in the search field, which does one thing, as a rail button does. The first 3 show. While `match` is a function, the button is lit, and the list shows only the sessions that every filter that is on keeps. `update({ match: null })` turns it off. Its `started(id)` runs when a person starts a session with New in the list's head while it is on.
-- **`sessionAction({ id, label, run(ids) or sheet, access })`** adds an action on sessions: in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar while sessions are selected. `run` gets the session ids; a sheet gets them as the prop `sessions`. Only people who can steer see it, unless `access` is `"view"`. Rows draw no hover buttons, so `icon` and `iconPath` show nothing on rows.
+- **`sessionAction({ id, label, run(ids) or sheet, access })`** adds an action on sessions: in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar while sessions are selected. `run` gets the session ids; a sheet gets them as the prop `sessions`. Only people who can steer see it, unless `access` is `"view"`. With `row: true` (since 0.32.0, experimental), it also shows as a small button with its `icon` or `iconPath` at the right end of each row, while a mouse is over the row or the keyboard's focus is in it; its `run` gets that row's id, `[id]`. Without `row`, `icon` and `iconPath` show nothing on rows.
 
 `chips`, `words`, and `match` get a [`SessionInfo`](reference/pocket.md#sessioninfo), `{ id, title, cwd, archived, updatedAt }`. They must answer at once, not with a promise: one that returns a promise stops its module in that browser, as a throw does, and a filter that failed hides no session. The list can reuse their results: unchanged rows can skip `chips`, and unchanged session data and list settings can skip `words` and `match`. Keep them fast, read the module's own state in them, and do not call `pocket` in them. When that state changes, give `update` a new function: the same function draws nothing again ([Redraws](#redraws)). One that throws stops its module in that browser.
 
 On the server, `request.sessions()` in a route gives the sessions that the person can see ([Routes](routes.md#the-request)). Check ids against it before you change data about them.
+
+### Buttons on rows
+
+A row draws none of the app's own buttons on hover since 0.31.0. A module can put its own there: `sessionAction` with `row: true`. This came in 0.32.0, and is experimental. An older app ignores `row`, and shows the action only in the menus.
+
+- The button is a 26 px square with the action's icon, in the place of the row's right side, left of a family's count. The title ends before it. Its tooltip and its accessible name are the `label`.
+- It shows while a mouse is over the row, and while the keyboard's focus is in the row: Tab from the row goes to it, and Enter or Space runs it. It does not show while Ctrl/⌘ drags a selection, or on a row in Priority's Needs you, which has Review or Dismiss there.
+- A touch screen has no hover, and a button that is not seen would take taps. There the row draws no button: a long press opens the row's sheet, which has the action.
+- A row shows at most 2 such buttons, the first in the server's order of modules. The others stay in the menus.
+- The app calls nothing of the module while it draws a row. A `run` that throws or rejects says so in a notice, and a slow one holds nothing.
+
+A button that opens the session and starts dictation in its message box:
+
+```javascript
+pocket.sessionAction({
+    id: "dictate",
+    label: "Open and dictate",
+    icon: "mic",
+    row: true,
+    run: ([id]) => pocket.openConversation(id, { dictate: true }),
+});
+```
+
+From the selection bar, `run` gets all the selected ids: this one opens the first. `dictate` is in [`openConversation`](reference/pocket.md#openconversation).
 
 ## Slots and layout
 
@@ -179,7 +207,7 @@ Change what the module added from an event, a timer, or an effect, not while a c
 
 Pi Pocket stops a module in that browser, as one that failed ("was stopped in this browser: it redraws without end"), until the page loads again or the module changes, when:
 
-- One task makes too many calls to `pocket`, over more than one second ([limits](reference/limits.md#browser-modules)). All of `pocket` counts, but not `h`, `html`, `Fragment`, the hooks, and the components. This stops a loop of microtasks, which holds the page, and also a long batch with heavy work between its calls. Then its calls throw until the next task, `pocket.api` too, so an `await` loop rejects and a `.then` chain stops.
+- One task makes too many calls to `pocket`, over more than one second ([limits](reference/limits.md#browser-modules)). All of `pocket` counts, but not `h`, `html`, `Fragment`, the hooks, the components, and the time formatters. This stops a loop of microtasks, which holds the page, and also a long batch with heavy work between its calls. Then its calls throw until the next task, `pocket.api` too, so an `await` loop rejects and a `.then` chain stops.
 - It opens and closes its pages or sheets too many times in one second, or again and again with no task between ([limits](reference/limits.md#browser-modules)).
 
 Nothing outside a module can stop a loop that never yields and calls nothing of `pocket`. This is also true for a loop that catches the error that the calls of a stopped module throw. Such a loop holds the tab.
@@ -187,6 +215,7 @@ Nothing outside a module can stop a loop that never yields and calls nothing of 
 ## Look like the app
 
 - The pieces take what the app's own pieces take: `Icon({ name or path, size })`, `Loader({ label })`, `Spinner({ label })`, `Markdown({ text })`, and `Switch({ on, label, onChange, disabled })`.
+- Say times as the app does: `formatAgo(at)` ("5 minutes ago") and `formatDuration(ms)` ("2m 04s").
 - Use the app's colors, which follow the theme: `var(--text)`, `var(--muted)`, `var(--accent)`, `var(--bg)`, `var(--card)`, `var(--line)`, `var(--err)`, `var(--warn)`, and `var(--ok)`.
 - Use these classes: `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting` (a row with a label and a control).
 

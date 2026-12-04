@@ -486,3 +486,65 @@ test("your messages that wait while PiP works show at once, as waiting", real, a
     await see(`document.querySelector('.pip-you.pending') === null`, "taken by PiP");
     await close();
 });
+
+test("a PiP panel the server does not open closes once, and asks no more", real, async () => {
+    await fresh();
+    await close();
+
+    try {
+        await page.evaluate(`
+            const { store } = await import('/store.js');
+            window.pipOpenFetch = window.fetch;
+            window.pipOpenCalls = [];
+            window.pipNoticesBefore = store.state.notices.length;
+            window.fetch = (url, init) => {
+                const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+                if (String(url).endsWith('/api/pip')) {
+                    window.pipOpenCalls.push(body.on);
+                    if (body.on === true) {
+                        return Promise.resolve(new Response(JSON.stringify({ error: 'PiP did not open' }), {
+                            status: 500,
+                            headers: { 'content-type': 'application/json' },
+                        }));
+                    }
+                }
+                return window.pipOpenFetch(url, init);
+            };
+            (await import('/pip.js')).openPip();
+        `);
+        await see(
+            `window.pipOpenCalls.length >= 1 && !(await import('/store.js')).store.state.pipOpen`,
+            "the panel closed after the failed open",
+        );
+        // Other changes of the app's state ask nothing again.
+        await page.evaluate(`
+            const { store } = await import('/store.js');
+            store.set({ notices: [...store.state.notices] });
+            await new Promise((resolve) => setTimeout(resolve, 400));
+        `);
+
+        const result = await inPage<{ calls: (boolean | undefined)[]; notices: number }>(`
+            const { store } = await import('/store.js');
+            return JSON.stringify({
+                calls: window.pipOpenCalls,
+                notices: store.state.notices
+                    .slice(window.pipNoticesBefore)
+                    .filter((notice) => notice.message.includes('PiP did not open')).length,
+            });
+        `);
+
+        assert.deepEqual(
+            result.calls,
+            [true],
+            "one open, and no close for an open the server refused",
+        );
+        assert.equal(result.notices, 1);
+    } finally {
+        await page.evaluate(`
+            if (window.pipOpenFetch) {
+                window.fetch = window.pipOpenFetch;
+                delete window.pipOpenFetch;
+            }
+        `);
+    }
+});

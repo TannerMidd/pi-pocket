@@ -283,7 +283,7 @@ export function serveApp(
         );
     }
 
-    // Who is signed in and which build this is, for the device cache's check (`usable` in store.js) before `/api/me`.
+    // Who is signed in and which build this is, for the device cache's check (`usable` in view-cache.js) before `/api/me`.
     // JSON in a script the policy allows by hash: a name or a title cannot close the tag.
     if (facts !== undefined) {
         const json = JSON.stringify(facts).replace(/</g, "\\u003c");

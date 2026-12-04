@@ -1,5 +1,7 @@
 // The menu: what can be done in this session and in the app.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { assistantEnabled, openAssistant } from "../assistant-mode.js";
+import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
@@ -28,12 +30,14 @@ import {
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
-import { isPinned, lookLabel, togglePin } from "../theme.js";
+import { moduleDictationAvailable } from "../voice.js";
+import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
+import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable } from "./branch.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath } from "../ui.js";
+import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -482,11 +486,28 @@ function overview(places) {
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
+            assistantEnabled() &&
+                menuRow(
+                    "Assistant",
+                    () => {
+                        closeSheet();
+                        openAssistant();
+                    },
+                    {
+                        icon: "mic",
+                        hint: touch ? "Hold to talk to PiP" : `Hold ${shortcutText()}`,
+                    },
+                ),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
                 icon: "palette",
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            menuRow("Pocket Models", () => openSheet({ type: "models" }), {
+                icon: "download",
+                hint: "local models on this server",
+                next: true,
+            }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
                 menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
@@ -655,10 +676,140 @@ function commands() {
     ];
 }
 
+const assistantHelp = () =>
+    `Hold ${shortcutText()} anywhere, also in text fields, to talk to PiP with Hush.`;
+
+/** The Set up row's words: what Pocket Models does for Assistant mode here. */
+const assistantSetupHelp = () =>
+    moduleDictationAvailable()
+        ? "Dictation is ready. Pocket Models has its model, and spoken replies."
+        : "Assistant mode needs Hush, the local dictation. Pocket Models sets it up.";
+
+const SHORTCUT_HELP =
+    "Some systems take certain keys before the browser sees them: Windows opens the window menu on Alt+Space, and some desktops bind it too. Choose other keys here.";
+
+/** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
+function ShortcutSetting({ disabled }) {
+    const [recording, setRecording] = useState(false);
+    // What the live line under the help says, and whether it is a refusal. `seq` makes the same words new again, so a
+    // screen reader says a second refusal too.
+    const [status, setStatus] = useState({ text: "", refused: false, seq: 0 });
+    const chosen = prefs().assistantShortcut != null;
+    const say = (text, refused = false) =>
+        setStatus((last) => ({ text, refused, seq: last.seq + 1 }));
+
+    const stop = (text = "Shortcut unchanged.") => {
+        if (recording) {
+            setRecording(false);
+            say(text);
+        }
+    };
+
+    const onKeyDown = (event) => {
+        if (event.isComposing) {
+            return;
+        }
+
+        // Esc held down: its repeats after the first cancelled must not close App settings too.
+        if (!recording) {
+            if (event.key === "Escape" && event.repeat) {
+                event.preventDefault();
+            }
+
+            return;
+        }
+
+        // Tab and Shift+Tab move on, as everywhere: leaving the field cancels.
+        if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            return;
+        }
+
+        // Ahead of the app's own shortcuts, the sheet's Esc, and the browser's where it lets a page have them.
+        event.preventDefault();
+        const result = recordKey(event);
+
+        if (result.pending) {
+            return;
+        }
+
+        if (result.cancel) {
+            stop();
+
+            return;
+        }
+
+        if (result.reason) {
+            say(result.reason, true);
+
+            return;
+        }
+
+        setPrefs({ assistantShortcut: result.shortcut });
+        setRecording(false);
+        say(`Shortcut set to ${shortcutText(result.shortcut)}.`);
+    };
+
+    return html`<div class="setting-row shortcut-setting">
+        <div class="setting-text">
+            <span>Shortcut</span>
+            <span>${SHORTCUT_HELP}</span>
+            <span
+                class=${`shortcut-status${status.refused ? " refused" : ""}`}
+                role="status"
+                aria-live="polite"
+            >
+                ${status.text}${status.seq % 2 === 0 ? "" : "\u00a0"}
+            </span>
+        </div>
+        <div class="shortcut-actions">
+            <button
+                type="button"
+                class=${`button small shortcut-field${recording ? " recording" : ""}`}
+                aria-label=${recording ? "Shortcut: press the new keys" : `Shortcut: ${shortcutText()}`}
+                aria-pressed=${recording}
+                data-recording=${recording}
+                disabled=${disabled}
+                onClick=${(event) => {
+                    if (recording) {
+                        stop();
+
+                        return;
+                    }
+
+                    // Safari leaves a clicked button unfocused, and the keys go to what has focus.
+                    event.currentTarget.focus();
+                    setRecording(true);
+                    say("Press the new keys. Esc cancels.");
+                }}
+                onKeyDown=${onKeyDown}
+                onBlur=${() => stop()}
+            >
+                ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
+            </button>
+            <button
+                type="button"
+                class="button small ghost"
+                aria-label="Reset shortcut"
+                disabled=${disabled || !chosen}
+                onClick=${() => {
+                    setPrefs({ assistantShortcut: null });
+                    setRecording(false);
+                    say(`Shortcut reset to ${shortcutText()}.`);
+                }}
+            >
+                Reset
+            </button>
+        </div>
+    </div>`;
+}
+
 function settings() {
     const { me, server } = store.state;
     const embedder = hostMenu();
     const owner = me?.role === "owner";
+    const p = prefs();
+    const speech = speechProvider();
+    const hasSpeech = speechAvailable();
 
     return [
         menuGroup("Preferences", [
@@ -679,6 +830,60 @@ function settings() {
                     "Pi finished, approvals, chat",
                 ),
         ]),
+        pipAvailable() &&
+            menuGroup("Assistant mode", [
+                html`<div class="sheet-list">
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Assistant mode</span>
+                            <span>${assistantHelp()}</span>
+                        </div>
+                        <${Switch}
+                            on=${p.assistantMode !== false}
+                            label="Assistant mode"
+                            onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
+                        />
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Set up</span>
+                            <span>${assistantSetupHelp()}</span>
+                        </div>
+                        <button
+                            type="button"
+                            class="button small"
+                            onClick=${() => openSheet({ type: "models", focus: "assistant" })}
+                        >
+                            ${moduleDictationAvailable() ? "Manage…" : "Set up…"}
+                        </button>
+                    </div>
+                    <${ShortcutSetting} disabled=${p.assistantMode === false} />
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Spoken replies</span>
+                            <span>
+                                ${
+                                    hasSpeech
+                                        ? `Speak PiP's completed replies with ${speech.label}`
+                                        : "Unavailable: no speech extension is active"
+                                }
+                            </span>
+                        </div>
+                        <${Switch}
+                            on=${hasSpeech && p.assistantSpeak === true}
+                            disabled=${!hasSpeech || p.assistantMode === false}
+                            label="Spoken replies"
+                            onChange=${() => {
+                                if (!p.assistantSpeak) {
+                                    unlockSpeech();
+                                }
+
+                                setPrefs({ assistantSpeak: !p.assistantSpeak });
+                            }}
+                        />
+                    </div>
+                </div>`,
+            ]),
         menuGroup("Administration", [
             collab()
                 ? item(
@@ -693,6 +898,7 @@ function settings() {
                 owner ? "by person and session, limits" : "yours",
             ),
             owner && item("Providers", () => openSheet({ type: "providers" })),
+            item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(
                     "Refresh models",

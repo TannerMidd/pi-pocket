@@ -3,12 +3,11 @@
  * model, thinking level, or folder of a conversation; compact or reset its context and set its instructions; fork it,
  * or send a message again; set plan mode, a goal, or scheduled messages; and remove a session's worktree. Every
  * command checks who may do it, and changes others should know about become activity lines in the session's chat.
+ * `Commands` sends messages, configures a conversation, and sets plan mode itself; the rest is in `commands/`.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     clampThinkingLevel,
@@ -17,197 +16,47 @@ import {
     type TextContent,
 } from "@earendil-works/pi-ai";
 import {
-    type AgentChange,
     AgentDoc,
     type Conversation,
-    type ConversationCreateOptions,
     type ConversationId,
-    type Cursor,
-    defineTask,
-    type EntryId,
-    type InputEntry,
     type InputSubmissionDraft,
-    InboxDoc,
     LiveDoc,
     type ModelRef,
-    type SettledSubmissionRecord,
     type SubmissionId,
     type Task,
     type TaskId,
-    type TaskRuntime,
     type Tx,
-    type UserInput,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import {
-    AuthorsDoc,
-    ChatDoc,
-    DeletedDoc,
-    HeldDoc,
-    type HeldMessage,
-    InterruptsDoc,
-    IssuedUploadsDoc,
-    NotesDoc,
-    PinsDoc,
-    PlanDoc,
-    type Schedule,
-    SessionsDoc,
-    STOPPED,
-    type SubagentRecord,
-    SubagentsDoc,
-} from "./docs.ts";
-import {
-    ATTACHMENTS_HEADING,
-    UPLOAD_INPUT,
-    CONTEXT_BLOCK,
-    FILE_BLOCK,
-    FROM_PREFIX,
-    NOTE_ENTRY,
-    splitAttachments,
-} from "./entry-format.ts";
-import { describe, HttpError, optionalFlag, optionalText } from "./errors.ts";
-import {
-    type Attachment,
-    checkedUploads,
-    uploadData,
-    uploadInput,
-    uploadRefs,
-} from "./upload-references.ts";
-import { attribute } from "./fence.ts";
+import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
+import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
+import { describe, HttpError, optionalText } from "./errors.ts";
+import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
-import { forModel, issuedModelImage, MAX_INLINE_IMAGE, modelImage } from "./model-images.ts";
-import {
-    type ReadableFile,
-    sameContent,
-    uploadContent,
-    type UploadContent,
-    withUploadBytes,
-} from "./upload-content.ts";
-import { mentionedPaths, viewFile } from "./files.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
-import { writePiSession } from "./pi-sessions.ts";
-import { snippet } from "./projection.ts";
+import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
+import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
+import { clientKey, ownRequest, requestFor } from "./requests.ts";
+import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
+import { Automations } from "./commands/automations.ts";
+import { checkModel, Forks } from "./commands/fork.ts";
+import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
+import { RunQueue } from "./commands/queue.ts";
+import { SessionCommands } from "./commands/sessions.ts";
 import {
-    globalModelSettings,
-    piGlobalSettings,
-    projectModelDefault,
-    rememberedLevel,
-} from "./project-model.ts";
-import { expandPromptTemplate, expandSkillCommand, unwrapSkill } from "./prompts.ts";
-import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
-import { newestOf } from "./room.ts";
-import {
-    canRequeue,
-    type CanSteer,
-    type Interrupt,
-    interruptTask,
-    type Requeue,
-    type Resend,
-    resendDraft,
-    resendTask,
-    userContent,
-} from "./resend.ts";
-import { whyUnanswered } from "./subagent-runs.ts";
-import { wantsTitle, writeTitle } from "./titles.ts";
-import { checkRepeat, describeMoment, describeRepeat, knownZone, type Repeat } from "./when.ts";
-import {
-    createWorktree,
-    discardWorktree,
-    inWorktree,
-    removeWorktree,
-    sourceFolders,
-    type Worktree,
-} from "./worktrees.ts";
+    type Dismissal,
+    type Followed,
+    followFailureTask,
+    type Hiding,
+    SubagentFailures,
+} from "./commands/subagent-failures.ts";
 
 const context = BACKGROUND_CONTEXT;
 
 export type { Attachment } from "./upload-references.ts";
-
-function attachmentLine(file: Attachment): string {
-    return `- ${file.path} (${file.name}, ${file.mime || "unknown type"}, ${file.size} bytes)`;
-}
-
-/** Do not withdraw what the composer cannot represent, including images with no uploaded original. */
-async function editableInput(
-    app: PocketApp,
-    id: ConversationId,
-    content: UserInput,
-    entry: unknown,
-) {
-    const { text: body, images } = userContent({ content });
-    const written = body.replace(FROM_PREFIX, "");
-    const data = uploadData(entry);
-    const refs = uploadRefs(entry);
-    const unsafe = () =>
-        new HttpError(
-            409,
-            "The attachment list cannot be verified. This message has not changed. Attach the files again in a new message.",
-        );
-
-    if (
-        Array.isArray(content) &&
-        content.some((part, index) => index > 0 && part.type === "text")
-    ) {
-        // An inline file or quoted session context has no attachment the composer can restore.
-        throw unsafe();
-    }
-
-    if (data === undefined && images.length === 0 && splitAttachments(written)[1] === undefined) {
-        return { text: written, attachments: [] };
-    }
-
-    if (!Array.isArray(data?.uploads) || refs.length === 0 || refs.length !== data.uploads.length) {
-        throw unsafe();
-    }
-
-    const at = written.lastIndexOf(ATTACHMENTS_HEADING);
-
-    if (at < 0) {
-        throw unsafe();
-    }
-
-    const lines = written.slice(at + ATTACHMENTS_HEADING.length).split("\n");
-    const attachments = await checkedUploads(app, id, { refs }).catch(() => {
-        throw unsafe();
-    });
-
-    if (
-        lines.length !== attachments.length ||
-        !attachments.every((file, index) => {
-            const line = attachmentLine(file);
-
-            return lines[index] === line || lines[index]!.startsWith(line + " [Image: ");
-        })
-    ) {
-        throw unsafe();
-    }
-
-    if (images.length !== 0) {
-        const originals = attachments.filter((file) => forModel(file.mime, file.size));
-        const model = (await app.agentState(id))?.model;
-
-        if (
-            images.length !== originals.length ||
-            model === undefined ||
-            !app.models.getModel(model.provider, model.modelId)?.input.includes("image")
-        ) {
-            throw unsafe();
-        }
-
-        for (const [index, file] of originals.entries()) {
-            const { image } = await modelImage(file.path, file.mime).catch(() => {
-                throw unsafe();
-            });
-
-            if (image.mimeType !== images[index]!.mimeType || image.data !== images[index]!.data) {
-                throw unsafe();
-            }
-        }
-    }
-
-    return { text: written.slice(0, at), attachments };
-}
+export { dealtWith } from "./commands/subagent-failures.ts";
 
 export interface SubmitRequest {
     text: string;
@@ -228,48 +77,6 @@ export interface SubmitRequest {
     about?: { session: number };
 }
 
-/** How many `@` mentioned files go along with a message, and how much of them. */
-const MAX_MENTIONED = 10;
-const MAX_MENTIONED_FILE = 100_000;
-const MAX_MENTIONED_TOTAL = 300_000;
-const IMAGE_MIME: Record<string, string> = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".heic": "image/heic",
-    ".heif": "image/heif",
-};
-const MAX_TITLE = 120;
-/** A title as stored: one line, so it cannot pass for more lines where it is quoted (PiP's lists, reports). */
-const oneLine = (title: string): string => title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE);
-/**
- * What a subagent's name drops where it is quoted, to keep its letters, marks, and digits, in every script ("हिन्दी",
- * "サーバー"), its spaces, and ". _ -": no mark of its own then closes the quotes. Every quote mark goes, and every other
- * sign or symbol ("″", "´"); every control, those that turn the text around, hide, or end its isolate too; and the
- * modifier letters that are quote marks or apostrophes in form ("ʺ", "ʼ", "ˮ", the Greek "ʹ", NKo's "ߴ", the saltillo
- * "ꞌ").
- */
-const UNQUOTED = /[^\p{L}\p{M}\p{N}\s._-]|[\u02B0-\u02FF\u0374\u07F4\u07F5\uA78B\uA78C]/gu;
-/** A mark with no letter or digit under it (first, or after a space), which would sit on the quote beside it. */
-const UNBORNE = /(?<![\p{L}\p{M}\p{N}])\p{M}+/gu;
-
-/**
- * A person's activity line when they dealt with a subagent's failure, in its parent session: Pi named it, so quoted, and
- * isolated (U+2068 … U+2069), so a name that ends in right-to-left letters keeps the closing quote and what follows (the
- * line's clock) after it. It cannot end the isolate itself: such controls are among what it drops.
- */
-export const dealtWith = (name: string): string => {
-    const shown = snippet(name.replace(UNQUOTED, "").replace(UNBORNE, ""), 60);
-
-    return `dealt with the failure of subagent “\u2068${shown}\u2069”`;
-};
-
-/** What dismissing a subagent's failure came to: `newer` when it failed again since the failure seen. */
-type Dismissal = { dismissed: boolean; newer?: true };
-/** What hiding a subagent from its parent's bar came to: `newer` when it did something since what was seen. */
-type Hiding = { hidden: boolean; newer?: true; failure?: number };
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
 const PLAN_EXTENSION = "pocket-plan";
 /** What Pi is told when someone approves its plan. */
@@ -278,147 +85,6 @@ const PLAN_APPROVED = "The plan is approved. Go ahead and carry it out.";
 const MAX_HANDOFF = 20_000;
 const MAX_INSTRUCTIONS = 8000;
 
-/** Where a new session works: a folder, and the worktree it is in when the session has one of its own. */
-type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
-
-/** An entry id from a request, or a 400. */
-function entryIdOf(value: unknown): number {
-    const id = Number(value);
-
-    if (!Number.isInteger(id) || id < 0) {
-        throw new HttpError(400, "entryId must be a message id");
-    }
-
-    return id;
-}
-
-/** A request's model, when it names one, must name a provider and a model id. */
-function checkModel(asked: { provider?: unknown; modelId?: unknown } | undefined): void {
-    if (
-        asked !== undefined &&
-        (typeof asked !== "object" ||
-            asked === null ||
-            typeof asked.provider !== "string" ||
-            typeof asked.modelId !== "string")
-    ) {
-        throw new HttpError(400, "model must name a provider and a model id");
-    }
-}
-
-/** A person's message to a failed subagent (`subagent`, its conversation), followed to its end; `failure`, its own then. */
-type Followed = { subagent: number; requestId: string; failure: number; by: string };
-
-/**
- * What a person's run of subagent `id` came to, on its record in its parent's `doc`, kept as its reports keep what Pi's
- * work came to: answered, it is done and needs nobody; unanswered, it failed again (or was stopped), which is its
- * failure now, and needs someone even if the one before was dismissed. Not while its record holds a failure newer than
- * `failure`, the one they wrote to: nobody saw that one. The subagent's name when this cleared its failure.
- */
-function settle(
-    doc: { agents: Record<string, SubagentRecord> },
-    id: ConversationId,
-    failure: number,
-    result: { status: string; reason?: string; detail?: unknown },
-): string | undefined {
-    const name = Object.keys(doc.agents).find((each) => doc.agents[each]!.conversationId === id);
-    const record = name === undefined ? undefined : doc.agents[name]!;
-
-    if (record === undefined || (record.failed === true && (record.answeredAt ?? 0) !== failure)) {
-        return undefined;
-    }
-
-    const cleared = record.failed === true && result.status !== "unanswered" ? name : undefined;
-
-    record.answeredAt = Date.now();
-    record.failed = result.status === "unanswered";
-
-    if (result.status === "unanswered") {
-        record.error = whyUnanswered(result.reason ?? "", result.detail);
-    } else {
-        delete record.error;
-    }
-
-    return cleared;
-}
-
-/**
- * What a person's message (`requestId`) to subagent `id` came to; undefined when it is not there, or is left in the
- * subagent's queue with no run to take it. Pi Durable leaves a failed run's queue alone, so a message sent while a run
- * went on, which then failed, waits for the next one someone sends, if anyone does: its follow ends then, and the
- * message stays where it is. Its known request id gives back the message sent, as it is now: nothing is sent again.
- */
-async function followed(
-    runtime: TaskRuntime<Followed, { phase: "wait" }, null, object>,
-    id: ConversationId,
-    requestId: string,
-    context: Context,
-): Promise<SettledSubmissionRecord | undefined> {
-    // Where it is: gone, left (queued with no run), or sent. One commit reads both, and writes nothing.
-    const where = async () => {
-        let found = "gone" as "gone" | "left" | "sent";
-
-        await runtime.commit(async (tx) => {
-            const record = await tx.submissionByRequest(id, requestId);
-
-            if (record !== undefined) {
-                found =
-                    record.status === "queued" && (await tx.doc(LiveDoc, id)).run === undefined
-                        ? "left"
-                        : "sent";
-            }
-        }, context);
-
-        return found;
-    };
-
-    if ((await where()) !== "sent") {
-        return undefined;
-    }
-
-    const submission = await (
-        await runtime.conversation(id, context)
-    )?.submit({ type: "input", content: "", requestId }, context);
-    const watch = await runtime.watchDoc(LiveDoc, id, context);
-    let leave!: () => void;
-    const left = new Promise<undefined>((resolve) => {
-        leave = () => resolve(undefined);
-    });
-    // The look under way, if any: one the watch started may still be going when it stops.
-    let looking: Promise<void> = Promise.resolve();
-
-    // Each time the subagent has no run, a look at whether this message is left behind. A failed one is reported.
-    const look = (live: { run?: unknown } | null) => {
-        if (live !== null && live.run === undefined) {
-            looking = where().then(
-                (found) => (found === "left" ? leave() : undefined),
-                (error: unknown) => runtime.report(error),
-            );
-        }
-
-        return looking;
-    };
-
-    if (submission === undefined) {
-        await watch?.stop();
-
-        return undefined;
-    }
-
-    try {
-        if (watch !== undefined) {
-            // A listener is never called inline, so the value it started on is this one's to look at.
-            await look(watch.value);
-            watch.start((call) => (call.kind === "value" ? look(call.value) : looking));
-        }
-
-        return await Promise.race([submission.wait(context), left]);
-    } finally {
-        // On every way out, so no watch outlives the phase, nor a look its commit.
-        await watch?.stop();
-        await looking;
-    }
-}
-
 export class Commands {
     readonly #app: PocketApp;
     /**
@@ -426,6 +92,7 @@ export class Commands {
      * parent's, beside its work, so a restart before the run ends still settles it, as the subagent's reports do Pi's
      * work. It finds the message by its request id, and never sends one (`followed`). Answered, the parent's activity
      * says who dealt with the failure. A message left in the queue by a run that failed ends it, settling nothing.
+     * Defined in `commands/subagent-failures.ts` (`followFailureTask`).
      */
     readonly followTask: Task<Followed, { phase: "wait" }, null, object>;
     /** An Interrupt (`submit`, `moveQueued`): it stops the run it was made for, by that run's id. */
@@ -433,12 +100,18 @@ export class Commands {
 
     readonly resendTask: ReturnType<typeof resendTask>;
     readonly #canSteer: CanSteer;
+    readonly #sessions: SessionCommands;
+    readonly #prep: MessagePrep;
+    readonly #failures: SubagentFailures;
+    readonly #queue: RunQueue;
+    readonly #automations: Automations;
+    readonly #forks: Forks;
 
     constructor(app: PocketApp) {
         this.#app = app;
         this.#canSteer = (id, by) => app.steeringUser(id, by) !== undefined;
         this.resendTask = resendTask(this.#canSteer, (id, resend) =>
-            this.#resendGrants(id, resend),
+            this.#forks.resendGrants(id, resend),
         );
         this.interruptTask = interruptTask(async (run, context, allowed) => {
             const harness = this.#app.harness;
@@ -452,452 +125,45 @@ export class Commands {
             await harness.abortTask(task, context);
             await harness.waitForTask(task, context);
         }, this.#canSteer);
-        this.followTask = defineTask<Followed, { phase: "wait" }, null>({
-            name: "pocket.follow-failure",
-            version: 1,
-            initial: () => ({ phase: "wait" }),
-            phases: {
-                wait: async (task, runtime, context) => {
-                    const { subagent, requestId, failure, by } = task.input;
-                    const id = subagent as unknown as ConversationId;
-                    const settled = await followed(runtime, id, requestId, context);
-                    let cleared: string | undefined;
-
-                    await runtime.commit(async (tx) => {
-                        if (settled !== undefined) {
-                            cleared = settle(
-                                await tx.doc(SubagentsDoc, runtime.conversationId),
-                                id,
-                                failure,
-                                settled,
-                            );
-                        }
-
-                        return {
-                            status: "terminal",
-                            outcome: { status: "completed", result: null },
-                        };
-                    }, context);
-
-                    const user = app.config.userById(by);
-
-                    if (cleared !== undefined && user !== undefined) {
-                        await app.collab.activity(runtime.conversationId, user, dealtWith(cleared));
-                    }
-                },
-            },
-            abort: (_task, runtime, context) =>
-                runtime.commit(
-                    () => ({ status: "terminal", outcome: { status: "aborted" } }),
-                    context,
-                ),
-        });
+        this.followTask = followFailureTask(app);
+        this.#sessions = new SessionCommands(app);
+        this.#prep = new MessagePrep(app);
+        this.#failures = new SubagentFailures(app, this.followTask);
+        this.#queue = new RunQueue(app, this.#canSteer, this.interruptTask);
+        this.#automations = new Automations(app);
+        this.#forks = new Forks(app, this.#sessions, this.#prep, this.#queue, this.resendTask);
     }
 
     /** Start a session in a folder; with `worktree`, in a git worktree of its own made from that folder. */
-    async createSession(
+    createSession(
         user: User,
         request: { cwd?: string; title?: string; worktree?: unknown },
-        {
-            projectDefaults = true,
-            model,
-            thinkingLevel,
-            init,
-        }: {
-            projectDefaults?: boolean;
-            /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
-            model?: ModelRef;
-            thinkingLevel?: ModelThinkingLevel;
-            /** Runs in the commit that makes the session, after its entry is written. */
-            init?: (tx: Tx, id: ConversationId) => Promise<void>;
-        } = {},
+        options: Parameters<SessionCommands["createSession"]>[2] = {},
     ): Promise<{ id: ConversationId }> {
-        const app = this.#app;
-
-        app.requireSteer(user);
-
-        if (user.sessions !== undefined) {
-            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
-        }
-
-        const given = optionalText(request.title, "title");
-        const title = (given === undefined ? undefined : oneLine(given)) || undefined;
-        const requested = optionalText(request.cwd, "cwd") ?? app.defaultCwd;
-
-        app.requireWorkspaceOwner(user, requested);
-        const remote = app.workspaceScheme(requested) !== undefined;
-
-        if (remote && request.worktree === true) {
-            throw new HttpError(400, "Remote workspaces do not support worktrees.");
-        }
-
-        const folder = await app.resolveCwd(requested);
-        const now = Date.now();
-
-        return this.#inPlace(
-            folder,
-            request.worktree === true,
-            title ?? basename(folder),
-            async ({ cwd, worktree }) => {
-                // An internal caller about to apply a person's explicit model keeps its previous starting pair.
-                const initial = this.#defaultModel(
-                    undefined,
-                    projectDefaults && model === undefined && !remote ? cwd : undefined,
-                );
-                const conversation = await app.harness.createConversation(
-                    {
-                        ownership: { kind: "ownerless" },
-                        agent: {
-                            cwd,
-                            ...(model !== undefined
-                                ? { model }
-                                : initial.model === undefined
-                                  ? {}
-                                  : { model: initial.model }),
-                            ...(thinkingLevel !== undefined
-                                ? { thinkingLevel }
-                                : initial.thinkingLevel === undefined
-                                  ? {}
-                                  : { thinkingLevel: initial.thinkingLevel }),
-                        },
-                        init: async (tx, id) => {
-                            const sessions = await tx.doc(SessionsDoc);
-
-                            sessions.items[String(id)] = {
-                                cwd,
-                                createdAt: now,
-                                updatedAt: now,
-                                createdBy: user.id,
-                                ...(title === undefined ? {} : { title }),
-                                ...(worktree === undefined ? {} : { worktree }),
-                            };
-                            await init?.(tx, id);
-                        },
-                    },
-                    context,
-                );
-
-                return { id: conversation.id };
-            },
-        );
+        return this.#sessions.createSession(user, request, options);
     }
 
-    /**
-     * Continue one of Pi's sessions from the terminal here: a new session with its history, in its folder, with its model
-     * when that one is signed in here (`pi-sessions.ts`). The owner's, as Pi's own files are.
-     */
-    async continuePiSession(user: User, path: string): Promise<{ id: ConversationId }> {
-        const app = this.#app;
-        const session = await app.piSessions.read(user, path);
-        let cwd: string;
-
-        try {
-            cwd = app.workspace.checkDirectory(session.cwd);
-        } catch {
-            throw new HttpError(
-                400,
-                `The folder this Pi session worked in is not there anymore: ${session.cwd}`,
-            );
-        }
-
-        const start = this.#defaultModel(session);
-        const title = session.title.slice(0, MAX_TITLE);
-        const now = Date.now();
-        const conversation = await app.harness.createConversation(
-            {
-                ownership: { kind: "ownerless" },
-                agent: {
-                    cwd,
-                    ...(start.model === undefined ? {} : { model: start.model }),
-                    ...(start.thinkingLevel === undefined
-                        ? {}
-                        : { thinkingLevel: start.thinkingLevel }),
-                },
-                init: async (tx, id) => {
-                    (await tx.doc(SessionsDoc)).items[String(id)] = {
-                        cwd,
-                        title,
-                        createdAt: now,
-                        updatedAt: now,
-                        createdBy: user.id,
-                        fromPi: { session: session.id, count: session.count },
-                    };
-                    await writePiSession(tx, id, session, {
-                        session: session.id,
-                        title: session.title,
-                        file: path,
-                    });
-                },
-            },
-            context,
-        );
-
-        return { id: conversation.id };
-    }
-
-    #checkWorktree(worktree: Worktree): void {
-        const app = this.#app;
-        const name = basename(worktree.path);
-        const root = app.managedStorage.root("worktrees");
-
-        if (
-            worktree.path !== join(app.dataDir, "worktrees", name) &&
-            worktree.path !== join(root, name)
-        ) {
-            throw new HttpError(409, "That worktree is outside the managed folder.");
-        }
-
-        app.managedStorage.folder("worktrees", name);
-    }
-
-    /**
-     * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
-     * new git worktree made from it, named after `label`. A worktree whose session `create` did not make is discarded.
-     */
-    async #inPlace<T>(
-        cwd: string,
-        isolated: boolean,
-        label: string,
-        create: (place: Place) => Promise<T>,
-    ): Promise<T> {
-        if (!isolated) {
-            return create({ cwd, skipped: [] });
-        }
-
-        const storage = this.#app.managedStorage;
-        const made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
-            root: () => storage.root("worktrees"),
-            created: (worktree) => storage.recordWorktree(basename(worktree.path)),
-            check: (worktree) => this.#checkWorktree(worktree),
-        });
-
-        try {
-            return await create(made);
-        } catch (error) {
-            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).catch(
-                (cleanup: unknown) =>
-                    this.#app.log(
-                        `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
-                    ),
-            );
-
-            throw error;
-        }
+    /** Continue one of Pi's sessions from the terminal here (`pi-sessions.ts`). */
+    continuePiSession(user: User, path: string): Promise<{ id: ConversationId }> {
+        return this.#sessions.continuePiSession(user, path);
     }
 
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    async removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        const worktree = app.sessionMeta(id)?.worktree;
-
-        if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
-            throw new HttpError(400, "Remote workspaces do not support worktrees.");
-        }
-
-        if (worktree === undefined) {
-            throw new HttpError(404, "This session has no worktree");
-        }
-
-        const inside = (cwd: string) => inWorktree(worktree, cwd);
-
-        // Anything at work there would lose its folder: this session's runs, its subagents', or another session's.
-        if (app.busyConversations().some((busy) => inside(app.cwdOf(busy)))) {
-            throw new HttpError(409, "Pi is working in the worktree: stop it first.");
-        }
-
-        // A fork made without a worktree of its own works in this one.
-        const sharing = app
-            .sessions()
-            .find(
-                (session) =>
-                    session.id !== Number(id) &&
-                    inside(app.cwdOf(session.id as unknown as ConversationId)),
-            );
-
-        if (sharing !== undefined) {
-            throw new HttpError(
-                409,
-                `“${sharing.title ?? "New session"}” works in this worktree too. Move it to another folder first.`,
-            );
-        }
-
-        const back = await sourceFolders(worktree);
-        const moves = app
-            .conversationsOf(id)
-            .filter((each) => inside(app.cwdOf(each)))
-            .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
-
-        await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
-
-        // The session and its subagents go back to the folders the worktree came from.
-        for (const move of moves) {
-            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
-        }
-
-        const cwd = app.cwdOf(id);
-
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-            if (meta === undefined) {
-                return;
-            }
-
-            delete meta.worktree;
-            meta.cwd = cwd;
-        }, context);
-        await app.collab.activity(
-            id,
-            user,
-            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
-        );
+    removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
+        return this.#sessions.removeWorktree(id, user, force);
     }
 
     /** The model and thinking level a new session starts with now. */
     defaultModel(): { model?: ModelRef; thinkingLevel?: ModelThinkingLevel } {
-        return this.#defaultModel();
+        return this.#sessions.defaultModel();
     }
 
-    /**
-     * The model a new session starts with, always one a person chose: `prefer` (with its thinking level) when it is
-     * signed in here, or else the owner's default, even when it is not signed in now: the session then shows that, and
-     * its first message fails in sight, where another model would spend on what nobody chose for it. Without an owner's
-     * default, ordinary sessions consult trusted project defaults in their final cwd, then the last picked model (at
-     * its level in Pi's `modelThinkingLevels`, when it has one), then Pi's global default. A no-cwd caller (imports and
-     * PiP itself) keeps the legacy default selection. Never the first model there is: with none chosen, the session
-     * starts without a model, and someone picks one.
-     */
-    #defaultModel(
-        prefer?: {
-            model: { provider: string; modelId: string } | null;
-            thinkingLevel: string;
-        },
-        cwd?: string,
-    ): {
-        model?: ModelRef;
-        thinkingLevel?: ModelThinkingLevel;
-    } {
-        const { models, config, settings } = this.#app;
-        const available = models.getAvailableSnapshot();
-        const pick = (provider: string | undefined, id: string | undefined) =>
-            provider === undefined || id === undefined
-                ? undefined
-                : available.find((model) => model.provider === provider && model.id === id);
-        const last = config.lastModel;
-        const preferred = pick(prefer?.model?.provider, prefer?.model?.modelId);
-        const chosen = config.defaultModel;
-        const owners =
-            chosen === undefined ? undefined : models.getModel(chosen.provider, chosen.modelId);
-        const defaults =
-            chosen === undefined && cwd !== undefined ? globalModelSettings(cwd) : settings;
-        const project =
-            chosen === undefined && cwd !== undefined
-                ? projectModelDefault(cwd, defaults, models)
-                : undefined;
-        const lastPicked =
-            chosen === undefined && project === undefined
-                ? pick(last?.provider, last?.modelId)
-                : undefined;
-        // Ordinary sessions must not inherit a different project's settings from the server's starting folder.
-        // Imported sessions and PiP's own conversation keep their existing selection behavior.
-        const global = cwd === undefined ? undefined : defaults.getGlobalSettings();
-        const pis =
-            chosen === undefined && project === undefined && lastPicked === undefined
-                ? pick(
-                      cwd === undefined ? settings.getDefaultProvider() : global?.defaultProvider,
-                      cwd === undefined ? settings.getDefaultModel() : global?.defaultModel,
-                  )
-                : undefined;
-        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis;
-
-        if (model === undefined) {
-            return {};
-        }
-
-        const level = ((preferred !== undefined
-            ? prefer?.thinkingLevel
-            : owners !== undefined
-              ? chosen?.thinkingLevel
-              : project !== undefined
-                ? project.thinkingLevel
-                : lastPicked !== undefined
-                  ? ((cwd === undefined
-                        ? undefined
-                        : rememberedLevel(defaults, lastPicked.provider, lastPicked.id)) ??
-                    last?.thinkingLevel)
-                  : cwd === undefined
-                    ? settings.getDefaultThinkingLevel()
-                    : global?.defaultThinkingLevel) ?? "off") as ModelThinkingLevel;
-
-        return {
-            model: { provider: model.provider, modelId: model.id },
-            thinkingLevel: clampThinkingLevel(model, level),
-        };
-    }
-
-    async updateSession(
+    updateSession(
         id: ConversationId,
         user: User,
         patch: { title?: string; archived?: boolean },
     ): Promise<{ repeating: number }> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        optionalText(patch.title, "title");
-
-        if (patch.archived !== undefined && typeof patch.archived !== "boolean") {
-            throw new HttpError(400, "archived must be true or false");
-        }
-
-        const before = app.sessionMeta(id);
-
-        await app.harness.commit(async (tx) => {
-            const sessions = await tx.doc(SessionsDoc);
-            const meta = sessions.items[String(id)];
-
-            if (meta === undefined) {
-                throw new HttpError(404, "Not a session");
-            }
-
-            // A rename moves the session up the list. Archiving does not: brought back, or undone, it returns to where it was.
-            if (patch.title !== undefined) {
-                meta.title = oneLine(patch.title) || undefined;
-                meta.updatedAt = Date.now();
-            }
-
-            if (patch.archived !== undefined) {
-                meta.archived = patch.archived;
-            }
-        }, context);
-        const title = patch.title === undefined ? undefined : oneLine(patch.title);
-
-        if (title !== undefined && title !== "" && title !== before?.title) {
-            await app.collab.activity(id, user, `renamed the session to “${title}”`);
-        }
-
-        if (patch.archived !== undefined && patch.archived !== (before?.archived === true)) {
-            await app.collab.activity(
-                id,
-                user,
-                patch.archived
-                    ? "archived the session"
-                    : "brought the session back from the archive",
-            );
-        }
-
-        // Archiving leaves its repeating schedules running: the person is told how many.
-        const repeating =
-            patch.archived === true
-                ? (await app.schedules.list(id)).filter(
-                      (item) => item.every !== undefined && item.paused === undefined,
-                  ).length
-                : 0;
-
-        return { repeating };
+        return this.#sessions.updateSession(id, user, patch);
     }
 
     /**
@@ -920,7 +186,7 @@ export class Commands {
 
         app.requireSee(user, id);
         app.requireSteer(user);
-        user = this.#requireRequester(id, user.id);
+        user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
@@ -997,10 +263,10 @@ export class Commands {
             user,
             via === undefined ? written : `[via ${via}] ${written}`,
         );
-        const about = this.#aboutSession(id, user, request.about);
+        const about = this.#prep.aboutSession(id, user, request.about);
         const mentioned =
             request.inlineFiles === true
-                ? await this.#mentionedFiles(id, user, typed, model.input.includes("image"))
+                ? await this.#prep.mentionedFiles(id, user, typed, model.input.includes("image"))
                 : [];
         // A file's text that a message brings along hides what extensions hide (`host.hide`), as the message does.
         const parts: (TextContent | ImageContent)[] = [
@@ -1029,7 +295,7 @@ export class Commands {
                 ? ownRequest(user.id, clientKey(request.requestId))
                 : requestFor(user.id, clientKey(request.requestId));
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
-        const failure = await this.#failureOf(id);
+        const failure = await this.#failures.failureOf(id);
 
         // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
         const known =
@@ -1059,7 +325,7 @@ export class Commands {
         };
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#interrupt(id, draft, submitContext)
+                ? this.#queue.interrupt(id, draft, submitContext)
                 : this.#submitInput(
                       conversation,
                       draft,
@@ -1100,11 +366,11 @@ export class Commands {
         // The title comes from the message as it was stored: without hidden values.
         const titled = app.hidden.replace(typed, id);
 
-        await this.#touched(id, titled, text === titled ? undefined : text);
-        this.#reportUnanswered(id, submission.wait(context));
+        await this.#prep.touched(id, titled, text === titled ? undefined : text);
+        this.#prep.reportUnanswered(id, submission.wait(context));
 
         if (failure !== undefined) {
-            await this.#followFailure(id, user, failure, requestId);
+            await this.#failures.followFailure(id, user, failure, requestId);
         }
 
         // For extensions (`host.on`): once for each message (two retries at once, too), never for PiP's conversation,
@@ -1139,7 +405,10 @@ export class Commands {
         const check = () => {
             checkCurrent?.();
             submitContext.abortSignal?.throwIfAborted();
-            app.spend.check(this.#requireRequester(conversation.id, user.id), conversation.id);
+            app.spend.check(
+                this.#queue.requireRequester(conversation.id, user.id),
+                conversation.id,
+            );
         };
 
         check();
@@ -1194,366 +463,19 @@ export class Commands {
         return true;
     }
 
-    /** When a subagent (`id`, its conversation) failed, if it is failed now (not stopped); undefined otherwise. */
-    async #failureOf(id: ConversationId): Promise<number | undefined> {
-        const parent = this.#app.parentOf(id);
-
-        if (parent === undefined) {
-            return undefined;
-        }
-
-        const agents = (await this.#app.harness.snapshot(SubagentsDoc, parent, context))?.agents;
-        const record = Object.values(agents ?? {}).find((each) => each.conversationId === id);
-
-        return record?.failed === true && record.error !== STOPPED
-            ? (record.answeredAt ?? 0)
-            : undefined;
+    /** A person dealt with a failed subagent (`id`, its conversation): seen or dismissed, it needs nobody now. */
+    dismissSubagent(id: ConversationId, user: User, at: unknown): Promise<Dismissal> {
+        return this.#failures.dismissSubagent(id, user, at);
     }
 
-    /**
-     * Follow a person's message (`requestId`) to failed subagent `id` to its end, in a task of its parent's (`followTask`).
-     * The message went: a failure to start following it is logged, not answered.
-     */
-    async #followFailure(
-        id: ConversationId,
-        user: User,
-        failure: number,
-        requestId: string,
-    ): Promise<void> {
-        const app = this.#app;
-        const parent = app.parentOf(id);
-
-        if (parent === undefined) {
-            return;
-        }
-
-        try {
-            await app.harness.commit(async (tx) => {
-                await tx.createTask(
-                    this.followTask,
-                    { subagent: Number(id), requestId, failure, by: user.id },
-                    {
-                        ownership: { kind: "conversation" },
-                        background: true,
-                        conversationId: parent,
-                    },
-                );
-            }, context);
-        } catch (error) {
-            app.log(`not following a message to ${String(id)}: ${describe(error)}`);
-        }
-    }
-
-    /**
-     * A person dealt with a failed subagent (`id`, its conversation): seen or dismissed, it needs nobody now, on the
-     * board, the rail, or the session list, until it fails again. `at` is the failure they saw (its `answeredAt`): a
-     * newer one still needs them, and `newer` says so. Not dismissed either when it has no failure, or someone dealt
-     * with it already.
-     */
-    async dismissSubagent(id: ConversationId, user: User, at: unknown): Promise<Dismissal> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-
-        if (typeof at !== "number" || !Number.isFinite(at)) {
-            throw new HttpError(400, "at must be the time of the failure seen");
-        }
-
-        if (app.parentOf(id) === undefined) {
-            throw new HttpError(404, "Not a subagent");
-        }
-
-        return this.#dismissFailure(id, user, at);
-    }
-
-    /**
-     * A person hid a finished subagent (`id`, its conversation) from its parent's subagents bar, for everyone, or showed
-     * it again (`hidden` false: they opened it). `at` is the newest thing they saw it do (its `askedAt` or `answeredAt`):
-     * it stays hidden until it does something newer, and one that did already is not hidden, which `newer` says. Hiding
-     * a failure deals with it too. Not hidden while it works. The board and Pi see it as before.
-     */
-    async hideSubagent(
-        id: ConversationId,
-        user: User,
-        hidden: unknown,
-        at: unknown,
-    ): Promise<Hiding> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-
-        if (typeof hidden !== "boolean") {
-            throw new HttpError(400, "hidden must be true or false");
-        }
-
-        if (hidden && (typeof at !== "number" || !Number.isFinite(at))) {
-            throw new HttpError(400, "at must be the time of the newest thing seen");
-        }
-
-        const parent = app.parentOf(id);
-
-        if (parent === undefined) {
-            throw new HttpError(404, "Not a subagent");
-        }
-
-        if (hidden && app.isBusy(id)) {
-            return { hidden: false };
-        }
-
-        const answer = await app.harness.commit(async (tx): Promise<Hiding> => {
-            const agents = (await tx.doc(SubagentsDoc, parent)).agents;
-            const record = Object.values(agents).find((each) => each.conversationId === id);
-
-            if (record === undefined) {
-                return { hidden: false };
-            }
-
-            if (!hidden) {
-                delete record.hiddenAt;
-
-                return { hidden: false };
-            }
-
-            if (newestOf(record) !== at) {
-                return { hidden: false, newer: true };
-            }
-
-            record.hiddenAt = at;
-
-            return {
-                hidden: true,
-                ...(record.failed === true ? { failure: record.answeredAt ?? 0 } : {}),
-            };
-        }, context);
-
-        // A failure hidden needs nobody either; a stop has no failure to deal with, and `#dismissFailure` knows it.
-        if (answer.failure !== undefined) {
-            await this.#dismissFailure(id, user, answer.failure);
-        }
-
-        return { hidden: answer.hidden, ...(answer.newer ? { newer: true } : {}) };
-    }
-
-    /**
-     * Mark a subagent's failure, the one at `at`, dealt with by `user`, as the parent's activity says: as
-     * `dismissSubagent` answers.
-     */
-    async #dismissFailure(id: ConversationId, user: User, at: number): Promise<Dismissal> {
-        const parent = this.#app.parentOf(id);
-        let name: string | undefined;
-
-        if (parent === undefined) {
-            return { dismissed: false };
-        }
-
-        const answer = await this.#app.harness.commit(async (tx): Promise<Dismissal> => {
-            const agents = (await tx.doc(SubagentsDoc, parent)).agents;
-
-            name = Object.keys(agents).find((each) => agents[each]!.conversationId === id);
-            const record = name === undefined ? undefined : agents[name]!;
-            // Its failure is known by when it failed; a failure from before that was recorded has none.
-            const failure = record?.answeredAt ?? 0;
-
-            if (
-                record === undefined ||
-                record.failed !== true ||
-                record.error === STOPPED ||
-                record.dealtAt === failure
-            ) {
-                return { dismissed: false };
-            }
-
-            if (at !== failure) {
-                return { dismissed: false, newer: true };
-            }
-
-            record.dealtAt = failure;
-
-            return { dismissed: true };
-        }, context);
-
-        if (answer.dismissed && name !== undefined) {
-            await this.#app.collab.activity(parent, user, dealtWith(name));
-        }
-
-        return answer;
-    }
-
-    /**
-     * For a message to PiP that asks about a passage: which session it came from, for PiP alone (`CONTEXT_BLOCK`). Only
-     * a session its person may see, and never another PiP; nothing for a message to anyone else.
-     */
-    #aboutSession(
-        id: ConversationId,
-        user: User,
-        about: SubmitRequest["about"],
-    ): string | undefined {
-        const app = this.#app;
-
-        if (about === undefined) {
-            return undefined;
-        }
-
-        const session = typeof about === "object" && about !== null ? about.session : undefined;
-
-        if (app.pip.ownerOf(id) === undefined) {
-            throw new HttpError(400, "Only a message to PiP says which session it is about");
-        }
-
-        if (typeof session !== "number" || !Number.isSafeInteger(session) || session <= 0) {
-            throw new HttpError(400, "about.session must be a session's number");
-        }
-
-        const target = session as unknown as ConversationId;
-        const meta = app.sessionMeta(target);
-
-        if (meta === undefined || meta.pip !== undefined) {
-            throw new HttpError(404, "There is no such session.");
-        }
-
-        app.requireSee(user, target);
-
-        // Anyone in that session can name it: no invisible characters carry words past people to PiP.
-        const plain = (text: string, max: number) =>
-            attribute(snippet(text.replace(/\p{Cf}/gu, "").replace(/\p{Cc}/gu, " "), max));
-        const title = plain(app.hidden.replace(meta.title ?? "untitled", target), 120);
-        const folder = plain(meta.cwd, 300);
-
-        return [
-            `${CONTEXT_BLOCK} session="${session}" title="${title}" folder="${folder}">`,
-            `The quoted passage at the start of this message comes from Pi's reply in session ${session}.`,
-            "Read that session with session_read for more context when the question needs it.",
-            "</pocket-context>",
-        ].join("\n");
-    }
-
-    /**
-     * The files a message mentions with `@`, for Pi: text files as `<file>` blocks, as Pi's terminal app sends files
-     * given on its command line, and images as images when the model takes them. Only files this person may load
-     * through the session; anything else stays a mention, which Pi can read itself.
-     */
-    async #mentionedFiles(
-        id: ConversationId,
-        user: User,
-        text: string,
-        images: boolean,
-    ): Promise<(TextContent | ImageContent)[]> {
-        const app = this.#app;
-        const parts: (TextContent | ImageContent)[] = [];
-        let total = 0;
-
-        for (const mention of mentionedPaths(text).slice(0, MAX_MENTIONED)) {
-            let file: ReadableFile | undefined;
-
-            for (const candidate of mention.candidates) {
-                try {
-                    const resolved = app.workspace.readableFile(user, id, candidate);
-
-                    if (typeof resolved !== "string" || statSync(resolved).isFile()) {
-                        file = resolved;
-                        break;
-                    }
-                } catch {
-                    // Not there, or not this person's to load.
-                }
-            }
-
-            if (file === undefined) {
-                continue;
-            }
-
-            try {
-                const path = typeof file === "string" ? file : file.path;
-                const mime = IMAGE_MIME[extname(path).toLowerCase()];
-
-                if (mime !== undefined) {
-                    if (
-                        images &&
-                        (typeof file === "string" ? statSync(file).size : file.content.size) <=
-                            MAX_INLINE_IMAGE
-                    ) {
-                        parts.push(
-                            (typeof file === "string"
-                                ? await modelImage(file, mime)
-                                : await withUploadBytes(file, (bytes) => modelImage(bytes, mime))
-                            ).image,
-                        );
-                    }
-
-                    continue;
-                }
-
-                const view = await viewFile(file);
-
-                if (view.kind !== "text" || total >= MAX_MENTIONED_TOTAL) {
-                    continue;
-                }
-
-                const room = Math.min(MAX_MENTIONED_FILE, MAX_MENTIONED_TOTAL - total);
-                const content = view.text.slice(0, room);
-
-                total += content.length;
-                const cut =
-                    view.truncated || view.text.length > room
-                        ? "\n… (the rest of the file is left out)"
-                        : "";
-
-                parts.push({
-                    type: "text",
-                    text: `${FILE_BLOCK}${path}">\n${content}${cut}\n</file>`,
-                });
-            } catch (error) {
-                app.notice("warning", `Could not send ${mention.written}: ${describe(error)}`, id);
-            }
-        }
-
-        return parts;
+    /** A person hid a finished subagent from its parent's subagents bar, or showed it again. */
+    hideSubagent(id: ConversationId, user: User, hidden: unknown, at: unknown): Promise<Hiding> {
+        return this.#failures.hideSubagent(id, user, hidden, at);
     }
 
     /** A message to Pi as the model gets it: with more than one person on this server, it says who is talking. */
     messageText(user: Pick<User, "name">, text: string): string {
-        return this.#app.config.users.length > 1
-            ? `[from: ${user.name.replace(/[[\]]/g, "")}] ${text}`
-            : text;
-    }
-
-    /**
-     * A session just got a message: it moves up the list, and its first message names it. A long first message gets a
-     * short title written for it afterwards (`titles.ts`), and so does a command (`/skill:name`, a prompt template),
-     * whose name says little: written from the command and what it `expanded` to, which says what it asks (a skill's
-     * instructions without the paths of its files, which would pull the title toward a folder's name).
-     */
-    async #touched(id: ConversationId, text: string, expanded?: string): Promise<void> {
-        if (this.#app.sessionMeta(id) === undefined) {
-            return;
-        }
-
-        let provisional: string | undefined;
-
-        await this.#app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-            if (meta === undefined) {
-                return;
-            }
-
-            meta.updatedAt = Date.now();
-
-            if (meta.title === undefined && text !== "") {
-                meta.title = provisional = text.replace(/\s+/g, " ").slice(0, 80);
-            }
-        }, context);
-
-        if (provisional !== undefined && (expanded !== undefined || wantsTitle(text))) {
-            void writeTitle(
-                this.#app,
-                id,
-                expanded === undefined ? text : `${text}\n\n${unwrapSkill(expanded)}`,
-                provisional,
-            );
-        }
+        return this.#prep.messageText(user, text);
     }
 
     /**
@@ -1578,28 +500,6 @@ export class Commands {
                 requestId: ownRequest(user.id, `note-${randomUUID()}`),
             },
             context,
-        );
-    }
-
-    /** A message Pi could not answer, other than one someone stopped, shows as an error to the people there. */
-    #reportUnanswered(
-        id: ConversationId,
-        settled: Promise<{ status: string; reason?: string; detail?: unknown }>,
-    ): void {
-        const app = this.#app;
-
-        void settled.then(
-            (result) => {
-                if (result.status === "unanswered" && result.reason !== "aborted") {
-                    const detail =
-                        result.detail === undefined
-                            ? ""
-                            : `: ${JSON.stringify(result.detail).slice(0, 400)}`;
-
-                    app.notice("error", `No answer (${result.reason})${detail}`, id);
-                }
-            },
-            (error: unknown) => app.notice("error", describe(error), id),
         );
     }
 
@@ -1630,638 +530,50 @@ export class Commands {
     }
 
     /** Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. */
-    async abort(id: ConversationId, user: User): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        const conversation = await app.conversation(id);
-        const busy = app.isBusy(id);
-        // People's waiting messages are held, before the stop can withdraw them: they wait until someone sends them. PiP's
-        // panel has no place to show them, so a Stop there withdraws them, as before.
-        const held = app.pip.ownerOf(id) === undefined ? await this.#hold(id) : 0;
-
-        // Subagents' reports go: a person meant the work stopped.
-        await this.#discardReports(id);
-        await this.#stoppedByPerson(id);
-        void conversation
-            .abort(context)
-            .catch((error: unknown) => app.notice("error", `Abort failed: ${describe(error)}`, id));
-
-        if (busy || held > 0) {
-            await app.collab.activity(
-                id,
-                user,
-                held === 0
-                    ? "stopped the run"
-                    : `stopped the run; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`,
-            );
-        }
-    }
-
-    /** A subagent a person stops: its report to its parent says a person did, not that it failed. */
-    async #stoppedByPerson(id: ConversationId): Promise<void> {
-        if (this.#app.parentOf(id) !== undefined && this.#app.isBusy(id)) {
-            await this.#app.harness.commit((tx) => this.#markStopped(tx, id), context);
-        }
-    }
-
-    async #markStopped(tx: Tx, id: ConversationId): Promise<void> {
-        const parent = this.#app.parentOf(id);
-
-        if (parent !== undefined) {
-            const agents = (await tx.doc(SubagentsDoc, parent)).agents;
-            const name = Object.keys(agents).find((each) => agents[each]!.conversationId === id);
-
-            if (name !== undefined) {
-                agents[name]!.stoppedBy = "person";
-            }
-        }
-    }
-
-    #requireRequester(id: ConversationId, person: string | undefined): User {
-        const user = this.#app.steeringUser(id, person);
-
-        if (user === undefined) {
-            throw new HttpError(403, "This person can no longer steer this session.");
-        }
-
-        return user;
+    abort(id: ConversationId, user: User): Promise<void> {
+        return this.#queue.abort(id, user);
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    async pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
-        if (personId !== undefined) {
-            // Join the mutation line synchronously, before a later boundary can select the queued inputs.
-            await Promise.all(
-                Array.from(ids, (id) =>
-                    this.#canSteer(id, personId)
-                        ? undefined
-                        : this.#pruneQueue(id, personId, true, true),
-                ),
-            );
-
-            return;
-        }
-
-        // Startup runs with the harness paused. Do not create inbox or held documents for empty sessions.
-        for (const id of ids) {
-            const inbox = (await this.#app.harness.snapshot(InboxDoc, id, context))?.items.length;
-            const held = (await this.#app.harness.snapshot(HeldDoc, id, context))?.items.length;
-
-            if (inbox || held) {
-                await this.#pruneQueue(id, undefined, Boolean(inbox), Boolean(held));
-            }
-        }
+    pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+        return this.#queue.pruneQueued(ids, personId);
     }
 
-    async #pruneQueue(
-        id: ConversationId,
-        personId: string | undefined,
-        hasInbox: boolean,
-        hasHeld: boolean,
-    ): Promise<void> {
-        const drop = (requestId: string | undefined) =>
-            personId === undefined
-                ? !canRequeue(id, requestId, this.#canSteer)
-                : requestPerson(requestId)?.userId === personId;
-
-        await this.#app.harness.commit(async (tx) => {
-            if (hasHeld) {
-                const held = await tx.doc(HeldDoc, id);
-
-                for (let at = held.items.length - 1; at >= 0; at--) {
-                    if (drop(held.items[at]!.requestId)) {
-                        held.items.splice(at, 1);
-                    }
-                }
-            }
-
-            if (hasInbox) {
-                const inbox = await tx.doc(InboxDoc, id);
-                const removed = new Set<SubmissionId>();
-
-                for (const item of inbox.items) {
-                    if (item.mode !== "write" && drop((await tx.submission(item.id))?.requestId)) {
-                        removed.add(item.id);
-                    }
-                }
-
-                if (removed.size > 0) {
-                    inbox.items = inbox.items.filter((item) => !removed.has(item.id));
-
-                    for (const item of removed) {
-                        tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
-                    }
-                }
-            }
-        }, context);
+    /** Send the messages a Stop held, in their order, each as it was queued. */
+    sendHeld(id: ConversationId, user: User): Promise<number> {
+        return this.#queue.sendHeld(id, user);
     }
 
-    /**
-     * Take the queue's messages out of it into `HeldDoc`, in one commit, so the stop that follows cannot withdraw them.
-     * Writes stay queued, and a batch of subagents' reports goes back to its courier. How many were held.
-     */
-    async #hold(id: ConversationId): Promise<number> {
-        const app = this.#app;
-
-        return app.harness.commit(async (tx) => {
-            const items = (await tx.doc(InboxDoc, id)).items;
-            // Every table read comes before the commit's first table write.
-            const subagents = await tx.doc(SubagentsDoc, id);
-            const batch =
-                subagents.sending === undefined
-                    ? undefined
-                    : await tx.submissionByRequest(id, subagents.sending.request);
-            const now = app.now();
-            const taken = new Set<SubmissionId>();
-            const adding: HeldMessage[] = [];
-
-            for (const item of items) {
-                if (item.mode === "write" || item.id === batch?.id) {
-                    continue;
-                }
-
-                const first = (await tx.submission(item.id))?.requestId;
-                const person = requestPerson(first);
-
-                taken.add(item.id);
-
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
-                    continue;
-                }
-
-                adding.push({
-                    key: String(item.id),
-                    content: copyJson(item.content) as JsonValue,
-                    mode: item.mode,
-                    // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
-                    requestId: `${first.replace(/(~\d+)+$/, "")}~${String(item.id)}`,
-                    ...(item.entry === undefined
-                        ? {}
-                        : { entry: copyJson(item.entry) as JsonValue }),
-                    ...(person?.wrote === true ? { by: person.userId } : {}),
-                    heldAt: now,
-                });
-            }
-
-            if (taken.size === 0) {
-                return 0;
-            }
-
-            for (let at = items.length - 1; at >= 0; at--) {
-                if (taken.has(items[at]!.id)) {
-                    items.splice(at, 1);
-                }
-            }
-
-            if (adding.length > 0) {
-                (await tx.doc(HeldDoc, id)).items.push(...adding);
-            }
-
-            for (const item of taken) {
-                tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
-            }
-
-            return adding.length;
-        }, context);
-    }
-
-    /**
-     * Send the messages a Stop held, in their order, each as it was queued: they go to Pi as the people who wrote them.
-     * Sending them is sending to Pi: it takes the wheel and the spend limit, as a message does. Each keeps its request
-     * id, so a retry after a failure sends none twice.
-     */
-    async sendHeld(id: ConversationId, user: User): Promise<number> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        await app.requireDriver(id, user);
-
-        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
-            throw new HttpError(409, "PiP is turned off in Extensions.");
-        }
-
-        app.spend.check(user, id);
-        const conversation = await app.conversation(id);
-        const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
-        let sent = 0;
-
-        for (const { key } of held) {
-            // Each goes in the commit that takes it from the list: one withdrawn meanwhile is not there to send.
-            const went = await app.harness.commit(async (tx) => {
-                const doc = await tx.doc(HeldDoc, id);
-                const item = doc.items.find((each) => each.key === key);
-
-                if (item === undefined) {
-                    return false;
-                }
-
-                app.spend.check(this.#requireRequester(id, user.id), id);
-                const allowed = canRequeue(id, item.requestId, this.#canSteer);
-
-                if (allowed) {
-                    await conversation.admit(tx, {
-                        type: "input",
-                        content: item.content as unknown as UserInput,
-                        whenBusy: item.mode,
-                        requestId: item.requestId,
-                        ...(item.entry === undefined
-                            ? {}
-                            : { entry: item.entry as unknown as InputEntry }),
-                    });
-                }
-
-                doc.items = doc.items.filter((each) => each.key !== key);
-
-                return allowed;
-            }, context);
-
-            sent += went ? 1 : 0;
-        }
-
-        if (sent > 0) {
-            await app.collab.activity(
-                id,
-                user,
-                `sent the ${sent === 1 ? "held message" : `${sent} held messages`}`,
-            );
-        }
-
-        return sent;
-    }
-
-    /** Take a held message away for good. Anyone may their own; someone else's needs the right to drive, as in the queue. */
-    async dropHeld(id: ConversationId, user: User, key: string): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        const item = await this.#heldItem(id, key);
-
-        if (item.by !== user.id) {
-            await app.requireDriver(id, user);
-        }
-
-        await this.#unhold(id, key);
-
-        if (item.by !== undefined && item.by !== user.id) {
-            const author = app.config.userById(item.by)?.name ?? "someone";
-
-            await app.collab.activity(id, user, `withdrew ${author}’s held message`);
-        }
+    /** Take a held message away for good. Someone else's needs the right to drive, as in the queue. */
+    dropHeld(id: ConversationId, user: User, key: string): Promise<void> {
+        return this.#queue.dropHeld(id, user, key);
     }
 
     /** Take one's own held message back into the message box, as Edit does for a queued one. */
-    async editHeld(
+    editHeld(
         id: ConversationId,
         user: User,
         key: string,
     ): Promise<{ text: string; attachments: Attachment[] }> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        const item = await this.#heldItem(id, key);
-
-        if (item.by !== user.id) {
-            throw new HttpError(403, "Only its sender can edit a held message.");
-        }
-
-        const draft = await editableInput(app, id, item.content as UserInput, item.entry);
-
-        await this.#unhold(id, key);
-
-        return draft;
-    }
-
-    async #heldItem(id: ConversationId, key: string): Promise<HeldMessage> {
-        const item = (await this.#app.harness.snapshot(HeldDoc, id, context))?.items.find(
-            (each) => each.key === key,
-        );
-
-        if (item === undefined) {
-            throw new HttpError(409, "That message is no longer held.");
-        }
-
-        return item;
-    }
-
-    async #unhold(id: ConversationId, key: string): Promise<void> {
-        const gone = await this.#app.harness.commit(async (tx) => {
-            const doc = await tx.doc(HeldDoc, id);
-            const before = doc.items.length;
-
-            doc.items = doc.items.filter((item) => item.key !== key);
-
-            return doc.items.length < before;
-        }, context);
-
-        if (!gone) {
-            throw new HttpError(409, "That message is no longer held.");
-        }
-    }
-
-    /**
-     * Mark the batch of subagents' reports in `id`'s queue (or, given `submissionId`, only if that is it) as a person's
-     * to withdraw: the courier then lets it go instead of sending it again, as it does with one a spend limit's stop
-     * withdrew.
-     */
-    async #discardReports(id: ConversationId, submissionId?: number): Promise<void> {
-        await this.#app.harness.commit(async (tx) => {
-            const state = await tx.doc(SubagentsDoc, id);
-            const sending = state.sending;
-
-            if (sending === undefined || sending.discarded === true) {
-                return;
-            }
-
-            if (submissionId !== undefined) {
-                const record = await tx.submissionByRequest(id, sending.request);
-
-                if (record === undefined || Number(record.id) !== submissionId) {
-                    return;
-                }
-            }
-
-            state.sending = { ...sending, discarded: true };
-        }, context);
+        return this.#queue.editHeld(id, user, key);
     }
 
     /** Take back a queued message. Anyone may take back their own; someone else's needs the right to drive. */
-    async withdraw(id: ConversationId, user: User, submissionId: number): Promise<string> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        const by = await app.attribution.submitter(submissionId);
-
-        if (by !== user.id) {
-            await app.requireDriver(id, user);
-        }
-
-        await this.#discardReports(id, submissionId);
-        const result = await app.harness.abortSubmission(
-            submissionId as unknown as SubmissionId,
-            context,
-            id,
-        );
-
-        if (by !== undefined && by !== user.id) {
-            const author = app.config.userById(by)?.name ?? "someone";
-
-            await app.collab.activity(id, user, `withdrew ${author}’s queued message`);
-        }
-
-        return result;
+    withdraw(id: ConversationId, user: User, submissionId: number): Promise<string> {
+        return this.#queue.withdraw(id, user, submissionId);
     }
 
-    async editQueued(
+    editQueued(
         id: ConversationId,
         user: User,
         submissionId: number,
     ): Promise<{ text: string; attachments: Attachment[] }> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-
-        if (!Number.isInteger(submissionId) || submissionId <= 0) {
-            throw new HttpError(400, "Say which queued message to edit.");
-        }
-
-        if ((await app.attribution.submitter(submissionId)) !== user.id) {
-            throw new HttpError(403, "Only its sender can edit a queued message.");
-        }
-
-        const item = (await app.harness.snapshot(InboxDoc, id, context))?.items.find(
-            (entry) => Number(entry.id) === submissionId,
-        );
-
-        if (item === undefined || item.mode === "write") {
-            throw new HttpError(409, "That message has already gone to Pi.");
-        }
-
-        const draft = await editableInput(app, id, item.content, item.entry);
-        const result = await app.harness.abortSubmission(
-            submissionId as unknown as SubmissionId,
-            context,
-            id,
-        );
-
-        if (result !== "aborted") {
-            throw new HttpError(409, "That message has already gone to Pi.");
-        }
-
-        return draft;
+        return this.#queue.editQueued(id, user, submissionId);
     }
 
-    /**
-     * Move a queued message to Steer or Queue, or send it now as an Interrupt. Only its sender may, as with taking it
-     * back (`withdraw`): who else may move someone's message is left to the maintainers. Interrupt stops the run like
-     * the composer's Interrupt, but only this message goes now: the others in the queue, from everyone, stay queued
-     * in their order, with their senders and modes (Stop withdraws them; the stop here would, so the task queues them
-     * again). Subagents' reports it withdraws wait again for the courier. The message leaves the queue, and the others
-     * are noted in the task, in one commit.
-     */
-    async moveQueued(
-        id: ConversationId,
-        user: User,
-        submissionId: number,
-        mode: string,
-    ): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-
-        if (!Number.isInteger(submissionId) || submissionId <= 0) {
-            throw new HttpError(400, "Say which queued message to move.");
-        }
-
-        if (mode !== "steer" && mode !== "followUp" && mode !== "interrupt") {
-            throw new HttpError(400, "Move a message to steer, followUp, or interrupt.");
-        }
-
-        // Its sender moves it, as with taking it back: after a restart this process may not know the sender yet.
-        if ((await app.attribution.submitter(submissionId)) !== user.id) {
-            throw new HttpError(403, "Only its sender can move a queued message.");
-        }
-
-        // To the queue, it only waits longer. To Steer or Interrupt, it acts on the run now: that is the driver's turn,
-        // as sending is.
-        if (mode !== "followUp") {
-            await app.requireDriver(id, user);
-        }
-
-        if (mode !== "interrupt") {
-            const moved = await app.harness.commit(async (tx) => {
-                const item = (await tx.doc(InboxDoc, id)).items.find(
-                    (entry) => Number(entry.id) === submissionId,
-                );
-
-                if (item === undefined || item.mode === "write") {
-                    return false;
-                }
-
-                this.#requireRequester(id, user.id);
-                item.mode = mode;
-
-                return true;
-            }, context);
-
-            if (!moved) {
-                throw new HttpError(409, "That message has already gone to Pi.");
-            }
-
-            return;
-        }
-
-        await this.#interrupt(id, {
-            submissionId,
-            requestId: ownRequest(user.id, `interrupt-${submissionId}`),
-        });
-        await app.collab.activity(id, user, "interrupted the run");
-    }
-
-    /** Store an Interrupt and every waiting input together, before stopping only the run seen in this commit. */
-    async #interrupt(
-        id: ConversationId,
-        input: { requestId: string } & (
-            { content: UserInput; entry?: InputEntry } | { submissionId: number }
-        ),
-        admissionContext: Context = context,
-    ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
-        const app = this.#app;
-        const conversation = await app.conversation(id);
-
-        const check = () => {
-            admissionContext.abortSignal?.throwIfAborted();
-            app.spend.check(this.#requireRequester(id, requestPerson(input.requestId)?.userId), id);
-        };
-
-        return app.harness.commit(async (tx) => {
-            const known = await tx.submissionByRequest(id, input.requestId);
-            const interrupts = await tx.doc(InterruptsDoc, id);
-            const pending = interrupts.pending[input.requestId];
-
-            // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
-            // a restart between stop and send, find that same handoff rather than stopping a newer run.
-            if (known !== undefined) {
-                return { submissionId: known.id };
-            }
-
-            if (pending !== undefined) {
-                return { task: pending as unknown as TaskId, started: false };
-            }
-
-            const items = (await tx.doc(InboxDoc, id)).items;
-            const item =
-                "submissionId" in input
-                    ? items.find((entry) => Number(entry.id) === input.submissionId)
-                    : undefined;
-
-            if (item?.mode === "write" || ("submissionId" in input && item === undefined)) {
-                throw new HttpError(409, "That message has already gone to Pi.");
-            }
-
-            // Every table read comes before the commit's first table write.
-            const subagents = await tx.doc(SubagentsDoc, id);
-            const batch =
-                subagents.sending === undefined
-                    ? undefined
-                    : await tx.submissionByRequest(id, subagents.sending.request);
-            const live = await tx.doc(LiveDoc, id);
-
-            if (live.run === undefined && "content" in input) {
-                check();
-
-                return {
-                    submissionId: await conversation.admit(tx, {
-                        type: "input",
-                        content: input.content,
-                        ...(input.entry === undefined ? {} : { entry: input.entry }),
-                        requestId: input.requestId,
-                    }),
-                };
-            }
-
-            const others: Requeue[] = [];
-            const stay = new Set<SubmissionId>();
-
-            for (const other of items) {
-                // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
-                if (other.id === item?.id || other.mode === "write" || other.id === batch?.id) {
-                    continue;
-                }
-
-                const first = (await tx.submission(other.id))?.requestId;
-
-                stay.add(other.id);
-
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
-                    continue;
-                }
-
-                others.push({
-                    content: copyJson(other.content) as UserInput,
-                    mode: other.mode,
-                    // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
-                    requestId: `${first.replace(/(~\d+)+$/, "")}~${other.id}`,
-                    ...(other.entry === undefined
-                        ? {}
-                        : { entry: copyJson(other.entry) as InputEntry }),
-                });
-            }
-
-            const content =
-                "content" in input ? input.content : (copyJson(item!.content) as UserInput);
-            const entry = "content" in input ? input.entry : item?.entry;
-            const run = live.run === undefined ? undefined : Number(live.run.taskId);
-
-            // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
-            for (let at = items.length - 1; at >= 0; at--) {
-                const queued = items[at]!.id;
-
-                if (queued === item?.id || stay.has(queued)) {
-                    items.splice(at, 1);
-                }
-            }
-
-            if (run !== undefined) {
-                await this.#markStopped(tx, id);
-            }
-
-            check();
-
-            if (item !== undefined) {
-                tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
-            }
-
-            for (const taken of stay) {
-                tx.settleSubmission(taken, {
-                    status: "unanswered",
-                    reason: "aborted",
-                });
-            }
-
-            const task = await tx.createTask(
-                this.interruptTask,
-                {
-                    content,
-                    requestId: input.requestId,
-                    ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
-                    ...(run === undefined ? {} : { run }),
-                    others,
-                },
-                { ownership: { kind: "conversation" }, background: true, conversationId: id },
-            );
-
-            interrupts.pending[input.requestId] = Number(task);
-
-            return { task, started: true };
-        }, admissionContext);
+    /** Move a queued message to Steer or Queue, or send it now as an Interrupt. Only its sender may. */
+    moveQueued(id: ConversationId, user: User, submissionId: number, mode: string): Promise<void> {
+        return this.#queue.moveQueued(id, user, submissionId, mode);
     }
 
     async configure(
@@ -2572,861 +884,94 @@ export class Commands {
     }
 
     /** Set up a message to Pi for later, or on repeat: `when` is when, then what it says (`in 2h check the deploy`). */
-    async schedule(
+    schedule(
         id: ConversationId,
         user: User,
-        request: {
-            when?: unknown;
-            text?: unknown;
-            next?: unknown;
-            every?: unknown;
-            zone?: unknown;
-            compactBefore?: unknown;
-        },
+        request: Parameters<Automations["schedule"]>[2],
     ): Promise<Schedule> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        const zone = optionalText(request.zone, "zone");
-        const compactBefore = optionalFlag(request.compactBefore, "compactBefore");
-
-        if (zone !== undefined && !knownZone(zone)) {
-            throw new HttpError(400, `Unknown time zone ${zone}`);
-        }
-
-        // From the Schedules sheet's editor: the text, and when as data, instead of `when` typed in words.
-        const given = request.next !== undefined || request.every !== undefined;
-        const at = given ? this.#scheduleTime(request) : undefined;
-
-        app.spend.check(user, id);
-        const schedule = await app.schedules.add(id, {
-            when: optionalText(request.when, "when") ?? "",
-            ...(at === undefined ? {} : { at, text: optionalText(request.text, "text") ?? "" }),
-            by: user,
-            ...(zone === undefined ? {} : { zone }),
-            ...(compactBefore === undefined ? {} : { compactBefore }),
-        });
-        const when =
-            schedule.every === undefined
-                ? `for ${describeMoment(schedule.next, schedule.zone)}`
-                : describeRepeat(schedule.every);
-
-        await app.collab.activity(id, user, `scheduled “${snippet(schedule.text, 60)}” ${when}`);
-
-        return schedule;
+        return this.#automations.schedule(id, user, request);
     }
 
-    /**
-     * Change a scheduled message: its text, and when it goes out: `next` (a moment) for one that goes out once, `every`
-     * for a repeat (with `next` its first time, for one every so many minutes), in `zone`.
-     */
-    async updateSchedule(
+    /** Change a scheduled message: its text, and when it goes out. */
+    updateSchedule(
         id: ConversationId,
         user: User,
         scheduleId: string,
-        request: {
-            text?: unknown;
-            next?: unknown;
-            every?: unknown;
-            zone?: unknown;
-            version?: unknown;
-            compactBefore?: unknown;
-        },
+        request: Parameters<Automations["updateSchedule"]>[3],
     ): Promise<Schedule> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        const zone = optionalText(request.zone, "zone");
-        const version = optionalText(request.version, "version");
-        const compactBefore = optionalFlag(request.compactBefore, "compactBefore");
-
-        if (zone !== undefined && !knownZone(zone)) {
-            throw new HttpError(400, `Unknown time zone ${zone}`);
-        }
-
-        const at = this.#scheduleTime(request);
-
-        app.spend.check(user, id);
-        const schedule = await app.schedules.update(id, scheduleId, {
-            text: optionalText(request.text, "text") ?? "",
-            ...at,
-            ...(zone === undefined ? {} : { zone }),
-            ...(version === undefined ? {} : { version }),
-            ...(compactBefore === undefined ? {} : { compactBefore }),
-            by: user,
-        });
-        const when =
-            schedule.every === undefined
-                ? `for ${describeMoment(schedule.next, schedule.zone)}`
-                : describeRepeat(schedule.every);
-
-        await app.collab.activity(
-            id,
-            user,
-            `changed the scheduled “${snippet(schedule.text, 60)}” to ${when}`,
-        );
-
-        return schedule;
-    }
-
-    /** A schedule's time as the editor sends it, its repeat checked: `next` (a moment), `every` (a repeat), or both. */
-    #scheduleTime(request: { next?: unknown; every?: unknown }): {
-        next?: number;
-        every?: Repeat;
-    } {
-        if (request.next !== undefined && typeof request.next !== "number") {
-            throw new HttpError(400, "next must be a time in milliseconds");
-        }
-
-        try {
-            return {
-                ...(request.next === undefined ? {} : { next: request.next }),
-                ...(request.every === undefined || request.every === null
-                    ? {}
-                    : {
-                          every: checkRepeat(request.every, {
-                              repeatMinutes: this.#app.schedules.limits.repeatMinutes,
-                          }),
-                      }),
-            };
-        } catch (error) {
-            throw new HttpError(400, describe(error));
-        }
+        return this.#automations.updateSchedule(id, user, scheduleId, request);
     }
 
     /** Pause a scheduled message, or resume it: paused, it sends nothing until someone resumes it. */
-    async pauseSchedule(
+    pauseSchedule(
         id: ConversationId,
         user: User,
         scheduleId: string,
         paused: unknown,
     ): Promise<Schedule> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-
-        if (typeof paused !== "boolean") {
-            throw new HttpError(400, "paused must be true or false");
-        }
-
-        if (!paused) {
-            app.spend.check(user, id);
-        }
-
-        const { schedule, changed } = await app.schedules.pause(id, scheduleId, paused, user);
-
-        if (changed) {
-            await app.collab.activity(
-                id,
-                user,
-                `${paused ? "paused" : "resumed"} the scheduled “${snippet(schedule.text, 60)}”`,
-            );
-        }
-
-        return schedule;
+        return this.#automations.pauseSchedule(id, user, scheduleId, paused);
     }
 
-    async cancelSchedule(id: ConversationId, user: User, scheduleId: string): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        const schedule = await app.schedules.cancel(id, scheduleId);
-
-        if (schedule === undefined) {
-            throw new HttpError(404, "No such scheduled message");
-        }
-
-        await app.collab.activity(
-            id,
-            user,
-            `cancelled the scheduled “${snippet(schedule.text, 60)}”`,
-        );
+    cancelSchedule(id: ConversationId, user: User, scheduleId: string): Promise<void> {
+        return this.#automations.cancelSchedule(id, user, scheduleId);
     }
 
     /** Watch the session's pull request (its branch's, or `pr`): Pi hears of failed checks, conflicts, and reviews. */
-    async watchPr(id: ConversationId, user: User, pr: unknown): Promise<{ number: number }> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        app.spend.check(user, id);
-        const asked = optionalText(pr, "pr");
-        const watch = await app.watches.start(
-            id,
-            user.id,
-            asked === undefined ? {} : { pr: asked },
-        );
-
-        await app.collab.activity(
-            id,
-            user,
-            `started watching PR #${watch.number} “${snippet(watch.title, 60)}”`,
-        );
-
-        return { number: watch.number };
+    watchPr(id: ConversationId, user: User, pr: unknown): Promise<{ number: number }> {
+        return this.#automations.watchPr(id, user, pr);
     }
 
     /** Stop watching the session's pull request, or clear a watch that ended. */
-    async unwatchPr(id: ConversationId, user: User): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-        const watch = await app.watches.stop(id);
-
-        if (watch?.status === "watching") {
-            await app.collab.activity(id, user, `stopped watching PR #${watch.number}`);
-        }
+    unwatchPr(id: ConversationId, user: User): Promise<void> {
+        return this.#automations.unwatchPr(id, user);
     }
 
-    /**
-     * The webhooks a person may manage, each with where it sends (a session's title, or PiP), and the address other
-     * services reach this server at, when it has a public one.
-     */
-    async hooks(user: User) {
-        const app = this.#app;
-        const hooks = (await app.hooks.list(user)).map((hook) => {
-            const target = hook.target as unknown as ConversationId;
-            const meta = app.sessionMeta(target);
-
-            return {
-                ...hook,
-                // A session the person can no longer open keeps its title to itself.
-                targetTitle:
-                    meta?.pip !== undefined
-                        ? "PiP"
-                        : app.canSee(user, target)
-                          ? (meta?.title ?? "New session")
-                          : "a session you cannot open",
-                pip: meta?.pip !== undefined,
-            };
-        });
-
-        // Repository watches (`repo-watches.ts`), which PiP sets up: shown with the hooks, to see and remove.
-        const repoWatches = (await app.repoWatches.list(user)).map((watch) => {
-            const target = watch.target as unknown as ConversationId;
-            const meta = app.sessionMeta(target);
-
-            return {
-                ...watch,
-                targetTitle:
-                    meta?.pip !== undefined
-                        ? "PiP"
-                        : app.canSee(user, target)
-                          ? (meta?.title ?? "New session")
-                          : "a session you cannot open",
-                pip: meta?.pip !== undefined,
-            };
-        });
-
-        return { hooks, repoWatches, base: app.access?.url ?? null };
+    /** The webhooks and repository watches a person may manage, and the server's public address. */
+    hooks(user: User): ReturnType<Automations["hooks"]> {
+        return this.#automations.hooks(user);
     }
 
     /** Make a webhook that messages a session (or PiP) for this person. */
-    async addHook(
+    addHook(
         user: User,
-        body: {
-            target?: unknown;
-            name?: unknown;
-            instructions?: unknown;
-            signed?: unknown;
-            anyone?: unknown;
-        },
-    ) {
-        const app = this.#app;
-        // "pip": this person's PiP, made now if they have none yet.
-        const target =
-            body.target === "pip" && app.pip.available(user)
-                ? Number(await app.pip.ensure(user))
-                : Number(body.target);
-
-        if (!Number.isSafeInteger(target) || target < 0) {
-            throw new HttpError(400, "Say which session the webhook messages.");
-        }
-
-        const id = target as unknown as ConversationId;
-        const hook = await app.hooks.add(user, id, body);
-
-        if (app.sessionMeta(id)?.pip === undefined) {
-            await app.collab.activity(id, user, `made the webhook “${snippet(hook.name, 60)}”`);
-        }
-
-        return hook;
+        body: Parameters<Automations["addHook"]>[1],
+    ): ReturnType<Automations["addHook"]> {
+        return this.#automations.addHook(user, body);
     }
 
-    async removeHook(user: User, hookId: string): Promise<void> {
-        const app = this.#app;
-        const hook = await app.hooks.remove(user, hookId);
-        const target = hook.target as unknown as ConversationId;
-
-        // No line where the remover can no longer go.
-        if (
-            app.sessionMeta(target) !== undefined &&
-            app.sessionMeta(target)?.pip === undefined &&
-            app.canSee(user, target)
-        ) {
-            await app.collab.activity(
-                target,
-                user,
-                `removed the webhook “${snippet(hook.name, 60)}”`,
-            );
-        }
+    removeHook(user: User, hookId: string): Promise<void> {
+        return this.#automations.removeHook(user, hookId);
     }
 
     /** Pi keeps working until `command` passes, checked after each of its answers. */
-    async setGoal(id: ConversationId, user: User, command: unknown): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        await app.requireDriver(id, user);
-
-        if (app.sessionMeta(id) === undefined) {
-            throw new HttpError(400, "Only sessions can have a goal");
-        }
-
-        const goal = await app.goals.set(id, user.id, optionalText(command, "command") ?? "");
-
-        await app.collab.activity(
-            id,
-            user,
-            `set a goal: keep going until \`${snippet(goal.command, 80)}\` passes`,
-        );
+    setGoal(id: ConversationId, user: User, command: unknown): Promise<void> {
+        return this.#automations.setGoal(id, user, command);
     }
 
     /** Drop the goal: Pi stops checking. Anyone who can steer may, as with stopping a run. */
-    async clearGoal(id: ConversationId, user: User): Promise<void> {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-        const goal = await app.goals.get(id);
-
-        if (!(await app.goals.clear(id)) || goal === undefined) {
-            return;
-        }
-
-        if (goal.status === "working") {
-            await app.collab.activity(
-                id,
-                user,
-                `dropped the goal \`${snippet(goal.command, 80)}\``,
-            );
-        }
+    clearGoal(id: ConversationId, user: User): Promise<void> {
+        return this.#automations.clearGoal(id, user);
     }
 
-    async fork(
+    /** Start a session from this one's history through one of Pi's finished replies (`commands/fork.ts`). */
+    fork(
         id: ConversationId,
         user: User,
         request: { entryId?: unknown; worktree?: unknown },
     ): Promise<{ id: ConversationId }> {
-        this.#requireForkable(id, user);
-
-        if (request.entryId === undefined) {
-            return {
-                id: await this.#branch(id, user, {
-                    at: await this.#latestReply(id),
-                    label: "fork",
-                    worktree: request.worktree === true,
-                }),
-            };
-        }
-
-        const entryId = entryIdOf(request.entryId);
-        const entry = await this.#app.transcripts.visibleEntry(id, entryId);
-
-        if (entry === undefined) {
-            throw new HttpError(404, "No such message");
-        }
-
-        // A fork goes on from one of Pi's replies. One that called tools would leave the fork waiting for their results.
-        const reply = entry.model?.[0];
-
-        if (
-            entry.kind !== "pi.assistant" ||
-            (reply?.role === "assistant" && reply.stopReason === "toolUse")
-        ) {
-            throw new HttpError(400, "Fork from one of Pi's finished replies.");
-        }
-
-        return {
-            id: await this.#branch(id, user, {
-                at: entryId,
-                label: "fork",
-                worktree: request.worktree === true,
-            }),
-        };
+        return this.#forks.fork(id, user, request);
     }
 
     /**
      * Send one of this session's messages again in a fork that ends just before it: edited (`text`), or as it was, maybe
      * to another model (`model`). The original stays as it is.
      */
-    async resend(
+    resend(
         id: ConversationId,
         user: User,
         request: { entryId?: unknown; text?: unknown; model?: unknown; worktree?: unknown },
     ): Promise<{ id: ConversationId }> {
-        const app = this.#app;
-
-        this.#requireForkable(id, user);
-        const entryId = entryIdOf(request.entryId);
-        const edited = optionalText(request.text, "text")?.trim();
-        const asked = request.model as { provider?: unknown; modelId?: unknown } | undefined;
-
-        checkModel(asked);
-
-        const entry = await app.transcripts.visibleEntry(id, entryId);
-
-        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
-            throw new HttpError(404, "No such message to Pi");
-        }
-
-        app.spend.check(user, id);
-        const source = await app.agentState(id);
-        const ref =
-            asked === undefined
-                ? source?.model
-                : { provider: asked.provider as string, modelId: asked.modelId as string };
-        const model =
-            ref === undefined ? undefined : app.models.getModel(ref.provider, ref.modelId);
-
-        if (ref === undefined || model === undefined) {
-            throw new HttpError(
-                400,
-                ref === undefined
-                    ? "Pick a model first."
-                    : `Unknown model ${ref.provider}/${ref.modelId}`,
-            );
-        }
-
-        const original = userContent(entry.model?.[0]);
-        // Who sent it comes first, then the heading, whole or (from before 0.14.0) without its blank line.
-        const [written, files] = splitAttachments(original.text.replace(FROM_PREFIX, ""));
-        // An edit that changes nothing is the same as sending the message again.
-        const edit =
-            edited !== undefined && edited !== written.trim()
-                ? app.hidden.replace(edited, id)
-                : undefined;
-
-        if (edit === "" && files === undefined) {
-            throw new HttpError(400, "Nothing to send");
-        }
-
-        // Sent again, edited or not, the message is from whoever sent it again, with the original's files attached: what
-        // Pi does next is on them.
-        const body = edit ?? written.trim();
-        const text = this.messageText(
-            user,
-            files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`,
-        );
-        const author =
-            (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[String(entryId)] ??
-            user.id;
-        const images = model.input.includes("image") ? original.images : [];
-        const allows = await this.#approvedUploads(id);
-        const contentByRef: Record<string, UploadContent> = {};
-
-        for (const ref of new Set(uploadRefs(entry))) {
-            const content = await allows(ref);
-
-            if (content) {
-                contentByRef[ref] = content;
-            }
-        }
-
-        const refs = Object.keys(contentByRef);
-        const resend: Resend = {
-            text,
-            ...(refs.length === 0 ? {} : { uploads: refs, uploadsApproved: true, contentByRef }),
-            by: user.id,
-            ...(images.length === 0 ? {} : { images: { entry: entryId as unknown as EntryId } }),
-        };
-
-        const previous = (
-            await (
-                await app.conversation(id)
-            ).entries({ maxEntryId: (entryId - 1) as unknown as EntryId }, 1, undefined, context)
-        ).items[0];
-        const agent: AgentChange = {
-            model: ref,
-            thinkingLevel: clampThinkingLevel(
-                model,
-                (source?.thinkingLevel ?? "off") as ModelThinkingLevel,
-            ),
-        };
-        const label = edit !== undefined ? "edit" : asked !== undefined ? model.name : "retry";
-        const forked = await this.#branch(id, user, {
-            at: previous?.id as unknown as number | undefined,
-            label,
-            agent,
-            worktree: request.worktree === true,
-            resend,
-        });
-        const conversation = await app.conversation(forked);
-        const grants = await this.#resendGrants(forked, resend);
-        const submissionId = await app.harness.commit(async (tx) => {
-            const fork = (await tx.doc(SessionsDoc)).items[String(forked)];
-
-            this.#requireRequester(forked, user.id);
-            const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
-
-            this.#requireRequester(forked, user.id);
-
-            return placed;
-        }, context);
-        const whose =
-            author === user.id
-                ? "a message"
-                : `${app.config.userById(author)?.name ?? "someone"}’s message`;
-        const line =
-            edit !== undefined
-                ? "edited a message and sent it again"
-                : asked !== undefined
-                  ? `sent ${whose} again to ${model.name}`
-                  : `sent ${whose} again`;
-
-        await app.collab.activity(forked, user, line, false);
-        const submission = (await app.harness.submission(submissionId, context))!;
-
-        this.#reportUnanswered(forked, submission.wait(context));
-
-        return { id: forked };
-    }
-
-    /** A reply that called tools is not finished: a fork from it would wait for their results. */
-    async #latestReply(id: ConversationId): Promise<number | undefined> {
-        const conversation = await this.#app.conversation(id);
-        let cursor: Cursor | undefined;
-
-        do {
-            const page = await conversation.entries({}, 64, cursor, context);
-
-            for (const entry of page.items) {
-                const reply = entry.model?.[0];
-
-                if (
-                    entry.kind === "pi.assistant" &&
-                    !(reply?.role === "assistant" && reply.stopReason === "toolUse")
-                ) {
-                    return Number(entry.id);
-                }
-            }
-
-            cursor = page.next;
-        } while (cursor !== undefined);
-
-        return undefined;
-    }
-
-    /** Forks are new sessions: who may start one may fork, from a session they can see. */
-    #requireForkable(id: ConversationId, user: User): void {
-        const app = this.#app;
-
-        app.requireSee(user, id);
-        app.requireSteer(user);
-
-        if (user.sessions !== undefined) {
-            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
-        }
-
-        if (app.sessionMeta(id) === undefined) {
-            throw new HttpError(400, "Only sessions can be forked");
-        }
-
-        // The fork works in this session's folder: a remote one is the owner's to start sessions in.
-        app.requireWorkspaceOwner(user, app.cwdOf(id));
-
-        // A fork would carry PiP's tools and none of PiP: they act as PiP's person, which a fork is not.
-        if (app.sessionMeta(id)?.pip !== undefined) {
-            throw new HttpError(400, "PiP's conversation cannot be forked. Start fresh instead.");
-        }
-    }
-
-    /**
-     * Start a session from this one's history through entry `at`, or from none of it, named after this one with
-     * `label`; in a git worktree of its own when asked.
-     */
-    async #branch(
-        id: ConversationId,
-        user: User,
-        branch: {
-            at: number | undefined;
-            label: string;
-            agent?: AgentChange;
-            worktree: boolean;
-            resend?: Resend;
-        },
-    ): Promise<ConversationId> {
-        const app = this.#app;
-        const meta = app.sessionMeta(id)!;
-        const source = await app.agentState(id);
-        const sourceTitle = meta.title ?? "New session";
-        const title = `${sourceTitle} · ${branch.label}`.slice(0, MAX_TITLE);
-
-        const sourceCwd = source?.cwd ?? meta.cwd;
-
-        if (branch.worktree && app.workspaceScheme(sourceCwd) !== undefined) {
-            throw new HttpError(400, "Remote workspaces do not support worktrees.");
-        }
-
-        return this.#inPlace(sourceCwd, branch.worktree, title, (place) =>
-            this.#fork(id, user, { ...branch, title, sourceTitle, place }),
-        );
-    }
-
-    async #approvedUploads(id: ConversationId) {
-        const app = this.#app;
-        const allows = app.workspace.uploadGrant(id);
-        const own = String(id) + "/";
-        const issued = (await app.harness.snapshot(IssuedUploadsDoc, id, context))?.files ?? {};
-
-        return (ref: string) =>
-            allows(
-                ref,
-                ref.startsWith(own) && Object.hasOwn(issued, ref.slice(own.length))
-                    ? issued[ref.slice(own.length)]
-                    : undefined,
-            );
-    }
-
-    async #resendGrants(id: ConversationId, resend: Resend): Promise<Set<string>> {
-        const refs = new Set<string>();
-
-        if (
-            resend.uploadsApproved === true &&
-            resend.contentByRef &&
-            Array.isArray(resend.uploads)
-        ) {
-            const allows = this.#app.workspace.uploadGrant(id);
-
-            for (const ref of new Set(resend.uploads)) {
-                if (
-                    typeof ref === "string" &&
-                    sameContent(await allows(ref), uploadContent(resend.contentByRef[ref]))
-                ) {
-                    refs.add(ref);
-                }
-            }
-        }
-
-        return refs;
-    }
-
-    /** Only placed inputs in the durable branch through `at` can pass their uploads on. */
-    async #forkUploads(
-        id: ConversationId,
-        at: number | undefined,
-        resend?: Resend,
-    ): Promise<Record<string, UploadContent>> {
-        const app = this.#app;
-        const inherited = app.sessionMeta(id)?.inheritedUploads;
-        const refs = new Set<string>();
-
-        if (
-            at !== undefined &&
-            (inherited?.length || existsSync(join(app.dataDir, "uploads", String(id))))
-        ) {
-            const source = await app.conversation(id);
-            let cursor: Cursor | undefined;
-
-            do {
-                const page = await source.entries(
-                    { maxEntryId: at as unknown as EntryId },
-                    32,
-                    cursor,
-                    context,
-                );
-
-                for (const entry of page.items) {
-                    for (const ref of uploadRefs(entry)) {
-                        refs.add(ref);
-                    }
-                }
-
-                cursor = page.next;
-            } while (cursor !== undefined);
-        }
-
-        const content: Record<string, UploadContent> = {};
-
-        if (refs.size === 0 && !resend?.uploads?.length) {
-            return content;
-        }
-
-        const allowed = await this.#approvedUploads(id);
-
-        for (const ref of new Set([...refs, ...(resend?.uploads ?? [])])) {
-            const verified = await allowed(ref);
-
-            if (verified && (refs.has(ref) || sameContent(verified, resend?.contentByRef?.[ref]))) {
-                content[ref] = verified;
-            }
-        }
-
-        return content;
-    }
-
-    /**
-     * Make the fork in `place`. It starts its own chat, with the pins of messages it inherited; both sessions get an
-     * activity line about it. With `resend`, the fork comes with the task that sends that message.
-     */
-    async #fork(
-        id: ConversationId,
-        user: User,
-        fork: {
-            at: number | undefined;
-            title: string;
-            sourceTitle: string;
-            agent?: AgentChange;
-            place: Place;
-            resend?: Resend;
-        },
-    ): Promise<ConversationId> {
-        const app = this.#app;
-        const source = await app.agentState(id);
-        const { at, title, place } = fork;
-        const inheritedUploadContent = await this.#forkUploads(id, at, fork.resend);
-        const agent: AgentChange = {
-            ...fork.agent,
-            ...(place.worktree === undefined ? {} : { cwd: place.cwd }),
-        };
-        const now = Date.now();
-        // A new session rather than a fork gets plan mode and the notes by hand.
-        const plan =
-            at === undefined ? await app.harness.snapshot(PlanDoc, id, context) : undefined;
-        const notes =
-            at === undefined ? await app.harness.snapshot(NotesDoc, id, context) : undefined;
-
-        const init: ConversationCreateOptions["init"] = async (tx, forked) => {
-            // Removed while the fork was made: its uploads may be on their way out (`session-cleanup.ts`).
-            if ((await tx.doc(DeletedDoc)).items[String(id)] !== undefined) {
-                throw new HttpError(409, "That session was removed.");
-            }
-
-            this.#requireForkable(id, this.#requireRequester(id, user.id));
-            const sessions = await tx.doc(SessionsDoc);
-
-            sessions.items[String(forked)] = {
-                cwd: place.cwd,
-                title,
-                createdAt: now,
-                updatedAt: now,
-                createdBy: user.id,
-                forkedFrom: { id: Number(id), ...(at === undefined ? {} : { entryId: at }) },
-                inheritedUploads: Object.keys(inheritedUploadContent),
-                inheritedUploadContent,
-                ...(place.worktree === undefined ? {} : { worktree: place.worktree }),
-            };
-            await app.memory.forked(tx, id, forked, title);
-
-            if (fork.resend !== undefined) {
-                await tx.createTask(this.resendTask, fork.resend, {
-                    ownership: { kind: "conversation" },
-                    background: true,
-                    conversationId: forked,
-                });
-            }
-
-            if (at === undefined) {
-                if (plan !== undefined) {
-                    Object.assign(await tx.doc(PlanDoc, forked), structuredClone(plan));
-                }
-
-                if (notes !== undefined) {
-                    Object.assign(await tx.doc(NotesDoc, forked), structuredClone(notes));
-                }
-
-                return;
-            }
-
-            // A fork copies its parent's documents. The chat is the parent's conversation, not this one's.
-            const chat = await tx.doc(ChatDoc, forked);
-
-            chat.messages.splice(0);
-            const pins = await tx.doc(PinsDoc, forked);
-
-            for (let index = pins.items.length - 1; index >= 0; index--) {
-                const pin = pins.items[index]!;
-
-                if (pin.entryId === undefined || pin.entryId > at) {
-                    pins.items.splice(index, 1);
-                }
-            }
-
-            // Authors of the parent's later messages did not take part here.
-            const authors = await tx.doc(AuthorsDoc, forked);
-
-            for (const entryId of Object.keys(authors.entries)) {
-                if (Number(entryId) > at) {
-                    delete authors.entries[entryId];
-                }
-            }
-        };
-
-        const ownership = { kind: "ownerless" } as const;
-
-        if (
-            at !== undefined &&
-            (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)] !== undefined
-        ) {
-            throw new HttpError(409, "That session was removed.");
-        }
-
-        const forked =
-            at === undefined
-                ? // Before the first message there is nothing to fork: a new session that runs like this one.
-                  await app.harness.createConversation(
-                      {
-                          ownership,
-                          agent: {
-                              ...(source?.model === undefined ? {} : { model: source.model }),
-                              ...(source?.thinkingLevel === undefined
-                                  ? {}
-                                  : { thinkingLevel: source.thinkingLevel }),
-                              ...(source?.instructions === undefined
-                                  ? {}
-                                  : { instructions: source.instructions }),
-                              cwd: place.cwd,
-                              ...agent,
-                          },
-                          init,
-                      },
-                      context,
-                  )
-                : await (
-                      await app.conversation(id)
-                  )
-                      .fork(at as unknown as EntryId, { ownership, agent, init }, context)
-                      .catch(async (error: unknown) => {
-                          if (
-                              !(error instanceof HttpError) &&
-                              (await app.harness.snapshot(DeletedDoc, context))?.items[
-                                  String(id)
-                              ] !== undefined
-                          ) {
-                              throw new HttpError(409, "That session was removed.");
-                          }
-
-                          throw error;
-                      });
-        const where =
-            place.worktree === undefined
-                ? ""
-                : ` into a worktree on ${place.worktree.branch}${place.skipped.length === 0 ? "" : ` (${place.skipped.length} big new files were not copied)`}`;
-
-        await app.collab.activity(
-            forked.id,
-            user,
-            `forked this from “${fork.sourceTitle}”${where}`,
-            false,
-        );
-        await app.collab.activity(id, user, `forked “${title}” from this session${where}`, false);
-
-        return forked.id;
+        return this.#forks.resend(id, user, request);
     }
 
     async compact(id: ConversationId, user: User, instructions: string | undefined): Promise<void> {

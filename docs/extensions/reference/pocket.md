@@ -226,6 +226,30 @@ Since 0.14.0 · Stable
 
 The app's on and off switch. See [`SwitchProps`](#switchprops).
 
+## Times
+
+The app's words for times, so that a module says them as the rest of the app does.
+
+### `formatAgo`
+
+```ts
+formatAgo(at: number): string;
+```
+
+Since 0.32.0 · Experimental
+
+How long ago `at` was, in milliseconds since the epoch, in words, rounded to the nearest unit: "just now" under 30 seconds, then "5 minutes ago", "3 hours ago" until the hours round to 48, and "2 days ago". A time in the future is "just now".
+
+### `formatDuration`
+
+```ts
+formatDuration(ms: number): string;
+```
+
+Since 0.32.0 · Experimental
+
+A span of `ms` milliseconds, short, as the app shows how long work takes: "18s" under a minute, "2m 04s" under an hour, then "1h 02m". It rounds to the second, and a span below 0 is "0s".
+
 ## Who and where
 
 ### `me`
@@ -251,7 +275,10 @@ The id of the session that this tab shows, a number as in its address (`/s/12`),
 ### `openConversation`
 
 ```ts
-openConversation(id: number | string, options?: { artifact?: string; version?: number }): void;
+openConversation(
+    id: number | string,
+    options?: { artifact?: string; version?: number; dictate?: boolean },
+): void;
 ```
 
 Since 0.16.0 · Stable
@@ -259,6 +286,8 @@ Since 0.16.0 · Stable
 Open a positive integer conversation id through normal app navigation. This closes the extension page and keeps normal Back behavior. Sheets close when changing conversations; call `pocket.closeSheet()` first to close your own sheet even when that conversation is already open. The server still checks access; an id grants no access. Invalid ids throw. Use a bound start's `session` or a human list item's `conversationId`, not a private app URL.
 
 `options.artifact` (since 0.29.0 · experimental) opens the app's artifact viewer on that artifact of the conversation, after the conversation opens. `options.version` is a positive integer; without it the viewer shows the latest version. It returns nothing. The server still checks access when the conversation loads, so a missing artifact or no access fails quietly, as in the Artifacts sheet. A `artifact` that is not a string, or a `version` that is not a positive integer, is ignored. Older apps ignore `options` and only open the conversation.
+
+`options.dictate` (since 0.32.0 · experimental): `true` starts dictation in the session's message box once it shows, as the mic does, with the module's recognizer (`pocket.dictation`) or the browser's. It never sends. When this browser cannot dictate, or the box does not show within 10 seconds (a viewer has none), a notice says so. Use it only for a person's own action, such as a row button's `run` ([`SessionActionSpec`](#sessionactionspec)): the mic must never start by itself. Older apps ignore it and only open the conversation.
 
 ```js
 // A page lists artifacts that agents made in other sessions: a tap opens one in the viewer.
@@ -531,7 +560,7 @@ sessionAction(spec: SessionActionSpec): Added<SessionActionSpec>;
 
 Since 0.20.0 · Experimental
 
-Adds an action on sessions. It shows in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar under the list while sessions are selected (Ctrl/⌘+click, or Select). Its `run` gets the ids of the sessions, or its sheet gets them as the prop `sessions`. See [`SessionActionSpec`](#sessionactionspec).
+Adds an action on sessions. It shows in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar under the list while sessions are selected (Ctrl/⌘+click, or Select). Its `run` gets the ids of the sessions, or its sheet gets them as the prop `sessions`. With `row: true` (since 0.32.0), it is also a button on each row, which shows on hover or keyboard focus. See [`SessionActionSpec`](#sessionactionspec).
 
 ### `sessionFilter`
 
@@ -579,6 +608,26 @@ pocket.composerKey({
     },
 });
 ```
+
+### `dictation`
+
+```ts
+dictation(spec: DictationSpec): Added<DictationSpec>;
+```
+
+Since 0.32.0 · Experimental
+
+Gives the mic in the message boxes, the session's and PiP's, a recognizer of the module's: a speech engine on the server, say, in place of the browser's own speech recognition (which Chrome runs on Google's servers). While one is added, the mic, Alt+V, and the **⋯** sheet's Dictate use it, and the mic shows in browsers with no speech recognition of their own, such as Firefox; its tooltip says "Dictate with" and the `label`. Assistant mode also listens exclusively through a module's recognizer. When two modules give one, the first in the server's order of modules is used. `remove` gives the mic back to the browser's recognition; a dictation already listening goes on until it stops. The app does the rest as it does with the browser's: words at the caret, the draft, the notices. See [`DictationSpec`](#dictationspec) and [`DictationRecognition`](#dictationrecognition).
+
+### `speech`
+
+```ts
+speech(spec: SpeechSpec): Added<SpeechSpec>;
+```
+
+Since 0.32.0 · Experimental
+
+Registers a speech provider for spoken replies in Assistant mode. When a person enables **Spoken replies** in App settings and PiP answers in Assistant mode, the app calls `prepare(text)` once when PiP's answer first starts streaming (with the plain text so far, so a server-backed speech engine can warm up), and when the answer completes converts the finished answer to plain text (Markdown stripped, fenced code blocks replaced by "a code block" and code spans with symbols by "some code", links replaced by their text, technical words such as file paths, URLs, commit hashes, flags, and identifiers said as words, emoji dropped, capped at about 2,000 characters) and calls `speak(text, { signal, onlevel })`. Assistant mode stays in its speaking state until the returned Promise settles, and aborts `signal` immediately when the person clicks Stop, presses Escape, closes the overlay, or starts a follow-up. A provider may call `onlevel` with a `0`–`1` level about 30 times a second so the waveform follows the voice; without it, the strands move in a gentle synthetic rhythm. When several modules register a speech provider, the first in the server's order of modules is used. See [`SpeechSpec`](#speechspec) and [`SpeechOptions`](#speechoptions).
 
 ### `fence`
 
@@ -1067,6 +1116,7 @@ type SessionActionSpec = (
     access?: "steer" | "view";
     icon?: string;
     iconPath?: string;
+    row?: boolean;
 };
 ```
 
@@ -1074,7 +1124,9 @@ Since 0.20.0 · Experimental
 
 An action on sessions: its `label` (past 24 characters, cut with "…"), and `run` or `sheet`. By default (`access: "steer"`), only people who can steer see it. Give `access: "view"` for an action that changes nothing, which viewers may use too.
 
-Rows draw no buttons on hover: the action is in the menu of a right-click (or Shift+F10, or the Menu key, on a focused row), in the sheet of a long press, and in the bar. `icon` and `iconPath` no longer draw a button on rows. `run` gets the ids of the sessions. The sheet gets them as the prop `sessions`. From the bar, they are the selected sessions that the list shows, and the selection then ends. From a row's sheet, it is that session. When `run` throws or rejects, a notice says so.
+The action is in the menu of a right-click (or Shift+F10, or the Menu key, on a focused row), in the sheet of a long press, and in the bar. The app's own rows draw no buttons on hover since 0.31.0.
+
+`row` (since 0.32.0 · experimental): `true` also draws the action as a 26 px button at the right end of each row, with its `icon` or `iconPath` (the app's square of four without one), and the `label` as its tooltip and accessible name. It shows while a mouse is over the row or the keyboard's focus is in it (Tab from the row reaches it), not on a touch screen, where the long press's sheet has it, and not on a row in Needs you. A row shows the first 2 such actions, in the server's order of modules. Its `run` gets `[id]`, the row's session; a sheet gets it as `sessions`. The row calls nothing of the module as it draws. Without `row`, `icon` and `iconPath` draw nothing on rows. [Buttons on rows](../browser-modules.md#buttons-on-rows) has an example. `run` gets the ids of the sessions. The sheet gets them as the prop `sessions`. From the bar, they are the selected sessions that the list shows, and the selection then ends. From a row's sheet, it is that session. When `run` throws or rejects, a notice says so.
 
 ### `SessionFilterSpec`
 
@@ -1211,6 +1263,96 @@ Since 0.20.0 · Experimental
 - `keys`: the key, or a list of up to 8 ([limits](limits.md#the-session-list-and-message-boxes)). A key is modifiers and then a character or a named key, joined by `+`: `"Ctrl+W"`, `"Alt+Backspace"`, `"Mod+Shift+K"`. The modifiers are `Ctrl` (or `Control`), `Alt` (or `Option`), `Shift`, `Meta` (or `Cmd` or `Command`), and `Mod`, which is ⌘ on a Mac and Ctrl elsewhere. A key matches only with exactly its modifiers. The named keys are `Backspace`, `Delete` (or `Del`), `Enter` (or `Return`), `Tab`, `Escape` (or `Esc`), `Space`, the arrows (`ArrowUp` or `Up`, `ArrowDown` or `Down`, and so on), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, and `F1` to `F12`. With Alt, a letter or a digit also matches by its place on the keyboard, because Option on a Mac types another character.
 - `label`: what it does, for the Keyboard shortcuts sheet.
 - `run`: runs when the key is pressed in a box, with the box. Return `false` to let the key through, to the box and then the browser. Anything else takes the key: the box does nothing more with it. An async `run` takes it. When `run` throws, the key goes through, and a notice says so, as when it rejects.
+
+### `DictationSpec`
+
+```ts
+interface DictationSpec {
+    id: string;
+    label: string;
+    recognition: () => DictationRecognition;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `id`: the recognizer's id in the module.
+- `label`: its name, for the mic's tooltip.
+- `recognition`: makes a new recognizer for each dictation. When it throws, a notice says that dictation did not start.
+
+### `DictationRecognition`
+
+```ts
+interface DictationRecognition {
+    lang: string;
+    continuous: boolean;
+    interimResults: boolean;
+    onresult: ((event: DictationResultEvent) => void) | null;
+    onlevel?: ((level: number) => void) | null;
+    onerror: ((event: { error: string; message?: string }) => void) | null;
+    onend: (() => void) | null;
+    start(): void;
+    stop(): void;
+    abort(): void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+The part of the Web Speech API's [`SpeechRecognition`](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) that dictation uses, so a module can give an object of its own. The app sets `lang` (the browser's language), `continuous` and `interimResults` (both `true`), and the handlers, then calls `start`.
+
+- `onresult`: give it every result so far, each time one comes or changes. Settled results (`isFinal`) come first, in order, and do not change; the last ones may change until they settle.
+- `onlevel`: optional voice-energy reading from `0` to `1` while listening, so Assistant mode's visual reacts to the microphone without opening a second stream.
+- `onerror`: give it a Web Speech API code (`"not-allowed"`, `"audio-capture"`, `"no-speech"`, `"network"`) and, if you want, `message`, the words the notice shows. `"aborted"` shows nothing.
+- `onend`: call it once, when it stops listening, after the last results.
+- `stop`: stop listening, settle what is still coming, give it as results, then call `onend`.
+- `abort`: stop at once. Results after it are not used.
+
+### `DictationResultEvent`
+
+```ts
+interface DictationResultEvent {
+    results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }>;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `results`: every result so far, as a `SpeechRecognitionResultList` has them: each has `isFinal`, and its first alternative's `transcript`.
+
+### `SpeechSpec`
+
+```ts
+interface SpeechSpec {
+    id: string;
+    label: string;
+    speak: (text: string, options: SpeechOptions) => Promise<void>;
+    prepare?: (text: string, options?: { prefetch?: boolean }) => void;
+    unlock?: () => void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `id`: the provider's id in the module.
+- `label`: its name, shown in App settings beside **Spoken replies**.
+- `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Reject with an error whose `name` is `"NotAllowedError"` when the device blocks sound until a tap (as a browser's own autoplay block does): the app keeps the words for a tap to play, with no error notice. Rejecting with any other error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
+- `prepare`: optional hint called once when PiP's answer first starts streaming (with the plain text so far) to warm up a server-backed engine, and called with `{ prefetch: true }` when the rest of a tool-using reply completes while an acknowledgement is still playing so the second part can pre-fetch immediately.
+- `unlock`: optional hook called synchronously inside user gestures (holding to talk or turning **Spoken replies** on) so a Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
+
+### `SpeechOptions`
+
+```ts
+interface SpeechOptions {
+    signal: AbortSignal;
+    onlevel?: (level: number) => void;
+}
+```
+
+Since 0.32.0 · Experimental
+
+- `signal`: aborted when the user stops speech, presses Escape, closes Assistant mode, or starts a follow-up.
+- `onlevel`: optional callback a provider can call with a `0`–`1` output level about 30 times a second so Assistant mode's waveform follows the voice. Without it, the strands move in a gentle synthetic rhythm.
 
 ### `ComposerBox`
 

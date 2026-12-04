@@ -25,6 +25,8 @@ const GROUPS = {
         browser: ["globe", "Open and inspect pages with Pi."],
         "session-tags": ["star", "Organize sessions with shared labels."],
         "session-cleanup": ["archive", "Clean up archived sessions and their worktrees."],
+        hush: ["mic", "Dictate with speech recognised on this server."],
+        "pippen-voice": ["pulse", "Speak PiP’s replies aloud on this server."],
     },
     "Creation & display": {
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],

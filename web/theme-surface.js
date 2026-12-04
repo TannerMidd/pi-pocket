@@ -172,6 +172,8 @@ export const PARTS = [
     "rail-needs",
     "session-chips",
     "session-chip",
+    "session-actions",
+    "session-action",
     "home",
     "home-logo",
     "home-facts",

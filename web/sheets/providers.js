@@ -1,7 +1,15 @@
 // Model providers: signing in and out, the models subagents may use, and the dialog a
 // sign-in uses to ask for a code or a key.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, attempt, closeSheet, closeSignIn, signInAnswered, store } from "../store.js";
+import {
+    api,
+    attempt,
+    closeSheet,
+    closeSignIn,
+    openSheet,
+    signInAnswered,
+    store,
+} from "../store.js";
 import { html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
@@ -207,7 +215,6 @@ function ClassifierModel({ providers }) {
     const [models, setModels] = useState(null);
     const [error, setError] = useState(null);
     const [asked, setAsked] = useState(null);
-    const [busyLocal, setBusyLocal] = useState(false);
 
     const load = async () => {
         setError(null);
@@ -235,19 +242,6 @@ function ClassifierModel({ providers }) {
         setAsked(next);
         await attempt(() => api("settings", { classifierModel: next === "" ? null : next }));
         setAsked(null);
-    };
-
-    const downloadLocal = async () => {
-        setBusyLocal(true);
-        await attempt(() => api("classifier/local/setup", {}));
-        setBusyLocal(false);
-    };
-
-    const removeLocal = async () => {
-        setBusyLocal(true);
-        await attempt(() => api("classifier/local", undefined, { method: "DELETE" }));
-        setBusyLocal(false);
-        await load();
     };
 
     return html`<div class="limit-wait">
@@ -285,84 +279,21 @@ function ClassifierModel({ providers }) {
         </select>
         ${
             local &&
-            html`<div class="provider-row" style="margin-top:8px;">
-                <div class="provider-info">
-                    <div class="small"><strong>Pulse Nano (Local CPU · Experimental)</strong></div>
-                    <div class="muted small">${local.detail}</div>
-                    <div class="muted small">
-                        Experimental local model for run outcomes, stall checks, memory suggestions,
-                        PiP search, and relay inbound/outbound screening. Images and custom schemas
-                        still require a cloud classifier.
-                    </div>
-                </div>
-                <div class="provider-actions">
-                    ${
-                        local.state === "missing" || local.state === "failed"
-                            ? html`<button
-                                  type="button"
-                                  class="small"
-                                  disabled=${busyLocal}
-                                  onClick=${downloadLocal}
-                              >
-                                  ${busyLocal ? "Starting…" : "Set up local model"}
-                              </button>`
-                            : null
-                    }
-                    ${
-                        local.state === "downloading"
-                            ? html`<span class="muted small">Setting up…</span>`
-                            : null
-                    }
-                    ${
-                        local.state === "ready" && local.updateAvailable
-                            ? html`<button
-                                  type="button"
-                                  class="small"
-                                  disabled=${busyLocal}
-                                  onClick=${downloadLocal}
-                              >
-                                  ${
-                                      busyLocal
-                                          ? "Updating…"
-                                          : local.latestVersion
-                                            ? `Update to v${local.latestVersion}`
-                                            : "Update model"
-                                  }
-                              </button>`
-                            : null
-                    }
-                    ${
-                        local.state === "ready" && value !== local.spec
-                            ? html`<button
-                                  type="button"
-                                  class="small"
-                                  disabled=${busyLocal}
-                                  onClick=${() => change(local.spec)}
-                              >
-                                  Use local
-                              </button>`
-                            : null
-                    }
-                    ${
-                        local.state === "ready"
-                            ? html`<button
-                                  type="button"
-                                  class="small ghost"
-                                  disabled=${busyLocal}
-                                  onClick=${removeLocal}
-                              >
-                                  Remove
-                              </button>`
-                            : null
-                    }
-                </div>
-            </div>`
+            html`<p class="muted small">
+                ${"Pulse Nano, the local classifier (text only: images and custom schemas still need a cloud classifier), is set up in "}<button
+                    type="button"
+                    class="link"
+                    onClick=${() => openSheet({ type: "models" })}
+                >
+                    Pocket Models</button
+                >.
+            </p>`
         }
         ${
             models !== null &&
             models.length === 0 &&
             html`<p class="muted small">
-                No classifier models yet: download Pulse Nano locally above, or sign in to a provider
+                No classifier models yet: set up Pulse Nano in Pocket Models, or sign in to a provider
                 that has them (TypeSafe, OpenRouter, Cloudflare Workers AI, OpenCode, OpenAI, GitHub
                 Copilot).
             </p>`

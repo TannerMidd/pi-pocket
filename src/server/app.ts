@@ -9,9 +9,8 @@
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
     getAgentDir,
     ModelRuntime,
@@ -54,6 +53,7 @@ import {
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
+import { AssistantTurns } from "./assistant-turns.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
 import { Browsers } from "./browser.ts";
@@ -66,11 +66,7 @@ import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
 import {
-    ArtifactAssetDoc,
-    ArtifactBodyDoc,
-    type ArtifactMeta,
     ArtifactsDoc,
-    type ArtifactType,
     AuthorsDoc,
     BackgroundDoc,
     type BackgroundTask,
@@ -94,7 +90,6 @@ import {
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
-import { defang, quoted } from "./fence.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -102,7 +97,6 @@ import {
     type ApprovalRequest,
     Approvals,
     type ModelRequestShaper,
-    type PocketHost,
     type WebAccess,
     type WorkspaceProvider,
 } from "./host.ts";
@@ -113,11 +107,9 @@ import {
     type LocalClassifierStatus,
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
-import { pendingApprovalsFor } from "./pending-approvals.ts";
 import { Memory } from "./memory.ts";
-import { classifyThrough } from "./classify.ts";
 import type { RunOutcomes } from "./extensions/run-outcomes.ts";
-import { isThinkingLevel, modelInfo, modelList, resolveModel, THINKING_LEVELS } from "./models.ts";
+import { modelList } from "./models.ts";
 import { readPending as readPendingUpdate } from "./update-state.ts";
 import { Updates } from "./updates.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
@@ -125,32 +117,19 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { expandHome, workspaceScheme } from "./paths.ts";
-import { createPublicFetch } from "./public-fetch.ts";
+import { workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
-import { Inbox, type InboxDelivery } from "./inbox.ts";
+import { Inbox } from "./inbox.ts";
 import { Pip, PIP_EXTENSION } from "./pip.ts";
 import { setComponentSource } from "./surfaces/components.ts";
 import { PendingActions } from "./surfaces/pending.ts";
-import {
-    fromRelay,
-    prepareRelay,
-    recordEcho,
-    recordSent,
-    type PreparedRelay,
-    type RelayEcho,
-    type RelayMessage,
-    type RelayReceipt,
-    type SurfaceWhere,
-} from "./surfaces/relay.ts";
 import type { Surface } from "./surfaces/types.ts";
-import { PIP_COMPACT_CHOICES, PipCompaction } from "./pip-compact.ts";
+import { PipCompaction } from "./pip-compact.ts";
 import { RepoWatches } from "./repo-watches.ts";
 import { snippet } from "./projection.ts";
-import { loadPromptTemplates, type PromptTemplate, type SkillCommand } from "./prompts.ts";
-import { BASE_THEME, DEFAULT_COLORS, Themes } from "./themes.ts";
-import { THEME_ID } from "./themes/format.ts";
+import type { PromptTemplate, SkillCommand } from "./prompts.ts";
+import { Themes } from "./themes.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
@@ -185,7 +164,6 @@ import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
 import { BackgroundTasks } from "./background.ts";
-import { readJobSupervision } from "./job-supervision.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
@@ -193,23 +171,47 @@ import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
 import { AppEventBus } from "./app-events.ts";
-import { changeSettings, shownSettings } from "./extension-settings.ts";
-import { ask, browserFor, checkValues } from "./extension-points.ts";
+import { checkValues } from "./extension-points.ts";
 import { PublicLinks } from "./public-links.ts";
 import { Shell } from "./shell.ts";
-import {
-    loadSessionSkills,
-    projectDistrusted,
-    type ProjectTrust,
-    readProjectTrust,
-    saveProjectTrust,
-    type SkillSources,
-    type TrustChoice,
-} from "./skills.ts";
+import type { ProjectTrust, TrustChoice } from "./skills.ts";
 import { Spend } from "./spend.ts";
 import { Transcripts } from "./transcripts.ts";
 import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
+import {
+    artifactAsset,
+    artifactBody,
+    artifactBundle,
+    artifactOverview,
+    type ArtifactOverviewEntry,
+} from "./app/artifact-reads.ts";
+import { createPocketHost } from "./app/host-factory.ts";
+import {
+    allowSubagentModel,
+    classifierModels,
+    extensions,
+    extensionSettings,
+    GUARD_FILE,
+    guardStatus,
+    localClassifierStatus,
+    type OwnerSettingsAccess,
+    reloadExtension,
+    removeLocalClassifier,
+    setApprovalRule,
+    setClassifierModel,
+    setDefaultModel,
+    setExtensionEnabled,
+    setExtensionSettings,
+    setLimitWaitHours,
+    setPipCompactAt,
+    setSubagentModels,
+    setThemeDefault,
+    setupGuardModel,
+    setupLocalClassifier,
+    themeDefaultStillHere,
+} from "./app/owner-settings.ts";
+import { SkillsContext } from "./app/skills-context.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -221,21 +223,9 @@ export type AccessInfo = {
     url?: string;
 };
 
-/** The extension module that runs Lancet Guard on tool calls. */
-const GUARD_FILE = "guard.ts";
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
-/** The extension module with the browser tool. While it is off, the Browser panel is off too. */
-const BROWSER_FILE = "browser.ts";
 const BROWSER_EXTENSION = "pocket-browser";
-/** The extension module that is PiP. */
-const PIP_FILE = "pip.ts";
-/** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
-const SUBAGENTS_FILE = "subagents.ts";
-/** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
-const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
-/** The most models the owner may allow subagents. */
-const MAX_SUBAGENT_MODELS = 50;
 
 /**
  * The most conversations a tab gets live peeks for at once: the sessions on its screen, and the subagents working
@@ -290,25 +280,7 @@ type SubagentsValue = {
 
 type SubagentsOf = { agents: Record<string, SubagentRecord>; reporting: Set<string> };
 
-/** How many sessions the artifacts overview reads at once. */
-const OVERVIEW_BATCH = 8;
-
-/** One artifact in the artifacts overview: where it is, and which of its versions is the current one. */
-export type ArtifactOverviewEntry = {
-    session: number;
-    sessionTitle: string;
-    id: string;
-    title: string;
-    type: ArtifactType;
-    kind?: "page" | "deck";
-    group?: string;
-    /** The number of the latest version: the one a person sees first. */
-    current: number;
-    /** How many versions there are. */
-    versions: number;
-    size: number;
-    updatedAt: number;
-};
+export type { ArtifactOverviewEntry } from "./app/artifact-reads.ts";
 
 /** One subagent on the subagents board: the subagents bar's view, the session it works in, and the call it waits on. */
 export type SubagentEntry = ReturnType<typeof subagentView> & {
@@ -338,9 +310,6 @@ export function subagentState(entry: SubagentEntry): SubagentState {
  * wait, failed with nobody dealing with it yet, or have a report on its way always show.
  */
 const BOARD_FINISHED = 24;
-
-/** How long a read of Pi's settings serves skills and trust before it is read again. */
-const SETTINGS_STALE_MS = 30_000;
 
 /** A session's subagents as the board gets them: all but its oldest finished ones past `BOARD_FINISHED`. */
 function forBoard(entries: readonly SubagentEntry[]): SubagentEntry[] {
@@ -491,6 +460,8 @@ export class PocketApp {
     readonly piSessions = new PiSessions(this);
     /** PiP, the owner's assistant: its conversation, what its tools do, and the follows that report to it. */
     readonly pip = new Pip(this);
+    /** Assistant mode's turns: a request to PiP and its answer, as the server knows them. */
+    readonly assistantTurns = new AssistantTurns(this);
     /** PiP's context kept small: compacted sooner than a session's, with summaries of its own (`pip-compact.ts`). */
     readonly pipCompaction = new PipCompaction(this);
     /** Sessions' watches of their pull requests (`watches.ts`). */
@@ -547,6 +518,11 @@ export class PocketApp {
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
     /**
+     * For each conversation, its last run's end: the time `#endedAt` got, and the submissions settled in the commit that
+     * ended it. Assistant mode marks PiP's answers seen up to that time only for a turn in that list.
+     */
+    readonly #endedBy = new Map<ConversationId, { at: number; settled: ReadonlySet<number> }>();
+    /**
      * Conversations whose last run ended because the model or provider failed (not stopped by someone), since this
      * server started: the session list marks them until their next run starts.
      */
@@ -586,6 +562,11 @@ export class PocketApp {
     readonly #configureModels: ((models: ModelRuntime) => void) | undefined;
     /** Request shapers from the extension modules the owner turned on (`host.shapeModelRequests`). */
     readonly #shapers: ModelRequestShaper[] = [];
+    /** What the owner-settings endpoints (`app/owner-settings.ts`) need of this app's private state. */
+    readonly #owner: OwnerSettingsAccess = {
+        refreshClients: (to) => this.#refreshClients(to),
+        log: (line) => this.#log(line),
+    };
     /**
      * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
      * Pi's runtime, and removing it puts back the one before.
@@ -1056,126 +1037,12 @@ export class PocketApp {
                 ],
             }),
         );
-        const host: PocketHost = {
-            guard: this.guard,
-            approvals: this.approvals,
-            pendingApprovals: pendingApprovalsFor(this),
-            agentDir: getAgentDir(),
-            dataDir: this.dataDir,
-            pocketVersion: pocketVersion(),
-            modelInfo: (spec) => modelInfo(this.models, spec),
-            skillPaths: () => {
-                try {
-                    return this.settings.getSkillPaths();
-                } catch {
-                    return [];
-                }
-            },
-            skills: (cwd) => this.skills(cwd),
-            resolveModel: (spec) => resolveModel(this.models, spec, this.signInNeeded),
-            subagentModels: () => this.config.subagentModels,
-            modelProblem: (ref, fresh) => this.providers.problem(ref, fresh),
-            classifierModel: () => this.config.classifierModel,
-            classify: ((request: Parameters<PocketHost["classify"]>[0], signal?: AbortSignal) =>
-                classifyThrough(
-                    this.models,
-                    request,
-                    this.config.classifierModel,
-                    this.localClassifier,
-                    signal,
-                )) as PocketHost["classify"],
+        const host = createPocketHost(this, registry, {
             registerModelProvider: (provider, config) =>
                 this.#registerModelProvider(provider, config),
-            registerWorkspaceProvider: (scheme, provider) =>
-                this.registerWorkspaceProvider(scheme, provider),
-            shapeModelRequests: (shape) => {
-                this.#shapers.push(shape);
-
-                return () => {
-                    const index = this.#shapers.indexOf(shape);
-
-                    if (index >= 0) {
-                        this.#shapers.splice(index, 1);
-                    }
-                };
-            },
-            fetchPublic: createPublicFetch(),
-            requesterOf: (conversationId) => this.attribution.requesterOf(conversationId),
-            roleOf: (personId) => this.config.userById(personId)?.role,
-            canSteer: (id, personId) => this.steeringUser(id, personId) !== undefined,
-            on: (event, listener) => this.events.on(event, listener),
-            ask: (request, askContext) => ask(this, request, askContext, this.#restoredThrough),
-            hide: (value) => this.hidden.add(value),
-            commandEnv: (provider) => this.commandEnvs.add(provider),
-            annotateTurns: (name, annotate) => this.turnNotes.add(name, annotate),
-            browser: (conversationId, options) =>
-                this.isIsolatedConversation(conversationId)
-                    ? Promise.resolve(undefined)
-                    : browserFor(
-                          this.browsers,
-                          () => this.browserOn(),
-                          Number(conversationId),
-                          options?.open === true,
-                      ),
-            notice: (level, message, conversationId) => this.notice(level, message, conversationId),
-            stopToolCall: (conversationId, callId) => this.stopToolCall(conversationId, callId),
-            waitsForLimit: (conversationId) =>
-                this.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
-            classifyRunOutcome: (id, answerId, answer) =>
-                this.classifyRunOutcome(id, answerId, answer),
-            redactHidden: (text, id) => this.hidden.replace(text, id),
-            alertOwner: (conversationId, title, body) =>
-                this.alerts.ownerAlert(conversationId, title, body),
-            heldBack: (conversationId) => this.spend.heldBack(conversationId),
-            inbox: Object.freeze({
-                deliver: (target: ConversationId, delivery: InboxDelivery) =>
-                    this.inbox.deliver(target, delivery),
-                deliverCurrent: (
-                    target: ConversationId,
-                    delivery: InboxDelivery,
-                    checkCurrent: () => void,
-                ) => this.inbox.deliver(target, delivery, checkCurrent),
-            }),
-            onLimitsChanged: (listener) => this.spend.onLimitsChanged(listener),
-            linkedSessions: this.linkedSessions,
-            sessions: this.extensionSessions,
-            cwdOf: (conversationId) => this.cwdOf(conversationId),
-            schedules: this.schedules,
-            sessionCleanup: this.sessionCleanup,
-            background: this.background,
-            jobSupervision: (id, after) => readJobSupervision(this, id, undefined, after),
-            goals: this.goals,
-            browsers: this.browsers,
-            pip: this.pip,
-            pipCompaction: this.pipCompaction,
-            watches: this.watches,
-            repoWatches: this.repoWatches,
-            memory: this.memory,
-            surfaces: Object.freeze({
-                prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
-                    prepareRelay(this, id, surface, where),
-                confirm: (
-                    id: ConversationId,
-                    surface: string,
-                    prepared: PreparedRelay,
-                    receipt: RelayReceipt,
-                    isCurrent: () => boolean,
-                ) => recordSent(this, id, surface, prepared, receipt, isCurrent),
-                echoed: (id: ConversationId, surface: string, messageId: string, echo: RelayEcho) =>
-                    recordEcho(this, id, surface, messageId, echo),
-                fromRelay: (id: ConversationId, message: RelayMessage) =>
-                    fromRelay(this, id, message),
-            }),
-            gallery: this.gallery,
-            updates: this.updates,
-            text: Object.freeze({ quoted, defang }),
-            thinkingLevels: THINKING_LEVELS,
-            toolNames: () =>
-                registry
-                    .snapshot()
-                    .tools()
-                    .map(({ tool }) => tool.name),
-        };
+            shapers: this.#shapers,
+            restoredThrough: () => this.#restoredThrough,
+        });
 
         this.#registry = registry;
         const dropIn = join(this.dataDir, "extensions");
@@ -1307,6 +1174,8 @@ export class PocketApp {
                 );
             }
 
+            // An assistant mode turn shows the calls its run waits on.
+            this.assistantTurns.notify(id);
             this.#scheduleSessions();
             this.alerts.announceApprovals();
         });
@@ -1433,10 +1302,28 @@ export class PocketApp {
         // How each run in this commit stopped, read before the live document ends it: both land here, in either order.
         const failedNow = new Map<ConversationId, string>();
         const abortedNow = new Set<ConversationId>();
+        // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
+        const settledNow = new Map<ConversationId, Set<number>>();
+        const touched = new Set<ConversationId>();
 
         for (const change of publication.changes) {
+            if (change.type === "entry") {
+                touched.add(change.value.conversationId);
+            } else if (change.type === "document" && change.conversationId !== undefined) {
+                touched.add(change.conversationId);
+            }
+
             if (change.type !== "submission") {
                 continue;
+            }
+
+            touched.add(change.value.conversationId);
+
+            if (change.value.status === "done" || change.value.status === "unanswered") {
+                const settled = settledNow.get(change.value.conversationId) ?? new Set<number>();
+
+                settled.add(Number(change.value.id));
+                settledNow.set(change.value.conversationId, settled);
             }
 
             const text = failureText(change.value.status, change.value.reason, change.value.detail);
@@ -1490,7 +1377,7 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "document") {
-                if (this.#documentCommitted(change, failedNow, abortedNow)) {
+                if (this.#documentCommitted(change, failedNow, abortedNow, settledNow)) {
                     sessionsChanged = true;
                 }
             } else if (change.type === "submission") {
@@ -1528,6 +1415,13 @@ export class PocketApp {
         if (sessionsChanged) {
             this.#scheduleSessions();
         }
+
+        // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
+        for (const id of touched) {
+            if (this.#sessions[String(id)]?.pip !== undefined) {
+                this.assistantTurns.notify(id);
+            }
+        }
     }
 
     /**
@@ -1555,6 +1449,7 @@ export class PocketApp {
         change: Extract<DocumentCommitChange, { type: "document" }>,
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
+        settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
     ): boolean {
         const kind = change.record.kind;
         const id = change.conversationId;
@@ -1629,7 +1524,10 @@ export class PocketApp {
                     this.pipCompaction.runEnded(id);
 
                     if (this.#sessions[String(id)] !== undefined) {
-                        this.#endedAt.set(id, Date.now());
+                        const at = Date.now();
+
+                        this.#endedAt.set(id, at);
+                        this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
                     }
                 }
 
@@ -2799,7 +2697,8 @@ export class PocketApp {
             }
         }
 
-        return false;
+        // Assistant mode shows PiP's answer to a turn without its panel.
+        return this.assistantTurns.following(userId, id);
     }
 
     /** Change someone's name: shown at once on their messages, in the people lists, and on their avatar. */
@@ -3593,6 +3492,11 @@ export class PocketApp {
         return this.#endedAt.get(id);
     }
 
+    /** The last run end of a conversation since this server started: its time, and the submissions it settled. */
+    endedBy(id: ConversationId): { at: number; settled: ReadonlySet<number> } | undefined {
+        return this.#endedBy.get(id);
+    }
+
     /**
      * The failure line a session should show after a restart. A run still going clears a line a crash left behind. An
      * idle session takes the line of its run's newest settled input, which the run's own commit stored, and writes a line
@@ -3768,6 +3672,10 @@ export class PocketApp {
             return request.requestedBy === user.id
                 ? undefined
                 : "Only the person Pi works for here can answer this.";
+        }
+
+        if (request.ownerOnly === true && user.role !== "owner") {
+            return "Only the owner can allow this call.";
         }
 
         if (this.config.approvalRule !== "others" || user.role === "owner") {
@@ -4044,156 +3952,22 @@ export class PocketApp {
         }
     }
 
-    /**
-     * Every artifact in the sessions this person can see, for the artifacts overview: one entry for each, with its
-     * current (latest) version and how many versions it has. Archived sessions are left out. Newest first.
-     */
-    async artifactOverview(user: User): Promise<ArtifactOverviewEntry[]> {
-        const one = async (
-            session: string,
-            meta: SessionMeta,
-        ): Promise<ArtifactOverviewEntry[]> => {
-            const id = Number(session) as unknown as ConversationId;
+    // ─── Artifacts (`app/artifact-reads.ts`) ────────────────────────────────
 
-            // A PiP is its owner's assistant, and kept out of the session list.
-            if (meta.archived === true || meta.pip !== undefined || !this.canSee(user, id)) {
-                return [];
-            }
-
-            try {
-                const index = await this.harness.snapshot(ArtifactsDoc, id, context);
-                const entries: ArtifactOverviewEntry[] = [];
-
-                for (const [artifact, item] of Object.entries(index?.items ?? {})) {
-                    const current = item.versions.at(-1);
-
-                    if (current === undefined) {
-                        continue;
-                    }
-
-                    entries.push({
-                        session: Number(session),
-                        sessionTitle: meta.title ?? "",
-                        id: artifact,
-                        title: item.title,
-                        type: item.type,
-                        ...(item.kind === undefined ? {} : { kind: item.kind }),
-                        ...(item.group === undefined ? {} : { group: item.group }),
-                        current: current.version,
-                        versions: item.versions.length,
-                        size: current.size,
-                        updatedAt: current.createdAt,
-                    });
-                }
-
-                return entries;
-            } catch (error) {
-                // One session's broken artifacts must not hide the others'.
-                console.error(`Artifacts of session ${session} could not be read:`, error);
-
-                return [];
-            }
-        };
-
-        const sessions = Object.entries(this.#sessions);
-        const found: ArtifactOverviewEntry[] = [];
-
-        // A few sessions at a time: a person with many sessions does not make the server read all of them at once.
-        for (let from = 0; from < sessions.length; from += OVERVIEW_BATCH) {
-            const batch = sessions.slice(from, from + OVERVIEW_BATCH);
-
-            found.push(...(await Promise.all(batch.map(([id, meta]) => one(id, meta)))).flat());
-        }
-
-        // The person as they are now: a share removed while this ran takes its entries out.
-        const now = this.config.userById(user.id);
-
-        return found
-            .filter(
-                (entry) =>
-                    now !== undefined &&
-                    this.canSee(now, entry.session as unknown as ConversationId),
-            )
-            .sort((a, b) => b.updatedAt - a.updatedAt);
+    artifactOverview(user: User): Promise<ArtifactOverviewEntry[]> {
+        return artifactOverview(this, this.#sessions, user);
     }
 
-    async artifactBody(id: ConversationId, artifact: string, version?: number) {
-        const index = await this.harness.snapshot(ArtifactsDoc, id, context);
-        // Its own entries only: `__proto__` and the like name no artifact.
-        const meta =
-            index !== undefined && Object.hasOwn(index.items, artifact)
-                ? (index.items[artifact] as ArtifactMeta)
-                : undefined;
-
-        if (meta === undefined) {
-            throw new HttpError(404, "No such artifact");
-        }
-
-        const chosen =
-            version === undefined
-                ? meta.versions.at(-1)
-                : meta.versions.find((each) => each.version === version);
-
-        if (chosen === undefined) {
-            throw new HttpError(404, "No such version");
-        }
-
-        const body = await this.harness.snapshot(
-            ArtifactBodyDoc,
-            id,
-            `${artifact}@${chosen.version}`,
-            context,
-        );
-
-        if (body === undefined) {
-            throw new HttpError(404, "Artifact content is missing");
-        }
-
-        return { meta, version: chosen.version, content: body.content };
+    artifactBody(id: ConversationId, artifact: string, version?: number) {
+        return artifactBody(this, id, artifact, version);
     }
 
-    /** One manifest asset. Missing names must not load the rest of a potentially large bundle. */
-    async artifactAsset(id: ConversationId, artifact: string, version: number, name: string) {
-        const found = await this.artifactBody(id, artifact, version);
-        const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
-        const asset =
-            manifest !== undefined && Object.hasOwn(manifest, name) ? manifest[name] : undefined;
-
-        if (asset === undefined) {
-            throw new HttpError(404, "No such asset");
-        }
-
-        const stored = await this.harness.snapshot(ArtifactAssetDoc, asset.hash, context);
-
-        if (stored === undefined) {
-            throw new HttpError(404, "Artifact asset is missing");
-        }
-
-        return {
-            name,
-            type: asset.type,
-            bytes: Buffer.from(stored.base64, "base64"),
-            title: found.meta.title,
-        };
+    artifactAsset(id: ConversationId, artifact: string, version: number, name: string) {
+        return artifactAsset(this, id, artifact, version, name);
     }
 
-    /** A complete bundle for rendering and export. Callers must check conversation access first. */
-    async artifactBundle(id: ConversationId, artifact: string, version?: number) {
-        const found = await this.artifactBody(id, artifact, version);
-        const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
-        const assets = await Promise.all(
-            Object.entries(manifest ?? {}).map(async ([name, asset]) => {
-                const stored = await this.harness.snapshot(ArtifactAssetDoc, asset.hash, context);
-
-                if (stored === undefined) {
-                    throw new HttpError(404, "Artifact asset is missing");
-                }
-
-                return { name, type: asset.type, bytes: Buffer.from(stored.base64, "base64") };
-            }),
-        );
-
-        return { ...found, assets };
+    artifactBundle(id: ConversationId, artifact: string, version?: number) {
+        return artifactBundle(this, id, artifact, version);
     }
 
     /** The folder a conversation works in. */
@@ -4201,557 +3975,88 @@ export class PocketApp {
         return this.#agents.get(id)?.cwd ?? this.#sessions[String(id)]?.cwd ?? this.defaultCwd;
     }
 
-    /** When Pi's settings were last read: Pi's CLI, or a person, can change them while Pi Pocket runs. */
-    #settingsReadAt = Date.now();
+    /** Pi's skills, prompt templates, and project trust (`app/skills-context.ts`). */
+    readonly #skillsContext = new SkillsContext(this, () => this.#home);
 
-    /**
-     * What says where Pi's skills are, besides a session's folder: Pi's folder and settings, and the home folder. Pi's
-     * settings are read again when the copy is older than `SETTINGS_STALE_MS`, in the background: a change (such as
-     * `defaultProjectTrust`) counts from the request after.
-     */
-    #skillSources(): SkillSources {
-        if (Date.now() - this.#settingsReadAt >= SETTINGS_STALE_MS) {
-            this.#settingsReadAt = Date.now();
-            this.settings.reload().catch(() => {
-                // Unreadable now: the last good settings stay.
-            });
-        }
-
-        let settingsPaths: string[] = [];
-        let defaultProjectTrust: SkillSources["defaultProjectTrust"] = "ask";
-
-        try {
-            settingsPaths = this.settings.getSkillPaths();
-            defaultProjectTrust = this.settings.getDefaultProjectTrust();
-        } catch {
-            // Unreadable settings: the default folders still count, and no project is trusted unasked.
-        }
-
-        return { agentDir: getAgentDir(), home: this.#home, settingsPaths, defaultProjectTrust };
-    }
-
-    /** Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). */
     skills(cwd: string): Skill[] {
-        if (this.workspaceScheme(cwd) !== undefined) {
-            return [];
-        }
-
-        return loadSessionSkills(cwd, this.#skillSources());
+        return this.#skillsContext.skills(cwd);
     }
 
-    /**
-     * Whether Pi trusts the project a conversation works in, and the project skills that wait for it. The owner's: the
-     * skills may be in folders above the session's, which someone invited to it cannot see.
-     */
     projectTrust(id: ConversationId, user: User): ProjectTrust {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner decides which projects Pi trusts.");
-        }
-
-        const cwd = this.cwdOf(id);
-
-        if (this.workspaceScheme(cwd) !== undefined) {
-            throw new HttpError(400, "Project trust is not available for remote workspaces.");
-        }
-
-        return readProjectTrust(cwd, this.#skillSources());
+        return this.#skillsContext.projectTrust(id, user);
     }
 
-    /** The owner's answer to "trust this project?", saved where Pi's CLI keeps its own, as its `/trust` does. */
     setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
-        // Before anything is saved: only the owner may read it, or answer.
-        const now = this.projectTrust(id, user);
-
-        if (now.unreadable) {
-            throw new HttpError(
-                409,
-                "Pi's trust store (~/.pi/agent/trust.json) cannot be read, so no answer can be saved. Mend or delete it first.",
-            );
-        }
-
-        if (choice === "trust-parent" && now.parent === undefined) {
-            throw new HttpError(400, "This folder has no folder above it.");
-        }
-
-        saveProjectTrust(this.cwdOf(id), getAgentDir(), choice);
-
-        return this.projectTrust(id, user);
+        return this.#skillsContext.setProjectTrust(id, user, choice);
     }
 
-    /** Pi's skills in a conversation's folder, to run as `/skill:name`. */
     skillCommands(id: ConversationId): SkillCommand[] {
-        try {
-            return this.skills(this.cwdOf(id)).map((skill) => ({
-                name: skill.name,
-                description: skill.description,
-                path: skill.filePath,
-                baseDir: skill.baseDir,
-            }));
-        } catch {
-            return [];
-        }
+        return this.#skillsContext.skillCommands(id);
     }
 
-    /** Pi's prompt templates, as a conversation in its folder offers them. */
     promptTemplates(id: ConversationId): PromptTemplate[] {
-        let paths: string[] = [];
-
-        try {
-            paths = this.settings.getPromptTemplatePaths();
-        } catch {
-            // Unreadable settings: the default folders still count.
-        }
-
-        const cwd = this.cwdOf(id);
-
-        // A remote workspace has no project folder here: only Pi's own templates and whole paths.
-        if (this.workspaceScheme(cwd) !== undefined) {
-            return loadPromptTemplates(
-                this.#home,
-                getAgentDir(),
-                paths.filter((path) => isAbsolute(expandHome(path.trim()))),
-                { project: false },
-            );
-        }
-
-        // A project told "Don't trust" offers none of its own, as its .pi/skills.
-        return loadPromptTemplates(cwd, getAgentDir(), paths, {
-            project: !projectDistrusted(cwd, this.#skillSources()),
-        });
+        return this.#skillsContext.promptTemplates(id);
     }
 
-    // ─── Extensions ─────────────────────────────────────────────────────────
+    // ─── Extensions and owner settings (`app/owner-settings.ts`) ─────────────
 
     /** Whether Lancet Guard's module is on here; Pi's own setting may still turn the guard off. */
     guardOn(): boolean {
         return this.loader.enabled(GUARD_FILE);
     }
 
-    /** Lancet Guard as it applies here: Pi's own setting, unless the guard extension is off in Pi Pocket. */
-    async guardStatus(): Promise<GuardStatus> {
-        const on = this.guardOn();
-        const status = await this.guard.status({ verifyClassifier: on });
-
-        if (on) {
-            return status;
-        }
-
-        return {
-            available: status.available,
-            enabled: false,
-            detail: "Lancet Guard is off in Pi Pocket: bash, background, write, and edit calls run unchecked here.",
-            ...(status.model === undefined ? {} : { model: status.model }),
-        };
+    guardStatus(): Promise<GuardStatus> {
+        return guardStatus(this);
     }
 
-    /** The extension modules, as this person may see them: where the server keeps files is for the owner only. */
-    async extensions(
+    extensions(
         user: User,
     ): Promise<{ modules: ExtensionInfo[]; guard: GuardStatus; dropIns?: string }> {
-        const owner = user.role === "owner";
-        // A load error can name the server's folders too.
-        // Modules' routes are the owner's to know: others see only whose tabs load a browser module.
-        const modules = this.loader.list().map(({ path, error, web, ...module }) =>
-            owner
-                ? {
-                      ...module,
-                      ...(path === undefined ? {} : { path }),
-                      ...(web === undefined ? {} : { web }),
-                      ...(error === undefined ? {} : { error }),
-                  }
-                : {
-                      ...module,
-                      ...(web?.client === undefined || !mayUse(user, web.client)
-                          ? {}
-                          : { web: { routes: [], client: web.client } }),
-                      ...(error === undefined ? {} : { error: "It failed to load." }),
-                  },
-        );
-
-        // The guard row shows Pi's own setting, so the owner can tell "off here" from "off everywhere".
-        return {
-            modules,
-            guard: await this.guard.status({ verifyClassifier: this.guardOn() }),
-            ...(owner ? { dropIns: join(this.dataDir, "extensions") } : {}),
-        };
+        return extensions(this, user);
     }
 
-    /** Turn an extension module on or off for every session, now and after restarts. */
-    async setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
-        const module = this.loader.list().find((each) => each.file === file);
-
-        if (module === undefined) {
-            throw new HttpError(404, `There is no extension module ${file}`);
-        }
-
-        if (module.required && !enabled) {
-            throw new HttpError(400, `${module.title} is required and cannot be turned off`);
-        }
-
-        if (module.enabled === enabled) {
-            return;
-        }
-
-        this.config.setExtensionEnabled(file, enabled);
-
-        try {
-            await this.loader.apply(file);
-        } catch (error) {
-            throw new HttpError(
-                500,
-                `${module.title} is on but failed to load: ${describe(error)}`,
-            );
-        } finally {
-            // A module that came or went changes which of its stored values are secret.
-            this.secrets.sync();
-            await this.#refreshClients();
-        }
-
-        if (file === GUARD_FILE && enabled) {
-            void this.guard.warm().catch(() => {});
-        }
-
-        if (file === BROWSER_FILE && !enabled) {
-            await this.browsers.closeAll();
-        }
-
-        if (file === PIP_FILE && !enabled) {
-            await this.pip.stopAll();
-        }
-
-        this.notice(
-            enabled ? "info" : "warning",
-            `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
-        );
+    setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
+        return setExtensionEnabled(this, this.#owner, user, file, enabled);
     }
 
-    async reloadExtension(file: string): Promise<void> {
-        const module = this.loader.list().find((each) => each.file === file);
-
-        if (module === undefined) {
-            throw new HttpError(404, `There is no extension module ${file}`);
-        }
-
-        if (!module.enabled) {
-            throw new HttpError(409, `${module.title} is off`);
-        }
-
-        try {
-            await this.loader.reload(file);
-        } catch (error) {
-            throw new HttpError(500, `${module.title} failed to load: ${describe(error)}`);
-        } finally {
-            await this.#refreshClients();
-        }
+    reloadExtension(file: string): Promise<void> {
+        return reloadExtension(this, this.#owner, file);
     }
 
-    /**
-     * The owner starts the on-demand LANCET Guard setup (installing `specpi-lancet-guard` if missing and downloading
-     * the pinned LANCET Nano model). Runs in the background; every tab hears each step in the guard's status.
-     */
-    async setupGuardModel(user: User): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        const current = await this.guard.model();
-
-        if (current === undefined || current.state === "unavailable") {
-            throw new HttpError(400, current?.detail ?? "specpi-lancet-guard is not available");
-        }
-
-        if (current.state === "ready" || current.state === "downloading") {
-            return;
-        }
-
-        const needsInstall = this.guard.directory === undefined;
-        const refresh = () => void this.#refreshClients().catch(() => {});
-        const run = this.guard.setupModel(refresh);
-
-        this.notice(
-            "info",
-            needsInstall
-                ? `${user.name} started setting up LANCET Guard.`
-                : `${user.name} started the LANCET model download.`,
-        );
-        refresh();
-        run.then(
-            () => {
-                this.notice("info", "LANCET Guard is installed and ready.");
-
-                if (this.guardOn()) {
-                    void this.guard.warm().catch(() => {});
-                }
-            },
-            (error: unknown) =>
-                this.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
-        ).finally(refresh);
+    setupGuardModel(user: User): Promise<void> {
+        return setupGuardModel(this, this.#owner, user);
     }
 
-    /** The owner changes who may allow risky calls. */
-    async setApprovalRule(user: User, rule: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (rule !== "anyone" && rule !== "others") {
-            throw new HttpError(400, "approvalRule must be anyone or others");
-        }
-
-        if (rule === this.config.approvalRule) {
-            return;
-        }
-
-        this.config.approvalRule = rule;
-        await this.#refreshClients();
-        this.notice(
-            "info",
-            rule === "others"
-                ? `${user.name} made approvals need someone other than who asked.`
-                : `${user.name} let anyone who can steer allow risky calls.`,
-        );
+    setApprovalRule(user: User, rule: unknown): Promise<void> {
+        return setApprovalRule(this, this.#owner, user, rule);
     }
 
-    /**
-     * The owner chooses how many hours a run waits for a provider's limit to clear, at most; 0 turns waiting off, and
-     * runs that wait now go on at once.
-     */
-    async setLimitWaitHours(user: User, hours: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (typeof hours !== "number" || !LIMIT_WAIT_CHOICES.includes(hours)) {
-            throw new HttpError(
-                400,
-                `limitWaitHours must be one of ${LIMIT_WAIT_CHOICES.join(", ")}`,
-            );
-        }
-
-        if (hours === this.config.limitWaitHours) {
-            return;
-        }
-
-        this.config.limitWaitHours = hours;
-
-        // Off: the runs that wait go on at once. Another time: each wait is cut to the new longest.
-        if (hours === 0) {
-            this.limits.releaseAll();
-        } else {
-            this.limits.reconsider();
-        }
-
-        await this.#refreshClients();
+    setLimitWaitHours(user: User, hours: unknown): Promise<void> {
+        return setLimitWaitHours(this, this.#owner, user, hours);
     }
 
-    /**
-     * A module's settings as `user` may see them: the owner, and whoever its browser module is for. A secret's value
-     * never leaves the server: only whether it is set. 404 for anyone else, and for a module that is off or has none.
-     */
     extensionSettings(user: User, module: string) {
-        const fields = this.webs.settingsOf(module);
-        const access = this.webs.clientAccess(module);
-
-        if (
-            fields === undefined ||
-            (user.role !== "owner" && (access === undefined || !mayUse(user, access)))
-        ) {
-            throw new HttpError(404, "That module has no settings here.");
-        }
-
-        return shownSettings(fields, this.config.extensionSettings(module), false);
+        return extensionSettings(this, user, module);
     }
 
-    /** The owner changes a module's settings; the module hears it (`web.onSettings`). */
     setExtensionSettings(user: User, module: string, change: unknown) {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        const fields = this.webs.settingsOf(module);
-
-        if (fields === undefined) {
-            throw new HttpError(404, "That module has no settings here.");
-        }
-
-        let next: Record<string, string | number | boolean>;
-
-        try {
-            next = changeSettings(fields, this.config.extensionSettings(module), change);
-        } catch (error) {
-            throw new HttpError(400, describe(error));
-        }
-
-        this.config.setExtensionSettings(module, next);
-        // Hidden at once in every session: the new value, and the old one too.
-        this.secrets.sync();
-        this.webs.settingsChanged(module);
-
-        return shownSettings(fields, next, false);
+        return setExtensionSettings(this, user, module, change);
     }
 
-    /** The owner chooses when PiP compacts itself: above so many tokens of context once idle, or (0) as sessions do. */
-    async setPipCompactAt(user: User, tokens: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (typeof tokens !== "number" || !PIP_COMPACT_CHOICES.includes(tokens)) {
-            throw new HttpError(
-                400,
-                `pipCompactAt must be one of ${PIP_COMPACT_CHOICES.join(", ")}`,
-            );
-        }
-
-        if (tokens === this.pipCompaction.compactAt) {
-            return;
-        }
-
-        this.config.pipCompactAt = tokens;
-        await this.#refreshClients();
+    setPipCompactAt(user: User, tokens: unknown): Promise<void> {
+        return setPipCompactAt(this, this.#owner, user, tokens);
     }
 
-    /**
-     * The theme and colors browsers start with until their person chooses (`config.themeDefault`): the owner's to set,
-     * or `null` for the app's own. Everyone's tabs hear it in `hello`.
-     */
-    async setThemeDefault(user: User, choice: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner sets the default theme");
-        }
-
-        if (choice === null) {
-            this.config.themeDefault = undefined;
-        } else {
-            const { look, colors } = (choice ?? {}) as { look?: unknown; colors?: unknown };
-
-            if (
-                typeof look !== "string" ||
-                typeof colors !== "string" ||
-                !THEME_ID.test(look) ||
-                !THEME_ID.test(colors.replace(/@(dark|light)$/, ""))
-            ) {
-                throw new HttpError(
-                    400,
-                    "The default is { look, colors }: a theme's id and colors' id, or null",
-                );
-            }
-
-            if (!this.themes.list().some((each) => each.id === look && each.usable)) {
-                throw new HttpError(404, "No such theme");
-            }
-
-            // Colors that are not here (the desktop's, on a machine without Omarchy) would leave new browsers on none.
-            if (!(await this.themes.hasColors(colors))) {
-                throw new HttpError(404, "No such colors here");
-            }
-
-            this.config.themeDefault = { look, colors };
-        }
-
-        await this.#refreshClients();
+    setThemeDefault(user: User, choice: unknown): Promise<void> {
+        return setThemeDefault(this, this.#owner, user, choice);
     }
 
-    /**
-     * The owner's default after a theme went (removed in Appearance or the gallery, or its folder deleted): a theme that
-     * is gone gives way to Pocket, and colors that went with it (its own) to the app's own (Pocket neutral); with both
-     * gone, no default. Everyone's tabs hear it.
-     */
-    async #themeDefaultStillHere(): Promise<void> {
-        const before = this.config.themeDefault;
-
-        // When the owner's themes could not be read at the start, they are not gone: keep the default for the next start.
-        if (before === undefined || this.themes.failure !== undefined) {
-            return;
-        }
-
-        try {
-            const lookGone =
-                before.look !== BASE_THEME &&
-                !this.themes.list().some((each) => each.id === before.look);
-            // The desktop's colors and the app's own default never go.
-            const colorsGone =
-                before.colors !== "desktop" &&
-                before.colors !== DEFAULT_COLORS &&
-                !(await this.themes.hasColors(before.colors));
-
-            if (!lookGone && !colorsGone) {
-                return;
-            }
-
-            const look = lookGone ? BASE_THEME : before.look;
-            const colors = colorsGone ? DEFAULT_COLORS : before.colors;
-
-            this.config.themeDefault =
-                look === BASE_THEME && colors === DEFAULT_COLORS ? undefined : { look, colors };
-            await this.#refreshClients();
-        } catch (error) {
-            this.#log(`The default theme could not be checked: ${describe(error)}`);
-        }
+    #themeDefaultStillHere(): Promise<void> {
+        return themeDefaultStillHere(this, this.#owner);
     }
 
-    /**
-     * The owner picks the model and thinking level new sessions start with: a signed-in model, its level kept to one it
-     * has. Null leaves it to the last model picked, as before there was a choice.
-     */
-    async setDefaultModel(user: User, choice: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (choice === null) {
-            if (this.config.defaultModel !== undefined) {
-                this.config.defaultModel = undefined;
-                await this.#refreshClients();
-            }
-
-            return;
-        }
-
-        const asked = (typeof choice === "object" ? choice : {}) as {
-            provider?: unknown;
-            modelId?: unknown;
-            thinkingLevel?: unknown;
-        };
-
-        if (
-            typeof asked.provider !== "string" ||
-            typeof asked.modelId !== "string" ||
-            (asked.thinkingLevel !== undefined && !isThinkingLevel(asked.thinkingLevel))
-        ) {
-            throw new HttpError(
-                400,
-                `defaultModel must be null, or { provider, modelId, thinkingLevel? } with thinkingLevel one of ${THINKING_LEVELS.join(", ")}`,
-            );
-        }
-
-        const model = this.models
-            .getAvailableSnapshot()
-            .find((each) => each.provider === asked.provider && each.id === asked.modelId);
-
-        if (model === undefined) {
-            throw new HttpError(
-                400,
-                `Model ${asked.provider}/${asked.modelId} is not available: sign in to its provider first.`,
-            );
-        }
-
-        const thinkingLevel = clampThinkingLevel(
-            model,
-            (asked.thinkingLevel ?? "off") as ModelThinkingLevel,
-        );
-        const before = this.config.defaultModel;
-
-        if (
-            before?.provider === model.provider &&
-            before.modelId === model.id &&
-            before.thinkingLevel === thinkingLevel
-        ) {
-            return;
-        }
-
-        this.config.defaultModel = { provider: model.provider, modelId: model.id, thinkingLevel };
-        await this.#refreshClients();
+    setDefaultModel(user: User, choice: unknown): Promise<void> {
+        return setDefaultModel(this, this.#owner, user, choice);
     }
 
     /**
@@ -4761,318 +4066,32 @@ export class PocketApp {
     readonly signInNeeded = (provider: string): boolean =>
         this.providers.needsSignIn(provider) !== undefined;
 
-    /**
-     * The owner picks the models Pi may start subagents on (`provider/modelId`, models Pi
-     * knows). Empty, the default: none, and the subagent tool offers Pi no choice of model at all. The tool is rebuilt
-     * to match, so its description and parameters say what Pi may do. This replaces the whole list; the Providers sheet
-     * changes one model at a time (`allowSubagentModel`).
-     */
-    async setSubagentModels(user: User, models: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (
-            !Array.isArray(models) ||
-            models.length > MAX_SUBAGENT_MODELS ||
-            models.some((each) => typeof each !== "string")
-        ) {
-            throw new HttpError(
-                400,
-                `subagentModels must be a list of at most ${String(MAX_SUBAGENT_MODELS)} models, each provider/modelId`,
-            );
-        }
-
-        const chosen: string[] = [];
-
-        for (const spec of models as string[]) {
-            const slash = spec.indexOf("/");
-            const model =
-                slash > 0
-                    ? this.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
-                    : undefined;
-
-            if (model === undefined) {
-                throw new HttpError(400, `${spec} is not a model Pi knows (provider/modelId).`);
-            }
-
-            const key = `${model.provider}/${model.id}`;
-
-            if (!chosen.includes(key)) {
-                chosen.push(key);
-            }
-        }
-
-        await this.#saveSubagentModels(chosen);
+    setSubagentModels(user: User, models: unknown): Promise<void> {
+        return setSubagentModels(this, this.#owner, user, models);
     }
 
-    /** Status of the optional local Pulse Nano classifier bundle and ONNX runtime. */
     localClassifierStatus(user: User): LocalClassifierStatus {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        return this.localClassifier.status();
+        return localClassifierStatus(this, user);
     }
 
-    /**
-     * The owner starts the on-demand Pulse Nano local classifier download. Runs in the background;
-     * owner tabs hear each step via `hello.server.localClassifier`, and completion triggers a notice.
-     */
-    async setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        const current = this.localClassifier.status();
-
-        if (!current.runtimeAvailable) {
-            throw new HttpError(400, current.detail);
-        }
-
-        if (
-            current.state === "downloading" ||
-            (current.state === "ready" && current.updateAvailable !== true)
-        ) {
-            return current;
-        }
-
-        const updating = current.state === "ready" && current.updateAvailable === true;
-        const refresh = () => void this.#refreshClients().catch(() => {});
-        const run = this.localClassifier.setupModel(refresh);
-
-        this.ownerNotice(
-            "info",
-            updating
-                ? `${user.name} started updating Pulse Nano to v${current.latestVersion ?? "latest"}.`
-                : `${user.name} started the Pulse Nano local classifier download.`,
-        );
-        refresh();
-        run.then(
-            () => {
-                this.ownerNotice(
-                    "info",
-                    updating
-                        ? "Pulse Nano local classifier is updated and ready."
-                        : "Pulse Nano local classifier is installed and ready.",
-                );
-
-                if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
-                    void this.localClassifier.warm().catch(() => {});
-                }
-            },
-            (error: unknown) =>
-                this.ownerNotice("warning", `The Pulse Nano download failed: ${describe(error)}`),
-        ).finally(refresh);
-
-        return this.localClassifier.status();
+    setupLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        return setupLocalClassifier(this, this.#owner, user);
     }
 
-    /** Remove the downloaded Pulse Nano weights and clear `classifierModel` if it pointed to them. */
-    async removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        await this.localClassifier.removeModel();
-
-        if (this.config.classifierModel === LOCAL_CLASSIFIER_SPEC) {
-            this.config.classifierModel = undefined;
-        }
-
-        await this.#refreshClients();
-
-        return this.localClassifier.status();
+    removeLocalClassifier(user: User): Promise<LocalClassifierStatus> {
+        return removeLocalClassifier(this, this.#owner, user);
     }
 
-    /**
-     * The classifier models the owner may choose: those of providers with a stored sign-in or key,
-     * plus the optional local Pulse Nano model once downloaded, as `{ spec, name, provider }`.
-     * Pi Pocket names none itself.
-     */
     classifierModels(user: User): { spec: string; name: string; provider: string }[] {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        const remote = this.models
-            .getModelsOfType("classifier")
-            .filter((model) => this.models.hasConfiguredAuth(model.provider))
-            .map((model) => ({
-                spec: `${model.provider}/${model.id}`,
-                name: model.name,
-                provider: model.provider,
-            }));
-
-        if (this.localClassifier.isReady()) {
-            return [
-                {
-                    spec: LOCAL_CLASSIFIER_SPEC,
-                    name: "Pulse Nano (Local CPU, Experimental)",
-                    provider: "local",
-                },
-                ...remote,
-            ];
-        }
-
-        return remote;
+        return classifierModels(this, user);
     }
 
-    /**
-     * The owner chooses the classifier model modules use when their own setting is empty (`provider/modelId`), or null
-     * for none. It must be either the installed local Pulse Nano bundle or a classifier of a provider the owner signed in to.
-     */
-    async setClassifierModel(user: User, spec: unknown): Promise<void> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (spec === null || spec === "") {
-            if (this.config.classifierModel !== undefined) {
-                this.config.classifierModel = undefined;
-                await this.#refreshClients();
-            }
-
-            return;
-        }
-
-        if (spec === LOCAL_CLASSIFIER_SPEC) {
-            if (!this.localClassifier.isReady()) {
-                throw new HttpError(
-                    400,
-                    `Download Pulse Nano first: ${this.localClassifier.status().detail}`,
-                );
-            }
-
-            if (this.config.classifierModel !== LOCAL_CLASSIFIER_SPEC) {
-                this.config.classifierModel = LOCAL_CLASSIFIER_SPEC;
-                await this.#refreshClients();
-            }
-
-            void this.localClassifier.warm().catch(() => {});
-
-            return;
-        }
-
-        const slash = typeof spec === "string" ? spec.indexOf("/") : -1;
-        const model =
-            typeof spec === "string" && slash > 0
-                ? this.models.getModelOfType(
-                      "classifier",
-                      spec.slice(0, slash),
-                      spec.slice(slash + 1),
-                  )
-                : undefined;
-
-        if (model === undefined) {
-            throw new HttpError(
-                400,
-                "classifierModel must be null, or a classifier model as provider/modelId.",
-            );
-        }
-
-        if (!this.models.hasConfiguredAuth(model.provider)) {
-            throw new HttpError(
-                400,
-                `Sign in to ${model.provider} first: ${model.provider}/${model.id} is not available.`,
-            );
-        }
-
-        const key = `${model.provider}/${model.id}`;
-
-        if (this.config.classifierModel !== key) {
-            this.config.classifierModel = key;
-            await this.#refreshClients();
-        }
+    setClassifierModel(user: User, spec: unknown): Promise<void> {
+        return setClassifierModel(this, this.#owner, user, spec);
     }
 
-    /**
-     * The owner allows one model for subagents, or stops allowing it, and keeps the rest as they are now: what the
-     * Providers sheet sends, so two quick taps, or two tabs, never undo each other. The list is read and written with no
-     * wait between, so changes that come together all count. A model stopped need not be one Pi still knows. Returns the
-     * list as it is then.
-     */
-    async allowSubagentModel(
-        user: User,
-        model: unknown,
-        allowed: unknown,
-    ): Promise<readonly string[]> {
-        if (user.role !== "owner") {
-            throw new HttpError(403, "Only the owner can do that");
-        }
-
-        if (typeof model !== "string" || typeof allowed !== "boolean") {
-            throw new HttpError(400, "Send model (provider/modelId) and allowed (true or false).");
-        }
-
-        const current = this.config.subagentModels;
-        let chosen = current.filter((each) => each !== model);
-
-        if (allowed) {
-            const slash = model.indexOf("/");
-            const found =
-                slash > 0
-                    ? this.models.getModel(model.slice(0, slash), model.slice(slash + 1))
-                    : undefined;
-
-            if (found === undefined) {
-                throw new HttpError(400, `${model} is not a model Pi knows (provider/modelId).`);
-            }
-
-            const key = `${found.provider}/${found.id}`;
-
-            chosen = current.includes(key) ? [...current] : [...current, key];
-
-            if (chosen.length > MAX_SUBAGENT_MODELS) {
-                throw new HttpError(
-                    400,
-                    `At most ${String(MAX_SUBAGENT_MODELS)} models can be allowed for subagents.`,
-                );
-            }
-        }
-
-        await this.#saveSubagentModels(chosen);
-
-        return this.config.subagentModels;
-    }
-
-    /**
-     * Keep the models for subagents, rebuild the subagent tool to match, and tell the owner's tabs, the only ones whose
-     * hello carries the list.
-     */
-    async #saveSubagentModels(chosen: readonly string[]): Promise<void> {
-        const before = this.config.subagentModels;
-
-        if (JSON.stringify(before) === JSON.stringify(chosen)) {
-            return;
-        }
-
-        this.config.subagentModels = chosen;
-
-        // The tool offers a model only while some are allowed: rebuilt now, for the next request of every session.
-        if (this.loader.enabled(SUBAGENTS_FILE)) {
-            try {
-                await this.loader.reload(SUBAGENTS_FILE);
-            } catch (error) {
-                // A module's error can name the server's folders: the owner's to read.
-                this.ownerNotice("error", `Subagents failed to reload: ${describe(error)}`);
-            }
-        }
-
-        await this.#refreshClients((user) => user.role === "owner");
-        // What changed: the checklist shows the rest.
-        const added = chosen.filter((each) => !before.includes(each));
-        const removed = before.filter((each) => !chosen.includes(each));
-        const said = [
-            ...(added.length === 0 ? [] : [`${added.join(", ")} allowed for subagents`]),
-            ...(removed.length === 0
-                ? []
-                : [`${removed.join(", ")} no longer allowed for subagents`]),
-        ];
-
-        if (said.length > 0) {
-            this.ownerNotice("info", `${said.join("; ")}.`);
-        }
+    allowSubagentModel(user: User, model: unknown, allowed: unknown): Promise<readonly string[]> {
+        return allowSubagentModel(this, this.#owner, user, model, allowed);
     }
 
     /** Send clients a fresh hello, every one or those of the people `to` names: what it carries changed. */
@@ -5103,6 +4122,7 @@ export class PocketApp {
             clearTimeout(this.#usageTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
+            this.assistantTurns.close();
             this.surfacePending.close();
             this.themes.close();
             await this.cacheKeeper.close();

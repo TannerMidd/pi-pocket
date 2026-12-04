@@ -57,6 +57,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     Loader: true,
     Markdown: true,
     Switch: true,
+    formatAgo: true,
+    formatDuration: true,
     me: true,
     conversationId: true,
     openConversation: true,
@@ -78,6 +80,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     sessionFilter: true,
     sessionSearch: true,
     composerKey: true,
+    dictation: true,
+    speech: true,
     fence: true,
     surfaceComponent: true,
     mathInline: true,
@@ -357,6 +361,36 @@ test(
             async () => (await has(".composer")) && !(await has(".ext-page")),
             "normal conversation navigation",
         );
+    },
+);
+
+test(
+    "a browser module says times in the app's words: formatAgo and formatDuration",
+    real,
+    async () => {
+        await visit(`${base}/s/${session}`);
+        await meterReady();
+        const said = await withMeter<{ ago: string[]; spans: string[] }>(`
+        const now = Date.now();
+
+        return JSON.stringify({
+            ago: [now + 60_000, now - 20_000, now - 60_000, now - 5 * 60_000, now - 3_600_000,
+                now - 47 * 3_600_000, now - 3 * 86_400_000].map((at) => pocket.formatAgo(at)),
+            spans: [-5, 18_400, 124_000, 3_599_000, 3_720_000, 4_500_000].map((ms) => pocket.formatDuration(ms)),
+        });
+    `);
+
+        assert.deepEqual(said.ago, [
+            "just now",
+            "just now",
+            "1 minute ago",
+            "5 minutes ago",
+            "1 hour ago",
+            "47 hours ago",
+            "3 days ago",
+        ]);
+        // Past an hour, hours and minutes, wherever the app shows how long work takes (the background sheet too).
+        assert.deepEqual(said.spans, ["0s", "18s", "2m 04s", "59m 59s", "1h 02m", "1h 15m"]);
     },
 );
 

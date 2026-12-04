@@ -1,0 +1,449 @@
+{
+    "version": 1,
+    "note": "In-house terms that Hush's term biasing boosts, as token ids of the Moonshine Base tokenizer (hush-models 0.3.x): the engine keeps a term only when the model's tokenizer decodes its ids to its text. startIds: the first tokens that get the start bonus (rare in English). confusable: the term is also an everyday word, so its tokens get the bonus only close to the best logit. everyday: a term followed by one of the words in before is the everyday word (\"PiP install\" is \"pip install\").",
+    "startIds": [
+        775, 1010, 1014, 1879, 2233, 2448, 3323, 3450, 4122, 4546, 4673, 4721, 5167, 5244, 5459,
+        5664, 5920, 6313, 6507, 6732, 7362, 8565, 9024, 9699, 10726, 10926, 12089, 12480, 15170,
+        19108, 20377, 21762, 22343, 23299, 23649, 24994, 25492, 25781, 28330, 28547
+    ],
+    "terms": [
+        {
+            "text": "Pi Pocket",
+            "ids": [7362, 349, 9749]
+        },
+        {
+            "text": "PiP's",
+            "ids": [7362, 29925, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "PiP",
+            "ids": [7362, 29925],
+            "confusable": true
+        },
+        {
+            "text": "Pi",
+            "ids": [7362],
+            "confusable": true
+        },
+        {
+            "text": "Pi's",
+            "ids": [7362, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Hush's",
+            "ids": [379, 1878, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Hush",
+            "ids": [379, 1878],
+            "confusable": true
+        },
+        {
+            "text": "Pippen",
+            "ids": [7362, 7785]
+        },
+        {
+            "text": "Pippen's",
+            "ids": [7362, 7785, 29915, 29879]
+        },
+        {
+            "text": "Pippen voice",
+            "ids": [7362, 7785, 7314]
+        },
+        {
+            "text": "Pippen Voice",
+            "ids": [7362, 7785, 4785, 625]
+        },
+        {
+            "text": "Neon",
+            "ids": [2448, 265],
+            "confusable": true
+        },
+        {
+            "text": "Neon's",
+            "ids": [2448, 265, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Antigravity",
+            "ids": [5459, 335, 5705, 537]
+        },
+        {
+            "text": "Antigravity's",
+            "ids": [5459, 335, 5705, 537, 29915, 29879]
+        },
+        {
+            "text": "agy",
+            "ids": [946, 29891]
+        },
+        {
+            "text": "Greptile",
+            "ids": [4122, 415, 488]
+        },
+        {
+            "text": "Greptile's",
+            "ids": [4122, 415, 488, 29915, 29879]
+        },
+        {
+            "text": "LANCET Guard",
+            "ids": [365, 2190, 29907, 2544, 13211]
+        },
+        {
+            "text": "Lancet Guard",
+            "ids": [24994, 300, 13211]
+        },
+        {
+            "text": "Pulse Nano",
+            "ids": [349, 19994, 405, 1562]
+        },
+        {
+            "text": "Pi Durable",
+            "ids": [7362, 7073, 519]
+        },
+        {
+            "text": "Moonshine's",
+            "ids": [4546, 787, 29882, 457, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Moonshine",
+            "ids": [4546, 787, 29882, 457],
+            "confusable": true
+        },
+        {
+            "text": "worktrees",
+            "ids": [664, 28737]
+        },
+        {
+            "text": "worktree",
+            "ids": [664, 8336]
+        },
+        {
+            "text": "Worktrees",
+            "ids": [5244, 28737]
+        },
+        {
+            "text": "Worktree",
+            "ids": [5244, 8336]
+        },
+        {
+            "text": "subagents",
+            "ids": [1014, 351, 1237]
+        },
+        {
+            "text": "subagent",
+            "ids": [1014, 14748]
+        },
+        {
+            "text": "Subagents",
+            "ids": [3323, 351, 1237]
+        },
+        {
+            "text": "Subagent",
+            "ids": [3323, 14748]
+        },
+        {
+            "text": "linked sessions",
+            "ids": [9024, 21396]
+        },
+        {
+            "text": "linked session",
+            "ids": [9024, 4867]
+        },
+        {
+            "text": "Linked sessions",
+            "ids": [28547, 21396]
+        },
+        {
+            "text": "Linked session",
+            "ids": [28547, 4867]
+        },
+        {
+            "text": "Discord",
+            "ids": [8565, 536],
+            "confusable": true
+        },
+        {
+            "text": "Discord's",
+            "ids": [8565, 536, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "npm",
+            "ids": [12480]
+        },
+        {
+            "text": "pnpm",
+            "ids": [282, 14963]
+        },
+        {
+            "text": "GitHub's",
+            "ids": [25492, 29915, 29879]
+        },
+        {
+            "text": "GitHub",
+            "ids": [25492]
+        },
+        {
+            "text": "PRs",
+            "ids": [12089, 29879]
+        },
+        {
+            "text": "PR",
+            "ids": [12089]
+        },
+        {
+            "text": "CI",
+            "ids": [25781]
+        },
+        {
+            "text": "release/",
+            "ids": [6507, 29914]
+        },
+        {
+            "text": "betas",
+            "ids": [1010, 294]
+        },
+        {
+            "text": "beta",
+            "ids": [21762]
+        },
+        {
+            "text": "Betas",
+            "ids": [6313, 294]
+        },
+        {
+            "text": "Beta",
+            "ids": [350, 1187]
+        },
+        {
+            "text": "Gondolin's",
+            "ids": [402, 898, 22878, 29915, 29879]
+        },
+        {
+            "text": "Gondolin",
+            "ids": [402, 898, 22878]
+        },
+        {
+            "text": "codemode's",
+            "ids": [775, 8513, 29915, 29879]
+        },
+        {
+            "text": "codemode",
+            "ids": [775, 8513]
+        },
+        {
+            "text": "Codemode",
+            "ids": [5920, 8513]
+        },
+        {
+            "text": "Codemode's",
+            "ids": [5920, 8513, 29915, 29879]
+        },
+        {
+            "text": "Agent Teams",
+            "ids": [28330, 23570]
+        },
+        {
+            "text": "Change Atlas",
+            "ids": [10726, 27076]
+        },
+        {
+            "text": "Pocket Models",
+            "ids": [349, 9749, 3382, 1379]
+        },
+        {
+            "text": "Pocket Relay",
+            "ids": [349, 9749, 6376, 388]
+        },
+        {
+            "text": "Tailscale's",
+            "ids": [323, 737, 7052, 29915, 29879]
+        },
+        {
+            "text": "Tailscale",
+            "ids": [323, 737, 7052]
+        },
+        {
+            "text": "Cloudflare's",
+            "ids": [2233, 283, 25986, 29915, 29879]
+        },
+        {
+            "text": "Cloudflare",
+            "ids": [2233, 283, 25986]
+        },
+        {
+            "text": "Telegram",
+            "ids": [9699, 1393],
+            "confusable": true
+        },
+        {
+            "text": "Telegram's",
+            "ids": [9699, 1393, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Slack",
+            "ids": [317, 2364],
+            "confusable": true
+        },
+        {
+            "text": "Slack's",
+            "ids": [317, 2364, 29915, 29879],
+            "confusable": true
+        },
+        {
+            "text": "Anthropic",
+            "ids": [10926, 1336, 293]
+        },
+        {
+            "text": "OpenAI",
+            "ids": [4673, 23869]
+        },
+        {
+            "text": "Claude",
+            "ids": [19108]
+        },
+        {
+            "text": "Claude's",
+            "ids": [19108, 29915, 29879]
+        },
+        {
+            "text": "Codex's",
+            "ids": [5920, 29916, 29915, 29879]
+        },
+        {
+            "text": "Codex",
+            "ids": [5920, 29916]
+        },
+        {
+            "text": "Gemini's",
+            "ids": [15170, 2172, 29915, 29879]
+        },
+        {
+            "text": "Gemini",
+            "ids": [15170, 2172]
+        },
+        {
+            "text": "ONNX",
+            "ids": [6732, 29940, 29990]
+        },
+        {
+            "text": "Silero",
+            "ids": [5664, 1489]
+        },
+        {
+            "text": "Silero's",
+            "ids": [5664, 1489, 29915, 29879]
+        },
+        {
+            "text": "MCP",
+            "ids": [341, 6271]
+        },
+        {
+            "text": "Preact",
+            "ids": [4721, 627]
+        },
+        {
+            "text": "SQLite",
+            "ids": [23299]
+        },
+        {
+            "text": "Geist",
+            "ids": [1879, 391]
+        },
+        {
+            "text": "Geist's",
+            "ids": [1879, 391, 29915, 29879]
+        },
+        {
+            "text": "Tokyo Night",
+            "ids": [20377, 11554]
+        },
+        {
+            "text": "TypeScript",
+            "ids": [5167, 4081]
+        },
+        {
+            "text": "ESLint",
+            "ids": [382, 12750, 524]
+        },
+        {
+            "text": "SSH",
+            "ids": [22343]
+        },
+        {
+            "text": "APIs",
+            "ids": [23649]
+        },
+        {
+            "text": "API",
+            "ids": [3450]
+        }
+    ],
+    "everyday": [
+        {
+            "text": "PiP",
+            "word": "pip",
+            "before": [
+                "install",
+                "uninstall",
+                "freeze",
+                "list",
+                "show",
+                "download",
+                "wheel",
+                "cache",
+                "config",
+                "check",
+                "search",
+                "inspect"
+            ]
+        },
+        {
+            "text": "Neon",
+            "word": "neon",
+            "before": [
+                "sign",
+                "signs",
+                "light",
+                "lights",
+                "lighting",
+                "lit",
+                "glow",
+                "glows",
+                "glowing",
+                "tube",
+                "tubes",
+                "gas",
+                "lamp",
+                "lamps",
+                "colors",
+                "colours",
+                "green",
+                "pink",
+                "yellow",
+                "orange",
+                "blue"
+            ]
+        },
+        {
+            "text": "Discord",
+            "word": "discord",
+            "before": ["between", "among", "amongst"]
+        },
+        {
+            "text": "Moonshine",
+            "word": "moonshine",
+            "before": ["whiskey", "whisky", "liquor", "jar", "jars"]
+        },
+        {
+            "text": "Hush",
+            "word": "hush",
+            "before": ["money", "puppy", "puppies"]
+        }
+    ]
+}

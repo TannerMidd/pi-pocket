@@ -9,7 +9,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
  * is worth its tokens, and the pull request that needs more raises it.
  */
 // Agent Teams is on for new profiles, and deferred-tool hints expanded in 0.31.3 (headroom for OS path lengths).
-const LIMIT = 15_300;
+// 0.32.0: Agent Teams' lead part (the session you talk to answers first and delegates), about 300 characters.
+const LIMIT = 15_600;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);
 

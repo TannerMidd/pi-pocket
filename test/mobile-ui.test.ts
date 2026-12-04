@@ -14,7 +14,7 @@ import {
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -89,11 +89,12 @@ type Where = {
     path: string;
     layers: number;
     sheet: string | null;
+    section: string | null;
     files: boolean;
     file: string | null;
 };
 
-/** Where the app is: its address, how many layers its history entry stands for, and what is open. */
+/** Where the app is: its address, how many layers its history entry stands for, and what is open (a menu's section too). */
 const where = () =>
     inPage<Where>(`
         const { store } = await import("/store.js");
@@ -102,6 +103,7 @@ const where = () =>
             path: location.pathname,
             layers: history.state?.pocket?.layers ?? 0,
             sheet: store.state.sheet?.type ?? null,
+            section: store.state.sheet?.section ?? null,
             files: document.querySelector(".files-tile:not(.leaving)") !== null,
             file: document.querySelector(".ft-view:not(.leaving) .ft-view-name")?.textContent ?? null,
         });
@@ -184,6 +186,8 @@ before(async () => {
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
     writeFileSync(join(work, "web.env"), "PORT=3000\nHOST=127.0.0.1\n");
+    mkdirSync(join(work, "Q2 review", "plan"), { recursive: true });
+    writeFileSync(join(work, "Q2 review", "Site visit.md"), "Visit on Tuesday.\n");
     app = await openApp(scriptedModel(route));
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -370,7 +374,16 @@ test(
         await goTo(first);
         await reach({ path: `/s/${first}` }, "the session");
         assert.ok(await page.waitFor({ selector: ".pane .composer textarea" }));
-        await page.click({ selector: '.topbar [aria-label="Menu"]' });
+
+        // A click that lands while the top bar draws again (a browser module that loads late) can be lost: click
+        // again until the menu is open, never while it is.
+        for (let tries = 0; tries < 4 && (await where()).sheet !== "menu"; tries++) {
+            await page.click({ selector: '.topbar [aria-label="Menu"]' });
+            await until(async () => (await where()).sheet === "menu", "the menu", 2_000).catch(
+                () => undefined,
+            );
+        }
+
         await reach({ sheet: "menu" }, "the menu");
 
         try {
@@ -425,86 +438,110 @@ test(
             );
         }
 
+        // Narrower than WIDE: the app draws the phone's rail in place of the side rail a moment after the resize.
         await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
-        const landscape = await inPage<{ visible: number; height: number }>(`
-            const buttons = [...document.querySelectorAll(".mobile-rail .rail-place")]
-                .filter((el) => el.getClientRects().length);
-            return JSON.stringify({
-                visible: buttons.length,
-                height: Math.min(...buttons.map((el) => el.getBoundingClientRect().height)),
-            });
-        `);
+        let landscape = { visible: 0, height: 0 };
+
+        await until(async () => {
+            landscape = await inPage<{ visible: number; height: number }>(`
+                const buttons = [...document.querySelectorAll(".mobile-rail .rail-place:not(.rail-assistant)")]
+                    .filter((el) => el.getClientRects().length);
+                return JSON.stringify({
+                    visible: buttons.length,
+                    height: Math.min(...buttons.map((el) => el.getBoundingClientRect().height)),
+                });
+            `);
+
+            return landscape.visible === 4;
+        }, "the phone's rail").catch(() => {});
 
         assert.equal(landscape.visible, 4, "all destinations remain available on a short screen");
         assert.ok(landscape.height >= 44);
 
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
-        await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
-        assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
-        assert.ok(await page.waitFor({ selector: ".nav-menu .menu-row" }));
-        const touch = await inPage<{ brand: number; nav: number; row: number; tile: number }>(`
-            const height = (selector) =>
-                parseFloat(getComputedStyle(document.querySelector(selector)).minHeight);
-            return JSON.stringify({
-                brand: parseFloat(getComputedStyle(document.querySelector(".rail-brand")).height),
-                nav: height(".desktop-rail .rail-place"),
-                row: height(".nav-menu .menu-row"),
-                tile: height(".nav-menu .place"),
-            });
-        `);
+        // The densities below stay in this browser: later tests start from the comfortable one.
+        try {
+            await page.evaluate(`(await import("/theme.js")).setPrefs({ density: "tight" });`);
+            await page.setViewport({ ...VIEWPORTS.tablet, width: 1024, height: 768 });
+            assert.ok(await page.waitFor({ selector: ".desktop-rail .rail-brand" }));
+            assert.ok(await page.waitFor({ selector: ".nav-menu .menu-row" }));
+            const touch = await inPage<{ brand: number; nav: number; row: number; tile: number }>(`
+                const height = (selector) =>
+                    parseFloat(getComputedStyle(document.querySelector(selector)).minHeight);
+                return JSON.stringify({
+                    brand: parseFloat(getComputedStyle(document.querySelector(".rail-brand")).height),
+                    nav: height(".desktop-rail .rail-place"),
+                    row: height(".nav-menu .menu-row"),
+                    tile: height(".nav-menu .place"),
+                });
+            `);
 
-        assert.equal(touch.brand, 44);
-        assert.equal(touch.nav, 44);
-        assert.equal(touch.row, 44);
-        assert.equal(touch.tile, 44);
-        const targetHeight = (selector: string) =>
-            inPage<number>(
-                `return JSON.stringify(document.querySelector(${JSON.stringify(selector)}).offsetHeight)`,
-            );
+            assert.equal(touch.brand, 44);
+            assert.equal(touch.nav, 44);
+            assert.equal(touch.row, 44);
+            assert.equal(touch.tile, 44);
+            const targetHeight = (selector: string) =>
+                inPage<number>(
+                    `return JSON.stringify(document.querySelector(${JSON.stringify(selector)}).offsetHeight)`,
+                );
 
-        // Read layout size, not a rectangle scaled by the sheet's entrance animation.
-        for (const width of [390, 1024]) {
-            await page.setViewport({ ...VIEWPORTS.tablet, width, height: 844 });
+            // Read layout size, not a rectangle scaled by the sheet's entrance animation.
+            for (const width of [390, 1024]) {
+                await page.setViewport({ ...VIEWPORTS.tablet, width, height: 844 });
 
-            for (const density of ["compact", "tight"]) {
-                await page.evaluate(
-                    `(await import('/theme.js')).setPrefs({density:${JSON.stringify(density)}})`,
-                );
-                assert.ok((await targetHeight(".nav-menu .menu-all")) >= 44, "All places");
-                assert.ok(
-                    (await targetHeight(".nav-menu .sheet-head > .icon-button")) >= 44,
-                    "Close",
-                );
-                await page.evaluate("(await import('/store.js')).openSheet({type:'tools'})");
-                assert.ok(await page.waitFor({ selector: ".grouped-menu .tool-place-row .place" }));
-                assert.ok(
-                    (await targetHeight(".grouped-menu .tool-place-row .place")) >= 44,
-                    "Tools",
-                );
-                await page.evaluate("(await import('/store.js')).openSheet({type:'menu'})");
-                assert.ok(await page.waitFor({ selector: ".nav-menu .menu-all" }));
+                for (const density of ["compact", "tight"]) {
+                    await page.evaluate(
+                        `(await import('/theme.js')).setPrefs({density:${JSON.stringify(density)}})`,
+                    );
+                    assert.ok((await targetHeight(".nav-menu .menu-all")) >= 44, "All places");
+                    assert.ok(
+                        (await targetHeight(".nav-menu .sheet-head > .icon-button")) >= 44,
+                        "Close",
+                    );
+                    await page.evaluate("(await import('/store.js')).openSheet({type:'tools'})");
+                    assert.ok(
+                        await page.waitFor({ selector: ".grouped-menu .tool-place-row .place" }),
+                    );
+                    assert.ok(
+                        (await targetHeight(".grouped-menu .tool-place-row .place")) >= 44,
+                        "Tools",
+                    );
+                    await page.evaluate("(await import('/store.js')).openSheet({type:'menu'})");
+                    assert.ok(await page.waitFor({ selector: ".nav-menu .menu-all" }));
+                }
             }
-        }
 
-        await clickNavigation(page, { row: "App settings" });
-        await reach({ sheet: "menu" }, "App settings");
-        await clickNavigation(page, {
-            selector: ".nav-menu .menu-group .list-item:first-of-type",
-        });
-        await reach({ sheet: "appearance" }, "Appearance");
-        const sheetControls = await inPage<{ back: number; close: number }>(`
-            const size = (selector) => {
-                const style = getComputedStyle(document.querySelector(selector));
-                return Math.min(parseFloat(style.width), parseFloat(style.height));
-            };
-            return JSON.stringify({
-                back: size(".sheet-back"),
-                close: size(".sheet-head > .icon-button"),
+            await clickNavigation(page, { row: "App settings" });
+            // The menu again, at its App settings page: until that draws, the first row is the overview's Rename.
+            await reach({ sheet: "menu", section: "settings" }, "App settings");
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".nav-menu .menu-group .list-item:first-of-type")?.firstElementChild?.textContent === "Appearance")`,
+                    ),
+                "the Appearance row",
+            );
+            await clickNavigation(page, {
+                selector: ".nav-menu .menu-group .list-item:first-of-type",
             });
-        `);
+            await reach({ sheet: "appearance" }, "Appearance");
+            const sheetControls = await inPage<{ back: number; close: number }>(`
+                const size = (selector) => {
+                    const style = getComputedStyle(document.querySelector(selector));
+                    return Math.min(parseFloat(style.width), parseFloat(style.height));
+                };
+                return JSON.stringify({
+                    back: size(".sheet-back"),
+                    close: size(".sheet-head > .icon-button"),
+                });
+            `);
 
-        assert.equal(sheetControls.back, 44);
-        assert.equal(sheetControls.close, 44);
+            assert.equal(sheetControls.back, 44);
+            assert.equal(sheetControls.close, 44);
+        } finally {
+            await page.evaluate(
+                `(await import("/theme.js")).setPrefs({ density: "comfortable" });`,
+            );
+        }
     },
 );
 
@@ -544,7 +581,7 @@ test(
             await page.setViewport({ ...VIEWPORTS.mobile, width, height });
             assert.ok(await page.waitFor({ selector: ".mobile-rail .rail-place" }));
             const phone = await inPage<number[]>(`
-                return JSON.stringify([...document.querySelectorAll(".mobile-rail .rail-place")]
+                return JSON.stringify([...document.querySelectorAll(".mobile-rail .rail-place:not(.rail-assistant)")]
                     .filter((el) => el.getClientRects().length)
                     .map((el) => el.getBoundingClientRect().height));
             `);
@@ -752,6 +789,77 @@ test("local Markdown file links use the viewer", real, async () => {
                 `return JSON.stringify(document.querySelector(".file-viewer")?.textContent.includes("PORT=3000") === true)`,
             )) === true,
         "the environment file contents",
+    );
+});
+
+test("paths with spaces in their names open the viewer", real, async () => {
+    const spaced = await newSession(app);
+
+    await say(
+        app,
+        spaced,
+        [
+            "The notes are in `./Q2 review/Site visit.md`, the slides in `./Q2 review/plan/`.",
+            "Also [the notes](<Q2 review/Site visit.md>).",
+            "Commands stay code: `npm run build`, `/compact keep the plan`.",
+            "With paths too: `node --check web/app.js`, `git diff src/app.ts`, `/model openai/gpt-5`.",
+            "And `./scripts/run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, `/etc/hosts (read-only)`.",
+            "At home: `~/Site visit.md`, and versions: `reports/v1.0 review/plan.md`.",
+        ].join("\n\n"),
+    );
+    await fresh();
+    await goTo(spaced);
+    await reach({ path: `/s/${spaced}` }, "the reply with spaced paths");
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector('.reply .md code[data-path]') !== null)`,
+            )) === true,
+        "the rendered paths",
+    );
+    const found = await inPage<{ code: Record<string, string | null>; link: string | null }>(`
+        return JSON.stringify({
+            code: Object.fromEntries(
+                [...document.querySelectorAll(".reply .md code")].map((code) => [
+                    code.textContent,
+                    code.getAttribute("data-path"),
+                ]),
+            ),
+            link: document.querySelector(".reply .md a")?.getAttribute("data-path") ?? null,
+        });
+    `);
+
+    assert.equal(found.code["./Q2 review/Site visit.md"], "./Q2 review/Site visit.md");
+    assert.equal(found.code["./Q2 review/plan/"], "./Q2 review/plan/");
+    assert.equal(found.link, "Q2 review/Site visit.md");
+    assert.equal(found.code["npm run build"], null, "a command stays code");
+    assert.equal(found.code["/compact keep the plan"], null, "a slash command stays code");
+
+    assert.equal(found.code["~/Site visit.md"], "~/Site visit.md");
+    assert.equal(found.code["reports/v1.0 review/plan.md"], "reports/v1.0 review/plan.md");
+
+    for (const command of [
+        "node --check web/app.js",
+        "git diff src/app.ts",
+        "/model openai/gpt-5",
+        "./scripts/run.sh prod",
+        "/usr/bin/env node",
+        "src/a.ts and src/b.ts",
+        "/etc/hosts (read-only)",
+    ]) {
+        assert.equal(found.code[command], null, `${command} stays code`);
+    }
+
+    await page.evaluate(
+        `document.querySelector('.reply .md code[data-path="./Q2 review/Site visit.md"]').click()`,
+    );
+    await reach({ sheet: "file", layers: 1 }, "the spaced file opened");
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".file-viewer")?.textContent.includes("Visit on Tuesday.") === true)`,
+            )) === true,
+        "the spaced file's contents",
     );
 });
 
@@ -1449,38 +1557,40 @@ test(
             diffed?.(vnode);
         };
 
+        // Rows also draw again for what this probe does not do: a change to a store key that rows read (ROW_KEYS in
+        // sessions.js), such as the extensionsRev that an extension's late status fetch bumps; the minute as it turns
+        // (useMinute); or a session list that the server sends late for an earlier test. Try again after such a change.
+        const rowKeys = ["server", "me", "pinned", "unread", "moving", "conversationId", "over", "chatRead",
+            "chatReads", "peekSeen", "extensionsRev"];
+        const inputs = () => [Math.floor(Date.now() / 60_000), ...rowKeys.map((key) => store.state[key])];
+        let disturbed = true;
+
         try {
-            // An extension's async status fetch can bump extensionsRev right after load and redraw every row; retry if
-            // that unrelated revision changed during the probe.
-            for (let attempt = 0; attempt < 4; attempt++) {
-                const revBefore = store.state.extensionsRev;
-                const sessionsBefore = store.state.sessions;
+            for (let attempt = 0; attempt < 8 && disturbed; attempt++) {
+                const before = inputs();
+                let ours;
 
                 rows = [];
                 store.set((state) => ({ view: { ...state.view } }));
                 await settle();
                 quiet = rows.length;
                 // The same sessions in a new list: no row has anything new to show.
-                store.set((state) => ({ sessions: [...state.sessions] }));
+                ours = [...store.state.sessions];
+                store.set({ sessions: ours });
                 await settle();
                 same = rows.length - quiet;
+                disturbed = store.state.sessions !== ours;
 
                 rows = [];
                 // One session renamed: its row, and no other.
-                store.set((state) => ({
-                    sessions: state.sessions.map((session) =>
-                        session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
-                    ),
-                }));
+                ours = store.state.sessions.map((session) =>
+                    session.id === ${Number(first)} ? { ...session, title: "Renamed here" } : session,
+                );
+                store.set({ sessions: ours });
                 await settle();
                 listed = rows;
-
-                if (store.state.extensionsRev === revBefore) {
-                    break;
-                }
-
-                store.set({ sessions: sessionsBefore });
-                await settle();
+                disturbed ||=
+                    store.state.sessions !== ours || inputs().some((value, at) => !Object.is(value, before[at]));
             }
         } finally {
             options.diffed = diffed;
@@ -2890,7 +3000,7 @@ test(
         };
 
         const expected = [
-            ["Team total", "$5.00"],
+            ["Team total · Plan the release 2 sessions", "$5.00"],
             ["Plan the release", "$2.00"],
             ["Review the release", "$3.00"],
             ["Other work", "$2.00"],
@@ -2898,6 +3008,9 @@ test(
 
         await open();
         await until(async () => (await rows()).length > 0, "the spend rows");
+        assert.deepEqual(await rows(), [expected[0], expected[3]], "a team starts collapsed");
+        await tap(".spend-team-toggle");
+        await until(async () => (await rows()).length === 4, "the members");
         assert.deepEqual(await rows(), expected);
         assert.equal(await fits(), true, "the amounts and controls fit on a phone");
         await tap('button[aria-label="Change team limit for Plan the release"]');
@@ -2938,6 +3051,190 @@ test(
         await open();
         await until(async () => (await rows()).length > 0, "the legacy summary");
         assert.deepEqual(await rows(), [["Plan the release", "$5.00"], ...expected.slice(2)]);
+    },
+);
+
+test(
+    "a Spend team opens and closes, remembers it across a reload, and its limit does not toggle it",
+    real,
+    async (t) => {
+        await fresh();
+        const members = [
+            { id: 9001, title: "Lead work", spent: 2 },
+            { id: 9002, title: "Member work", spent: 3 },
+        ];
+
+        t.mock.method(app.spend, "summary", () => ({
+            total: 5,
+            people: [],
+            sessions: members,
+            teams: [{ lead: 9001, spent: 5, members }],
+        }));
+        const open = () =>
+            page.evaluate(`(await import("/store.js")).openSheet({ type: "spend" })`);
+        const state = () =>
+            inPage<{ expanded: string | null; members: number; controls: string | null }>(`
+                const button = document.querySelector(".spend-team-toggle");
+                const panel = document.getElementById(button?.getAttribute("aria-controls") ?? "");
+
+                return JSON.stringify({
+                    expanded: button?.getAttribute("aria-expanded") ?? null,
+                    members: panel?.hidden ? 0 : (panel?.querySelectorAll(".spend-row").length ?? 0),
+                    controls: panel?.id ?? null,
+                });
+            `);
+        const showing = async (expanded: string, members: number, what: string) =>
+            until(async () => {
+                const now = await state();
+
+                return now.expanded === expanded && now.members === members;
+            }, what);
+
+        await open();
+        await showing("false", 0, "a team starts collapsed");
+        assert.equal((await state()).controls, "spend-team-9001");
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".spend-team-total").textContent.includes("Team total · Lead work"))`,
+            ),
+            true,
+            "the collapsed row names the team by its lead",
+        );
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".spend-team-total").textContent.includes("2 sessions"))`,
+            ),
+            true,
+            "the member count shows",
+        );
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(document.querySelectorAll(".spend-team-total .spend-team-toggle").length)`,
+            ),
+            1,
+            "one button in the heading is the one tab stop",
+        );
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(getComputedStyle(document.querySelector(".spend-team-total > h3")).overflow)`,
+            ),
+            "visible",
+            "the heading does not clip the toggle's focus ring",
+        );
+        await tap(".spend-team-toggle");
+        await showing("true", 2, "the toggle shows the members");
+
+        await tap('button[aria-label="Change team limit for Lead work"]');
+        await tap('.limit-edit button[aria-label="Cancel"]');
+        await showing("true", 2, "the limit control does not toggle");
+
+        await page.evaluate(`document.querySelector(".spend-team-name").click()`);
+        await showing("false", 0, "the title closes it");
+        await page.evaluate(`document.querySelector(".spend-team-name").click()`);
+        await showing("true", 2, "the title opens it");
+
+        await page.navigate(`${base}/`);
+        await open();
+        await showing("true", 2, "an open team stays open after a reload");
+        await tap(".spend-team-toggle");
+        await showing("false", 0, "the toggle closes it");
+        await page.navigate(`${base}/`);
+        await open();
+        await showing("false", 0, "a closed team stays closed after a reload");
+    },
+);
+
+test(
+    "Spend teams keep separate states, open from the keyboard, store one key, and stay on one line",
+    real,
+    async (t) => {
+        await fresh();
+        const rowsOf = (lead: number, title: string) => [
+            { id: lead, title, spent: 2 },
+            { id: lead + 1, title: `${title} helper`, spent: 3 },
+            { id: lead + 2, title: `${title} reviewer`, spent: 1 },
+        ];
+        const long =
+            "First lead with a rather long title to wrap, and then some more words to fill the line";
+        const one = rowsOf(9101, long);
+        const two = rowsOf(9201, "Second lead");
+
+        t.mock.method(app.spend, "summary", () => ({
+            total: 12,
+            people: [],
+            sessions: [...one, ...two],
+            teams: [
+                { lead: 9101, spent: 6, members: one },
+                { lead: 9201, spent: 6, members: two },
+            ],
+        }));
+        const open = () =>
+            page.evaluate(`(await import("/store.js")).openSheet({ type: "spend" })`);
+        const states = () =>
+            inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".spend-team-toggle")].map(b => b.getAttribute("aria-expanded")))`,
+            );
+        const stored = (lead: number) =>
+            inPage<string | null>(
+                `return JSON.stringify((await import("/person-storage.js")).personStorage.get("spend.team.${lead}"))`,
+            );
+        const shows = (expected: string[], what: string) =>
+            until(async () => (await states()).join() === expected.join(), what);
+        const oneLine = () =>
+            inPage<
+                boolean[]
+            >(`return JSON.stringify([...document.querySelectorAll(".spend-team-total")].map(row => {
+                const bottom = row.querySelector("h3").getBoundingClientRect().bottom;
+
+                return [...row.querySelectorAll(".mono, .spend-usage")]
+                    .every(el => el.getBoundingClientRect().top < bottom);
+            }))`);
+
+        await open();
+        await shows(["false", "false"], "both teams start collapsed");
+
+        for (const width of [390, 320]) {
+            await page.setViewport({ ...VIEWPORTS.mobile, width });
+            assert.deepEqual(
+                await oneLine(),
+                [true, true],
+                `the total rows stay on one line at ${width}`,
+            );
+        }
+
+        await page.setViewport(VIEWPORTS.desktop);
+        assert.deepEqual(
+            await inPage<boolean[]>(
+                `return JSON.stringify([...document.querySelectorAll(".spend-team-toggle > .muted")].map(el => el.getBoundingClientRect().height < 24 && el.scrollWidth <= el.clientWidth))`,
+            ),
+            [true, true],
+            "a long title leaves the count on one line on desktop",
+        );
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.evaluate(`document.querySelectorAll(".spend-team-toggle")[1].focus()`);
+        await page.press("Enter");
+        await shows(["false", "true"], "Enter opens only the focused team");
+        assert.equal(await stored(9201), "open", "an open team is stored as open");
+        assert.equal(await stored(9101), null, "a team never opened has no key");
+        await page.press("Space");
+        await shows(["false", "false"], "Space closes it");
+        assert.equal(await stored(9201), null, "closing removes the key");
+        await page.press("Enter");
+        await shows(["false", "true"], "Enter opens it again");
+
+        await tap(`button[aria-label="Change team limit for ${long}"]`);
+        await tap('.limit-edit button[aria-label="Cancel"]');
+        await shows(
+            ["false", "true"],
+            "a limit control used while collapsed does not open the team",
+        );
+
+        await page.navigate(`${base}/`);
+        await open();
+        await shows(["false", "true"], "each team keeps its own state after a reload");
+        await page.evaluate(`document.querySelectorAll(".spend-team-toggle")[1].click()`);
+        await shows(["false", "false"], "the second team closes");
+        assert.equal(await stored(9201), null, "nothing is left stored");
     },
 );
 
