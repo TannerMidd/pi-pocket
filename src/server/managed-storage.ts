@@ -25,7 +25,15 @@ function refused(): Error {
     return new UnexpectedFolder("Not the expected managed storage folder.");
 }
 
-function identity(path: string, requirePersistent = false): string | undefined {
+/**
+ * Some platforms (Android) report the change time as the birth time, which moves with each new child.
+ * A device counts a birth time only after it shows one apart from the change time. `raw` keeps the birth time as seen.
+ */
+function observe(
+    path: string,
+    births: Set<bigint>,
+    requirePersistent = false,
+): { id: string; raw: string } | undefined {
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
 
     if (stat === undefined) {
@@ -36,13 +44,26 @@ function identity(path: string, requirePersistent = false): string | undefined {
         throw refused();
     }
 
-    const id = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    if (stat.birthtimeNs !== 0n && stat.birthtimeNs !== stat.ctimeNs) {
+        births.add(stat.dev);
+    }
+
+    const birth = births.has(stat.dev) ? stat.birthtimeNs : 0n;
+    const id = `${stat.dev}:${stat.ino}:${birth}`;
 
     if (stat.ino === 0n || (requirePersistent && !persistent(id))) {
         throw new Error("Managed folder identity unavailable.");
     }
 
-    return id;
+    return { id, raw: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` };
+}
+
+function identity(
+    path: string,
+    births: Set<bigint>,
+    requirePersistent = false,
+): string | undefined {
+    return observe(path, births, requirePersistent)?.id;
 }
 
 /** Device and inode alone can be reused. Never persist an identity without a birth time. */
@@ -54,6 +75,7 @@ function observeChild(
     scope: FolderScope,
     path: string,
     pin: string | undefined,
+    births: Set<bigint>,
 ): ManagedFolderProof {
     if (pin === undefined) {
         return lstatSync(path, { throwIfNoEntry: false })
@@ -61,7 +83,7 @@ function observeChild(
             : { ...scope, state: "absent" };
     }
 
-    const childId = identity(path, true);
+    const childId = identity(path, births, true);
 
     if (childId === undefined) {
         return { ...scope, state: "absent" };
@@ -85,17 +107,21 @@ export class ManagedStorage {
     readonly canonicalDataDir: string;
     readonly #dataDir: string;
     readonly #ids = new Map<string, string>();
+    readonly #births = new Set<bigint>();
+    /** What each pin without a birth time saw as one when it was taken. */
+    readonly #raw = new Map<string, string>();
 
     constructor(dataDir: string) {
         this.#dataDir = dataDir;
         this.canonicalDataDir = realpathSync.native(dataDir);
-        const id = identity(this.canonicalDataDir);
+        const seen = observe(this.canonicalDataDir, this.#births);
 
-        if (!id) {
+        if (!seen) {
             throw refused();
         }
 
-        this.#ids.set(this.canonicalDataDir, id);
+        this.#ids.set(this.canonicalDataDir, seen.id);
+        this.#raw.set(this.canonicalDataDir, seen.raw);
 
         for (const store of stores) {
             const path = join(this.canonicalDataDir, store);
@@ -137,20 +163,63 @@ export class ManagedStorage {
     }
 
     #pin(path: string): void {
-        const id = identity(path);
+        const seen = observe(path, this.#births);
 
-        if (id === undefined || (this.#ids.has(path) && this.#ids.get(path) !== id)) {
+        if (seen === undefined) {
             throw refused();
         }
 
-        this.#ids.set(path, id);
+        if (this.#ids.has(path)) {
+            if (!this.#matches(path, seen.id)) {
+                throw refused();
+            }
+
+            return;
+        }
+
+        this.#ids.set(path, seen.id);
+        this.#raw.set(path, seen.raw);
+    }
+
+    /** A pin taken before its device showed a birth time gains it, when it is the one the pin saw. */
+    #matches(path: string, id: string | undefined): boolean {
+        const pin = this.#ids.get(path);
+
+        if (pin === undefined || id === undefined) {
+            return false;
+        }
+
+        if (pin === id) {
+            return true;
+        }
+
+        if (pin.endsWith(":0") && persistent(id) && this.#raw.get(path) === id) {
+            this.#ids.set(path, id);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /** Upgrade the pins of a scope before they are read as they are. A changed folder is left to the checks. */
+    #refresh(...paths: string[]): void {
+        for (const path of paths) {
+            try {
+                this.#matches(path, identity(path, this.#births));
+            } catch {
+                // The checks that follow refuse it.
+            }
+        }
     }
 
     #verifyData(requirePersistent = false): void {
         if (
             realpathSync.native(this.#dataDir) !== this.canonicalDataDir ||
-            identity(this.canonicalDataDir, requirePersistent) !==
-                this.#ids.get(this.canonicalDataDir)
+            !this.#matches(
+                this.canonicalDataDir,
+                identity(this.canonicalDataDir, this.#births, requirePersistent),
+            )
         ) {
             throw refused();
         }
@@ -159,9 +228,8 @@ export class ManagedStorage {
     root(store: ManagedStore, requirePersistent = false): string {
         this.#verifyData(requirePersistent);
         const path = join(this.canonicalDataDir, store);
-        const id = this.#ids.get(path);
 
-        if (id === undefined || identity(path, requirePersistent) !== id) {
+        if (!this.#matches(path, identity(path, this.#births, requirePersistent))) {
             throw refused();
         }
 
@@ -174,10 +242,10 @@ export class ManagedStorage {
         }
 
         const path = join(this.root(store), name);
-        const id = identity(path);
+        const id = identity(path, this.#births);
 
         if (id !== undefined) {
-            if (id !== this.#ids.get(path)) {
+            if (!this.#matches(path, id)) {
                 throw refused();
             }
         } else if (!create) {
@@ -203,6 +271,8 @@ export class ManagedStorage {
             }
 
             const dataPath = this.canonicalDataDir;
+
+            this.#refresh(dataPath, join(dataPath, store), join(dataPath, store, name));
             const dataId = this.#ids.get(dataPath);
             const rootId = this.#ids.get(join(dataPath, store));
 
@@ -212,7 +282,7 @@ export class ManagedStorage {
 
             const path = join(this.root(store, true), name);
             const scope: FolderScope = { version: 1, dataPath, dataId, store, rootId, name };
-            const proof = observeChild(scope, path, this.#ids.get(path));
+            const proof = observeChild(scope, path, this.#ids.get(path), this.#births);
 
             this.root(store, true);
 
@@ -247,6 +317,8 @@ export class ManagedStorage {
         }
 
         const root = join(this.canonicalDataDir, store);
+
+        this.#refresh(this.canonicalDataDir, root, join(root, name));
         const pin = this.#ids.get(join(root, name));
 
         if (
