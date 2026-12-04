@@ -724,6 +724,11 @@ document.addEventListener("focusin", focusWindow, true);
 
 /** What Option+1…9 types on a Mac's US and ABC layouts. */
 const OPTION_DIGITS = ["¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
+/**
+ * Whether an Option digit here typed another sign than `OPTION_DIGITS`: a layout such as British shares some signs
+ * (`¡`) but not others (`#`), so from then on a session opened by number leaves its message box unfocused.
+ */
+let otherOptionDigits = false;
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -875,7 +880,11 @@ addEventListener("keydown", (event) => {
 
             if (session) {
                 // Where Option+digit types another sign, the box cannot take the next one: leave it unfocused.
-                if (event.key !== OPTION_DIGITS[Number(digit[1]) - 1]) {
+                if (event.key !== OPTION_DIGITS[Number(digit[1]) - 1] && !event.shiftKey) {
+                    otherOptionDigits = true;
+                }
+
+                if (otherOptionDigits) {
                     openingByAlt(session.id);
                 }
 

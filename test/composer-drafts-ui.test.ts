@@ -461,6 +461,15 @@ test("Mac Option digits switch sessions without taking ordinary text", real, asy
     );
     await option(2, "“");
     await opened(second);
+    // Such a layout can share a sign (British Option+1 is `¡` too): the box still stays unfocused.
+    await option(1, "¡");
+    await opened(first);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "a shared sign on another layout leaves the box unfocused",
+    );
     await tab.page.setViewport(VIEWPORTS.mobile);
     await tab.page.navigate(`${base}/s/${first}`);
     await opened(first);
