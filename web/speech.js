@@ -756,24 +756,38 @@ function codeWord(word, before) {
 /** Symbols that make a code span code to skip, not words to read; a flag's `=` (`--port=3000`) is not one. */
 const CODE_SYMBOLS = /[=(){};|[\]<>`]|&&/;
 
-/** Whether a whole code span is one path with spaces: `~/My Folder/report.pdf`, `C:\Program Files\notes.txt`. */
+/**
+ * Whether a word is a command run by its path: a script with a known extension (`./deploy.sh`), a name right after
+ * `./` (`./deploy`), or a name in a `bin` folder (`~/bin/tool`, `/usr/local/bin/node`).
+ */
+function commandPath(word) {
+    if (!/[/\\]/.test(word) || /[/\\]$/.test(word)) {
+        return false;
+    }
+
+    const last = pathNames(word).at(-1) ?? "";
+
+    return (
+        fileWords(last, true) !== undefined ||
+        /^\.[/\\][^/\\]+$/.test(word) ||
+        /(?:^|[/\\])s?bin[/\\][^/\\]+$/.test(word)
+    );
+}
+
+/**
+ * Whether a whole code span is one path with spaces: it starts with PATH_START, its first word is not a command
+ * (`./deploy.sh config/prod.yaml` is a command and its argument), it has no flag and no second path start after a
+ * space, and it ends in a file name (`/Users/me/Library/Application support/app/config.json`) or each name after a
+ * space starts with a capital (`C:\Program Files`, `~/My Documents`).
+ */
 function spacedPath(text) {
     const last = pathNames(text).at(-1) ?? "";
-    // Before the last separator, a name after a space starts with a capital, and no name with a file extension is
-    // followed by a space: `./deploy.sh config/prod.yaml` is a command and its argument, not one path.
-    const folders = text.slice(0, Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")));
-    const command = folders
-        .split(" ")
-        .slice(0, -1)
-        .some((word) => fileWords(pathNames(word).at(-1) ?? "", true) !== undefined);
 
     return (
         PATH_START.test(text) &&
-        !command &&
-        !/\s[^A-Z]/.test(folders) &&
-        !/\s(?:[/\\~-]|\.\.?[/\\])/.test(text) &&
+        !commandPath(text.slice(0, text.indexOf(" "))) &&
+        !/\s(?:-|[/\\~]|\.\.?[/\\]|[A-Za-z]:[/\\])/.test(text) &&
         isPath(text, false) &&
-        // It ends in a file name, or each name after a space starts with a capital (`Program Files`, `My Documents`).
         (fileWords(last, true) !== undefined || !/\s[^A-Z]/.test(text))
     );
 }

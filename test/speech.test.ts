@@ -147,43 +147,70 @@ test("speechText reads tight list items with formatting and links", () => {
     );
 });
 
-test("speechText reads unfinished links and HTML in linear time", () => {
-    const hard = [
-        `See [the docs](https://example.com/${"a".repeat(10_000)}`,
-        `[x](${"(".repeat(5_000)}${"a".repeat(5_000)}`,
-        `[x](${"a(b)".repeat(2_500)} `,
-        "<".repeat(50_000),
-        `<script>${"x".repeat(50_000)}`,
-        `<p>${"<scriptx ".repeat(10_000)}<style>`,
-        `${"`<script>` ".repeat(10_000)}`,
-        `${"<a ".repeat(20_000)}`,
-        `${"[".repeat(50_000)}`,
-        `${")".repeat(50_000)}x`,
-        `${"a.".repeat(25_000)}ts:1`,
-        `\`${"a/".repeat(25_000)}\``,
-        `${"a/".repeat(25_000)}b.ts ${"-".repeat(50_000)}`,
-        // Many short technical words: each looks back at a short tail, not at all the words before it.
-        "`a/b/` ".repeat(20_000),
-        "a/b/ ".repeat(20_000),
-        "555c51d9 ".repeat(40_000),
-        "**commit** 555c51d9 ".repeat(10_000),
-        "C:\\A B ".repeat(20_000),
-        "a\\_b ".repeat(20_000),
-        "Wait\\! 1\\. ".repeat(20_000),
-        `"C:\\${"Ab ".repeat(20_000)}x.txt"`,
-        "`~/My Documents` ".repeat(10_000),
-    ];
+/** The best of 3 timings of `speechText` on `text`, in ms. */
+function bestOf3(text: string): number {
+    let best = Infinity;
 
-    for (const text of hard) {
+    for (let run = 0; run < 3; run++) {
         const started = performance.now();
 
-        speechText(text, 200_000);
-
-        const took = performance.now() - started;
-
-        assert.ok(took < 500, `${text.slice(0, 12)}… took ${took.toFixed(1)} ms`);
+        speechText(text, 1_000_000);
+        best = Math.min(best, performance.now() - started);
     }
-});
+
+    return best;
+}
+
+/**
+ * Inputs that a careless rule reads in quadratic time, each made at about `size` characters. The test times each at
+ * N and 4N: a linear cost grows about 4 times, a quadratic one about 16 times. No fixed time limit, since CI runners
+ * are slower and noisier than a desk machine; a 5 s ceiling only stops a hang.
+ */
+const HARD: [name: string, make: (size: number) => string][] = [
+    ["unclosed link", (size) => `See [the docs](https://example.com/${"a".repeat(size)}`],
+    ["link of parentheses", (size) => `[x](${"(".repeat(size / 2)}${"a".repeat(size / 2)}`],
+    ["link of pairs", (size) => `[x](${"a(b)".repeat(size / 4)} `],
+    ["angle brackets", (size) => "<".repeat(size)],
+    ["unclosed script", (size) => `<script>${"x".repeat(size)}`],
+    ["script-like tags", (size) => `<p>${"<scriptx ".repeat(size / 9)}<style>`],
+    ["mentioned script tags", (size) => "`<script>` ".repeat(size / 11)],
+    ["open tags", (size) => "<a ".repeat(size / 3)],
+    ["brackets", (size) => "[".repeat(size)],
+    ["closing parentheses", (size) => `${")".repeat(size)}x`],
+    ["one long dotted word", (size) => `${"a.".repeat(size / 2)}ts:1`],
+    ["one long code path", (size) => `\`${"a/".repeat(size / 2)}\``],
+    ["long path and dashes", (size) => `${"a/".repeat(size / 4)}b.ts ${"-".repeat(size / 2)}`],
+    // Many short technical words: each looks back at a short tail, not at all the words before it.
+    ["code folders", (size) => "`a/b/` ".repeat(size / 7)],
+    ["prose folders", (size) => "a/b/ ".repeat(size / 5)],
+    ["hashes", (size) => "555c51d9 ".repeat(size / 9)],
+    ["bold commits", (size) => "**commit** 555c51d9 ".repeat(size / 20)],
+    ["Windows starts", (size) => "C:\\A B ".repeat(size / 7)],
+    ["escapes", (size) => "a\\_b ".repeat(size / 5)],
+    ["escaped punctuation", (size) => "Wait\\! 1\\. ".repeat(size / 11)],
+    ["long Windows path", (size) => `"C:\\${"Ab ".repeat(size / 3)}x.txt"`],
+    ["code paths with spaces", (size) => "`~/My Documents` ".repeat(size / 17)],
+];
+
+for (const [name, make] of HARD) {
+    test(`speechText reads ${name} in linear time`, () => {
+        const small = make(25_000);
+        const large = make(100_000);
+
+        speechText(small, 1_000_000);
+
+        const n = bestOf3(small);
+        const n4 = bestOf3(large);
+        // Below 5 ms, timer noise is larger than the cost.
+        const ratio = n4 / Math.max(n, 5);
+
+        assert.ok(n4 < 5_000, `${name}: 4N took ${n4.toFixed(1)} ms`);
+        assert.ok(
+            ratio < 8,
+            `${name}: 4N took ${ratio.toFixed(1)} times as long as N (${n.toFixed(1)} ms, ${n4.toFixed(1)} ms)`,
+        );
+    });
+}
 
 // Each row is a sentence as PiP writes it and what a person would say aloud; every rule has a row that fails without it.
 const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
@@ -438,6 +465,27 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
         "Run `./Deploy.sh Config/prod.yaml` now.",
         "Run deploy dot S H prod dot yaml now.",
     ],
+    [
+        "path with a lowercase name after a space",
+        "Open `/Users/me/Library/Application support/app/config.json` now.",
+        "Open config dot JSON now.",
+    ],
+    [
+        "lowercase folders with spaces",
+        "Open `~/projects/my app/main.py` now.",
+        "Open main dot P Y now.",
+    ],
+    [
+        "command in a bin folder",
+        "Run `/usr/local/bin/node app/server.js` now.",
+        "Run node server dot J S now.",
+    ],
+    [
+        "script with a file argument",
+        "Run `~/scripts/deploy.sh config/prod.yaml` now.",
+        "Run deploy dot S H prod dot yaml now.",
+    ],
+    ["lowercase words without a file", "Open `~/my docs` now.", "Open my docs now."],
     [
         "command path with an argument",
         "Run `./deploy config/prod.yaml` now.",
