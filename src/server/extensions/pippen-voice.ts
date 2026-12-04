@@ -87,8 +87,6 @@ function configuredIdleMs(): number {
     return DEFAULT_IDLE_MS;
 }
 
-export type Manifest = ModelManifest;
-
 /** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 export async function readManifest(
     base: string,
@@ -98,7 +96,7 @@ export async function readManifest(
         pin?: { version: string; bytes: number; sha256: string };
         defaultUrl?: string;
     } = {},
-): Promise<Manifest> {
+): Promise<ModelManifest> {
     return readModelManifest(base, signal, {
         feature: "Pippen voice",
         files: MODEL_FILES,
@@ -113,7 +111,7 @@ export async function readManifest(
  * Make `to` a copy of the folder tree `from` that does not depend on it: each file is hard-linked, or copied when a link
  * cannot be made (another device), so removing `from` later leaves `to` whole.
  */
-export function linkTree(from: string, to: string): void {
+function linkTree(from: string, to: string): void {
     mkdirSync(to, { recursive: true });
 
     for (const item of readdirSync(from, { withFileTypes: true })) {

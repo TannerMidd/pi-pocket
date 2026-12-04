@@ -60,7 +60,7 @@ export const ONNX_RUNTIME_NODE_VERSION = "1.31.1";
 export const HF_TOKENIZERS_VERSION = "0.1.3";
 
 /** How long one staged `npm install` may run. */
-export const NPM_INSTALL_TIMEOUT_MS = 10 * 60_000;
+const NPM_INSTALL_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary for

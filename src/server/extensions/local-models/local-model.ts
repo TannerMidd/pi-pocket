@@ -20,13 +20,14 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { installStagedNpmPackages, ONNX_RUNTIME_NODE_VERSION } from "../../onnx-runtime.ts";
 
-export const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_REDIRECTS = 5;
+
 export const INSTALL_TIMEOUT_MS = 10 * 60_000;
 /** Default idle timeout before unloading an engine child process to reclaim memory. */
 export const DEFAULT_IDLE_MS = 3 * 60_000;
-const MAX_REDIRECTS = 5;
 
-export type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
+type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
 
 export type ModelManifest = {
     schemaVersion?: unknown;
@@ -35,13 +36,13 @@ export type ModelManifest = {
     files: Record<string, { bytes: number; sha256: string }>;
 };
 
-export interface ModelPin {
+interface ModelPin {
     readonly version: string;
     readonly bytes: number;
     readonly sha256: string;
 }
 
-export interface LocalModelStatus {
+interface LocalModelStatus {
     state: LocalModelState;
     detail: string;
     model: string;
@@ -59,7 +60,7 @@ const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex")
  * blocks and free memory at the top of the heap back to the OS past 1 MB: the engine's idle and peak memory are lower,
  * and its output is the same. Other systems ignore these variables, so they get none.
  */
-export function engineEnv(): NodeJS.ProcessEnv {
+function engineEnv(): NodeJS.ProcessEnv {
     if (process.platform !== "linux") {
         return process.env;
     }
@@ -172,7 +173,7 @@ export async function readModelManifest(
 }
 
 /** Download one file into `folder`, and check its size and SHA-256 as it comes. `got` hears each piece's size. */
-export async function downloadVerifiedFile(
+async function downloadVerifiedFile(
     base: string,
     name: string,
     expected: { bytes: number; sha256: string },
@@ -428,7 +429,7 @@ export function buildModelStatus(options: {
     };
 }
 
-export interface JsonLineEngineOptions<TReady> {
+interface JsonLineEngineOptions<TReady> {
     /** Human-readable name used in exit errors, e.g. "The speech engine" or "The voice engine". */
     engineLabel: string;
     /** Error message when `start()` is called after `stopSignal` is aborted. */
@@ -451,7 +452,7 @@ export interface JsonLineEngineOptions<TReady> {
     onQuit: () => void;
 }
 
-export interface JsonLineEngine<TReady> {
+interface JsonLineEngine<TReady> {
     start(): Promise<TReady>;
     isRunning(): boolean;
     send(payload: unknown): boolean;

@@ -1520,11 +1520,9 @@ if (require.main === module) {
 module.exports = {
     biasPick,
     everyday,
-    cleanUpTokenization,
     continues,
     createBias,
     createTokenizer,
     loadTermBias,
-    tokenizerTable,
     vocabTable,
 };
