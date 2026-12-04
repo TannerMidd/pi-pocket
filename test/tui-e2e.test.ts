@@ -109,6 +109,7 @@ test("finding 4: arriving approval never steals focus or treats next y as consen
                         tool: "bash",
                         subject: "rm -rf dist",
                         reason: "clean build",
+                        requestedBy: "u1",
                     },
                 ],
             }),
@@ -672,6 +673,7 @@ test("finding 24: Escape dismisses autocomplete without stopping busy Pi, and Ta
                         tool: "bash",
                         subject: "echo hi",
                         reason: "check",
+                        requestedBy: "u1",
                     },
                 ],
             }),
@@ -902,7 +904,13 @@ test("finding 18: silent SSE stream triggers liveness reconnect, hello waits for
             makeViewEvent(1, {
                 title: "Liveness",
                 approvals: [
-                    { id: "stale-appr", tool: "bash", subject: "rm -rf /", reason: "test" },
+                    {
+                        id: "stale-appr",
+                        tool: "bash",
+                        subject: "rm -rf /",
+                        reason: "test",
+                        requestedBy: "u1",
+                    },
                 ],
             }),
         );

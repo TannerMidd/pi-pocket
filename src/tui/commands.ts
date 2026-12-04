@@ -71,6 +71,16 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
             description: "Upload and attach a local file",
             source: "builtin",
         },
+        {
+            name: "cancel-upload",
+            description: "Cancel a pending local file upload",
+            source: "builtin",
+        },
+        {
+            name: "decline",
+            description: "Decline the active waiting approval or question",
+            source: "builtin",
+        },
         { name: "queue", description: "Edit or withdraw queued messages", source: "builtin" },
         {
             name: "mode",

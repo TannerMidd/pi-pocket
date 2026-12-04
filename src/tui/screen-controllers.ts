@@ -7,6 +7,7 @@ import { ScreenActions } from "./actions.ts";
 import type { Clock } from "./clock.ts";
 import { PocketAutocompleteProvider } from "./commands.ts";
 import { Composer } from "./composer.ts";
+import type { KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
@@ -25,6 +26,7 @@ export interface ScreenControllerDeps {
     readonly card: WaitingCard;
     readonly clock: Clock;
     readonly localCwd: string;
+    readonly keyOverrides?: KeyOverrides;
     performCopy(text: string): Promise<CopyResult>;
     nextCopyGeneration(): number;
     isCopyGenerationCurrent(gen: number): boolean;
@@ -99,6 +101,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         overlays,
         composer,
         localCwd: deps.localCwd,
+        ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
         draftKey: (id) => deps.draftKey(id),
         focusComposer: () => {
             if (!overlays.open) {
@@ -108,9 +111,20 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         openSession: (id) => deps.openSession(id),
         getTerminalRows: () => tui.terminal.rows,
         getTranscriptRows: () => transcript.rows,
-        getRowByKey: (key) => transcript.rows.find((row) => row.key === key),
+        getRowByKey: (key) => transcript.rowByKey(key),
         jumpToRow: (row) => {
             if (transcript.selectKey(row.key)) {
+                // Finding 53: anchor jump target across layout measurement so neighbor wrap changes never push it off-screen.
+                deps.schedulePostLayoutAnchor(
+                    {
+                        rowKey: row.key,
+                        ...("entryId" in row && row.entryId !== undefined
+                            ? { entryId: row.entryId }
+                            : {}),
+                        intraOffset: 0,
+                    },
+                    scroll.scrollSeq,
+                );
                 tui.setFocus(transcript);
                 deps.updateFooter();
                 requestRender();
@@ -138,6 +152,10 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         },
         getTranscriptRows: () => transcript.rows,
         getSelectedRow: () => transcript.selectedRow(),
+        getActiveApproval: () =>
+            card.approval === undefined
+                ? undefined
+                : { approval: card.approval, canDecline: card.currentRights.canDecline },
         openSessionActionMenu: () => deps.openSessionActionMenu(),
         clearTranscriptSelection: () => transcript.clearSelection(),
         scrollToEnd: () => scroll.scrollToEnd(),

@@ -212,6 +212,7 @@ export class Screen {
             card: this.#card,
             clock: this.#clock,
             localCwd: options.localCwd ?? process.cwd(),
+            ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
             performCopy,
             nextCopyGeneration: () => ++this.#copyGeneration,
             isCopyGenerationCurrent: (gen) => this.#copyGeneration === gen,
@@ -399,6 +400,9 @@ export class Screen {
         openPickerActionMenuFor({
             picker: this.#picker,
             launchers: this.#launchers,
+            ...(this.#options.keyOverrides === undefined
+                ? {}
+                : { keyOverrides: this.#options.keyOverrides }),
             openSession: (id) => this.openSession(id),
             quit: () => this.#options.quit(),
         });
@@ -409,16 +413,32 @@ export class Screen {
             tui: this.tui,
             live: this.#live,
             composer: this.#composer,
+            card: this.#card,
             transcript: this.#transcript,
             launchers: this.#launchers,
             actions: this.#actions,
+            ...(this.#options.keyOverrides === undefined
+                ? {}
+                : { keyOverrides: this.#options.keyOverrides }),
+            draftKey: (id) => this.#draftKey(id),
             showPicker: () => this.#showPicker(),
             quit: () => this.#options.quit(),
         });
     }
 
     #updateFooter(): void {
-        this.#footer.update(this.#focusContext(), this.#live.state, this.#live.client.base);
+        const context = this.#focusContext();
+        const cardRights =
+            context === "waiting" || context === "waiting-ask"
+                ? this.#card.currentRights
+                : undefined;
+
+        this.#footer.update(context, this.#live.state, this.#live.client.base, {
+            ...(this.#options.keyOverrides === undefined
+                ? {}
+                : { keyOverrides: this.#options.keyOverrides }),
+            ...(cardRights === undefined ? {} : { cardRights }),
+        });
     }
 
     #syncSpinner(): void {

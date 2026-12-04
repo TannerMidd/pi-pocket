@@ -5,6 +5,7 @@ import type { TuiAltScreen } from "@earendil-works/pi-tui";
 import { buildPickerActionMenuItems, buildSessionActionMenuItems } from "./action-menus.ts";
 import type { ScreenActions } from "./actions.ts";
 import type { Composer } from "./composer.ts";
+import type { KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
@@ -71,7 +72,13 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
         const line = transcript.lineForAnchor(pending.anchor);
 
         if (line !== undefined) {
+            const moved = line !== scroll.scrollTop;
+
             scroll.scrollToAnchor(line);
+
+            if (moved) {
+                tui.requestRender();
+            }
         }
     };
 
@@ -196,9 +203,14 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefi
     if (view === undefined) {
         transcript.setParts([], []);
     } else {
-        const { committed, live: liveRows } = transcriptParts(view, live.client.base);
+        const {
+            committed,
+            committedOverrides,
+            overrideVersion,
+            live: liveRows,
+        } = transcriptParts(view, live.client.base);
 
-        transcript.setParts(committed, liveRows);
+        transcript.setParts(committed, liveRows, committedOverrides, overrideVersion);
     }
 
     const restore = view === undefined ? undefined : sessions.takeScrollRestore(view.id);
@@ -315,6 +327,7 @@ export function ensureRowBoundsVisible(
 export function openPickerActionMenuFor(deps: {
     picker: Picker;
     launchers: OverlayLaunchers;
+    keyOverrides?: KeyOverrides;
     openSession(id: number): void;
     quit(): void;
 }): void {
@@ -324,6 +337,7 @@ export function openPickerActionMenuFor(deps: {
             current: deps.picker.selectedSession(),
             groupMode: deps.picker.groupMode,
             showArchived: deps.picker.showArchived,
+            ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
             onNew: () => deps.launchers.openNewSession(),
             onOpen: (id) => deps.openSession(id),
             onRename: (session) => deps.launchers.openRenameSession(session),
@@ -341,27 +355,58 @@ export function openSessionActionMenuFor(deps: {
     tui: TuiAltScreen;
     live: Live;
     composer: Composer;
+    card: WaitingCard;
     transcript: TranscriptView;
     launchers: OverlayLaunchers;
     actions: ScreenActions;
+    keyOverrides?: KeyOverrides;
+    draftKey(sessionId: number): string;
     showPicker(): void;
     quit(): void;
 }): void {
     const view = deps.live.state.view;
+    const session = deps.live.state.session;
+    const pendingUploadCount =
+        session !== undefined && deps.composer.hasPendingUploads(deps.draftKey(session)) ? 1 : 0;
+    const declinableApproval =
+        deps.card.approval !== undefined && deps.card.currentRights.canDecline
+            ? deps.card.approval
+            : undefined;
 
     deps.launchers.openActionMenu(
         "Session actions",
         buildSessionActionMenuItems({
             busy: view?.live.busy === true,
-            sessionId: deps.live.state.session,
+            sessionId: session,
             sendMode: deps.composer.sendMode,
-            shells: deps.live.runningShellsFor(deps.live.state.session),
+            shells: deps.live.runningShellsFor(session),
+            pendingUploadCount,
+            declinableApproval,
             pendingRetryCount: deps.composer.pendingRetries().length,
             selected: deps.transcript.selectedRow(),
+            ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
             onSessions: () => deps.showPicker(),
             onNew: () => deps.launchers.openNewSession(),
             onModel: () => deps.launchers.openModelPicker(),
             onAttach: () => deps.launchers.openAttachPrompt(),
+            onCancelUpload: () => {
+                if (session === undefined) {
+                    return;
+                }
+
+                const cancelled = deps.composer.cancelPendingUploads(deps.draftKey(session));
+
+                deps.tui.flash(
+                    cancelled > 0
+                        ? `Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`
+                        : "No pending upload to cancel.",
+                );
+                deps.tui.requestRender();
+            },
+            onDeclineApproval: (approval) => {
+                deps.card.resetForm();
+                void deps.actions.answer(approval, false);
+            },
             onCycleSendMode: () => {
                 const mode = deps.composer.cycleSendMode();
 

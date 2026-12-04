@@ -61,6 +61,8 @@ interface CommittedProjection {
     rows: Row[];
     results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
     openCalls: OpenCallRef[];
+    overrides: Map<number, Row>;
+    overrideVersion: number;
 }
 
 const committedCache = new WeakMap<Map<number, ClientEntry>, CommittedProjection>();
@@ -396,6 +398,8 @@ function getCommittedProjection(
         rows,
         results,
         openCalls,
+        overrides: new Map(),
+        overrideVersion: 0,
     };
 
     committedCache.set(view.entries, projection);
@@ -404,14 +408,20 @@ function getCommittedProjection(
 }
 
 /**
- * Project `view` into its stable committed prefix (`committed`) and live streaming tail (`live`).
- * Finding 20: when `view.entries` and `view.order` keep their identity on live-only SSE events, `committed` keeps
- * its exact array and row object identities in O(1) unless an open tool call's live state/output changed.
+ * Project `view` into its stable committed prefix (`committed`), sparse open-call overrides (`committedOverrides`),
+ * and live streaming tail (`live`).
+ * Findings 20 & 52: keeps `committed` array identity stable even while an open committed tool call's live output
+ * changes, so lookup maps and the height index never rebuild on tool deltas.
  */
 export function transcriptParts(
     view: SessionView,
     base: string,
-): { committed: readonly Row[]; live: readonly Row[] } {
+): {
+    committed: readonly Row[];
+    committedOverrides: ReadonlyMap<number, Row>;
+    overrideVersion: number;
+    live: readonly Row[];
+} {
     const slots = new Map((view.live.tools ?? []).map((slot) => [slot.callId, slot]));
     const waiting = new Map(
         view.approvals.flatMap((each) =>
@@ -419,36 +429,36 @@ export function transcriptParts(
         ),
     );
     const cached = getCommittedProjection(view, base, slots, waiting);
-    let committed: readonly Row[] = cached.rows;
 
     // Only inspect committed tool calls that don't yet have a toolResult (typically 0–3 calls).
     if (cached.openCalls.length > 0) {
-        let updated: Row[] | undefined;
+        let changed = false;
 
         for (const open of cached.openCalls) {
-            const prev = cached.rows[open.rowIndex] as Extract<Row, { kind: "call" }>;
+            const prev = (cached.overrides.get(open.rowIndex) ??
+                cached.rows[open.rowIndex]) as Extract<Row, { kind: "call" }>;
             const nextState = openCallState(open.block.id, slots, waiting, view.live.busy);
             const nextResult = slots.get(open.block.id)?.output;
 
             if (prev.state !== nextState || prev.result !== nextResult) {
-                if (updated === undefined) {
-                    updated = [...cached.rows];
-                }
-
-                updated[open.rowIndex] = buildCallRow(open.key, open.block, {
-                    entryId: open.entryId,
-                    ...(open.at === undefined ? {} : { at: open.at }),
-                    results: cached.results,
-                    slots,
-                    waiting,
-                    busy: view.live.busy,
-                    link: cached.link,
-                });
+                cached.overrides.set(
+                    open.rowIndex,
+                    buildCallRow(open.key, open.block, {
+                        entryId: open.entryId,
+                        ...(open.at === undefined ? {} : { at: open.at }),
+                        results: cached.results,
+                        slots,
+                        waiting,
+                        busy: view.live.busy,
+                        link: cached.link,
+                    }),
+                );
+                changed = true;
             }
         }
 
-        if (updated !== undefined) {
-            committed = updated;
+        if (changed) {
+            cached.overrideVersion++;
         }
     }
 
@@ -480,12 +490,26 @@ export function transcriptParts(
         });
     }
 
-    return { committed, live };
+    return {
+        committed: cached.rows,
+        committedOverrides: cached.overrides,
+        overrideVersion: cached.overrideVersion,
+        live,
+    };
 }
 
 /** The transcript of `view` as rows, oldest first, with the message Pi is writing now last. `base`: the web app's address. */
 export function transcript(view: SessionView, base: string): Row[] {
-    const { committed, live } = transcriptParts(view, base);
+    const { committed, committedOverrides, live } = transcriptParts(view, base);
+    const out = [...committed];
 
-    return live.length === 0 ? [...committed] : [...committed, ...live];
+    for (const [idx, row] of committedOverrides) {
+        out[idx] = row;
+    }
+
+    for (let i = 0; i < live.length; i++) {
+        out.push(live[i]!);
+    }
+
+    return out;
 }

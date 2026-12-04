@@ -161,6 +161,7 @@ async function run(
                 session: id,
                 mouseOverride,
                 allowInsecureHttp,
+                clipboardPolicy,
             }),
         }),
         quit: () => {
@@ -186,10 +187,19 @@ async function run(
 
     process.on("SIGCONT", () => screen.resumed());
     screen.start(session);
+    replayProbeLeftover(process.stdin, probe.leftover);
+}
 
-    if (probe.leftover !== "") {
-        process.stdin.emit("data", Buffer.from(probe.leftover, "latin1"));
+/** Replay ordinary bytes typed during the startup status probe into `stdin` (finding 34). */
+export function replayProbeLeftover(
+    stdin: { emit(event: "data", chunk: Buffer): boolean },
+    leftover: string,
+): boolean {
+    if (leftover === "") {
+        return false;
     }
+
+    return stdin.emit("data", Buffer.from(leftover, "latin1"));
 }
 
 async function main(): Promise<void> {

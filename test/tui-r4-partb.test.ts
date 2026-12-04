@@ -139,6 +139,7 @@ test("finding 3 (Part B): Esc from non-secret field 2 and leaving for picker bot
             tool: "ask",
             subject: "Credentials",
             reason: "",
+            requestedBy: "u1",
             form: {
                 title: "Sign-in",
                 submit: "Send",
@@ -230,7 +231,13 @@ test("finding 4 (Part B): replacement approval in one view update revokes focus 
             makeViewEvent(1, {
                 title: "Consent",
                 approvals: [
-                    { id: "appr-A", tool: "read", subject: "README.md", reason: "Safe read" },
+                    {
+                        id: "appr-A",
+                        tool: "read",
+                        subject: "README.md",
+                        reason: "Safe read",
+                        requestedBy: "u1",
+                    },
                 ],
             }),
         );
@@ -247,7 +254,13 @@ test("finding 4 (Part B): replacement approval in one view update revokes focus 
             makeViewEvent(1, {
                 title: "Consent",
                 approvals: [
-                    { id: "appr-B", tool: "bash", subject: "rm -rf /tmp/x", reason: "Dangerous" },
+                    {
+                        id: "appr-B",
+                        tool: "bash",
+                        subject: "rm -rf /tmp/x",
+                        reason: "Dangerous",
+                        requestedBy: "u1",
+                    },
                 ],
             }),
         );

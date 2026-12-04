@@ -5,6 +5,7 @@
 import { ApiError, type PocketTransport, type ServerEvent } from "./client.ts";
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import {
+    type CompletedShellInfo,
     type ExtensionCommand,
     isSessionUnread,
     type LiveState,
@@ -56,6 +57,8 @@ export class Live {
     #heardAt = 0;
     #pingMs = 0;
     #stalledReason: string | undefined;
+    #completedShellsSession: number | undefined;
+    #completedShells = new Map<number, CompletedShellInfo>();
 
     constructor(client: PocketTransport, clock: Clock = systemClock) {
         this.client = client;
@@ -84,8 +87,16 @@ export class Live {
         };
     }
 
-    /** Record a newly started `!` / `!!` shell command so the TUI can display and stop it (finding 26). */
-    trackRunningShell(shell: RunningShell): void {
+    /** Record a newly started `!` / `!!` shell command so the TUI can display and stop it (findings 26 & 56). */
+    trackRunningShell(shell: Omit<RunningShell, "startedAt"> & { startedAt?: number }): void {
+        // Finding 56: if the committed completion entry already arrived before the start receipt resolved, do not add.
+        if (
+            this.#completedShellsSession === shell.sessionId &&
+            this.#completedShells.has(shell.taskId)
+        ) {
+            return;
+        }
+
         if (
             this.state.runningShells.some(
                 (each) => each.sessionId === shell.sessionId && each.taskId === shell.taskId,
@@ -94,8 +105,19 @@ export class Live {
             return;
         }
 
-        this.state.runningShells = [...this.state.runningShells, shell];
+        // Finding 56: always stamp startedAt with the same local clock used for TTL checks.
+        const record: RunningShell = {
+            ...shell,
+            startedAt: shell.startedAt ?? this.#clock.now(),
+        };
+
+        this.state.runningShells = [...this.state.runningShells, record];
         this.onChange();
+    }
+
+    /** Current local monotonic-ish clock time (ms), used for local TTL checks (finding 56). */
+    localNow(): number {
+        return this.#clock.now();
     }
 
     /** Return running shell tasks for `sessionId` (excluding expired tasks). */
@@ -111,11 +133,50 @@ export class Live {
         );
     }
 
-    /** Reconcile tracked running shell tasks against committed shell entries in `view` (including after reconnect). */
-    #reconcileShells(view: SessionView, announceOutcome: boolean): void {
+    /** Incrementally maintain the committed-shell completion index (O(delta) on deltas, O(N) only on full views). */
+    #indexCompletedShells(view: SessionView, event: ViewEvent): void {
+        if (event.full === true || this.#completedShellsSession !== view.id) {
+            this.#completedShellsSession = view.id;
+            this.#completedShells.clear();
+
+            for (const entry of view.entries.values()) {
+                if (entry.kind === "shell" && entry.taskId !== undefined) {
+                    this.#completedShells.set(entry.taskId, {
+                        command: entry.command,
+                        status: entry.status,
+                        ...(entry.code === undefined ? {} : { code: entry.code }),
+                    });
+                }
+            }
+
+            return;
+        }
+
+        for (let i = 0; i < event.entries.length; i++) {
+            const entry = event.entries[i]!;
+
+            if (entry.kind === "shell" && entry.taskId !== undefined) {
+                this.#completedShells.set(entry.taskId, {
+                    command: entry.command,
+                    status: entry.status,
+                    ...(entry.code === undefined ? {} : { code: entry.code }),
+                });
+            }
+        }
+    }
+
+    /** Reconcile tracked running shell tasks against the incremental completion index (findings 20, 52 & 56). */
+    #reconcileShells(view: SessionView, event: ViewEvent, announceOutcome: boolean): void {
+        this.#indexCompletedShells(view, event);
+
+        if (this.state.runningShells.length === 0) {
+            return;
+        }
+
         const { kept, notices } = reconcileRunningShells(
             this.state.runningShells,
-            view,
+            view.id,
+            this.#completedShells,
             this.#clock.now(),
             announceOutcome,
         );
@@ -167,6 +228,8 @@ export class Live {
         this.state.viewPersonId = undefined;
         this.state.presence = [];
         this.state.runningShells = [];
+        this.#completedShellsSession = undefined;
+        this.#completedShells.clear();
         this.state.seenAt.clear();
         this.state.missing = undefined;
 
@@ -194,6 +257,8 @@ export class Live {
         if (this.state.view?.id !== session) {
             this.state.view = undefined;
             this.state.viewPersonId = undefined;
+            this.#completedShellsSession = undefined;
+            this.#completedShells.clear();
         }
 
         this.#connect();
@@ -520,7 +585,7 @@ export class Live {
 
                 state.view = next;
                 state.viewPersonId = state.me.id;
-                this.#reconcileShells(next, wasReconnecting || view.full);
+                this.#reconcileShells(next, view, wasReconnecting || view.full);
                 this.#markReady();
                 this.markSeen(next.id);
                 break;

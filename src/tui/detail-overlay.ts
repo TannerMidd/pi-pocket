@@ -155,6 +155,8 @@ export class DetailOverlay implements Component, Focusable {
     #loading = false;
     #fetchError: string | undefined;
     #lastTotalLines = 0;
+    /** Cached wrapped detail body keyed by row object identity + inner width (finding 61). */
+    #cachedBody: { row: Row; inner: number; lines: readonly string[] } | undefined;
 
     constructor(options: {
         row: Row;
@@ -239,37 +241,61 @@ export class DetailOverlay implements Component, Focusable {
         }
     }
 
-    invalidate(): void {}
+    invalidate(): void {
+        this.#cachedBody = undefined;
+    }
+
+    #detailLinesFor(row: Row, inner: number): readonly string[] {
+        const cached = this.#cachedBody;
+
+        if (cached !== undefined && cached.row === row && cached.inner === inner) {
+            return cached.lines;
+        }
+
+        const lines = formatRowDetailLines(row, inner);
+
+        this.#cachedBody = { row, inner, lines };
+
+        return lines;
+    }
 
     render(width: number): readonly string[] {
         const inner = Math.max(20, width - 4);
         const row = this.#currentRow();
-        const body: string[] = [];
+        const banner: string[] = [];
 
         if (this.#loading) {
-            body.push(theme.warning("Loading full entry from server…"));
-            body.push("");
+            banner.push(theme.warning("Loading full entry from server…"));
+            banner.push("");
         } else if (this.#fetchError !== undefined) {
-            body.push(
+            banner.push(
                 theme.danger(
                     `Could not load full entry: ${sanitizeLine(this.#fetchError)} (r retry · showing preview)`,
                 ),
             );
-            body.push("");
+            banner.push("");
         }
 
-        const detailLines = formatRowDetailLines(row, inner);
+        // Finding 61: reuse cached wrapped lines and slice the visible viewport directly in O(viewportHeight).
+        const detailLines = this.#detailLinesFor(row, inner);
+        const totalLines = banner.length + detailLines.length;
 
-        for (let i = 0; i < detailLines.length; i++) {
-            body.push(detailLines[i]!);
-        }
-
-        this.#lastTotalLines = body.length;
+        this.#lastTotalLines = totalLines;
         const maxVisible = Math.max(4, this.#maxHeight());
-        const maxScroll = Math.max(0, body.length - maxVisible);
+        const maxScroll = Math.max(0, totalLines - maxVisible);
 
         this.#scroll = Math.max(0, Math.min(this.#scroll, maxScroll));
-        const visible = body.slice(this.#scroll, this.#scroll + maxVisible);
+        const visible: string[] = [];
+        const end = Math.min(totalLines, this.#scroll + maxVisible);
+
+        for (let idx = this.#scroll; idx < end; idx++) {
+            if (idx < banner.length) {
+                visible.push(banner[idx]!);
+            } else {
+                visible.push(detailLines[idx - banner.length]!);
+            }
+        }
+
         const pos = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
         const title =
             row.kind === "call"

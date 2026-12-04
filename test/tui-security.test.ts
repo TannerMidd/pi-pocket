@@ -214,6 +214,7 @@ test("finding 3: secret ask fields mask input and never leak the raw secret into
                         tool: "ask",
                         subject: "API token",
                         reason: "",
+                        requestedBy: "u1",
                         form: {
                             title: "Credentials",
                             submit: "Submit",

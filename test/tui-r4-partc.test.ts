@@ -29,6 +29,7 @@ test("finding 40: secret form stays editable after Esc and resets to field 1 aft
             tool: "ask",
             subject: "API Key",
             reason: "",
+            requestedBy: "u1",
             form: {
                 title: "API Key",
                 submit: "Save",
@@ -72,6 +73,7 @@ test("finding 40: secret form stays editable after Esc and resets to field 1 aft
             tool: "ask",
             subject: "Deploy creds",
             reason: "",
+            requestedBy: "u1",
             form: {
                 title: "Deploy creds",
                 submit: "Send",
@@ -144,6 +146,7 @@ test("finding 41: bracketed paste into secret field is masked and submitted clea
                         tool: "ask",
                         subject: "Password",
                         reason: "",
+                        requestedBy: "u1",
                         form: {
                             title: "Unlock",
                             submit: "Unlock",
@@ -205,7 +208,15 @@ test("finding 42: late approval success never steals focus from picker, and pend
         h.emitView(
             makeViewEvent(1, {
                 title: "Alpha Work",
-                approvals: [{ id: "appr-42", tool: "bash", subject: "ls", reason: "" }],
+                approvals: [
+                    {
+                        id: "appr-42",
+                        tool: "bash",
+                        subject: "ls",
+                        reason: "",
+                        requestedBy: "u1",
+                    },
+                ],
             }),
         );
         await h.flush();

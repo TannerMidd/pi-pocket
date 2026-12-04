@@ -28,14 +28,19 @@ export interface ApprovalRights {
 }
 
 /**
- * Determine whether `me` may allow/answer or decline `approval` (finding 23).
- * Mirrors `PocketApp.cannotAllow` (`src/server/app.ts:3657-3688`) and `web/transcript-approvals.js`.
+ * Determine whether `me` may allow/answer or decline `approval` (findings 23 & 54).
+ * Mirrors `PocketApp.cannotAllow` (`src/server/app.ts:3657-3688`): never invents an owner fallback for an
+ * unattributed ask or allows before identity/requester steering rights are known.
  */
 export function approvalRights(approval: Approval, context: ApprovalContext = {}): ApprovalRights {
     const me = context.me;
 
-    if (me === undefined) {
-        return { canAllow: true, canDecline: true };
+    if (me === undefined || me.id === "") {
+        return {
+            canAllow: false,
+            canDecline: false,
+            notice: "Waiting for session identity before acting on approvals.",
+        };
     }
 
     if (me.role === "viewer") {
@@ -46,26 +51,38 @@ export function approvalRights(approval: Approval, context: ApprovalContext = {}
         };
     }
 
-    const whoName = (id: string | undefined): string => {
-        if (id === undefined) {
-            return "the owner";
-        }
+    if (approval.requestedBy === undefined) {
+        return {
+            canAllow: false,
+            canDecline: true,
+            notice: "Nobody is known to have asked for this call (can only decline with n).",
+        };
+    }
 
+    if (context.users !== undefined && context.users.length > 0) {
+        const requester = context.users.find((each) => each.id === approval.requestedBy);
+
+        if (requester === undefined || requester.role === "viewer") {
+            return {
+                canAllow: false,
+                canDecline: true,
+                notice: "The person who requested this call can no longer steer here (can only decline with n).",
+            };
+        }
+    }
+
+    const whoName = (id: string): string => {
         const found = context.users?.find((each) => each.id === id);
 
         return found !== undefined ? sanitizeLine(found.name) : "the person who asked";
     };
 
     if (approval.form !== undefined) {
-        const ownerId = context.users?.find((each) => each.role === "owner")?.id;
-        const targetId = approval.requestedBy ?? ownerId;
-        const mine = targetId !== undefined ? targetId === me.id : me.role === "owner";
-
-        if (!mine) {
+        if (approval.requestedBy !== me.id) {
             return {
                 canAllow: false,
                 canDecline: true,
-                notice: `Waiting for ${whoName(approval.requestedBy)} to answer (you can decline).`,
+                notice: `Waiting for ${whoName(approval.requestedBy)} to answer (you can decline with n).`,
             };
         }
 

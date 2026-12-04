@@ -10,6 +10,8 @@ const ESTIMATED_ROW_HEIGHT = 2;
 /** Maintains committed/live rows, O(1) key & entryId lookup, prefix-summed heights, and scroll anchors. */
 export class TranscriptIndex {
     committed: readonly Row[] = [];
+    committedOverrides: ReadonlyMap<number, Row> = new Map();
+    overrideVersion = 0;
     live: readonly Row[] = [];
     readonly committedKeyToIndex = new Map<string, number>();
     readonly committedEntryIdToIndex = new Map<number, number>();
@@ -23,8 +25,12 @@ export class TranscriptIndex {
         return this.committed.length + this.live.length;
     }
 
+    committedRowAt(index: number): Row | undefined {
+        return this.committedOverrides.get(index) ?? this.committed[index];
+    }
+
     get rows(): readonly Row[] {
-        if (this.live.length === 0) {
+        if (this.live.length === 0 && this.committedOverrides.size === 0) {
             return this.committed;
         }
 
@@ -32,7 +38,7 @@ export class TranscriptIndex {
             const combined: Row[] = [];
 
             for (let i = 0; i < this.committed.length; i++) {
-                combined.push(this.committed[i]!);
+                combined.push(this.committedRowAt(i)!);
             }
 
             for (let i = 0; i < this.live.length; i++) {
@@ -51,10 +57,16 @@ export class TranscriptIndex {
         }
 
         if (index < this.committed.length) {
-            return this.committed[index];
+            return this.committedRowAt(index);
         }
 
         return this.live[index - this.committed.length];
+    }
+
+    rowByKey(key: string): Row | undefined {
+        const idx = this.indexOfKey(key);
+
+        return idx === -1 ? undefined : this.rowAt(idx);
     }
 
     indexOfKey(key: string): number {
@@ -189,12 +201,14 @@ export class TranscriptIndex {
         return bounds.start + Math.min(anchor.intraOffset, span - 1);
     }
 
-    /** Update committed/live rows and prune stale cache entries. */
+    /** Update committed/live rows and prune stale cache entries (O(1) on live-only or sparse open-call deltas). */
     setParts(
         committed: readonly Row[],
         live: readonly Row[],
         cache: TranscriptRowCache,
         layoutWidth: number,
+        committedOverrides?: ReadonlyMap<number, Row>,
+        overrideVersion = 0,
     ): void {
         const committedChanged = committed !== this.committed;
         const prevLive = this.live;
@@ -204,14 +218,47 @@ export class TranscriptIndex {
 
         if (committedChanged) {
             this.committed = committed;
+            this.committedOverrides =
+                committedOverrides === undefined ? new Map() : new Map(committedOverrides);
+            this.overrideVersion = overrideVersion;
             this.#rebuildCommittedIndex(cache, layoutWidth);
             cache.pruneExcept(this.committedKeyToIndex, new Set(this.live.map((row) => row.key)));
-        } else if (prevLive.length > 0) {
-            const liveKeys = new Set(live.map((row) => row.key));
+        } else {
+            if (committedOverrides !== undefined && overrideVersion !== this.overrideVersion) {
+                const animatedSet = new Set(this.committedAnimated);
 
-            for (const row of prevLive) {
-                if (!liveKeys.has(row.key) && !this.committedKeyToIndex.has(row.key)) {
-                    cache.deleteKey(row.key);
+                for (const idx of this.committedOverrides.keys()) {
+                    if (!committedOverrides.has(idx)) {
+                        const base = this.committed[idx];
+
+                        if (base !== undefined && isAnimatedRow(base)) {
+                            animatedSet.add(idx);
+                        } else {
+                            animatedSet.delete(idx);
+                        }
+                    }
+                }
+
+                for (const [idx, row] of committedOverrides) {
+                    if (isAnimatedRow(row)) {
+                        animatedSet.add(idx);
+                    } else {
+                        animatedSet.delete(idx);
+                    }
+                }
+
+                this.committedAnimated = [...animatedSet];
+                this.committedOverrides = new Map(committedOverrides);
+                this.overrideVersion = overrideVersion;
+            }
+
+            if (prevLive.length > 0) {
+                const liveKeys = new Set(live.map((row) => row.key));
+
+                for (const row of prevLive) {
+                    if (!liveKeys.has(row.key) && !this.committedKeyToIndex.has(row.key)) {
+                        cache.deleteKey(row.key);
+                    }
                 }
             }
         }
@@ -223,7 +270,7 @@ export class TranscriptIndex {
         this.committedAnimated = [];
 
         for (let i = 0; i < this.committed.length; i++) {
-            const row = this.committed[i]!;
+            const row = this.committedRowAt(i)!;
 
             this.committedKeyToIndex.set(row.key, i);
 
@@ -249,12 +296,14 @@ export class TranscriptIndex {
                 return ESTIMATED_ROW_HEIGHT;
             }
 
-            return cache.cachedHeight(this.committed[i]!.key, width) ?? ESTIMATED_ROW_HEIGHT;
+            return cache.cachedHeight(this.committedRowAt(i)!.key, width) ?? ESTIMATED_ROW_HEIGHT;
         });
     }
 
     reset(): void {
         this.committed = [];
+        this.committedOverrides = new Map();
+        this.overrideVersion = 0;
         this.live = [];
         this.#allRowsCache = undefined;
         this.committedKeyToIndex.clear();

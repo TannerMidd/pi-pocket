@@ -230,6 +230,8 @@ export function resumeArgv(options: {
     mouseOverride?: boolean | undefined;
     /** Optional non-secret insecure-HTTP override to preserve across Rex resume (finding 34). */
     allowInsecureHttp?: boolean | undefined;
+    /** Optional explicit non-secret clipboard policy to preserve across Rex resume (finding 57). */
+    clipboardPolicy?: "terminal" | "native" | "both" | "off" | undefined;
 }): string[] {
     const program =
         options.onPath === options.script ? ["pocket-tui"] : [options.node, options.script];
@@ -245,5 +247,6 @@ export function resumeArgv(options: {
               ? ["--no-mouse"]
               : []),
         ...(options.allowInsecureHttp === true ? ["--allow-insecure-http"] : []),
+        ...(options.clipboardPolicy === undefined ? [] : ["--clipboard", options.clipboardPolicy]),
     ];
 }

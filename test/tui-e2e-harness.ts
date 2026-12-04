@@ -821,15 +821,23 @@ export function makeViewEvent(
     const cwd = overrides.cwd ?? "/home/owner/dev";
     const busy = overrides.busy ?? false;
 
+    const isFull = overrides.full ?? true;
+
     return {
-        full: overrides.full ?? true,
+        full: isFull,
         conversation: overrides.conversation ?? {
             id,
             title,
             cwd,
         },
         entries: overrides.entries ?? [],
-        order: overrides.order ?? [],
+        ...("order" in overrides
+            ? overrides.order === undefined
+                ? {}
+                : { order: overrides.order }
+            : isFull
+              ? { order: [] }
+              : {}),
         live: overrides.live ?? { busy },
         inbox: overrides.inbox ?? [],
         held: overrides.held ?? [],

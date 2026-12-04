@@ -511,6 +511,10 @@ export class WaitingCard implements Component, Focusable {
                 this.resetForm();
                 this.onLeave();
             }
+        } else if (!repeat && (data === "d" || data === "x") && rights.canDecline) {
+            // Finding 27: printable decline on choice ask fields so phone users do not need Ctrl+D.
+            this.resetForm();
+            this.onAnswer(approval, false);
         } else if (matchesKey(data, "up") || data === "k") {
             this.#cursor = (this.#cursor + count - 1) % count;
         } else if (matchesKey(data, "down") || data === "j") {

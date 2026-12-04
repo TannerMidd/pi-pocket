@@ -34,6 +34,7 @@ export interface ScreenActionsHost {
     resetApprovalForm(approvalId: string): void;
     getTranscriptRows(): readonly Row[];
     getSelectedRow(): Row | undefined;
+    getActiveApproval(): { approval: Approval; canDecline: boolean } | undefined;
     openSessionActionMenu(): void;
     clearTranscriptSelection(): void;
     scrollToEnd(): void;
@@ -259,6 +260,7 @@ export class ScreenActions {
                     showPeopleFlash: () => this.showPeopleFlash(),
                     stopRun: () => this.stopRun(),
                     stopShell: () => this.stopShell(),
+                    declineActiveWaiting: () => this.declineActiveWaiting(),
                     retryFailed: (drop) => this.retryFailed(drop),
                     copyRow: (row) => this.copyRow(row),
                     flash: (msg) => this.#host.flash(msg),
@@ -406,7 +408,6 @@ export class ScreenActions {
                         taskId: res.taskId,
                         command: op.command,
                         context: op.context,
-                        startedAt: this.#host.live.serverNow(),
                     });
                     this.#host.flash(
                         op.context
@@ -601,6 +602,26 @@ export class ScreenActions {
         } catch (error) {
             this.#host.flash(`Cannot stop shell: ${(error as Error).message}`);
         }
+    }
+
+    /** Decline the currently displayed waiting approval or ask card (printable phone path, finding 27). */
+    async declineActiveWaiting(): Promise<void> {
+        const active = this.#host.getActiveApproval();
+
+        if (active === undefined) {
+            this.#host.flash("No waiting approval or question to decline.");
+
+            return;
+        }
+
+        if (!active.canDecline) {
+            this.#host.flash("You do not have permission to decline this request.");
+
+            return;
+        }
+
+        this.#host.resetApprovalForm(active.approval.id);
+        await this.answer(active.approval, false);
     }
 
     async answer(

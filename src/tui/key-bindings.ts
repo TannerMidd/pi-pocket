@@ -160,6 +160,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         short: "menu",
         description: "Open phone-friendly action menu (no Ctrl/Alt needed)",
         footerOrder: 3,
+        pinFooter: true,
     },
     {
         context: "session",
@@ -433,9 +434,9 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "waiting-ask",
-        key: "Ctrl+D",
+        key: "d / Ctrl+D",
         short: "decline",
-        description: "Decline Pi's question card",
+        description: "Decline Pi's question card (d on choices, Ctrl+D or /decline anytime)",
         footerOrder: 3,
     },
     {

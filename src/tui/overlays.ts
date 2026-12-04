@@ -207,7 +207,8 @@ export class HelpOverlay implements Component, Focusable {
             for (const binding of group) {
                 if (inner < 40 || visibleWidth(binding.key) > keyWidth) {
                     rows.push(theme.cyan(theme.bold(binding.key)));
-                    rows.push(...wrapIndented(theme.muted(binding.description), "  ", "  ", inner));
+                    // Finding 35: keep descriptions in default terminal foreground for high contrast on dark & light.
+                    rows.push(...wrapIndented(binding.description, "  ", "  ", inner));
                 } else {
                     const keyCol = `${theme.cyan(theme.bold(binding.key.padEnd(keyWidth)))} `;
                     const contPad = " ".repeat(keyWidth + 1);
@@ -412,16 +413,20 @@ export class AttachOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(16, width - 4);
         const body: string[] = [
-            truncate(
-                `${theme.muted("Local folder:")} ${sanitizeLine(tilde(this.#localCwd))}`,
+            ...wrapIndented(
+                sanitizeLine(tilde(this.#localCwd)),
+                `${theme.bold("Local folder:")} `,
+                "  ",
                 inner,
             ),
         ];
 
         if (this.#serverCwd !== undefined && this.#serverCwd !== this.#localCwd) {
             body.push(
-                truncate(
-                    `${theme.faint("Server folder:")} ${theme.faint(sanitizeLine(tilde(this.#serverCwd, this.#serverHome)))}`,
+                ...wrapIndented(
+                    sanitizeLine(tilde(this.#serverCwd, this.#serverHome)),
+                    `${theme.muted("Server folder:")} `,
+                    "  ",
                     inner,
                 ),
             );
@@ -439,7 +444,15 @@ export class AttachOverlay implements Component, Focusable {
             const resolved = resolveLocalAttachPath(raw, this.#localCwd);
 
             body.push("");
-            body.push(truncate(`${theme.accent("Will upload:")} ${sanitizeLine(resolved)}`, inner));
+            // Finding 21: wrap resolved path instead of truncating so the distinguishing basename stays visible at 44 cols.
+            body.push(
+                ...wrapIndented(
+                    sanitizeLine(resolved),
+                    `${theme.accent("Will upload:")} `,
+                    "  ",
+                    inner,
+                ),
+            );
         }
 
         return frameBox("Attach local file", body, width, ["Enter upload", "Esc cancel"]);

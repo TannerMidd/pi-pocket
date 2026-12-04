@@ -10,6 +10,7 @@ import type { Composer } from "./composer.ts";
 import { DetailOverlay } from "./detail-overlay.ts";
 import { FindOverlay } from "./find-overlay.ts";
 import { shortModelName } from "./format.ts";
+import { helpBindings, type KeyOverrides } from "./keys.ts";
 import { type ActionMenuItem, ActionMenuOverlay } from "./list-view.ts";
 import type { Live, ModelSummary, SessionSummary } from "./live.ts";
 import { ModelPickerOverlay } from "./model-picker.ts";
@@ -33,6 +34,7 @@ export interface OverlayHost {
     readonly composer: Composer;
     /** Local working directory where pocket-tui was launched (finding 21: never use remote server cwd). */
     readonly localCwd: string;
+    readonly keyOverrides?: KeyOverrides;
     draftKey(sessionId: number): string;
     focusComposer(): void;
     openSession(id: number): void;
@@ -121,7 +123,7 @@ export class OverlayLaunchers {
 
         const help = new HelpOverlay(
             () => this.#host.overlays.closeTop(),
-            undefined,
+            helpBindings(undefined, this.#host.keyOverrides),
             () => Math.max(6, Math.floor(this.#host.getTerminalRows() * 0.82) - 4),
         );
 

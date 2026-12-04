@@ -46,6 +46,7 @@ export class TranscriptView implements Component, Focusable {
         | {
               width: number;
               committed: readonly Row[];
+              overrideVersion: number;
               live: readonly Row[];
               selectedKey: string | undefined;
               expandedVersion: number;
@@ -95,6 +96,11 @@ export class TranscriptView implements Component, Focusable {
         return this.#index.rowAt(index);
     }
 
+    /** O(1) row lookup by row key (finding 61). */
+    rowByKey(key: string): Row | undefined {
+        return this.#index.rowByKey(key);
+    }
+
     /** Total line count of the most recent render. */
     get lineCount(): number {
         if (this.#index.rowCount === 0) {
@@ -127,10 +133,22 @@ export class TranscriptView implements Component, Focusable {
         });
     }
 
-    /** Update the transcript from a stable `committed` prefix and a small `live` tail (finding 20). */
-    setParts(committed: readonly Row[], live: readonly Row[]): void {
+    /** Update the transcript from a stable `committed` prefix, sparse overrides, and `live` tail (findings 20 & 52). */
+    setParts(
+        committed: readonly Row[],
+        live: readonly Row[],
+        committedOverrides?: ReadonlyMap<number, Row>,
+        overrideVersion = 0,
+    ): void {
         this.#lastFrame = undefined;
-        this.#index.setParts(committed, live, this.#cache, this.#layoutWidth);
+        this.#index.setParts(
+            committed,
+            live,
+            this.#cache,
+            this.#layoutWidth,
+            committedOverrides,
+            overrideVersion,
+        );
 
         if (this.#selectedKey !== undefined && this.#index.indexOfKey(this.#selectedKey) === -1) {
             this.#selectedKey = undefined;
@@ -196,6 +214,17 @@ export class TranscriptView implements Component, Focusable {
 
         if (idx === -1) {
             return false;
+        }
+
+        // Finding 53: pre-measure a small neighborhood around a cold virtualized target before scrolling so
+        // neighbor heights above `idx` do not shift the target row out of the viewport during layout.
+        if (this.#layoutWidth > 0 && idx < this.#index.committed.length) {
+            const lo = Math.max(0, idx - 6);
+            const hi = Math.min(this.#index.committed.length - 1, idx + 4);
+
+            for (let i = lo; i <= hi; i++) {
+                this.#ensureCommittedRendered(i, this.#layoutWidth, false);
+            }
         }
 
         this.selectIndex(idx);
@@ -346,7 +375,7 @@ export class TranscriptView implements Component, Focusable {
     }
 
     #ensureCommittedRendered(index: number, width: number, notifyHeightChange = false): CachedRow {
-        const drawn = this.#renderRow(this.#index.committed[index]!, width);
+        const drawn = this.#renderRow(this.#index.committedRowAt(index)!, width);
         const delta = this.#index.heights.setHeight(index, drawn.lines.length);
 
         if (delta !== 0 && notifyHeightChange) {
@@ -453,6 +482,7 @@ export class TranscriptView implements Component, Focusable {
             last !== undefined &&
             last.width === width &&
             last.committed === this.#index.committed &&
+            last.overrideVersion === this.#index.overrideVersion &&
             last.live === this.#index.live &&
             last.selectedKey === this.#selectedKey &&
             last.expandedVersion === this.#expandedVersion &&
@@ -470,6 +500,7 @@ export class TranscriptView implements Component, Focusable {
             this.#lastFrame = {
                 width,
                 committed: this.#index.committed,
+                overrideVersion: this.#index.overrideVersion,
                 live: this.#index.live,
                 selectedKey: this.#selectedKey,
                 expandedVersion: this.#expandedVersion,
@@ -513,6 +544,11 @@ export class TranscriptView implements Component, Focusable {
             this.#ensureCommittedRendered(this.#index.committedAnimated[i]!, width, false);
         }
 
+        // Finding 52: re-measure only sparsely overridden open committed tool calls in O(1) + O(log N).
+        for (const idx of this.#index.committedOverrides.keys()) {
+            this.#ensureCommittedRendered(idx, width, false);
+        }
+
         for (const key of [this.#prevSelectedKey, this.#selectedKey]) {
             if (key !== undefined) {
                 const idx = this.#index.committedKeyToIndex.get(key);
@@ -544,6 +580,7 @@ export class TranscriptView implements Component, Focusable {
         this.#lastFrame = {
             width,
             committed: this.#index.committed,
+            overrideVersion: this.#index.overrideVersion,
             live: this.#index.live,
             selectedKey: this.#selectedKey,
             expandedVersion: this.#expandedVersion,

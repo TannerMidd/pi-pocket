@@ -72,6 +72,7 @@ export interface BuiltinCommandHost {
     showPeopleFlash(): void;
     stopRun(): Promise<void>;
     stopShell(): Promise<void>;
+    declineActiveWaiting(): Promise<void>;
     retryFailed(drop?: boolean): Promise<void>;
     copyRow(row: Row): Promise<void>;
     flash(message: string): void;
@@ -206,6 +207,21 @@ export async function runBuiltinSlashCommand(
 
             case "attach":
                 launchers.openAttachPrompt(arg === "" ? undefined : arg);
+                break;
+
+            case "cancel-upload": {
+                const cancelled = host.composer.cancelPendingUploads(host.draftKey(session));
+
+                host.flash(
+                    cancelled > 0
+                        ? `Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`
+                        : "No pending attachment upload to cancel.",
+                );
+                break;
+            }
+
+            case "decline":
+                await host.declineActiveWaiting();
                 break;
 
             case "queue":

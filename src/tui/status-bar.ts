@@ -4,7 +4,7 @@
  */
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
-import { footerHints, type KeyContext } from "./keys.ts";
+import { footerHints, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { LiveState } from "./live.ts";
 import { safeHyperlink, sanitizeLine } from "./sanitize.ts";
 import { sessionLink } from "./state.ts";
@@ -175,6 +175,8 @@ export function formatFooter(
         webUrl?: string;
         width: number;
         activeTheme?: TuiTheme;
+        keyOverrides?: KeyOverrides;
+        cardRights?: { canAllow: boolean; canDecline: boolean };
     },
 ): string {
     const t = options.activeTheme ?? theme;
@@ -183,12 +185,15 @@ export function formatFooter(
         cleanWebUrl === "" ? "" : t.muted(`web: ${safeHyperlink(cleanWebUrl, cleanWebUrl)}`);
     const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
     const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
+    // Finding 35: use default terminal foreground for critical footer key/label text so contrast holds on dark & light.
     const hints = footerHints(context, {
         busy: options.busy === true,
         maxWidth: hintBudget,
-        styleKey: (key) => t.muted(t.bold(key)),
-        styleLabel: (label) => t.faint(label),
+        styleKey: (key) => t.bold(key),
+        styleLabel: (label) => label,
         sep: t.faint(" · "),
+        ...(options.keyOverrides === undefined ? {} : { overrides: options.keyOverrides }),
+        ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
     });
 
     if (!showLink) {
@@ -202,7 +207,15 @@ export function formatFooter(
 export class StatusBar implements Component {
     readonly #line = new Line();
 
-    update(context: Exclude<KeyContext, "global">, state: LiveState, base: string): void {
+    update(
+        context: Exclude<KeyContext, "global">,
+        state: LiveState,
+        base: string,
+        options: {
+            keyOverrides?: KeyOverrides;
+            cardRights?: { canAllow: boolean; canDecline: boolean };
+        } = {},
+    ): void {
         const busy = state.view?.live.busy === true;
         const webUrl =
             context !== "picker" && state.session !== undefined
@@ -214,6 +227,10 @@ export class StatusBar implements Component {
                 busy,
                 ...(webUrl === undefined ? {} : { webUrl }),
                 width,
+                ...(options.keyOverrides === undefined
+                    ? {}
+                    : { keyOverrides: options.keyOverrides }),
+                ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
             });
     }
 

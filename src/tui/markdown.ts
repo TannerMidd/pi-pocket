@@ -104,8 +104,11 @@ export function wrapCodeLine(
     return out;
 }
 
-/** Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links). */
-function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme): string {
+/**
+ * Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links or nested OSC 8
+ * anchors — findings 1 & 59).
+ */
+function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme, inLink = false): string {
     if (tokens === undefined || tokens.length === 0) {
         return "";
     }
@@ -118,9 +121,9 @@ function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme): string
                 const tok = token as Tokens.Text;
 
                 if (tok.tokens !== undefined && tok.tokens.length > 0) {
-                    out += renderInline(tok.tokens, t);
+                    out += renderInline(tok.tokens, t, inLink);
                 } else {
-                    out += linkifyUrls(tok.text);
+                    out += inLink ? sanitizeLine(tok.text) : linkifyUrls(tok.text);
                 }
 
                 break;
@@ -136,21 +139,21 @@ function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme): string
             case "strong": {
                 const tok = token as Tokens.Strong;
 
-                out += t.bold(renderInline(tok.tokens, t));
+                out += t.bold(renderInline(tok.tokens, t, inLink));
                 break;
             }
 
             case "em": {
                 const tok = token as Tokens.Em;
 
-                out += t.italic(renderInline(tok.tokens, t));
+                out += t.italic(renderInline(tok.tokens, t, inLink));
                 break;
             }
 
             case "del": {
                 const tok = token as Tokens.Del;
 
-                out += t.strikethrough(renderInline(tok.tokens, t));
+                out += t.strikethrough(renderInline(tok.tokens, t, inLink));
                 break;
             }
 
@@ -163,21 +166,32 @@ function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme): string
 
             case "link": {
                 const tok = token as Tokens.Link;
-                const label = renderInline(tok.tokens, t) || sanitizeLine(tok.text || tok.href);
-                const linked = safeHyperlink(label, tok.href);
+                const label =
+                    renderInline(tok.tokens, t, true) || sanitizeLine(tok.text || tok.href);
 
-                out += t.underline(t.accent(linked));
+                if (inLink) {
+                    out += label;
+                } else {
+                    const linked = safeHyperlink(label, tok.href);
+
+                    out += t.underline(t.accent(linked));
+                }
+
                 break;
             }
 
             case "image": {
                 const tok = token as Tokens.Image;
                 const alt = sanitizeLine(tok.text || "image");
-                const linked = safeHyperlink(alt, tok.href);
+                const linked = inLink ? alt : safeHyperlink(alt, tok.href);
 
                 out += t.muted(`[image: ${linked}]`);
                 break;
             }
+
+            case "checkbox":
+                // Handled at list-item level so loose-list paragraph tokens never echo raw checkbox tokens.
+                break;
 
             case "br":
                 out += "\n";
@@ -231,7 +245,7 @@ function renderCodeBlock(
     const cleanLang = lang === undefined ? "" : sanitizeLine(lang.trim());
     const rail = `${indent}${t.faint("│")} `;
     const railWidth = visibleWidth(rail);
-    const codeWidth = Math.max(10, width - railWidth);
+    const codeWidth = Math.max(4, width - railWidth);
     const lines: string[] = [];
 
     if (cleanLang !== "") {
@@ -267,7 +281,7 @@ function renderBlocks(
 ): string[] {
     const out: string[] = [];
     const indentWidth = visibleWidth(indent);
-    const inner = Math.max(10, width - indentWidth);
+    const inner = Math.max(4, width - indentWidth);
 
     const pushGap = () => {
         if (out.length > 0 && out[out.length - 1] !== "") {
@@ -347,8 +361,21 @@ function renderBlocks(
 
                 pushGap();
                 const quotePrefix = `${indent}${t.faint("│")} `;
-                const quoteWidth = Math.max(10, width - visibleWidth(quotePrefix));
-                const innerLines = renderBlocks(tok.tokens, quoteWidth, "", t, listDepth);
+                const remainingAfterRail = width - visibleWidth(quotePrefix);
+
+                // Finding 60: stop adding nested quote rails once inner cell budget drops below 10 columns
+                // so deeply nested blockquotes around CJK/emoji prose never exceed the terminal width.
+                if (remainingAfterRail < 10) {
+                    const flatLines = renderBlocks(tok.tokens, width, indent, t, listDepth);
+
+                    for (let j = 0; j < flatLines.length; j++) {
+                        out.push(flatLines[j]!);
+                    }
+
+                    break;
+                }
+
+                const innerLines = renderBlocks(tok.tokens, remainingAfterRail, "", t, listDepth);
 
                 for (let j = 0; j < innerLines.length; j++) {
                     const line = innerLines[j]!;
@@ -376,10 +403,21 @@ function renderBlocks(
                 for (let idx = 0; idx < tok.items.length; idx++) {
                     const item = tok.items[idx]!;
                     const markerText = tok.ordered ? `${startNum + idx}.` : bulletGlyph;
-                    const taskBox =
+                    const taskBoxRaw =
                         item.task === true ? (item.checked === true ? "[x] " : "[ ] ") : "";
-                    const firstPrefix = `${indent}${t.accent(markerText)} ${taskBox}`;
-                    const contPrefix = `${indent}${" ".repeat(markerText.length + 1 + taskBox.length)}`;
+                    const taskBoxStyled =
+                        item.task === true
+                            ? item.checked === true
+                                ? `${t.success("[x]")} `
+                                : `${t.muted("[ ]")} `
+                            : "";
+                    const effectiveIndent = width - indentWidth < 14 ? "" : indent;
+                    const firstPrefix = `${effectiveIndent}${t.accent(markerText)} ${taskBoxStyled}`;
+                    const contPadWidth = markerText.length + 1 + taskBoxRaw.length;
+                    const contPrefix =
+                        width - visibleWidth(effectiveIndent) - contPadWidth < 10
+                            ? `${effectiveIndent}  `
+                            : `${effectiveIndent}${" ".repeat(contPadWidth)}`;
                     const itemTokens = item.tokens ?? [];
 
                     // Render inline lead tokens on the bullet line, and nested blocks indented below.
@@ -387,6 +425,11 @@ function renderBlocks(
 
                     for (let k = 0; k < itemTokens.length; k++) {
                         const child = itemTokens[k]!;
+
+                        // Finding 58: consume marked's leading checkbox token explicitly without marking the first line emitted.
+                        if (child.type === "checkbox") {
+                            continue;
+                        }
 
                         if (child.type === "text" || child.type === "paragraph") {
                             const inline =
@@ -430,7 +473,9 @@ function renderBlocks(
                                 out.push(nested[j]!);
                             }
 
-                            emittedFirst = true;
+                            if (nested.length > 0) {
+                                emittedFirst = true;
+                            }
                         }
                     }
 

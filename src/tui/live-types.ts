@@ -130,13 +130,23 @@ export function isSessionUnread(
     return session.endedAt > seen;
 }
 
-/** How long a pending `!` shell row waits before expiring (matches `PENDING_MS` in `web/transcript-entries.js`). */
-export const SHELL_PENDING_MS = 11 * 60_000;
+/** How long a pending `!` shell row waits before expiring (matches server's 10-minute shell timeout, finding 26). */
+export const SHELL_PENDING_MS = 10 * 60_000;
 
-/** Reconcile tracked running shell tasks against committed shell entries in `view`, returning remaining tasks & notices. */
+export interface CompletedShellInfo {
+    command: string;
+    status: string;
+    code?: number;
+}
+
+/**
+ * Reconcile tracked running shell tasks against an incrementally maintained completion index (findings 20, 52 & 56),
+ * avoiding full-history entry scans on unrelated live deltas.
+ */
 export function reconcileRunningShells(
     runningShells: readonly RunningShell[],
-    view: SessionView,
+    sessionId: number,
+    completedByTask: ReadonlyMap<number, CompletedShellInfo>,
     now: number,
     announceOutcome: boolean,
 ): { kept: RunningShell[]; notices: string[] } {
@@ -144,23 +154,11 @@ export function reconcileRunningShells(
         return { kept: [], notices: [] };
     }
 
-    const completedByTask = new Map<number, { command: string; status: string; code?: number }>();
-
-    for (const entry of view.entries.values()) {
-        if (entry.kind === "shell" && entry.taskId !== undefined) {
-            completedByTask.set(entry.taskId, {
-                command: entry.command,
-                status: entry.status,
-                ...(entry.code === undefined ? {} : { code: entry.code }),
-            });
-        }
-    }
-
     const kept: RunningShell[] = [];
     const notices: string[] = [];
 
     for (const shell of runningShells) {
-        if (shell.sessionId !== view.id) {
+        if (shell.sessionId !== sessionId) {
             if (now - shell.startedAt < SHELL_PENDING_MS) {
                 kept.push(shell);
             }

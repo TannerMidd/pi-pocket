@@ -2,15 +2,17 @@
  * Phone-friendly printable action menu item builders for the Picker and Session screens (finding 27).
  */
 import type { SendMode } from "./composer.ts";
+import { effectiveActionHint, type KeyOverrides } from "./keys.ts";
 import type { ActionMenuItem } from "./list-view.ts";
 import type { RunningShell, SessionSummary } from "./live.ts";
 import type { PickerGroupMode } from "./picker.ts";
-import type { Row } from "./state.ts";
+import type { Approval, Row } from "./state.ts";
 
 export function buildPickerActionMenuItems(options: {
     current: SessionSummary | undefined;
     groupMode: PickerGroupMode;
     showArchived: boolean;
+    keyOverrides?: KeyOverrides;
     onNew: () => void;
     onOpen: (id: number) => void;
     onRename: (session: SessionSummary) => void;
@@ -22,13 +24,15 @@ export function buildPickerActionMenuItems(options: {
     onQuit: () => void;
 }): ActionMenuItem[] {
     const { current } = options;
+    const hint = (action: Parameters<typeof effectiveActionHint>[0], fallback: string) =>
+        effectiveActionHint(action, options.keyOverrides) ?? fallback;
 
     return [
         {
             id: "new",
             key: "n",
             label: "New session",
-            hint: "Ctrl+N",
+            hint: hint("newSession", "Ctrl+N"),
             onRun: options.onNew,
         },
         ...(current === undefined
@@ -81,7 +85,7 @@ export function buildPickerActionMenuItems(options: {
             id: "help",
             key: "?",
             label: "Keyboard shortcuts",
-            hint: "F1",
+            hint: hint("help", "F1"),
             onRun: options.onHelp,
         },
         {
@@ -99,12 +103,17 @@ export function buildSessionActionMenuItems(options: {
     sessionId: number | undefined;
     sendMode: SendMode;
     shells: readonly RunningShell[];
+    pendingUploadCount?: number;
+    declinableApproval?: Approval | undefined;
     pendingRetryCount: number;
     selected: Row | undefined;
+    keyOverrides?: KeyOverrides;
     onSessions: () => void;
     onNew: () => void;
     onModel: () => void;
     onAttach: () => void;
+    onCancelUpload?: () => void;
+    onDeclineApproval?: (approval: Approval) => void;
     onCycleSendMode: () => void;
     onStopRun: (sessionId: number | undefined) => void;
     onStopShell: (shell: RunningShell) => void;
@@ -120,47 +129,75 @@ export function buildSessionActionMenuItems(options: {
     onQuit: () => void;
 }): ActionMenuItem[] {
     const { selected } = options;
+    const hint = (action: Parameters<typeof effectiveActionHint>[0], fallback: string) =>
+        effectiveActionHint(action, options.keyOverrides) ?? fallback;
     // Finding 50: bind the stop-shell menu action to the exact displayed shell task, never "latest at click time".
     const displayedShell =
         options.shells.length > 0 ? options.shells[options.shells.length - 1] : undefined;
     const displayedSessionId = options.sessionId;
+    const declinable = options.declinableApproval;
 
     return [
         {
             id: "sessions",
             key: "s",
             label: "Switch session",
-            hint: "Ctrl+O",
+            hint: hint("sessions", "Ctrl+O"),
             onRun: options.onSessions,
         },
         {
             id: "new",
             key: "n",
             label: "New session",
-            hint: "Ctrl+N",
+            hint: hint("newSession", "Ctrl+N"),
             onRun: options.onNew,
         },
         {
             id: "model",
             key: "l",
             label: "Model & thinking",
-            hint: "Ctrl+L",
+            hint: hint("openModelPicker", "Ctrl+L"),
             onRun: options.onModel,
         },
         {
             id: "attach",
             key: "a",
             label: "Attach local file",
-            hint: "Alt+A",
+            hint: hint("openAttach", "Alt+A"),
             onRun: options.onAttach,
         },
+        ...((options.pendingUploadCount ?? 0) > 0 && options.onCancelUpload !== undefined
+            ? [
+                  {
+                      id: "cancel-upload",
+                      key: "k",
+                      label: "Cancel pending upload",
+                      hint: "Ctrl+K",
+                      onRun: options.onCancelUpload,
+                  },
+              ]
+            : []),
+        ...(declinable !== undefined && options.onDeclineApproval !== undefined
+            ? [
+                  {
+                      id: `decline:${declinable.id}`,
+                      key: "d",
+                      label:
+                          declinable.form !== undefined
+                              ? "Decline waiting question"
+                              : `Decline ${declinable.tool}`,
+                      hint: "/decline",
+                      onRun: () => options.onDeclineApproval!(declinable),
+                  },
+              ]
+            : []),
         ...(options.busy
             ? [
                   {
                       id: "mode",
                       key: "t",
                       label: `Cycle send mode (${options.sendMode === "followUp" ? "queue" : options.sendMode})`,
-                      hint: "Ctrl+T",
+                      hint: hint("cycleSendMode", "Ctrl+T"),
                       onRun: options.onCycleSendMode,
                   },
                   {
@@ -178,7 +215,7 @@ export function buildSessionActionMenuItems(options: {
                       id: `stop-shell:${displayedShell.sessionId}:${displayedShell.taskId}`,
                       key: "x",
                       label: `Stop shell ($ ${displayedShell.command})`,
-                      hint: "Alt+X",
+                      hint: hint("stopShell", "Alt+X"),
                       onRun: () => options.onStopShell(displayedShell),
                   },
               ]
@@ -189,7 +226,7 @@ export function buildSessionActionMenuItems(options: {
                       id: "retry-failed",
                       key: "r",
                       label: `Retry failed send (${options.pendingRetryCount})`,
-                      hint: "Alt+R",
+                      hint: hint("retryFailed", "Alt+R"),
                       onRun: options.onRetryFailed,
                   },
               ]
@@ -198,21 +235,21 @@ export function buildSessionActionMenuItems(options: {
             id: "queue",
             key: "u",
             label: "Queued & held messages",
-            hint: "Ctrl+Q",
+            hint: hint("openQueue", "Ctrl+Q"),
             onRun: options.onQueue,
         },
         {
             id: "subagents",
             key: "g",
             label: "Subagents",
-            hint: "Alt+S",
+            hint: hint("openSubagents", "Alt+S"),
             onRun: options.onSubagents,
         },
         {
             id: "bg",
             key: "b",
             label: "Background tasks",
-            hint: "Alt+G",
+            hint: hint("openBackground", "Alt+G"),
             onRun: options.onBackground,
         },
         ...(selected !== undefined
@@ -221,7 +258,7 @@ export function buildSessionActionMenuItems(options: {
                       id: "view",
                       key: "v",
                       label: "View full detail",
-                      hint: "Alt+V",
+                      hint: hint("openDetail", "Alt+V"),
                       onRun: () => options.onViewDetail(selected),
                   },
                   {
@@ -237,21 +274,21 @@ export function buildSessionActionMenuItems(options: {
             id: "find",
             key: "/",
             label: "Find in transcript",
-            hint: "Alt+F",
+            hint: hint("openFind", "Alt+F"),
             onRun: options.onFind,
         },
         {
             id: "people",
             key: "w",
             label: "Who is here",
-            hint: "Alt+P",
+            hint: hint("showPeople", "Alt+P"),
             onRun: options.onPeople,
         },
         {
             id: "help",
             key: "?",
             label: "Keyboard shortcuts",
-            hint: "F1",
+            hint: hint("help", "F1"),
             onRun: options.onHelp,
         },
         {
