@@ -1,8 +1,7 @@
 # Assistant turns (design for 0.32.0)
 
-Status: built on `feat/assistant-turns` (revision 3 of the design), after Neon's review (`tools/assistant-mode/DESIGN-REVIEW.md` in the live checkout). Facts
-were checked in this checkout (Pi Pocket 0.32.0-beta.5, `@earendil-works/pi-durable` 1.7.0, `marked` 18.1.1). Section 13
-maps each review finding to its change.
+Status: built for 0.32.0. Facts were checked in this checkout (Pi Pocket 0.32.0-beta.5,
+`@earendil-works/pi-durable` 1.7.0, `marked` 18.1.1).
 
 ## 1. The problem
 
@@ -209,13 +208,13 @@ without a change to the model.
 ### 5.1 Files
 
 - New `src/server/assistant-turns.ts`: class `AssistantTurns` (`ask`, `read`, `wait`, `notify`, `following`, `close`),
-  and the pure functions `turnState`, `turnRows`, `turnSpeech`, and `turnFailureText`. The pure functions take records
+  and the pure functions `turnState`, `turnRange`, `turnSpeech`, and `turnFailureText`. The pure functions take records
   and give the snapshot, so unit tests need no server.
 - `src/server/http/api.ts`: the two routes.
 - `src/server/app.ts`: makes `AssistantTurns`; `watching()` asks `assistantTurns.following()` (5.5); `#committed()`
   records `#endedBy` and then calls `assistantTurns.notify(id)` for PiP conversations (5.3, 5.4); `close()` calls
   `assistantTurns.close()`.
-- Removed: `Commands.placedEntry`, `GET /api/c/:id/submission/:submissionId`, and their test (section 12).
+- Removed: `Commands.placedEntry`, `GET /api/c/:id/submission/:submissionId`, and their test.
 
 ### 5.2 One atomic read
 
@@ -361,10 +360,9 @@ a stalled stream) stay as they are: they end `speak`, and the phase follows.
   turn part is rewritten on `assistant-turn.js`, with the speech queue of 6.3. The answer and the activity line come
   from `itemsOf(rows, partial)` as now, but on the turn's rows only.
 - `web/speech.js`: `speechText` replaces `markdownToSpeechText`.
-- `web/pip.js`: the watcher and send parts for the old overlay go (section 12). `markPipSeen(at)` stores `at` when it is
+- `web/pip.js`: the watcher and send parts for the old overlay go. `markPipSeen(at)` stores `at` when it is
   a number, else the current `pip.endedAt` (the panel's `useEffect` calls it with no argument).
-- `web/assistant-mode.js`: renders the snapshot fields. A `queued` turn says "Waiting for PiP". The htm fixes of PR #469
-  come over (section 9).
+- `web/assistant-mode.js`: renders the snapshot fields. A `queued` turn says "Waiting for PiP".
 
 ### 7.2 Kept
 
@@ -409,14 +407,7 @@ now; a Retry that works takes them out of the box (`clearSavedPipDraft`).
 | Server shutdown with polls open                            | `close()` answers them and detaches the observers (5.6).                                                                                                |
 | Markdown in speech                                         | A real lexer: entities, HTML, formatted and wrapped link labels, unfinished links in linear time (6.2). The cap stays.                                  |
 
-## 9. From PR #469 (`dbe8288d`)
-
-Kept: the htm line-break fixes in `web/assistant-mode.js` ("Esc closes", the approval line) and the one-string setup
-paragraphs in `src/server/extensions/hush/index.js` and `src/server/extensions/pippen-voice/index.js`, with their UI
-test assertions. Dropped: the link regex in `web/speech.js` (`speechText` replaces it) and the Retry request id in
-`web/pip.js` (section 7.3 replaces it).
-
-## 10. Test plan
+## 9. Test plan
 
 **Server, `test/assistant-turns.test.ts`** (scripted model, no browser):
 
@@ -461,70 +452,3 @@ dictation error and Retry, and a failed send with Retry. Assertions about anchor
 overlay makes no `pipview` subscription; a report and a queued message do not show; Retry after a lost answer shows the
 first turn and says no "One moment."; the dot does not show after a turn; with sound blocked, only one `speak` fails and
 Play reply has the whole answer.
-
-**Before done:** the full `npm test` (one known local failure: "colors someone chose are kept…"), `npm run check`,
-`npm run lint`, Prettier, and a run in a real browser on a throwaway server (`node test/serve.ts 8894`).
-
-## 11. Going live
-
-The change touches `src/server/app.ts`, `src/server/http/api.ts`, and a new server module, so the live server needs a
-restart. Browsers reload by themselves. An old tab that still runs the old overlay calls the removed submission route
-and gets a 404; its overlay then shows the reply only after a reload.
-
-## 12. What is removed
-
-Every item here goes; the implementation report lists each one as removed, kept, or not sure.
-
-**`web/assistant-state.js`:** `VIEW_WAIT_MS`; `unwatchPip`; `lastPipView`; `turnAnchorId`; `turnSubmission`;
-`turnEntryId`; `turnLookupBusy`; `turnLookupTimer`; `turnPipId`; `turnPrepared`, `turnAckSpoken`,
-`turnAckReplyCount`, `turnSpeechStopped`, `pendingFinalSpeech`, `turnComplete`, `turnDoneCaptured`,
-`turnPrevEndedAt` (replaced by the snapshot and the speech queue); `pendingPipSeen` and its `store.subscribe` branch;
-the module-level `sending` (a copy of `state.sending`); `ensureWatchingPip`; `stopWatchingPip`; `clearTurnMessage`;
-`LOOKUP_RETRY_MS`; `lookUpTurnEntry`; `syncFromPipView` (its row filter, the cut at the next user entry, the queued
-check, the `stopReason` error and abort reading, the ack and final rules); the imperative phase steps in `startSpeech`;
-`state.viewUnavailable` (in `state`, `sameSnapshot`, `resetTurnDisplay`, `setFinishedAnswerAnnouncement`, and
-`sendTurn`); the imports `api` and `isRow` (`store.js`), `sendToPip`, `waitForPipView`, and `watchPip` (`pip.js`), and
-`markdownToSpeechText` (`speech.js`).
-
-**`web/assistant-mode.js`:** the `viewUnavailable` destructure, its part of `isReading`, the `!viewUnavailable` guard
-on **Open in PiP**, and the "Live view isn't ready yet" notice.
-
-**`web/pip.js`:** `watchers`; `watchPip`; `waitForPipView`; `sendToPip`; `subscribedConnection` (only for
-`waitForPipView`); `failedConnection` (only to stop the retry loops of `watchPip`, `waitForPipView`, and `sendToPip`;
-a failed open of the panel already closes it) and every branch that reads it; `pipWanted` (it becomes
-`state.pipOpen`) and the watcher-only branches in `tellServer` and in the `store.subscribe` listener; the
-`submit`/`send` split (`submit` exists only so `sendToPip` can read `submissionId`). Each of these is checked against
-the panel and the board before it goes; one that the panel still needs stays, and the report says so.
-
-**`web/speech.js` and `web/speech.d.ts`:** `markdownToSpeechText`, its `ENTITIES` table, its declaration, and the
-header line "Pure module with no imports".
-
-**`src/server/` and `test/`:** `Commands.placedEntry` (`commands.ts`); the `submission` route in
-`http/conversation-routes.ts`; the `placedEntry` assertions in `test/prompts.test.ts`; the `sendToPip`, `watchPip`,
-anchor, and `pipview` scaffolding in `test/assistant-mode-ui.test.ts`.
-
-## 13. Review changes
-
-| Finding                                            | Change                                                                                                                               |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 1. Queued turn stranded after a failed run         | Adopted, the preferred option: the read withdraws it and gives `failed` (3.1, 3.3).                                                  |
-| 2. Deferred partials do not reach `observeCommits` | Adopted: one shared `observeDoc(LiveDoc)` per PiP conversation while polls wait (5.3).                                               |
-| 3. Rows rule breaks on `pi.system`                 | Adopted: exact rows while `runFailure` names the turn; a later reader stops only at `pi.user`, upload input, `pi.reset` (3.2).       |
-| 4. No `entry`; reasons outside `FAILED_RUN`        | Adopted: no scan without `entry`; `reset` is `stopped`; `turnFailureText` for every reason (3.1, 3.2).                               |
-| 5. Order of `#endedBy` and the wake-up             | Adopted: `#committed()` records, then calls `notify`; `observeDoc` wakes only while `live.run` exists (5.3).                         |
-| 6. Torn reads                                      | Adopted: one read-only commit (5.2); `partial` and `approvals` only when `live.run.inputs` has the turn.                             |
-| 7. `marked` entities, HTML, link labels            | Adopted: own `Lexer`, children walked, HTML and entities handled (6.2).                                                              |
-| 8. Repeated stalls when sound is blocked           | Adopted: per-turn `soundBlocked`; preemption and stop told apart; no prefetch while the instant one plays (6.3).                     |
-| 9. Retried attempts in speech                      | Adopted: speech skips `aborted` and `error` rows; the end joins `[ack, rest]` without empty parts (6.1, 6.3).                        |
-| 10. `v`, input checks, `ensure()`, client poll     | Adopted: `v` of the whole turn; checks of `:turn`, `have`, `v`; no `ensure()` on GET; 401 stops; 35 s timeout; repoll (4.2, 7.1).    |
-| 11. Concurrent asks, `write` ids                   | Adopted both: coalescing `Map`, the `a-` prefix, and 409 for a non-`input` match (4.1).                                              |
-| 12. Many tabs, shutdown                            | Adopted: `{ openVisible, lastVisibleAt }`; `close()` (5.5, 5.6).                                                                     |
-| 13. Dictation-error id; first snapshot             | Adopted: an id on that path too; the POST answers the first snapshot, and the instant acknowledgement depends on it (4.1, 6.3, 7.3). |
-| Note: speech text on the client                    | Not adopted: the brief puts the choice of the acknowledgement on the server; `rest` costs bytes only once (6.1).                     |
-| Note: an earlier queued message in one run         | Stated in 2 and 3.4.                                                                                                                 |
-| Note: `afterRun` hooks and `seenAt`                | Stated in 5.4, with a comment at `PIP_EXTENSIONS`.                                                                                   |
-| Note: scans of tool results                        | Adopted: the scan projects only `pi.assistant` entries, and each read scans only new entries (5.2).                                  |
-| Slop list                                          | Folded into section 12.                                                                                                              |
-| R2-1. The withdraw reads as stopped, and races     | Adopted: one commit that checks again, removes the inbox item, and settles `run_failed` (3.1, 3.3).                                  |
-| R2-2. Play reply repeats `ack`                     | Adopted: `ackHandled` (6.3).                                                                                                         |
-| R2-3. Guardrails                                   | Applied in the code: paged scans, a bounded cache, one `observeDoc` attach at a time, tight list items, linear HTML stripping.       |
