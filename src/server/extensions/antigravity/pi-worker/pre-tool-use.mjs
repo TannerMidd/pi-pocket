@@ -49,7 +49,7 @@ function commandName(words) {
  * Best-effort check for detached daemon launches (`setsid`, `daemonize`, `nohup ... &`, `disown`)
  * at command position. Quoted strings and `#` comments are masked first so mentions in arguments pass.
  */
-export function detectDetachedLaunch(command) {
+function detectDetachedLaunch(command) {
     const masked = command
         .replace(/'[^']*'|"(?:\\.|[^"\\])*"|(?:^|(?<=\s))#[^\n]*/g, (match) =>
             match.startsWith("#") ? "" : "Q",
