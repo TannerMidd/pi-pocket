@@ -46,8 +46,6 @@ export class Attribution {
     readonly #authored = new Set<string>();
     /** Who wrote to Pi last in each conversation: whoever asked for what Pi is doing there now. */
     readonly #lastAuthor = new Map<ConversationId, string>();
-    /** Whether `#lastAuthor`'s entry was written directly by that person (vs. a relay, schedule, or watch). */
-    readonly #lastAuthorWrote = new Map<ConversationId, boolean>();
     /**
      * The entry `#lastAuthor` comes from. Pi works for whoever wrote the newest message: an older one that settles
      * later (after a restart, say) does not take that back.
@@ -76,21 +74,10 @@ export class Attribution {
             ...authorsDoc?.requesters,
             ...authorsDoc?.entries,
         };
-        const wroteByEntry: Record<string, boolean> = {};
-
-        for (const entry of Object.keys(authorsDoc?.requesters ?? {})) {
-            wroteByEntry[entry] = false;
-        }
-
-        for (const entry of Object.keys(authorsDoc?.entries ?? {})) {
-            wroteByEntry[entry] = true;
-        }
-
         const missing = await this.#unrecordedAuthors(storage, id, known);
 
-        for (const { entry, userId, wrote } of missing) {
+        for (const { entry, userId } of missing) {
             known[String(entry)] = userId;
-            wroteByEntry[String(entry)] = wrote;
         }
 
         const newest = Object.entries(known).reduce<[string, string] | undefined>(
@@ -99,7 +86,7 @@ export class Attribution {
         );
 
         if (newest !== undefined) {
-            this.#track(id, Number(newest[0]), newest[1], wroteByEntry[newest[0]] === true);
+            this.#track(id, Number(newest[0]), newest[1]);
         }
 
         // Their authors are known: a message settling after the restart is not noted again.
@@ -110,16 +97,14 @@ export class Attribution {
         return missing;
     }
 
-    #track(id: ConversationId, entry: number, by: string | undefined, wrote = false): void {
+    #track(id: ConversationId, entry: number, by: string | undefined): void {
         if (entry > (this.#lastAuthorEntry.get(id) ?? -1)) {
             this.#lastAuthorEntry.set(id, entry);
 
             if (by === undefined) {
                 this.#lastAuthor.delete(id);
-                this.#lastAuthorWrote.delete(id);
             } else {
                 this.#lastAuthor.set(id, by);
-                this.#lastAuthorWrote.set(id, wrote);
             }
         }
     }
@@ -226,12 +211,7 @@ export class Attribution {
             const conversationId = record.conversationId;
 
             this.#authored.add(key);
-            this.#track(
-                conversationId,
-                Number(record.entry),
-                person?.userId,
-                person?.wrote === true,
-            );
+            this.#track(conversationId, Number(record.entry), person?.userId);
 
             if (person !== undefined) {
                 this.#noteAuthor(conversationId, record.entry, person.userId, person.wrote);
@@ -316,10 +296,5 @@ export class Attribution {
      */
     requesterOf(id: ConversationId): string | undefined {
         return this.#lastAuthor.get(id);
-    }
-
-    /** Whether the newest message in a conversation was written directly by a person (not a relay, schedule, or watch). */
-    requesterWrote(id: ConversationId): boolean {
-        return this.#lastAuthorWrote.get(id) === true;
     }
 }

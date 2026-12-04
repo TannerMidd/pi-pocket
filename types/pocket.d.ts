@@ -2916,8 +2916,10 @@ export interface SpeechSpec {
      */
     label: string;
     /**
-     * Speaks plain text (Markdown stripped, code blocks replaced by `(code)`, capped at about 2,000 characters).
-     * Resolves when playback finishes; aborting `options.signal` must stop playback at once.
+     * Speaks plain text (Markdown stripped, code blocks replaced by "a code block", capped at about 2,000 characters).
+     * Resolves when playback finishes; aborting `options.signal` must stop playback at once. Reject with an error whose
+     * `name` is `"NotAllowedError"` when the device blocks sound until a tap: the app then keeps the words for a tap
+     * to play, with no error notice. Any other rejection (not an abort) shows an error notice.
      * @since 0.32.0
      * @experimental
      */

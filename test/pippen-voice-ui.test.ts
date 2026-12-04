@@ -437,18 +437,18 @@ test(
             `expected suspended AudioContext to reject promptly (~1 s), took ${elapsed} ms`,
         );
 
-        // Direct provider check: speak() itself rejects with "Tap to allow sound".
+        // Direct provider check: speak() itself rejects with "Tap to allow sound", named as a browser's autoplay block.
         const directError = await inPage<string>(`
             const { speechProvider } = await import("/speech.js");
             try {
                 await speechProvider().speak("Direct check.", { signal: new AbortController().signal });
                 return JSON.stringify("");
             } catch (error) {
-                return JSON.stringify(error?.message ?? String(error));
+                return JSON.stringify(error?.name + ": " + (error?.message ?? String(error)));
             }
         `);
 
-        assert.equal(directError, "Tap to allow sound");
+        assert.equal(directError, "NotAllowedError: Tap to allow sound");
     },
 );
 

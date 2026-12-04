@@ -242,17 +242,23 @@ async function playSpokenReply(text, options, runtime) {
     let endTimer = null;
     let stallTimer = null;
 
-    const fail = (message) => {
+    const fail = (message, name) => {
         if (!stopped) {
+            const error = new Error(message);
+
+            if (name !== undefined) {
+                error.name = name;
+            }
+
             cleanup();
-            rejectDone(new Error(message));
+            rejectDone(error);
         }
     };
 
     // A context that is not running, or whose clock does not move, plays nothing and never ends: say so instead.
     const suspendedTimer = setTimeout(() => {
         if (ctx.state !== "running" || ctx.currentTime - clockAtStart < 0.2) {
-            fail("Tap to allow sound");
+            fail("Tap to allow sound", "NotAllowedError");
         }
     }, SUSPENDED_TIMEOUT_MS);
     const firstAudioTimer = setTimeout(() => {
