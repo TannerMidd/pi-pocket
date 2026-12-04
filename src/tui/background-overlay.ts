@@ -8,7 +8,7 @@ import {
     matchesKey,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { BackgroundTask, PocketClient } from "./client.ts";
+import type { BackgroundTask, PocketTransport } from "./client.ts";
 import { formatDuration, spread, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { theme } from "./theme.ts";
@@ -16,7 +16,7 @@ import { theme } from "./theme.ts";
 export class BackgroundOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
-    readonly #client: PocketClient;
+    readonly #client: PocketTransport;
     readonly #session: number;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
@@ -29,7 +29,7 @@ export class BackgroundOverlay implements Component, Focusable {
     #outputText = "";
 
     constructor(options: {
-        client: PocketClient;
+        client: PocketTransport;
         session: number;
         onClose: () => void;
         onRender: () => void;

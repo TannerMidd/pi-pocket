@@ -2,7 +2,8 @@
  * pocket-tui's live connection: one event stream for the session it shows (or for the session list alone), connected
  * again after a break, and what its events build. The screen reads `state` and redraws on `onChange`.
  */
-import { ApiError, type PocketClient, type ServerEvent } from "./client.ts";
+import { ApiError, type PocketTransport, type ServerEvent } from "./client.ts";
+import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import { applyView, type SessionView, type ViewEvent } from "./state.ts";
 
 /** One model returned in `hello.models`. */
@@ -114,43 +115,47 @@ export function isSessionUnread(
 }
 
 export class Live {
-    readonly client: PocketClient;
-    readonly state: LiveState = {
-        connection: "connecting",
-        me: undefined,
-        models: [],
-        server: undefined,
-        folderFavorites: [],
-        sessions: [],
-        sessionsLoaded: false,
-        session: undefined,
-        view: undefined,
-        presence: [],
-        seenAt: new Map(),
-        sinceServer: Date.now(),
-        missing: undefined,
-        signIn: false,
-        error: undefined,
-        reconnectAttempt: 0,
-    };
+    readonly client: PocketTransport;
+    readonly #clock: Clock;
+    readonly state: LiveState;
     /** Protocol version sent to `/api/events` (5 = paged newest-first + light initial entries). */
     protocol = 5;
     /** Called after each change of `state`, and with a notice the server sent. */
     onChange: () => void = () => {};
     onNotice: (text: string) => void = () => {};
     #abort: AbortController | undefined;
+    #reconnectTimer: TimerHandle | undefined;
     #generation = 0;
     #stopped = false;
     #retries = 0;
     #clockOffset = 0;
 
-    constructor(client: PocketClient) {
+    constructor(client: PocketTransport, clock: Clock = systemClock) {
         this.client = client;
+        this.#clock = clock;
+        this.state = {
+            connection: "connecting",
+            me: undefined,
+            models: [],
+            server: undefined,
+            folderFavorites: [],
+            sessions: [],
+            sessionsLoaded: false,
+            session: undefined,
+            view: undefined,
+            presence: [],
+            seenAt: new Map(),
+            sinceServer: clock.now(),
+            missing: undefined,
+            signIn: false,
+            error: undefined,
+            reconnectAttempt: 0,
+        };
     }
 
     /** Current time on the server's clock (ms). */
     serverNow(): number {
-        return Date.now() + this.#clockOffset;
+        return this.#clock.now() + this.#clockOffset;
     }
 
     /** Record that the person looked at `session` now. */
@@ -178,9 +183,19 @@ export class Live {
     stop(): void {
         this.#stopped = true;
         this.#abort?.abort();
+
+        if (this.#reconnectTimer !== undefined) {
+            this.#clock.clearTimeout(this.#reconnectTimer);
+            this.#reconnectTimer = undefined;
+        }
     }
 
     #connect(): void {
+        if (this.#reconnectTimer !== undefined) {
+            this.#clock.clearTimeout(this.#reconnectTimer);
+            this.#reconnectTimer = undefined;
+        }
+
         this.#abort?.abort();
         const abort = new AbortController();
         const generation = ++this.#generation;
@@ -227,7 +242,14 @@ export class Live {
             ? 30_000
             : Math.min(10_000, 500 * 2 ** Math.min(this.#retries++, 5));
 
-        setTimeout(() => current() && this.#connect(), wait).unref();
+        this.#reconnectTimer = this.#clock.setTimeout(() => {
+            this.#reconnectTimer = undefined;
+
+            if (current()) {
+                this.#connect();
+            }
+        }, wait);
+        this.#reconnectTimer.unref?.();
     }
 
     #heard({ event, data }: ServerEvent): void {
@@ -258,7 +280,7 @@ export class Live {
                         const firstConnect =
                             state.connection === "connecting" && this.#clockOffset === 0;
 
-                        this.#clockOffset = hello.server.now - Date.now();
+                        this.#clockOffset = hello.server.now - this.#clock.now();
 
                         if (firstConnect) {
                             state.sinceServer = hello.server.now;

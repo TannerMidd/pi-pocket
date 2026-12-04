@@ -124,13 +124,22 @@ export class RexBridge {
 }
 
 /** Copy text using OSC 52 (works over SSH / Rex / tmux) and native clipboard when available. */
-export function copyToClipboard(text: string): void {
+export function copyToClipboard(
+    text: string,
+    options: { write?: (data: string) => void; native?: boolean } = {},
+): void {
+    const write = options.write ?? ((data: string) => process.stdout.write(data));
+
     try {
         const encoded = Buffer.from(text, "utf8").toString("base64");
 
-        process.stdout.write(`\x1b]52;c;${encoded}\x1b\\`);
+        write(`\x1b]52;c;${encoded}\x1b\\`);
     } catch {
-        // Ignore stdout write errors.
+        // Ignore output write errors.
+    }
+
+    if (options.native === false) {
+        return;
     }
 
     try {

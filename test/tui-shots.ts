@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PocketClient } from "../src/tui/client.ts";
 
 interface SizeSpec {
@@ -984,7 +984,7 @@ async function runSizeSessionScenarios(
 
 // ─── HTML gallery generator ──────────────────────────────────────────────────
 
-function renderGalleryHtml(
+export function renderGalleryHtml(
     shotsByScenario: ReadonlyMap<string, Map<string, CapturedShot>>,
     generatedAt: string,
 ): string {
@@ -1008,7 +1008,7 @@ function renderGalleryHtml(
         <span class="shot-size">${escapeHtml(sz.label)}</span>
     </div>
     <div class="term-frame">
-        <pre class="term" style="width:${sz.cols}ch;height:${sz.rows}em">${body}</pre>
+        <pre class="term" data-cols="${sz.cols}" data-rows="${sz.rows}" style="min-width:${sz.cols}ch;min-height:calc(${sz.rows} * var(--term-lh))">${body}</pre>
     </div>
 </div>`;
         }).join("\n");
@@ -1223,15 +1223,17 @@ section.scenario {
 }
 
 pre.term {
+    --term-lh: 15px;
     margin: 0;
     padding: 0;
+    box-sizing: content-box;
     background: var(--term-bg);
     color: var(--term-fg);
     font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 12px;
-    line-height: 1.25;
+    line-height: var(--term-lh);
     white-space: pre;
-    overflow: hidden;
+    overflow: visible;
     font-variant-ligatures: none;
 }
 
@@ -1472,4 +1474,9 @@ async function main(): Promise<void> {
     }
 }
 
-await main();
+if (
+    process.argv[1] !== undefined &&
+    import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+) {
+    await main();
+}

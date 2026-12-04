@@ -74,6 +74,7 @@ export interface ScreenActionsHost {
     showPicker(): void;
     flash(message: string): void;
     requestRender(): void;
+    copyToClipboard?(text: string): void;
 }
 
 /** Handles message submission, shell/slash commands, run aborts, approvals, and clipboard copy. */
@@ -98,7 +99,12 @@ export class ScreenActions {
             return;
         }
 
-        copyToClipboard(text);
+        if (this.#host.copyToClipboard !== undefined) {
+            this.#host.copyToClipboard(text);
+        } else {
+            copyToClipboard(text);
+        }
+
         this.#host.flash("Copied to clipboard.");
     }
 

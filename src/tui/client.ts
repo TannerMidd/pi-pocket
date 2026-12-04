@@ -51,12 +51,48 @@ export interface BackgroundTask {
     endedAt: number | null;
 }
 
+/** Structural transport contract implemented by `PocketClient` and fake test clients. */
+export type PocketTransport = Pick<
+    PocketClient,
+    | "base"
+    | "tab"
+    | "api"
+    | "listen"
+    | "submit"
+    | "stop"
+    | "answer"
+    | "createSession"
+    | "updateSession"
+    | "listFolders"
+    | "folderFavorites"
+    | "configure"
+    | "withdrawQueued"
+    | "editQueued"
+    | "moveQueued"
+    | "heldAction"
+    | "runShell"
+    | "prompts"
+    | "extensionCommand"
+    | "files"
+    | "compact"
+    | "reset"
+    | "setPlan"
+    | "setInstructions"
+    | "setGoal"
+    | "loadEarlier"
+    | "backgroundTasks"
+    | "backgroundOutput"
+    | "stopBackgroundTask"
+    | "setTyping"
+    | "uploadFile"
+>;
+
 /** A Pi Pocket server, and the token pocket-tui signs in with. */
 export class PocketClient {
     readonly base: string;
     readonly #token: string;
     /** This client as one tab: the same for each connection it makes, as a browser tab keeps its id. */
-    readonly tab = randomUUID();
+    readonly tab: string = randomUUID();
 
     constructor(base: string, token: string) {
         this.base = base.replace(/\/+$/, "");

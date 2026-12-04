@@ -3,8 +3,9 @@
  * together the header, transcript, waiting card, status strip, composer, context-aware footer, session picker,
  * overlays, spinner animation, key router, session controller, actions, and Rex outputs.
  */
-import { ProcessTerminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
+import { ProcessTerminal, type Terminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { ScreenActions } from "./actions.ts";
+import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import { PocketAutocompleteProvider } from "./commands.ts";
 import { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
@@ -15,7 +16,13 @@ import { OverlayLaunchers } from "./overlay-launchers.ts";
 import { OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
 import type { ResumeCommand } from "./rex.ts";
-import { deriveStatusStripOptions, openUrl, RexBridge, type ScreenMode } from "./rex-bridge.ts";
+import {
+    copyToClipboard,
+    deriveStatusStripOptions,
+    openUrl,
+    RexBridge,
+    type ScreenMode,
+} from "./rex-bridge.ts";
 import { SessionController, userHistoryMessages } from "./session-controller.ts";
 import { transcript } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
@@ -39,12 +46,22 @@ export interface ScreenOptions {
     resumeCommand: (session: number | undefined) => ResumeCommand;
     /** Called when the person quits on purpose. */
     quit: () => void;
+    /** Optional injected terminal (defaults to ProcessTerminal). */
+    terminal?: Terminal;
+    /** Optional injected clock (defaults to systemClock). */
+    clock?: Clock;
+    /** Optional URL opener override (defaults to desktop openUrl). */
+    openUrl?: (url: string) => void;
+    /** Optional clipboard writer override (defaults to OSC 52 + native clipboard). */
+    copyToClipboard?: (text: string) => void;
 }
 
 export class Screen {
     readonly tui: TuiAltScreen;
     readonly overlays: OverlayManager;
     readonly #options: ScreenOptions;
+    readonly #clock: Clock;
+    readonly #usesProcessTerminal: boolean;
     readonly #live: Live;
     readonly #rex: RexBridge;
     readonly #sessions: SessionController;
@@ -63,7 +80,7 @@ export class Screen {
     #mode: ScreenMode = "picker";
     #cardFor: string | undefined;
     #spinnerTick = 0;
-    #spinnerTimer: ReturnType<typeof setInterval> | undefined;
+    #spinnerTimer: TimerHandle | undefined;
     readonly #onResize = () => {
         this.#header.invalidate();
         this.#statusStrip.invalidate();
@@ -74,6 +91,8 @@ export class Screen {
 
     constructor(options: ScreenOptions) {
         this.#options = options;
+        this.#clock = options.clock ?? systemClock;
+        this.#usesProcessTerminal = options.terminal === undefined;
         this.#live = options.live;
         this.#rex = new RexBridge({
             status: options.status,
@@ -81,10 +100,15 @@ export class Screen {
             ...(options.title === undefined ? {} : { title: options.title }),
             resumeCommand: options.resumeCommand,
         });
-        this.tui = new TuiAltScreen(new ProcessTerminal(), true, undefined, {
+        const baseTerminal = options.terminal ?? new ProcessTerminal();
+        const terminal =
+            options.terminal === undefined ? baseTerminal : this.#wrapTerminalResize(baseTerminal);
+        const urlOpener = options.openUrl ?? ((url: string) => openUrl(url));
+
+        this.tui = new TuiAltScreen(terminal, true, undefined, {
             mouse: options.mouse === true,
             wheelScrollLines: "auto",
-            openUrl: (url) => openUrl(url),
+            openUrl: (url) => urlOpener(url),
             scrollToEndIndicator: () => theme.chip("↓ Latest · Ctrl+End", "accent"),
         });
         this.overlays = new OverlayManager(this.tui);
@@ -96,23 +120,28 @@ export class Screen {
             scrollbarTrackStyle: theme.faint,
             scrollbarThumbStyle: theme.muted,
         });
-        this.#sessions = new SessionController(this.#live, {
-            getMode: () => this.#mode,
-            getScrollState: () => ({
-                scrollTop: this.#scroll.scrollTop,
-                followingEnd: this.#scroll.isFollowingEnd,
-            }),
-            getSelectedIndex: () => this.#transcript.selectedIndex,
-            getTranscriptLineCount: () => this.#transcript.lineCount,
-            renderTranscriptLines: () => {
-                const width = Math.max(20, this.tui.terminal.columns);
+        this.#sessions = new SessionController(
+            this.#live,
+            {
+                getMode: () => this.#mode,
+                getScrollState: () => ({
+                    scrollTop: this.#scroll.scrollTop,
+                    followingEnd: this.#scroll.isFollowingEnd,
+                }),
+                getSelectedIndex: () => this.#transcript.selectedIndex,
+                getTranscriptLineCount: () => this.#transcript.lineCount,
+                renderTranscriptLines: () => {
+                    const width = Math.max(20, this.tui.terminal.columns);
 
-                return this.#transcript.render(width).length;
+                    return this.#transcript.render(width).length;
+                },
+                anchorScroll: (scrollTop) =>
+                    this.#scroll.scrollTo(scrollTop, { disableFollow: true }),
+                onViewMutated: () => this.#changed(),
+                requestRender: () => this.tui.requestRender(),
             },
-            anchorScroll: (scrollTop) => this.#scroll.scrollTo(scrollTop, { disableFollow: true }),
-            onViewMutated: () => this.#changed(),
-            requestRender: () => this.tui.requestRender(),
-        });
+            this.#clock,
+        );
         this.#scroll.onScrollUp = () => setImmediate(() => this.#sessions.maybeLoadEarlier());
 
         this.#composer = new Composer(this.tui, (text) => void this.#actions.send(text));
@@ -146,6 +175,16 @@ export class Screen {
             showPicker: () => this.#showPicker(),
             flash: (msg) => this.tui.flash(msg),
             requestRender: () => this.tui.requestRender(),
+            copyToClipboard: (text) => {
+                if (this.#options.copyToClipboard !== undefined) {
+                    this.#options.copyToClipboard(text);
+                } else {
+                    copyToClipboard(text, {
+                        write: (data) => this.tui.terminal.write(data),
+                        native: this.#usesProcessTerminal,
+                    });
+                }
+            },
         });
 
         this.#sessionRoot = new VStack([
@@ -225,9 +264,33 @@ export class Screen {
         this.#live.onNotice = (text) => this.tui.flash(text);
     }
 
+    #wrapTerminalResize(base: Terminal): Terminal {
+        const onResizeHook = this.#onResize;
+
+        return new Proxy(base, {
+            get(target, prop) {
+                if (prop === "start") {
+                    return (onInput: (data: string) => void, onResize: () => void) => {
+                        target.start(onInput, () => {
+                            onResize();
+                            onResizeHook();
+                        });
+                    };
+                }
+
+                const value = Reflect.get(target, prop, target);
+
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+    }
+
     start(session: number | undefined): void {
         this.tui.start();
-        process.stdout.on("resize", this.#onResize);
+
+        if (this.#usesProcessTerminal) {
+            process.stdout.on("resize", this.#onResize);
+        }
 
         if (session === undefined) {
             this.#showPicker();
@@ -326,7 +389,7 @@ export class Screen {
             (state.connection === "connecting" || state.view?.live.busy === true);
 
         if (needsSpinner && this.#spinnerTimer === undefined) {
-            this.#spinnerTimer = setInterval(() => {
+            this.#spinnerTimer = this.#clock.setInterval(() => {
                 this.#spinnerTick = (this.#spinnerTick + 1) % 10;
                 this.#transcript.tick = this.#spinnerTick;
                 this.#statusStrip.update(
@@ -335,9 +398,9 @@ export class Screen {
                 );
                 this.tui.requestRender();
             }, 100);
-            this.#spinnerTimer.unref();
+            this.#spinnerTimer.unref?.();
         } else if (!needsSpinner && this.#spinnerTimer !== undefined) {
-            clearInterval(this.#spinnerTimer);
+            this.#clock.clearInterval(this.#spinnerTimer);
             this.#spinnerTimer = undefined;
         }
     }
@@ -499,10 +562,12 @@ export class Screen {
 
     /** Stop drawing: the terminal is the shell's again. */
     stop(): void {
-        process.stdout.off("resize", this.#onResize);
+        if (this.#usesProcessTerminal) {
+            process.stdout.off("resize", this.#onResize);
+        }
 
         if (this.#spinnerTimer !== undefined) {
-            clearInterval(this.#spinnerTimer);
+            this.#clock.clearInterval(this.#spinnerTimer);
             this.#spinnerTimer = undefined;
         }
 

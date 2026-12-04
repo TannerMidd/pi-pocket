@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import type { ClientEntry } from "../server/projection.ts";
 import { allSlashCommands, type PromptCommand, type SlashCommandDef } from "./commands.ts";
+import { type Clock, systemClock } from "./clock.ts";
 import type { Live } from "./live.ts";
 import type { ScreenMode } from "./rex-bridge.ts";
 import {
@@ -111,6 +112,7 @@ export interface SessionControllerHooks {
 export class SessionController {
     readonly #live: Live;
     readonly #hooks: SessionControllerHooks;
+    readonly #clock: Clock;
     readonly #scrollPositions = new Map<number, SavedScroll>();
     #pendingScrollRestore: ({ session: number } & SavedScroll) | undefined;
     #promptsCache: { session: number; cwd: string; at: number; list: PromptCommand[] } | undefined;
@@ -120,9 +122,10 @@ export class SessionController {
     #lastTypingSent = 0;
     #typingActive = false;
 
-    constructor(live: Live, hooks: SessionControllerHooks) {
+    constructor(live: Live, hooks: SessionControllerHooks, clock: Clock = systemClock) {
         this.#live = live;
         this.#hooks = hooks;
+        this.#clock = clock;
     }
 
     /** Save the active session's scroll position before switching away. */
@@ -260,7 +263,7 @@ export class SessionController {
             (this.#promptsCache === undefined ||
                 this.#promptsCache.session !== session ||
                 this.#promptsCache.cwd !== cwd ||
-                Date.now() - this.#promptsCache.at > 30_000)
+                this.#clock.now() - this.#promptsCache.at > 30_000)
         ) {
             void this.#refreshPrompts(session, cwd);
         }
@@ -284,13 +287,13 @@ export class SessionController {
                 ? this.#promptsCache.list
                 : [];
 
-        this.#promptsCache = { session, cwd, at: Date.now(), list: prev };
+        this.#promptsCache = { session, cwd, at: this.#clock.now(), list: prev };
 
         try {
             const list = await this.#live.client.prompts(session);
 
             if (this.#live.state.session === session) {
-                this.#promptsCache = { session, cwd, at: Date.now(), list };
+                this.#promptsCache = { session, cwd, at: this.#clock.now(), list };
             }
         } catch {
             // Optional route / transient failure.
@@ -312,7 +315,7 @@ export class SessionController {
             cached !== undefined &&
             cached.session === session &&
             cached.cwd === cwd &&
-            Date.now() - cached.at < 15_000
+            this.#clock.now() - cached.at < 15_000
         ) {
             return cached.files;
         }
@@ -326,7 +329,7 @@ export class SessionController {
             const files =
                 res.same === true && cached !== undefined ? cached.files : (res.files ?? []);
 
-            this.#filesCache = { session, cwd, version: res.version, at: Date.now(), files };
+            this.#filesCache = { session, cwd, version: res.version, at: this.#clock.now(), files };
 
             return files;
         } catch {
@@ -343,7 +346,7 @@ export class SessionController {
         }
 
         const hasText = text.trim() !== "";
-        const now = Date.now();
+        const now = this.#clock.now();
 
         if (hasText) {
             if (!this.#typingActive || now - this.#lastTypingSent >= 4000) {

@@ -9,7 +9,7 @@ import {
     Input,
     matchesKey,
 } from "@earendil-works/pi-tui";
-import type { FolderListing, PocketClient } from "./client.ts";
+import type { FolderListing, PocketTransport } from "./client.ts";
 import { shortFolder, tilde, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { theme } from "./theme.ts";
@@ -63,7 +63,7 @@ export function buildFolderChoices(options: {
 export class NewSessionOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
-    readonly #client: PocketClient;
+    readonly #client: PocketTransport;
     readonly #favorites: readonly string[];
     readonly #recentFallback: readonly string[];
     readonly #currentCwd: string | undefined;
@@ -81,7 +81,7 @@ export class NewSessionOverlay implements Component, Focusable {
     #browseSeq = 0;
 
     constructor(options: {
-        client: PocketClient;
+        client: PocketTransport;
         favorites: readonly string[];
         recent: readonly string[];
         initialCwd?: string;

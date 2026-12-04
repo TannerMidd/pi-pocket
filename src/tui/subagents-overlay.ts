@@ -3,7 +3,7 @@
  * Reads the exact same `view.subagents` data and `/api/events` stream that the web app uses.
  */
 import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
-import type { PocketClient } from "./client.ts";
+import type { PocketTransport } from "./client.ts";
 import { renderRow } from "./entries.ts";
 import { ago, spread, truncate } from "./format.ts";
 import { Live } from "./live.ts";
@@ -180,7 +180,7 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     #lastHeight = 0;
 
     constructor(options: {
-        client: PocketClient;
+        client: PocketTransport;
         agent: SubagentSummary;
         onClose: () => void;
         onRender: () => void;
