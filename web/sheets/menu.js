@@ -30,6 +30,7 @@ import {
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
+import { moduleDictationAvailable } from "../voice.js";
 import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
 import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
@@ -502,6 +503,11 @@ function overview(places) {
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            menuRow("Pocket Models", () => openSheet({ type: "models" }), {
+                icon: "download",
+                hint: "local models on this server",
+                next: true,
+            }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
                 menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
@@ -673,6 +679,12 @@ function commands() {
 const assistantHelp = () =>
     `Hold ${shortcutText()} anywhere, also in text fields, to talk to PiP with Hush.`;
 
+/** The Set up row's words: what Pocket Models does for Assistant mode here. */
+const assistantSetupHelp = () =>
+    moduleDictationAvailable()
+        ? "Dictation is ready. Pocket Models has its model, and spoken replies."
+        : "Assistant mode needs Hush, the local dictation. Pocket Models sets it up.";
+
 const SHORTCUT_HELP =
     "Some systems take certain keys before the browser sees them: Windows opens the window menu on Alt+Space, and some desktops bind it too. Choose other keys here.";
 
@@ -832,6 +844,19 @@ function settings() {
                             onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
                         />
                     </div>
+                    <div class="setting-row">
+                        <div class="setting-text">
+                            <span>Set up</span>
+                            <span>${assistantSetupHelp()}</span>
+                        </div>
+                        <button
+                            type="button"
+                            class="button small"
+                            onClick=${() => openSheet({ type: "models", focus: "assistant" })}
+                        >
+                            ${moduleDictationAvailable() ? "Manage…" : "Set up…"}
+                        </button>
+                    </div>
                     <${ShortcutSetting} disabled=${p.assistantMode === false} />
                     <div class="setting-row">
                         <div class="setting-text">
@@ -873,6 +898,7 @@ function settings() {
                 owner ? "by person and session, limits" : "yours",
             ),
             owner && item("Providers", () => openSheet({ type: "providers" })),
+            item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(
                     "Refresh models",

@@ -461,7 +461,7 @@ after(async () => {
 });
 
 test(
-    "without Hush, Assistant mode shows setup message, records nothing, and opens Extensions",
+    "without Hush, Assistant mode shows setup message, records nothing, and opens Pocket Models",
     real,
     async () => {
         const sentBefore = pipRequests.length;
@@ -497,7 +497,7 @@ test(
         `);
 
             assert.match(info.text, /Assistant mode listens with Hush/);
-            assert.match(info.text, /Menu → Extensions/);
+            assert.match(info.text, /Set it up in Pocket Models/);
             assert.equal(info.browserSr, 0, "must not fall back to browser cloud recognizer");
             assert.equal(info.starts, 0);
             assert.equal(pipRequests.length, sentBefore);
@@ -507,24 +507,12 @@ test(
             );
             await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
             await see(
-                `(await import("/store.js")).store.state.sheet?.type === "extension-detail" && (await import("/store.js")).store.state.sheet?.file === "hush.ts" && document.querySelector('.library-row[data-file="hush.ts"][aria-current="true"]') !== null`,
-                "Extensions sheet opened directly on Hush",
+                `(await import("/store.js")).store.state.sheet?.type === "models" && document.querySelector('.models-sheet [data-part="assistant-hero"]') !== null`,
+                "Pocket Models opened, with the Assistant's group",
             );
-
-            const extDetail = await inPage<{ label: string; text: string }>(`
-                const detail = document.querySelector(".library-detail");
-                return JSON.stringify({
-                    label: detail?.getAttribute("aria-label") ?? "",
-                    text: detail?.textContent ?? "",
-                });
-            `);
-
-            assert.match(extDetail.label, /Hush/i, "inspector selects Hush");
-            assert.match(extDetail.text, /Hush/, "Hush details rendered");
-            assert.doesNotMatch(
-                extDetail.label,
-                /Agent Teams/i,
-                "must not land on the first extension (Agent Teams)",
+            await see(
+                `document.activeElement?.closest('[data-part="assistant-hero"]') !== null`,
+                "the Assistant's group has focus",
             );
         } finally {
             await inPage(`
@@ -535,7 +523,7 @@ test(
         `);
             await see(
                 `document.querySelector(".sheet-host .sheet") === null`,
-                "Extensions sheet closed",
+                "Pocket Models closed",
             );
         }
     },
@@ -4778,7 +4766,7 @@ test(
             `);
             await see(
                 `document.querySelector('.assistant-overlay[data-state="no-hush"]') !== null && document.activeElement?.closest(".assistant-notice-actions") !== null`,
-                "no-hush, with Open Extensions focused",
+                "no-hush, with Set up dictation focused",
             );
 
             const seen = await inPage<{ repeat: boolean; up: boolean }>(`
@@ -4798,7 +4786,7 @@ test(
                     `return JSON.stringify(document.querySelector('.assistant-overlay[data-state="no-hush"]') !== null)`,
                 ),
                 true,
-                "Open Extensions was not pressed",
+                "Set up dictation was not pressed",
             );
         } finally {
             await inPage(`

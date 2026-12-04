@@ -763,7 +763,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             if (!installed()) {
                 throw web.error(
                     409,
-                    "Hush is not set up. The owner sets it up in Menu → Extensions → Hush.",
+                    "Hush is not set up. The owner sets it up in Menu → Pocket Models.",
                 );
             }
 
