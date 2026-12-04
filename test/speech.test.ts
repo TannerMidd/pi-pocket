@@ -190,6 +190,9 @@ const HARD: [name: string, make: (size: number) => string][] = [
     ["escaped punctuation", (size) => "Wait\\! 1\\. ".repeat(size / 11)],
     ["long Windows path", (size) => `"C:\\${"Ab ".repeat(size / 3)}x.txt"`],
     ["code paths with spaces", (size) => "`~/My Documents` ".repeat(size / 17)],
+    // An arrow later in the reply: each space of the gap must not be read up to it again.
+    ["a long gap before an arrow", (size) => `a${" ".repeat(size)}b → c`],
+    ["a long gap of entities before an arrow", (size) => `a${"&nbsp;".repeat(size / 6)}b ← c`],
 ];
 
 for (const [name, make] of HARD) {

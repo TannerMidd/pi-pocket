@@ -999,8 +999,8 @@ const RULE_LINE = /^[\s|:+=\-_*~]{3,}$/;
 /** Emoji and drawing symbols go; arrows are "to" and "from"; ©, ®, and ™ stay. */
 function unadorned(text) {
     return text
-        .replace(/\s*[→⇒⟶➜➡]\s*/g, " to ")
-        .replace(/\s*[←⇐⟵⬅]\s*/g, " from ")
+        .replace(/[→⇒⟶➜➡]/g, " to ")
+        .replace(/[←⇐⟵⬅]/g, " from ")
         .replace(/(?![©®™])[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}─-▟■-◿•‣⁃∙·✓✔✗✘]/gu, " ")
         .replace(/[\u200d\ufe0e\ufe0f\u20e3\u{1F3FB}-\u{1F3FF}]/gu, "");
 }
