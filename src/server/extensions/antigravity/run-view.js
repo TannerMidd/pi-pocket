@@ -136,7 +136,7 @@ export function nextSince(data, full) {
 }
 
 /** What state the run is in, for the status line: a word and its tone. */
-export function runState(model) {
+function runState(model) {
     const { run, meta } = model;
     const result = meta?.result;
 

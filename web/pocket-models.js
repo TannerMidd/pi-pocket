@@ -377,7 +377,7 @@ async function follow(id, first, phase) {
 }
 
 /** Whether this tab runs the model's browser module: not in safe mode, nor one that failed. */
-export const loadsHere = (id) =>
+const loadsHere = (id) =>
     !safeMode() && browserModuleState(EXTENSION_MODELS[id].module)?.status === "ready";
 
 /**

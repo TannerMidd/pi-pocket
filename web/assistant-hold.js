@@ -3,9 +3,10 @@
 import { useEffect, useRef } from "preact/hooks";
 
 /** Hold duration (ms) before a touch press enters Assistant mode listening. */
-export const TOUCH_HOLD_MS = 250;
+const TOUCH_HOLD_MS = 250;
 /** Movement (px) before the hold threshold that cancels the pending hold (e.g. scrolling a sheet). */
-export const PRE_HOLD_SLOP_PX = 14;
+const PRE_HOLD_SLOP_PX = 14;
+
 /** Movement (px) away from the touch start point while listening that cancels without sending. */
 export const CANCEL_DRAG_PX = 72;
 
