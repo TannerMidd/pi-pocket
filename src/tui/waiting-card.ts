@@ -443,6 +443,11 @@ export class WaitingCard implements Component, Focusable {
         }
 
         if (this.#typing !== undefined) {
+            // Finding 70: never advance or submit a typed ask field on Kitty key repeats.
+            if (repeat && (matchesKey(data, "enter") || matchesKey(data, "escape"))) {
+                return;
+            }
+
             this.#typing.handleInput(data);
 
             return;
@@ -473,13 +478,18 @@ export class WaitingCard implements Component, Focusable {
             this.#cursor = (this.#cursor + count - 1) % count;
         } else if (matchesKey(data, "down") || data === "j") {
             this.#cursor = (this.#cursor + 1) % count;
-        } else if (data === " " && field.multiple === true && this.#cursor < choices.length) {
+        } else if (
+            !repeat &&
+            data === " " &&
+            field.multiple === true &&
+            this.#cursor < choices.length
+        ) {
             if (answer.picked.has(this.#cursor)) {
                 answer.picked.delete(this.#cursor);
             } else {
                 answer.picked.add(this.#cursor);
             }
-        } else if (matchesKey(data, "enter")) {
+        } else if (!repeat && matchesKey(data, "enter")) {
             if (this.#cursor >= choices.length) {
                 this.#typing = this.#newInput(field);
 

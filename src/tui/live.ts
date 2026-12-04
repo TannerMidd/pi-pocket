@@ -51,6 +51,7 @@ export class Live {
     #firstDataTimer: TimerHandle | undefined;
     #watchdogTimer: TimerHandle | undefined;
     #generation = 0;
+    #viewGeneration = -1;
     #stopped = false;
     #retries = 0;
     #clockOffset = 0;
@@ -61,13 +62,29 @@ export class Live {
     #stalledReason: string | undefined;
     #completedShellsSession: number | undefined;
     #completedShells = new Map<number, CompletedShellInfo>();
-    #authScope = new Scope();
+    #authScope = this.#createAuthScope();
     #sessionScope: Scope = this.#authScope.child();
 
     constructor(client: PocketTransport, clock: Clock = systemClock) {
         this.client = client;
         this.#clock = clock;
         this.state = createInitialLiveState(clock.now());
+    }
+
+    #createAuthScope(): Scope {
+        const scope = new Scope(undefined, (error) => {
+            // Finding 77: a current-generation REST 401 retires the local identity like a stream 401.
+            if (scope === this.#authScope && error instanceof ApiError && error.status === 401) {
+                this.#clearTimers();
+                this.#abort?.abort();
+                this.#clearAuthenticatedState({ clearModels: true, signIn: true });
+                this.state.connection = "closed";
+                this.state.error = error.message || "Sign in again.";
+                this.onChange();
+            }
+        });
+
+        return scope;
     }
 
     /** Scope for the current authenticated person (closed on 401, reload, person switch, or stop). */
@@ -81,11 +98,10 @@ export class Live {
     }
 
     #resetScopes(auth: boolean): void {
+        (auth ? this.#authScope : this.#sessionScope).close();
+
         if (auth) {
-            this.#authScope.close();
-            this.#authScope = new Scope();
-        } else {
-            this.#sessionScope.close();
+            this.#authScope = this.#createAuthScope();
         }
 
         this.#sessionScope = this.#authScope.child();
@@ -181,55 +197,44 @@ export class Live {
         this.state.seenAt.set(session, this.serverNow());
     }
 
-    /**
-     * True only when this stream is authenticated for a known person and holds a loaded `view` matching both
-     * that person and `sessionId` (findings 37 & 38).
-     */
+    /** True only when the current open stream holds an authenticated `view` for `sessionId` (findings 37, 38, 66). */
     isSessionAuthenticated(sessionId: number | undefined): boolean {
-        const state = this.state;
+        const s = this.state;
 
         return (
-            !state.signIn &&
-            state.me !== undefined &&
-            state.me.id !== "" &&
+            !s.signIn &&
+            s.connection === "open" &&
+            this.#viewGeneration === this.#generation &&
+            Boolean(s.me?.id) &&
             sessionId !== undefined &&
-            state.session === sessionId &&
-            state.view !== undefined &&
-            state.view.id === sessionId &&
-            state.viewPersonId === state.me.id
+            s.session === sessionId &&
+            s.view?.id === sessionId &&
+            s.viewPersonId === s.me!.id
         );
     }
 
-    /** Clear all person-scoped state immediately when identity is lost, reloaded, or changes (findings 18 & 37). */
+    /** Clear all person-scoped state immediately when identity is lost, reloaded, or changes (findings 18, 37, 67). */
     #clearAuthenticatedState(options: { clearModels?: boolean; signIn?: boolean } = {}): void {
-        this.state.me = undefined;
-        this.state.users = [];
-        this.state.folderFavorites = [];
-        this.state.sessions = [];
-        this.state.sessionsLoaded = false;
-        this.state.view = undefined;
-        this.state.viewPersonId = undefined;
-        this.state.presence = [];
-        this.state.runningShells = [];
+        const { session, models, sinceServer, authGeneration, signIn } = this.state;
+
+        Object.assign(this.state, createInitialLiveState(sinceServer), {
+            session,
+            models: options.clearModels === true ? [] : models,
+            signIn: options.signIn ?? signIn,
+            authGeneration: authGeneration + 1,
+            connection: this.state.connection,
+            error: this.state.error,
+            reconnectAttempt: this.state.reconnectAttempt,
+        });
+        this.#viewGeneration = -1;
         this.#clearCompletedShells();
-        this.state.seenAt.clear();
-        this.state.missing = undefined;
-
-        if (options.clearModels === true) {
-            this.state.models = [];
-        }
-
-        if (options.signIn !== undefined) {
-            this.state.signIn = options.signIn;
-        }
-
-        this.state.authGeneration++;
         this.#resetScopes(true);
     }
 
     /** Show `session` (undefined: only the list): a new connection that names it. */
     open(session: number | undefined): void {
         this.#resetScopes(false);
+        this.#viewGeneration = -1;
         this.state.session = session;
         this.state.missing = undefined;
         this.state.presence = [];
@@ -285,9 +290,7 @@ export class Live {
             this.#clock.clearInterval(this.#watchdogTimer);
         }
 
-        this.#reconnectTimer = undefined;
-        this.#firstDataTimer = undefined;
-        this.#watchdogTimer = undefined;
+        this.#reconnectTimer = this.#firstDataTimer = this.#watchdogTimer = undefined;
     }
 
     #startWatchdog(generation: number, abort: AbortController): void {
@@ -471,21 +474,15 @@ export class Live {
                 state.me = nextUser;
 
                 if (state.view !== undefined && state.viewPersonId !== nextId) {
-                    state.view = undefined;
-                    state.viewPersonId = undefined;
+                    state.view = state.viewPersonId = undefined;
+                    this.#viewGeneration = -1;
                 }
 
-                if (Array.isArray(hello.users)) {
-                    state.users = hello.users;
-                }
-
-                if (Array.isArray(hello.models)) {
-                    state.models = hello.models;
-                }
-
-                if (Array.isArray(hello.folderFavorites)) {
-                    state.folderFavorites = hello.folderFavorites;
-                }
+                state.users = Array.isArray(hello.users) ? hello.users : state.users;
+                state.models = Array.isArray(hello.models) ? hello.models : state.models;
+                state.folderFavorites = Array.isArray(hello.folderFavorites)
+                    ? hello.folderFavorites
+                    : state.folderFavorites;
 
                 if (hello.server !== undefined) {
                     state.server = hello.server;
@@ -502,7 +499,6 @@ export class Live {
 
                 state.signIn = false;
 
-                // Finding 18: when viewing a session, wait for its first `view` or `missing` event before marking open.
                 if (state.session === undefined) {
                     this.#markReady();
                 }
@@ -530,10 +526,10 @@ export class Live {
                 break;
 
             case "presence": {
-                const presence = data as { conversationId?: number; people?: PresencePerson[] };
+                const p = data as { conversationId?: number; people?: PresencePerson[] };
 
-                if (presence.conversationId === state.session && Array.isArray(presence.people)) {
-                    state.presence = presence.people;
+                if (p.conversationId === state.session && Array.isArray(p.people)) {
+                    state.presence = p.people;
                 }
 
                 break;
@@ -558,6 +554,7 @@ export class Live {
 
                 state.view = next;
                 state.viewPersonId = state.me.id;
+                this.#viewGeneration = generation;
                 this.#reconcileShells(next, view, wasReconnecting || view.full);
                 this.#markReady();
                 this.markSeen(next.id);
@@ -571,6 +568,7 @@ export class Live {
                     state.missing = missing.message ?? "That session is not there.";
                     state.view = undefined;
                     state.viewPersonId = undefined;
+                    this.#viewGeneration = -1;
                     this.#markReady();
                 }
 

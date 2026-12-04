@@ -312,7 +312,6 @@ test("finding 34: NonTtyLineReader preserves multi-line piped input, probe prese
         url: "http://10.0.0.5:8080",
         session: 42,
         mouseOverride: true,
-        allowInsecureHttp: true,
     });
 
     assert.deepEqual(argv, [
@@ -322,7 +321,6 @@ test("finding 34: NonTtyLineReader preserves multi-line piped input, probe prese
         "--session",
         "42",
         "--mouse",
-        "--allow-insecure-http",
     ]);
 });
 

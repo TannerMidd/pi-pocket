@@ -277,9 +277,14 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
     stop: (host) => host.stopRun(),
     "stop-shell": (host) => host.stopShell(),
     retry: (host, _s, arg) => {
-        const lower = arg.toLowerCase();
+        const lower = arg.trim().toLowerCase();
 
-        return host.retryFailed(lower === "drop" || lower === "clear");
+        // Finding 75: accept only the documented `/retry [drop|clear]` grammar; never replay on typos.
+        if (lower === "" || lower === "drop" || lower === "clear") {
+            return host.retryFailed(lower !== "");
+        }
+
+        host.flash("Usage: /retry [drop]");
     },
     "restore-draft": (host, session) => {
         const restored = host.composer.restoreStashedDraft(

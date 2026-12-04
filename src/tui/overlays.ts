@@ -22,6 +22,31 @@ import { resolveLocalAttachPath } from "./session-controller.ts";
 import type { Scope } from "./scope.ts";
 import { theme } from "./theme.ts";
 
+/** Map standard pager navigation keys (`↑/k`, `↓/j`, `PgUp/u`, `PgDn/d`, `Home/g`, `End/G`) to a scroll update. */
+export function stepPagerScroll(
+    data: string,
+    scroll: number,
+    page: number,
+    maxEnd: number,
+): { scroll: number; followEnd: boolean } | undefined {
+    const next =
+        matchesKey(data, "up") || data === "k"
+            ? { scroll: Math.max(0, scroll - 1), followEnd: false }
+            : matchesKey(data, "down") || data === "j"
+              ? { scroll: scroll + 1, followEnd: false }
+              : matchesKey(data, "pageUp") || data === "u"
+                ? { scroll: Math.max(0, scroll - page), followEnd: false }
+                : matchesKey(data, "pageDown") || data === "d"
+                  ? { scroll: scroll + page, followEnd: false }
+                  : matchesKey(data, "home") || data === "g"
+                    ? { scroll: 0, followEnd: false }
+                    : matchesKey(data, "end") || data === "G"
+                      ? { scroll: Math.max(0, maxEnd), followEnd: true }
+                      : undefined;
+
+    return next;
+}
+
 /** Frame lines inside a clean rounded Tokyo Night border with a title and optional priority-fitted footer hints. */
 export function frameBox(
     title: string,

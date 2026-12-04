@@ -1473,8 +1473,19 @@ async function main(): Promise<void> {
             tmuxQuiet("kill-session", "-t", name);
         }
 
-        // Stop only our private tmux server on `TMUX_SOCKET` so no stray socket/server remains.
+        // Stop only our private tmux server on `TMUX_SOCKET` and unlink its socket file so no stray socket remains.
         tmuxQuiet("kill-server");
+
+        try {
+            const tmuxDir = join(
+                process.env.TMUX_TMPDIR || "/tmp",
+                `tmux-${process.getuid?.() ?? 1000}`,
+            );
+
+            rmSync(join(tmuxDir, TMUX_SOCKET), { force: true });
+        } catch {
+            // Best-effort socket cleanup.
+        }
 
         if (demoChild !== undefined && demoChild.exitCode === null) {
             demoChild.kill("SIGTERM");

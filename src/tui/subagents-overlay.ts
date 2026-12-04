@@ -14,7 +14,7 @@ import type { PocketTransport } from "./client.ts";
 import { ago, spread, truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { Live } from "./live.ts";
-import { frameBox } from "./overlays.ts";
+import { frameBox, stepPagerScroll } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { Scope } from "./scope.ts";
 import { type SessionView, type SubagentSummary, transcriptParts } from "./state.ts";
@@ -277,36 +277,25 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
-        const page = Math.max(5, Math.floor(this.#maxHeight() * 0.75));
-
         if (matchesKey(data, "escape") || data === "q") {
             this.dispose();
             this.#onClose();
         } else if (data === "o" && this.#onOpenSession !== undefined) {
             this.dispose();
             this.#onOpenSession();
-        } else if (matchesKey(data, "up") || data === "k") {
-            this.#followEnd = false;
-            this.#scroll = Math.max(0, this.#scroll - 1);
-            this.#onRender();
-        } else if (matchesKey(data, "down") || data === "j") {
-            this.#scroll++;
-            this.#onRender();
-        } else if (matchesKey(data, "pageUp") || data === "u") {
-            this.#followEnd = false;
-            this.#scroll = Math.max(0, this.#scroll - page);
-            this.#onRender();
-        } else if (matchesKey(data, "pageDown") || data === "d") {
-            this.#scroll += page;
-            this.#onRender();
-        } else if (matchesKey(data, "home") || data === "g") {
-            this.#followEnd = false;
-            this.#scroll = 0;
-            this.#onRender();
-        } else if (matchesKey(data, "end") || data === "G") {
-            this.#followEnd = true;
-            this.#scroll = Math.max(0, this.#lastHeight);
-            this.#onRender();
+        } else {
+            const moved = stepPagerScroll(
+                data,
+                this.#scroll,
+                Math.max(5, Math.floor(this.#maxHeight() * 0.75)),
+                this.#lastHeight,
+            );
+
+            if (moved !== undefined) {
+                this.#followEnd = moved.followEnd;
+                this.#scroll = moved.scroll;
+                this.#onRender();
+            }
         }
     }
 

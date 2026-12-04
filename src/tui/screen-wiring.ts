@@ -280,7 +280,7 @@ export function syncSessionViewState(
     return { cardFor, replacedWaitNotice };
 }
 
-/** Clear all person-scoped drafts, overlays, approvals, transcript rows, and caches on identity change. */
+/** Clear all person-scoped drafts, overlays, approvals, transcript rows, picker filter, and caches on identity change. */
 export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | "session"): void {
     refs.overlays.closeAll();
     refs.composer.clearAllSlots();
@@ -290,6 +290,8 @@ export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | 
     refs.transcript.resetSessionState();
     refs.transcript.setParts([], []);
     refs.sessions.resetIdentityState();
+    // Finding 67: reset picker filter, cursor, and selection on auth change so recovery `r` is never intercepted.
+    refs.picker.resetSelection();
 
     if (mode === "picker") {
         refs.picker.sessions = [];

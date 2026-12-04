@@ -10,7 +10,7 @@ import {
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { formatDuration } from "./format.ts";
-import { frameBox } from "./overlays.ts";
+import { frameBox, stepPagerScroll } from "./overlays.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import { Scope } from "./scope.ts";
 import { fullEntryIdsToFetch } from "./session-controller.ts";
@@ -210,28 +210,8 @@ export class DetailOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
-        const page = Math.max(5, Math.floor(this.#maxHeight() * 0.75));
-
         if (matchesKey(data, "escape") || data === "q") {
             this.#onClose();
-        } else if (matchesKey(data, "up") || data === "k") {
-            this.#scroll = Math.max(0, this.#scroll - 1);
-            this.#onRender();
-        } else if (matchesKey(data, "down") || data === "j") {
-            this.#scroll++;
-            this.#onRender();
-        } else if (matchesKey(data, "pageUp") || data === "u") {
-            this.#scroll = Math.max(0, this.#scroll - page);
-            this.#onRender();
-        } else if (matchesKey(data, "pageDown") || data === "d") {
-            this.#scroll += page;
-            this.#onRender();
-        } else if (matchesKey(data, "home") || data === "g") {
-            this.#scroll = 0;
-            this.#onRender();
-        } else if (matchesKey(data, "end") || data === "G") {
-            this.#scroll = Math.max(0, this.#lastTotalLines);
-            this.#onRender();
         } else if (data === "c" || data === "y") {
             this.#onCopy(this.#currentRow());
         } else if (data === "r") {
@@ -239,6 +219,18 @@ export class DetailOverlay implements Component, Focusable {
 
             if (fullEntryIdsToFetch(row).length > 0 && !this.#loading) {
                 void this.#loadFull(row);
+            }
+        } else {
+            const moved = stepPagerScroll(
+                data,
+                this.#scroll,
+                Math.max(5, Math.floor(this.#maxHeight() * 0.75)),
+                this.#lastTotalLines,
+            );
+
+            if (moved !== undefined) {
+                this.#scroll = moved.scroll;
+                this.#onRender();
             }
         }
     }

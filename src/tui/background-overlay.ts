@@ -74,21 +74,16 @@ export class BackgroundOverlay implements Component, Focusable {
 
         if (!res.ok) {
             this.#error = (res.error as Error).message;
-            this.#onRender();
+        } else {
+            this.#tasks = res.value.tasks ?? [];
+            this.#list.sync(this.#tasks, (task) => task.id);
 
-            return;
-        }
-
-        this.#tasks = res.value.tasks ?? [];
-        this.#list.sync(this.#tasks, (task) => task.id);
-
-        if (
-            this.#confirmStop !== undefined &&
-            !this.#tasks.some(
-                (task) => task.id === this.#confirmStop!.id && task.status === "running",
-            )
-        ) {
-            this.#confirmStop = undefined;
+            if (
+                this.#confirmStop !== undefined &&
+                !this.#tasks.some((t) => t.id === this.#confirmStop!.id && t.status === "running")
+            ) {
+                this.#confirmStop = undefined;
+            }
         }
 
         this.#onRender();
@@ -120,13 +115,11 @@ export class BackgroundOverlay implements Component, Focusable {
             return;
         }
 
-        if (res.ok) {
-            this.#outputText =
-                res.value.text.trim() === "" ? "(no output)" : res.value.text.trimEnd();
-        } else {
-            this.#outputText = `Error: ${(res.error as Error).message}`;
-        }
-
+        this.#outputText = res.ok
+            ? res.value.text.trim() === ""
+                ? "(no output)"
+                : res.value.text.trimEnd()
+            : `Error: ${(res.error as Error).message}`;
         this.#onRender();
     }
 
@@ -147,12 +140,10 @@ export class BackgroundOverlay implements Component, Focusable {
 
         if (!res.ok) {
             this.#onFlash(`Cannot stop task: ${(res.error as Error).message}`);
-
-            return;
+        } else {
+            this.#onFlash(`Stopped background task: ${label}`);
+            await this.#refresh();
         }
-
-        this.#onFlash(`Stopped background task: ${label}`);
-        await this.#refresh();
     }
 
     handleInput(data: string): void {

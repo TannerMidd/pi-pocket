@@ -59,6 +59,7 @@ function assertFiniteId(value: unknown): void {
     }
 }
 
+const UNCERTAIN_HTTP_STATUSES = new Set([0, 408, 502, 503, 504]);
 const SHELL_PREFIX_HINT =
     "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).";
 const PENDING_UPLOAD_HINT =
@@ -86,7 +87,7 @@ export class ScreenActions {
         this.#host.requestRender();
     }
 
-    #authRequiredMessage(verb: string): string {
+    #authMsg(verb: string): string {
         return this.#host.live.state.signIn
             ? `Sign in again before ${verb} (press r after logging in).`
             : "Waiting for authenticated session view…";
@@ -124,7 +125,7 @@ export class ScreenActions {
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
         const message = text.trim();
         const reason = !this.#host.live.isSessionAuthenticated(session)
-            ? this.#authRequiredMessage("sending")
+            ? this.#authMsg("sending")
             : isIncompleteShellPrefix(message)
               ? SHELL_PREFIX_HINT
               : slot.pendingUploads.length > 0 && !this.#isImmediateCommand(message)
@@ -149,15 +150,6 @@ export class ScreenActions {
         await this.#executeOperation(slot, op, { fromRetryQueue: false, clearEditorFirst: true });
     }
 
-    #baseOp(sessionId: number): {
-        sessionId: number;
-        requestId: string;
-        uncertain: boolean;
-        error: string;
-    } {
-        return { sessionId, requestId: randomUUID(), uncertain: false, error: "" };
-    }
-
     async send(text: string): Promise<void> {
         const session = this.#host.live.state.session;
 
@@ -170,7 +162,7 @@ export class ScreenActions {
         if (!this.#host.live.isSessionAuthenticated(session)) {
             this.#restoreDraftIfEmpty(slot, text);
 
-            return this.#flashAndRender(this.#authRequiredMessage("sending"));
+            return this.#flashAndRender(this.#authMsg("sending"));
         }
 
         const message = text.trim();
@@ -199,11 +191,12 @@ export class ScreenActions {
             return this.#flashAndRender(SHELL_PREFIX_HINT);
         }
 
+        const base = { sessionId: session, requestId: randomUUID(), uncertain: false, error: "" };
         const shell = parseShellCommand(message);
 
         if (shell !== null) {
             return this.#submitNew(slot, message, {
-                ...this.#baseOp(session),
+                ...base,
                 kind: "shell",
                 rawInput: message,
                 command: shell.command,
@@ -216,7 +209,7 @@ export class ScreenActions {
         if (parsed !== null && parsed.command.source === "extension") {
             if (parsed.command.extensionId !== undefined) {
                 await this.#submitNew(slot, message, {
-                    ...this.#baseOp(session),
+                    ...base,
                     kind: "extension",
                     rawInput: message,
                     commandName: parsed.command.name,
@@ -259,7 +252,7 @@ export class ScreenActions {
         const mode = this.#host.live.state.view?.live.busy === true ? slot.sendMode : undefined;
 
         await this.#submitNew(slot, message, {
-            ...this.#baseOp(session),
+            ...base,
             kind: "submit",
             text: message,
             ...(mode === undefined ? {} : { mode }),
@@ -288,7 +281,7 @@ export class ScreenActions {
         }
 
         const blocked = !this.#host.live.isSessionAuthenticated(session)
-            ? this.#authRequiredMessage("retrying")
+            ? this.#authMsg("retrying")
             : slot.sending
               ? "Wait for the current send to finish before retrying."
               : undefined;
@@ -427,7 +420,9 @@ export class ScreenActions {
 
         if (!res.ok) {
             const error = res.error;
-            const uncertain = error instanceof ApiError && error.status === 0;
+            // Finding 69: network errors (0) and gateway/timeout 5xx/408 leave commit outcome unknown; keep requestId.
+            const uncertain =
+                error instanceof ApiError && UNCERTAIN_HTTP_STATUSES.has(error.status);
             const errMsg = (error as Error).message;
             const failedOp: FailedOperation = {
                 ...op,
@@ -546,16 +541,17 @@ export class ScreenActions {
         allow: boolean,
         values?: Record<string, string>,
     ): Promise<void> {
-        if (this.#host.live.state.signIn || this.#answering.has(approval.id)) {
-            if (this.#host.live.state.signIn) {
-                this.#host.flash("Sign in again before answering approvals.");
-            }
+        const originSession = this.#host.live.state.session;
 
+        if (!this.#host.live.isSessionAuthenticated(originSession)) {
+            return this.#host.flash(this.#authMsg("answering approvals"));
+        }
+
+        if (this.#answering.has(approval.id)) {
             return;
         }
 
         const scope = this.#host.live.scope;
-        const originSession = this.#host.live.state.session;
         const focusGeneration = this.#host.getFocusGeneration();
         const pendingToken = this.#host.beginApprovalPending(approval.id);
 

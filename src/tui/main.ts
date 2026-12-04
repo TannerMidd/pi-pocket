@@ -153,7 +153,7 @@ async function run(
         ...(clipboardPolicy === undefined ? {} : { clipboardPolicy }),
         ...(Object.keys(keyOverrides).length === 0 ? {} : { keyOverrides }),
         resumeCommand: (id) => ({
-            argv: resumeArgv({
+            argv: buildResumeArgv({
                 onPath: found,
                 script: SCRIPT,
                 node: process.execPath,
@@ -188,6 +188,13 @@ async function run(
     process.on("SIGCONT", () => screen.resumed());
     screen.start(session);
     replayProbeLeftover(process.stdin, probe.leftover);
+}
+
+/** Build the OSC 7577 resume argv for a saved profile (finding 78: never serialize `--allow-insecure-http`). */
+export function buildResumeArgv(
+    options: Parameters<typeof resumeArgv>[0] & { allowInsecureHttp?: boolean | undefined },
+): string[] {
+    return resumeArgv(options);
 }
 
 /** Replay ordinary bytes typed during the startup status probe into `stdin` (finding 34). */

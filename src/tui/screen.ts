@@ -526,10 +526,10 @@ export class Screen {
             this.#focusGeneration++;
             resetScreenForIdentityChange(this.#refs, this.#mode);
         } else if (personId !== "" && this.#lastPersonId === "") {
-            if (!this.#hadAuthenticatedPerson && state.session !== undefined) {
-                this.#composer.rekeySession(
-                    this.#draftKey(state.session, ""),
-                    this.#draftKey(state.session, personId),
+            if (!this.#hadAuthenticatedPerson) {
+                this.#composer.rekeyPrefix(
+                    `${this.#live.client.base}\0\0`,
+                    `${this.#live.client.base}\0${personId}\0`,
                 );
             } else {
                 this.#composer.clearAllSlots();

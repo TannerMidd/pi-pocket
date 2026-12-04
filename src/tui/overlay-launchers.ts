@@ -300,8 +300,8 @@ export class OverlayLaunchers {
                         this.#host.overlays.closeTop();
                         void this.applyModel(session, model, thinkingLevel);
                     },
-                    onCancel: () => this.#host.overlays.closeTop(),
-                    onRender: () => this.#host.requestRender(),
+                    onCancel: this.#close,
+                    onRender: this.#render,
                     maxHeight: this.#listMaxHeight(8),
                 }),
             { width: "84%", minWidth: 36, maxHeight: "82%" },
@@ -488,7 +488,7 @@ export class OverlayLaunchers {
             abort: () => uploadScope.close(),
         });
         this.#host.flash(`Uploading ${fullPath}…`);
-        this.#host.requestRender();
+        this.#render();
 
         const res = await uploadScope.run(
             readLocalFileBounded(fullPath, {
@@ -541,8 +541,8 @@ export class OverlayLaunchers {
                         this.#host.overlays.closeAll();
                         this.#host.openSession(agent.conversationId);
                     },
-                    onClose: () => this.#host.overlays.closeTop(),
-                    onRender: () => this.#host.requestRender(),
+                    onClose: this.#close,
+                    onRender: this.#render,
                     onSelectionVanished: () =>
                         this.#host.flash(
                             "Subagents changed; press again to act on the highlighted agent.",
@@ -565,8 +565,8 @@ export class OverlayLaunchers {
                     this.#host.overlays.closeAll();
                     this.#host.openSession(agent.conversationId);
                 },
-                onClose: () => this.#host.overlays.closeTop(),
-                onRender: () => this.#host.requestRender(),
+                onClose: this.#close,
+                onRender: this.#render,
                 maxHeight: this.#listMaxHeight(6),
             }),
             { width: "92%", minWidth: 36, maxHeight: "88%" },
@@ -588,8 +588,8 @@ export class OverlayLaunchers {
                     client: this.#host.live.client,
                     session,
                     scope,
-                    onClose: () => this.#host.overlays.closeTop(),
-                    onRender: () => this.#host.requestRender(),
+                    onClose: this.#close,
+                    onRender: this.#render,
                     onFlash: (msg) => this.#host.flash(msg),
                     maxHeight: this.#listMaxHeight(6),
                 }),

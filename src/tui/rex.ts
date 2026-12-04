@@ -228,14 +228,13 @@ export function resumeArgv(options: {
     session: number | undefined;
     /** Optional explicit non-secret mouse override to preserve across Rex resume (finding 34). */
     mouseOverride?: boolean | undefined;
-    /** Optional non-secret insecure-HTTP override to preserve across Rex resume (finding 34). */
-    allowInsecureHttp?: boolean | undefined;
     /** Optional explicit non-secret clipboard policy to preserve across Rex resume (finding 57). */
     clipboardPolicy?: "terminal" | "native" | "both" | "off" | undefined;
 }): string[] {
     const program =
         options.onPath === options.script ? ["pocket-tui"] : [options.node, options.script];
 
+    // Finding 78: never serialize `--allow-insecure-http` into resume argv; resume re-evaluates profile.json consent.
     return [
         ...program,
         "--url",
@@ -246,7 +245,6 @@ export function resumeArgv(options: {
             : options.mouseOverride === false
               ? ["--no-mouse"]
               : []),
-        ...(options.allowInsecureHttp === true ? ["--allow-insecure-http"] : []),
         ...(options.clipboardPolicy === undefined ? [] : ["--clipboard", options.clipboardPolicy]),
     ];
 }

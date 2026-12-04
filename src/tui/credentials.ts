@@ -48,16 +48,21 @@ type ProfileData = {
     insecureHttpOrigins?: Record<string, { allowedAt: number }>;
 };
 
-/** Verify that `dir` is a private, non-symlink directory owned by the current user (POSIX). */
-function verifyPrivateDir(dir: string): void {
-    const stat = lstatSync(dir);
+/** Verify that `path` is a private, non-symlink directory or regular file owned by the current user (POSIX). */
+function verifyPrivatePath(path: string, kind: "dir" | "file"): void {
+    const stat = lstatSync(path);
+    const label = kind === "dir" ? "directory" : "file";
 
     if (stat.isSymbolicLink()) {
-        throw new Error(`Refusing to use symlinked credentials directory: ${dir}`);
+        throw new Error(`Refusing to use symlinked credentials ${label}: ${path}`);
     }
 
-    if (!stat.isDirectory()) {
-        throw new Error(`Credentials directory path is not a directory: ${dir}`);
+    if (kind === "dir" ? !stat.isDirectory() : !stat.isFile()) {
+        throw new Error(
+            kind === "dir"
+                ? `Credentials directory path is not a directory: ${path}`
+                : `Credentials path is not a regular file: ${path}`,
+        );
     }
 
     if (process.platform === "win32") {
@@ -65,40 +70,20 @@ function verifyPrivateDir(dir: string): void {
     }
 
     if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
-        throw new Error(`Credentials directory ${dir} is not owned by the current user.`);
+        throw new Error(`Credentials ${label} ${path} is not owned by the current user.`);
     }
 
     if ((stat.mode & 0o077) !== 0) {
         throw new Error(
-            `Credentials directory ${dir} is accessible by group or others. Run: chmod 700 ${dir}`,
+            kind === "dir"
+                ? `Credentials directory ${path} is accessible by group or others. Run: chmod 700 ${path}`
+                : `${path} can be read by others. Run: chmod 600 ${path}`,
         );
     }
 }
 
-/** Verify that an existing credentials file is a private, non-symlink regular file owned by the current user (POSIX). */
-function verifyPrivateFile(file: string): void {
-    const stat = lstatSync(file);
-
-    if (stat.isSymbolicLink()) {
-        throw new Error(`Refusing to use symlinked credentials file: ${file}`);
-    }
-
-    if (!stat.isFile()) {
-        throw new Error(`Credentials path is not a regular file: ${file}`);
-    }
-
-    if (process.platform === "win32") {
-        return;
-    }
-
-    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
-        throw new Error(`Credentials file ${file} is not owned by the current user.`);
-    }
-
-    if ((stat.mode & 0o077) !== 0) {
-        throw new Error(`${file} can be read by others. Run: chmod 600 ${file}`);
-    }
-}
+const verifyPrivateDir = (dir: string) => verifyPrivatePath(dir, "dir");
+const verifyPrivateFile = (file: string) => verifyPrivatePath(file, "file");
 
 function read(file: string): Saved {
     const dir = dirname(file);
@@ -115,7 +100,7 @@ function read(file: string): Saved {
     return { servers: data.servers ?? {}, ...(data.last === undefined ? {} : { last: data.last }) };
 }
 
-function write(file: string, data: Saved): void {
+function writePrivateJson(file: string, tempPrefix: string, data: unknown): void {
     const dir = dirname(file);
 
     if (!existsSync(dir)) {
@@ -130,7 +115,7 @@ function write(file: string, data: Saved): void {
 
     const temporary = join(
         dir,
-        `.credentials.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+        `.${tempPrefix}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
     );
     const payload = `${JSON.stringify(data, null, 4)}\n`;
     const flags =
@@ -142,7 +127,7 @@ function write(file: string, data: Saved): void {
     let fd: number | undefined;
 
     try {
-        // Exclusive creation with mode 0600 guarantees the secret is never written into a pre-existing or shared file.
+        // Exclusive creation with mode 0600 guarantees the file is never written into a pre-existing or shared file.
         fd = openSync(temporary, flags, 0o600);
         writeFileSync(fd, payload, "utf8");
         fsyncSync(fd);
@@ -191,7 +176,7 @@ export function saveToken(url: string, token: string, file = credentialsFile()):
 
     data.servers[key] = { token, savedAt: Date.now() };
     data.last = key;
-    write(file, data);
+    writePrivateJson(file, "credentials", data);
 }
 
 /** Forget the token for `url`. True when there was one. */
@@ -209,7 +194,7 @@ export function forgetToken(url: string, file = credentialsFile()): boolean {
         delete data.last;
     }
 
-    write(file, data);
+    writePrivateJson(file, "credentials", data);
 
     return true;
 }
@@ -229,6 +214,7 @@ function readProfile(file: string): ProfileData {
 
         return {
             ...(parsed.insecureHttpOrigins !== undefined &&
+            parsed.insecureHttpOrigins !== null &&
             typeof parsed.insecureHttpOrigins === "object" &&
             !Array.isArray(parsed.insecureHttpOrigins)
                 ? { insecureHttpOrigins: parsed.insecureHttpOrigins }
@@ -239,59 +225,19 @@ function readProfile(file: string): ProfileData {
     }
 }
 
-function writeProfile(file: string, data: ProfileData): void {
-    const dir = dirname(file);
-
-    if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
+function isValidHttpConsent(record: unknown): boolean {
+    if (record === null || typeof record !== "object" || Array.isArray(record)) {
+        return false;
     }
 
-    verifyPrivateDir(dir);
+    const { allowedAt } = record as { allowedAt?: unknown };
 
-    if (existsSync(file)) {
-        verifyPrivateFile(file);
-    }
-
-    const temporary = join(dir, `.profile.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
-    const payload = `${JSON.stringify(data, null, 4)}\n`;
-    const flags =
-        constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_EXCL |
-        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
-
-    let fd: number | undefined;
-
-    try {
-        fd = openSync(temporary, flags, 0o600);
-        writeFileSync(fd, payload, "utf8");
-        fsyncSync(fd);
-        closeSync(fd);
-        fd = undefined;
-        renameSync(temporary, file);
-    } catch (error) {
-        if (fd !== undefined) {
-            try {
-                closeSync(fd);
-            } catch {
-                // Best-effort close.
-            }
-        }
-
-        try {
-            unlinkSync(temporary);
-        } catch {
-            // Best-effort temp cleanup.
-        }
-
-        throw error;
-    }
+    return typeof allowedAt === "number" && Number.isFinite(allowedAt) && allowedAt > 0;
 }
 
 /**
  * Whether explicit `--allow-insecure-http` consent was stored for `url`'s canonical origin in the non-secret
- * profile (finding 45: enables Rex resume of an explicitly consented HTTP origin without weakening the default
- * for any other origin or putting secrets in OSC 7577).
+ * profile (findings 45 & 74: requires a valid grant object with positive `allowedAt`; fails closed otherwise).
  */
 export function isInsecureHttpAllowedForOrigin(url: string, file = profileFile()): boolean {
     let key: string;
@@ -309,7 +255,7 @@ export function isInsecureHttpAllowedForOrigin(url: string, file = profileFile()
     }
 
     try {
-        return readProfile(file).insecureHttpOrigins?.[key] !== undefined;
+        return isValidHttpConsent(readProfile(file).insecureHttpOrigins?.[key]);
     } catch {
         return false;
     }
@@ -327,7 +273,7 @@ export function allowInsecureHttpForOrigin(url: string, file = profileFile()): v
     const origins = { ...(data.insecureHttpOrigins ?? {}) };
 
     origins[parsed.origin] = { allowedAt: Date.now() };
-    writeProfile(file, { ...data, insecureHttpOrigins: origins });
+    writePrivateJson(file, "profile", { ...data, insecureHttpOrigins: origins });
 }
 
 /** Remove stored insecure-HTTP consent for `url`'s canonical origin (called on logout). */
@@ -353,7 +299,7 @@ export function forgetInsecureHttpForOrigin(url: string, file = profileFile()): 
     const origins = { ...data.insecureHttpOrigins };
 
     delete origins[key];
-    writeProfile(file, { ...data, insecureHttpOrigins: origins });
+    writePrivateJson(file, "profile", { ...data, insecureHttpOrigins: origins });
 
     return true;
 }

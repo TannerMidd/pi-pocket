@@ -215,8 +215,7 @@ export class SessionController {
 
             if (
                 !scope.alive ||
-                view === undefined ||
-                view.id !== sessionId ||
+                view?.id !== sessionId ||
                 this.#hooks.getScrollSeq() !== expectedScrollSeq
             ) {
                 if (scope.alive) {
@@ -236,11 +235,13 @@ export class SessionController {
                 break;
             }
 
-            const before = view.order[start]!;
             const res = await scope.run(
-                this.#live.client.loadEarlier(sessionId, before, 80, scope.signal) as Promise<
-                    ClientEntry[]
-                >,
+                this.#live.client.loadEarlier(
+                    sessionId,
+                    view.order[start]!,
+                    80,
+                    scope.signal,
+                ) as Promise<ClientEntry[]>,
             );
 
             if (res === undefined) {
@@ -263,7 +264,7 @@ export class SessionController {
 
             const fresh = this.#live.state.view;
 
-            if (fresh === undefined || fresh.id !== sessionId) {
+            if (fresh?.id !== sessionId) {
                 s.loadingEarlierSession = undefined;
 
                 return;
@@ -277,15 +278,10 @@ export class SessionController {
         s.loadingEarlierSession = undefined;
         const finalView = this.#live.state.view;
 
-        if (
-            finalView !== undefined &&
-            finalView.id === sessionId &&
-            this.#hooks.getScrollSeq() === expectedScrollSeq
-        ) {
+        if (finalView?.id === sessionId && this.#hooks.getScrollSeq() === expectedScrollSeq) {
             if (finalView.entries.has(targetId)) {
                 this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
             } else {
-                // Finding 17: stop with an explicit recoverable outcome when the target wasn't reached in budget.
                 this.#hooks.anchorScroll(0);
                 this.#hooks.flash(
                     pagesLoaded > 0

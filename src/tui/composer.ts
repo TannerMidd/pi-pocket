@@ -222,31 +222,33 @@ export class Composer {
     }
 
     /**
-     * Re-key an initial pre-hello slot in place so edits, typing indicators, and any in-flight operations keep
-     * the exact same slot object (findings 38 & 44).
+     * Re-key all initial pre-hello anonymous slots in place so drafts typed across sessions before first hello
+     * survive login without losing slot identity (findings 38, 44 & 73).
      */
-    rekeySession(oldKey: string, newKey: string): void {
-        if (oldKey === newKey) {
+    rekeyPrefix(oldPrefix: string, newPrefix: string): void {
+        if (oldPrefix === newPrefix) {
             return;
         }
 
-        const existingOld = this.#slots.get(oldKey);
-
-        if (existingOld === undefined || this.#slots.has(newKey)) {
-            if (this.#activeKey === oldKey) {
-                this.selectSession(newKey);
+        for (const [key, slot] of [...this.#slots.entries()]) {
+            if (!key.startsWith(oldPrefix) || slot.disposed) {
+                continue;
             }
 
-            return;
-        }
+            const nextKey = `${newPrefix}${key.slice(oldPrefix.length)}`;
 
-        this.#slots.delete(oldKey);
-        existingOld.key = newKey;
-        this.#slots.set(newKey, existingOld);
+            if (this.#slots.has(nextKey)) {
+                continue;
+            }
 
-        if (this.#activeKey === oldKey || this.#activeSlot === existingOld) {
-            this.#activeKey = newKey;
-            this.#activeSlot = existingOld;
+            this.#slots.delete(key);
+            slot.key = nextKey;
+            this.#slots.set(nextKey, slot);
+
+            if (this.#activeKey === key || this.#activeSlot === slot) {
+                this.#activeKey = nextKey;
+                this.#activeSlot = slot;
+            }
         }
     }
 
