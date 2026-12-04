@@ -874,6 +874,11 @@ addEventListener("keydown", (event) => {
             event.preventDefault();
 
             if (session) {
+                // Where Option+digit types another sign, the box cannot take the next one: leave it unfocused.
+                if (event.key !== OPTION_DIGITS[Number(digit[1]) - 1]) {
+                    openingByAlt(session.id);
+                }
+
                 navigate(session.id);
             }
 

@@ -428,7 +428,7 @@ test("Mac Option digits switch sessions without taking ordinary text", real, asy
     );
     await opened(first);
     await tab.run(`document.querySelector("#button").focus(); return "null"`);
-    await tab.page.press("Alt+2");
+    await option(2, "™");
     await opened(second);
     await focused();
     await tab.run(`document.querySelector("#button").focus(); return "null"`);
@@ -445,15 +445,27 @@ test("Mac Option digits switch sessions without taking ordinary text", real, asy
         addEventListener("keydown", () => document.querySelector("#outside").focus(), { once: true });
         return "null";
     `);
-    await tab.page.press("Alt+2");
+    await option(2, "™");
     await opened(second);
     await frames();
     assert.equal(await tab.run(`return JSON.stringify(document.activeElement.id)`), "outside");
+    // Where Option digits type other signs (Italian `«` and `“`), the box stays unfocused, so the next one switches.
+    await tab.run(`document.querySelector("#button").focus(); return "null"`);
+    await option(1, "«");
+    await opened(first);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "another layout's Option digit leaves the box unfocused",
+    );
+    await option(2, "“");
+    await opened(second);
     await tab.page.setViewport(VIEWPORTS.mobile);
     await tab.page.navigate(`${base}/s/${first}`);
     await opened(first);
     await tab.run(`document.body.tabIndex = -1; document.body.focus(); return "null"`);
-    await tab.page.press("Alt+2");
+    await option(2, "™");
     await opened(second);
     await frames();
     assert.equal(
