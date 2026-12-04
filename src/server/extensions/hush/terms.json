@@ -2,10 +2,9 @@
     "version": 1,
     "note": "In-house terms that Hush's term biasing boosts, as token ids of the Moonshine Base tokenizer (hush-models 0.3.x): the engine keeps a term only when the model's tokenizer decodes its ids to its text. startIds: the first tokens that get the start bonus (rare in English). confusable: the term is also an everyday word, so its tokens get the bonus only close to the best logit. everyday: a term followed by one of the words in before is the everyday word (\"PiP install\" is \"pip install\").",
     "startIds": [
-        775, 1010, 1014, 1530, 1879, 2233, 2448, 2726, 3323, 3450, 4122, 4546, 4673, 4721, 5167,
-        5244, 5307, 5459, 5664, 5920, 6313, 6507, 6732, 7362, 8565, 9024, 9665, 9699, 10726, 10926,
-        12089, 12480, 13352, 15170, 19108, 20377, 21762, 22343, 23299, 23649, 24994, 25492, 25781,
-        28330, 28547
+        775, 1010, 1014, 1879, 2233, 2448, 3323, 3450, 4122, 4546, 4673, 4721, 5167, 5244, 5459,
+        5664, 5920, 6313, 6507, 6732, 7362, 8565, 9024, 9699, 10726, 10926, 12089, 12480, 15170,
+        19108, 20377, 21762, 22343, 23299, 23649, 24994, 25492, 25781, 28330, 28547
     ],
     "terms": [
         {
@@ -163,16 +162,6 @@
             "ids": [28547, 4867]
         },
         {
-            "text": "Tanner's",
-            "ids": [323, 7310, 29915, 29879],
-            "confusable": true
-        },
-        {
-            "text": "Tanner",
-            "ids": [323, 7310],
-            "confusable": true
-        },
-        {
             "text": "Discord",
             "ids": [8565, 536],
             "confusable": true
@@ -181,22 +170,6 @@
             "text": "Discord's",
             "ids": [8565, 536, 29915, 29879],
             "confusable": true
-        },
-        {
-            "text": "Omarchy's",
-            "ids": [13352, 12040, 29915, 29879]
-        },
-        {
-            "text": "Omarchy",
-            "ids": [13352, 12040]
-        },
-        {
-            "text": "Hyprland",
-            "ids": [9665, 558, 1049]
-        },
-        {
-            "text": "Hyprland's",
-            "ids": [9665, 558, 1049, 29915, 29879]
         },
         {
             "text": "npm",
@@ -355,14 +328,6 @@
             "ids": [15170, 2172]
         },
         {
-            "text": "Colab's",
-            "ids": [1530, 370, 29915, 29879]
-        },
-        {
-            "text": "Colab",
-            "ids": [1530, 370]
-        },
-        {
             "text": "ONNX",
             "ids": [6732, 29940, 29990]
         },
@@ -397,38 +362,6 @@
         {
             "text": "Tokyo Night",
             "ids": [20377, 11554]
-        },
-        {
-            "text": "Waybar's",
-            "ids": [5307, 1646, 29915, 29879]
-        },
-        {
-            "text": "Waybar",
-            "ids": [5307, 1646]
-        },
-        {
-            "text": "Kokoro",
-            "ids": [476, 554, 5801]
-        },
-        {
-            "text": "Kokoro's",
-            "ids": [476, 554, 5801, 29915, 29879]
-        },
-        {
-            "text": "deslop",
-            "ids": [553, 4757]
-        },
-        {
-            "text": "deslop's",
-            "ids": [553, 4757, 29915, 29879]
-        },
-        {
-            "text": "Deslop's",
-            "ids": [2726, 4757, 29915, 29879]
-        },
-        {
-            "text": "Deslop",
-            "ids": [2726, 4757]
         },
         {
             "text": "TypeScript",

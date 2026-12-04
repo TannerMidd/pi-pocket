@@ -242,6 +242,23 @@ test("terms.json is a list of token ids, and a model whose tokenizer decodes the
         );
     }
 
+    for (const text of [
+        "Tanner",
+        "Omarchy",
+        "Hyprland",
+        "Waybar",
+        "Colab",
+        "Kokoro",
+        "deslop",
+        "Deslop",
+    ]) {
+        assert.equal(
+            list.terms.some((term) => term.text === text),
+            false,
+            `${text} is not in the default list`,
+        );
+    }
+
     // A vocabulary of a few pieces decodes none of the ids to its term: no bias, and no error.
     const small = createTokenizer({
         pieces: ["<unk>", "<s>", "</s>", "a"],
