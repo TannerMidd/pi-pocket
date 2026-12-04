@@ -3,8 +3,9 @@
 // turns on Spoken replies. Its state lives here, not in the sheet: closing the sheet leaves the setup going, and the
 // downloads go on on the server even when this tab closes. The sheet is `sheets/models.js`.
 import { browserModuleState } from "./extension-ui.js";
+import { safeMode } from "./safe-mode.js";
 import { speechAvailable } from "./speech.js";
-import { api, store } from "./store.js";
+import { api, onExtensionEvent, store } from "./store.js";
 import { setPrefs } from "./theme.js";
 import { moduleDictationAvailable } from "./voice.js";
 
@@ -19,6 +20,10 @@ export const LOCAL_CLASSIFIER = "local/pulse-nano";
 const LOAD_MS = 20_000;
 /** How often a download's status is read while it runs. */
 const POLL_MS = 1000;
+/** How long a download's status may fail to come (the server restarting, a network blip) before the step gives up. */
+const LOST_MS = 30_000;
+/** The longest a setup is followed: the server stops one at 10 minutes. */
+const SETUP_MS = 12 * 60_000;
 
 /** Extension modules on (true) or off (false) by file, from `GET /api/extensions`; null until read. */
 let enabled = null;
@@ -39,6 +44,12 @@ let timer = null;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function changed() {
+    // A failure of Get assistant ready that is mended since (its card's Retry, another tab) is no longer one.
+    if (run?.active === false && run.failed !== null && statuses[run.failed]?.state === "ready") {
+        run.failed = null;
+        run.error = null;
+    }
+
     revision++;
 
     for (const listener of listeners) {
@@ -88,14 +99,21 @@ async function readStatus(id) {
     try {
         statuses[id] = await api(`x/${module}/status`);
     } catch (error) {
-        statuses[id] =
-            error?.status === 404
-                ? { state: enabled?.[file] ? "hidden" : "off" }
-                : { state: "error", detail: error?.message ?? String(error) };
+        // The owner may use every route: theirs is a module just turned off. Anyone else may not use it.
+        if (error?.status === 404) {
+            statuses[id] = { state: enabled?.[file] && !owner() ? "hidden" : "off" };
+        } else if (!transient(error) || statuses[id] === null) {
+            statuses[id] = { state: "error", detail: error?.message ?? String(error) };
+        }
+
+        // A blip keeps the status shown: the next read says more.
     }
 
     return statuses[id];
 }
+
+/** A failed read that a moment later may not fail: no answer, or the server restarting. */
+const transient = (error) => error?.status === 0 || error?.status >= 500;
 
 /** Read the modules' switches and both extension models' status again. */
 export async function refreshModels() {
@@ -150,6 +168,21 @@ export function watchModels() {
     };
 }
 
+// Each model's own status event, sent to every tab that may see it as its setup goes: another tab, or another owner,
+// shows the same download as it happens.
+const MODULE_IDS = Object.fromEntries(
+    Object.entries(EXTENSION_MODELS).map(([id, { module }]) => [module, id]),
+);
+
+onExtensionEvent(({ module, event, data }) => {
+    const id = MODULE_IDS[module];
+
+    if (id !== undefined && event === "status" && typeof data?.state === "string") {
+        statuses[id] = data;
+        changed();
+    }
+});
+
 // The server says again which browser modules this person loads after a module goes on or off: read the switches again.
 let lastUi = store.state.server?.ui;
 
@@ -188,10 +221,23 @@ async function waitFor(check, ms, message) {
 
 /**
  * Turn an extension model on, wait until its routes answer and its browser module loaded, start its download when its
- * model is missing or failed, and follow it to its end. Safe to call again: each part that is done is left as it is.
- * `phase` hears each step: enabling, loading, downloading, done.
+ * model is missing or failed (or, with `update`, out of date), and follow it to its end. Safe to call again: each part
+ * that is done is left as it is. `phase` hears each step: enabling, loading, downloading, done.
  */
-async function setUpExtensionModel(id, phase = () => {}) {
+async function setUpExtensionModel(id, phase = () => {}, options = {}) {
+    try {
+        return await setUpOnce(id, phase, options);
+    } catch (error) {
+        // Its routes went part-way: another tab, or another owner, turned it off.
+        if (error?.status === 404) {
+            throw new Error(`${EXTENSION_MODELS[id].name} was turned off during setup.`);
+        }
+
+        throw error;
+    }
+}
+
+async function setUpOnce(id, phase, { update = false }) {
     const { file, module, name } = EXTENSION_MODELS[id];
 
     phase("enabling");
@@ -231,7 +277,7 @@ async function setUpExtensionModel(id, phase = () => {}) {
                 throw new Error(`${name} did not load in this browser: ${here.error}`);
             }
 
-            return here !== undefined && here.status !== "loading" ? true : null;
+            return safeMode() || (here !== undefined && here.status !== "loading") ? true : null;
         },
         LOAD_MS,
         null,
@@ -243,29 +289,83 @@ async function setUpExtensionModel(id, phase = () => {}) {
         throw new Error(status.detail);
     }
 
-    if (status.state === "missing" || status.state === "failed") {
+    const updating = status.state === "ready" && status.updateAvailable === true && update;
+
+    if (status.state === "missing" || status.state === "failed" || updating) {
         phase("downloading");
         status = await api(`x/${module}/setup`, {});
         statuses[id] = status;
         changed();
     }
 
-    while (status.state === "installing") {
-        phase("downloading");
-        await sleep(POLL_MS);
-        status = await api(`x/${module}/status`);
-        statuses[id] = status;
-        changed();
-    }
+    status = await follow(id, status, phase);
 
     if (status.state !== "ready") {
         throw new Error(status.detail);
+    }
+
+    // A failed update leaves the model before it working, and says so in `updateError`.
+    if (updating && status.updateError) {
+        throw new Error(`Update failed: ${status.updateError}`);
     }
 
     phase("done");
 
     return status;
 }
+
+/**
+ * Follow a download to its end. A status that does not come for a while (the server restarting, a network blip) is
+ * waited for; a module turned off, a download gone (the server restarted), and one that never ends say so.
+ */
+async function follow(id, first, phase) {
+    const { module, name } = EXTENSION_MODELS[id];
+    const started = Date.now();
+    let status = first;
+    let heard = Date.now();
+
+    while (status.state === "installing") {
+        phase("downloading");
+        await sleep(POLL_MS);
+
+        if (Date.now() - started > SETUP_MS) {
+            throw new Error(`${name}'s setup did not end in 12 minutes. Try again.`);
+        }
+
+        let next;
+
+        try {
+            next = await api(`x/${module}/status`);
+        } catch (error) {
+            if (error?.status === 404) {
+                throw new Error(`${name} was turned off during setup.`);
+            }
+
+            if (transient(error) && Date.now() - heard < LOST_MS) {
+                continue;
+            }
+
+            throw error;
+        }
+
+        heard = Date.now();
+        status = next;
+        statuses[id] = status;
+        changed();
+    }
+
+    if (status.state === "missing" && first.state === "installing") {
+        throw new Error(
+            `${name}'s download stopped before it finished: the server may have restarted. Try again.`,
+        );
+    }
+
+    return status;
+}
+
+/** Whether this tab runs the model's browser module: not in safe mode, nor one that failed. */
+export const loadsHere = (id) =>
+    !safeMode() && browserModuleState(EXTENSION_MODELS[id].module)?.status === "ready";
 
 /**
  * Get assistant ready: Hush, then (with `spoken`) Pippen voice and Spoken replies, in order. Owner only. Running it
@@ -294,15 +394,22 @@ export async function getAssistantReady({ spoken }) {
 
     try {
         await setUpExtensionModel("hush", step("hush"));
-        // The mic is Hush's once its browser module heard that the model is ready.
-        await waitFor(() => moduleDictationAvailable() || null, 10_000, null);
+
+        // The mic is Hush's once its browser module heard that the model is ready; a tab in safe mode has none.
+        if (loadsHere("hush")) {
+            await waitFor(() => moduleDictationAvailable() || null, 10_000, null);
+        }
 
         if (spoken) {
             at = "pippen";
             await setUpExtensionModel("pippen", step("pippen"));
             at = "speak";
             step("speak")("enabling");
-            await waitFor(() => speechAvailable() || null, 10_000, null);
+
+            if (loadsHere("pippen")) {
+                await waitFor(() => speechAvailable() || null, 10_000, null);
+            }
+
             setPrefs({ assistantSpeak: true });
             step("speak")("done");
         }
@@ -325,6 +432,13 @@ async function cardAction(id, work) {
 
     busy[id] = true;
     errors[id] = null;
+
+    // The card's own setup takes the place of a failed Get assistant ready's step for the same model.
+    if (run?.active === false && run.failed === id) {
+        run.failed = null;
+        run.error = null;
+    }
+
     changed();
 
     try {
@@ -339,16 +453,7 @@ async function cardAction(id, work) {
 
 /** Set up, retry, or update one extension model from its card. */
 export const setUpModel = (id) =>
-    cardAction(id, async () => {
-        const status = statuses[id];
-
-        // An update: the model is there, and its setup replaces it.
-        if (status?.state === "ready" && status.updateAvailable) {
-            await api(`x/${EXTENSION_MODELS[id].module}/setup`, {});
-        }
-
-        await setUpExtensionModel(id);
-    });
+    cardAction(id, () => setUpExtensionModel(id, () => {}, { update: true }));
 
 /** Delete an extension model's files; the module stays on. */
 export const removeModel = (id) =>

@@ -4,11 +4,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { openAssistant } from "../assistant-mode.js";
 import { shortcutKeys } from "../assistant-shortcut.js";
+import { useBack } from "../back.js";
 import { pipAvailable } from "../pip.js";
+import { safeMode } from "../safe-mode.js";
 import {
     downloadProgress,
     EXTENSION_MODELS,
     getAssistantReady,
+    loadsHere,
     LOCAL_CLASSIFIER,
     modelsState,
     removeModel,
@@ -25,6 +28,7 @@ import { speechAvailable, unlockSpeech } from "../speech.js";
 import { closeSheet, openSheet, store } from "../store.js";
 import { prefs, setPrefs } from "../theme.js";
 import { html, Icon, Loader, Sheet, Switch } from "../ui.js";
+import { moduleDictationAvailable } from "../voice.js";
 
 /** Paths the app's icon set has not got, on its 24-unit grid. */
 const PATHS = {
@@ -46,6 +50,22 @@ const ABOUT =
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
 const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
 const NEEDS_VOICE = "Needs Pippen voice. Your setting.";
+const NOT_HERE_SAFE =
+    "Dictation is set up on the server, but this tab is in safe mode, with extensions' browser parts off: open Pi Pocket without ?noext=1 to talk here.";
+const NOT_HERE_YET =
+    "Dictation is set up on the server, but this tab has not loaded Hush yet: reload the page to talk here.";
+const HIDDEN_WORDS =
+    "Hush is for the owner and the people who can send messages here; you can view only.";
+const PULSE_DOES =
+    "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. Images and custom schemas still need a cloud classifier.";
+const PI_OFF =
+    "Off in Pi's own settings (~/.pi/lancet-guard.json), so it does not run here either.";
+
+/** Pulse Nano set up but not in use: which classifier the features use now, if any. */
+const chooseWords = (chosen) =>
+    chosen
+        ? `The features use ${chosen} now: Use as classifier puts Pulse Nano in its place.`
+        : "Set up, but no classifier is chosen: Use as classifier turns it on.";
 const CAN_CLOSE = "You can close this sheet; setup goes on.";
 const NO_PIP = "Assistant mode also needs PiP, which is off here: turn it on in Menu → Extensions.";
 const NOT_YOURS =
@@ -58,6 +78,12 @@ const GUARD_OFF =
     "bash, background, write, and edit calls run without its check in every session here until it is on again.";
 const PIPPEN_CREDIT =
     "ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (about 38 MB) on the CPU. Its weights and tokenizer are licensed under CC-BY-4.0, derived from Kyutai's pocket-tts-without-voice-cloning and the Mimi decoder, fine-tuned on synthetic Pippen speech only: no real human voice was recorded or cloned. It comes from the TannerMidd/pippen-voice release on GitHub, checked against pinned SHA-256 sums.";
+/** A setup's failure in words: the server's own, but a timeout says how long it ran. */
+const failureText = (detail) =>
+    /aborted due to timeout/i.test(detail ?? "")
+        ? "Setup failed: the download ran past the server's 10-minute limit. Try again."
+        : detail;
+
 /** Each state's chip: its tone, icon, and word. */
 const CHIPS = {
     loading: ["", "dot", "Checking"],
@@ -127,7 +153,12 @@ function Progress({ name, line, percent = null }) {
 function Confirm({ text, title, yes, onYes, onNo }) {
     const ref = useRef(null);
 
-    // Focus moves into the question, and back to the button that asked it when the question goes.
+    // Back (Android's, or the browser's) answers no, as Esc does.
+    useBack(true, onNo);
+
+    // Focus moves into the question, and back to the button that asked it when the question goes. That button may be
+    // gone (Remove) or off while its action runs (Remove, Guard on): then the card's first control that takes focus,
+    // else its name.
     useLayoutEffect(() => {
         const trigger = document.activeElement;
         const box = ref.current?.closest(".models-confirm");
@@ -139,10 +170,15 @@ function Confirm({ text, title, yes, onYes, onNo }) {
             const active = document.activeElement;
 
             if (active === null || active === document.body || box?.contains(active)) {
-                // Remove took the button away: the card's first button has focus instead.
-                requestAnimationFrame(() =>
-                    (trigger?.isConnected ? trigger : card?.querySelector("button"))?.focus(),
-                );
+                requestAnimationFrame(() => {
+                    const usable = (node) => node?.isConnected && !node.disabled;
+                    const target = usable(trigger)
+                        ? trigger
+                        : ([...(card?.querySelectorAll("button") ?? [])].find(usable) ??
+                          card?.querySelector("h4"));
+
+                    target?.focus();
+                });
             }
         };
     }, []);
@@ -202,7 +238,7 @@ function ModelCard({
                 <${ModelIcon} name=${kind === "locked" ? "lock" : icon} />
             </span>
             <div class="models-card-title">
-                <h4 id=${`model-${id}-name`}>${name}</h4>
+                <h4 id=${`model-${id}-name`} tabindex="-1">${name}</h4>
                 ${tag && html`<span class="models-tag">${tag}</span>`}
                 <${Chip} kind=${kind} id=${id} />
             </div>
@@ -374,7 +410,14 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
         }
         note=${note}
         noteWarn=${kind === "update"}
-        error=${errors[id] ?? (kind === "failed" ? status?.detail : null)}
+        error=${
+            errors[id] ??
+            (kind === "failed"
+                ? failureText(status?.detail)
+                : status?.updateError
+                  ? `Update failed: ${failureText(status.updateError)}`
+                  : null)
+        }
         credit=${id === "pippen" ? PIPPEN_CREDIT : null}
         confirm=${
             asking &&
@@ -398,8 +441,8 @@ function PulseCard({ owner, confirm, setConfirm }) {
     const { busy, errors } = modelsState();
     const status = owner ? store.state.server?.localClassifier : undefined;
     const name = "Pulse Nano";
-    const does =
-        "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening.";
+    const does = PULSE_DOES;
+    const chosen = store.state.server?.classifierModel ?? null;
 
     if (status === undefined) {
         return html`<${ModelCard}
@@ -431,7 +474,7 @@ function PulseCard({ owner, confirm, setConfirm }) {
         kind=${kind}
         facts=${[
             ["Version", status.version ? `v${status.version}` : ""],
-            [ready ? "On disk" : "Size", ready ? `${status.sizeMb} MB` : "≈123 MB"],
+            [ready ? "On disk" : "Size", ready ? `${status.sizeMb ?? 123} MB` : "≈123 MB"],
             ["Runs on", "CPU"],
         ]}
         progress=${kind === "installing" && { line: status.detail }}
@@ -441,11 +484,11 @@ function PulseCard({ owner, confirm, setConfirm }) {
                 : kind === "missing" || kind === "unavailable"
                   ? status.detail
                   : ready && !used
-                    ? "Set up, but not the classifier the features use: switch it on to use it."
+                    ? chooseWords(chosen)
                     : null
         }
         noteWarn=${kind === "update"}
-        error=${errors.pulse ?? (kind === "failed" ? status.detail : null)}
+        error=${errors.pulse ?? (kind === "failed" ? failureText(status.detail) : null)}
         confirm=${
             asking &&
             html`<${Confirm}
@@ -509,7 +552,11 @@ function PulseCard({ owner, confirm, setConfirm }) {
     />`;
 }
 
-/** LANCET Guard: set up from here; its update and removal are in its own place in Extensions. */
+/**
+ * LANCET Guard: set up from here, and turned on and off. Its model has no update or remove route; Manage in Extensions
+ * opens its inspector, with its approval rule and details. Ready means all three: the model, Pi Pocket's module, and Pi's
+ * own setting (`~/.pi/lancet-guard.json`); a guard that is on but cannot check (its classifier did not load) fails.
+ */
 function LancetCard({ owner, confirm, setConfirm }) {
     const { enabled, busy, errors } = modelsState();
     const guard = store.state.guard;
@@ -524,7 +571,11 @@ function LancetCard({ owner, confirm, setConfirm }) {
               ? "installing"
               : base === "ready" && !moduleOn
                 ? "off"
-                : base;
+                : base === "ready" && !guard.enabled
+                  ? "off"
+                  : base === "ready" && !guard.available
+                    ? "failed"
+                    : base;
     const ready = base === "ready";
     const asking = confirm === "guard-off";
     const manage = () =>
@@ -559,10 +610,16 @@ function LancetCard({ owner, confirm, setConfirm }) {
             kind === "missing" || kind === "unavailable"
                 ? (model?.detail ?? guard?.detail)
                 : kind === "off"
-                  ? "Off in Pi Pocket: tool calls run unchecked here."
+                  ? moduleOn
+                      ? PI_OFF
+                      : "Off in Pi Pocket: tool calls run unchecked here."
                   : null
         }
-        error=${errors.lancet ?? (kind === "failed" ? model?.detail : null)}
+        noteWarn=${kind === "off"}
+        error=${
+            errors.lancet ??
+            (kind === "failed" ? (base === "ready" ? guard.detail : model?.detail) : null)
+        }
         confirm=${
             asking &&
             html`<${Confirm}
@@ -578,16 +635,16 @@ function LancetCard({ owner, confirm, setConfirm }) {
         }
         foot=${
             owner
-                ? (ready || kind === "missing" || kind === "failed") &&
+                ? (ready || kind === "missing" || base === "failed") &&
                   html`${
-                      (kind === "missing" || kind === "failed") &&
+                      (kind === "missing" || base === "failed") &&
                       html`<button
                           type="button"
                           class="button small primary"
                           disabled=${working}
                           onClick=${setUpLancet}
                       >
-                          ${kind === "failed" ? "Retry" : "Set up"}
+                          ${base === "failed" ? "Retry" : "Set up"}
                       </button>`
                   }
                   ${
@@ -612,16 +669,25 @@ function LancetCard({ owner, confirm, setConfirm }) {
 }
 
 /** The steps of Get assistant ready, from its run, or from the statuses when it ran in another tab or before a reload. */
-function assistantSteps(statuses, run) {
+function assistantSteps(statuses, run, busy) {
     if (run?.active) {
         return Object.entries(run.steps)
             .filter(([, phase]) => phase !== "skip")
             .map(([id, phase]) => ({ id, phase }));
     }
 
+    // A card's own Set up, or a download another tab or owner started.
     return Object.keys(EXTENSION_MODELS)
-        .filter((id) => statuses[id]?.state === "installing")
-        .map((id) => ({ id, phase: "downloading" }));
+        .map((id) => ({
+            id,
+            phase:
+                statuses[id]?.state === "installing"
+                    ? "downloading"
+                    : busy[id] === true && statuses[id]?.state !== "ready"
+                      ? "enabling"
+                      : null,
+        }))
+        .filter(({ phase }) => phase !== null);
 }
 
 const STEP_NAMES = { hush: "Hush", pippen: "Pippen voice", speak: "Spoken replies" };
@@ -809,6 +875,9 @@ function readyWords({ hush, voiceReady, owner, pip }) {
     return owner ? "Dictation runs on this server. Spoken replies are not set up." : ASK_VOICE;
 }
 
+/** Why the model the server has does not talk in this tab: safe mode, or a browser module that did not load. */
+const whyNotHere = () => (safeMode() || loadsHere("hush") ? NOT_HERE_SAFE : NOT_HERE_YET);
+
 /** What Get assistant ready downloads: `spoken` true, false, or "ready" (Pippen voice is set up already). */
 const downloadWords = (spoken) =>
     spoken === "ready"
@@ -819,7 +888,7 @@ const downloadWords = (spoken) =>
 
 /** The Assistant's group: what it needs, Get assistant ready, its progress, and the person's own settings. */
 function AssistantHero({ owner, focus }) {
-    const { statuses, run, refreshes } = modelsState();
+    const { statuses, run, refreshes, busy } = modelsState();
     const [spoken, setSpoken] = useState(true);
     const headRef = useRef(null);
     const goRef = useRef(null);
@@ -828,8 +897,7 @@ function AssistantHero({ owner, focus }) {
     const voice = statuses.pippen;
     const hushReady = hush?.state === "ready";
     const voiceReady = voice?.state === "ready";
-    const steps = assistantSteps(statuses, run);
-    const working = steps.length > 0;
+    const steps = assistantSteps(statuses, run, busy);
     // A step that failed and is not set up since (a card's Retry may have done it), or Hush failing on its own.
     const stillFailed = run?.failed && statuses[run.failed]?.state !== "ready" ? run.failed : null;
     const failedAt =
@@ -841,6 +909,10 @@ function AssistantHero({ owner, focus }) {
                   : voice?.state === "failed" && run?.spoken
                     ? "pippen"
                     : null));
+    // A failure of the last run shows before a download it left going; a run, or a download alone, before the rest.
+    const working = run?.active === true || (failedAt === null && steps.length > 0);
+    // The server's model is ready, and this tab's mic is Hush's: only then can it talk here.
+    const talksHere = hushReady && moduleDictationAvailable();
 
     const go = (withVoice) => {
         headRef.current?.focus({ preventScroll: true });
@@ -869,6 +941,12 @@ function AssistantHero({ owner, focus }) {
     if (hush === null) {
         title = "Assistant";
         body = html`<${Loader} label="Checking" />`;
+    } else if (hush.state === "hidden") {
+        title = "Dictation is not for viewers";
+        body = html`<p>${HIDDEN_WORDS}</p>`;
+    } else if (hush.state === "unavailable") {
+        title = "Dictation is not available here";
+        body = html`<p>${hush.detail}</p>`;
     } else if (working) {
         title = html`Getting ready${" "}<span class="models-hero-num">
                 ${overallPercent(steps, statuses)}%
@@ -900,6 +978,10 @@ function AssistantHero({ owner, focus }) {
                     : html`<p class="small muted">${ASK_DICTATION}</p>`
             }
             ${hushReady && pip && html`<${SpokenReplies} />`}`;
+    } else if (hushReady && pip && !talksHere) {
+        title = "Dictation is ready on the server";
+        body = html`<p class="warn">${whyNotHere()}</p>
+            <${SpokenReplies} />`;
     } else if (hushReady) {
         title = pip && (voiceReady || owner) ? "Ready to talk" : "Dictation is ready";
         body = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>
@@ -921,7 +1003,7 @@ function AssistantHero({ owner, focus }) {
         body = html`<p>${ABOUT}</p>
             ${
                 !voiceReady &&
-                html`<label class="check models-check">
+                html`<label class="check">
                     <input
                         type="checkbox"
                         checked=${spoken}
@@ -969,7 +1051,7 @@ function AssistantHero({ owner, focus }) {
             </div>
         </div>
         ${body}
-        ${pip && html`<${Shortcut} ready=${hushReady && !working} />`}
+        ${pip && html`<${Shortcut} ready=${talksHere && !working} />`}
     </section>`;
 }
 

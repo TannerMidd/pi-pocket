@@ -543,6 +543,9 @@
 /* Touch screens: every control a thumb's size. */
 @media (pointer: coarse) {
     .models-card-foot .button.small,
+    .models-hero .button,
+    .models-hero .check,
+    .models-confirm .button.small,
     .models-link,
     .models-credit summary {
         min-height: 44px;

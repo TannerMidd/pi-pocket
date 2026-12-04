@@ -280,7 +280,7 @@ function ClassifierModel({ providers }) {
         ${
             local &&
             html`<p class="muted small">
-                ${"Pulse Nano, the local classifier, is set up in "}<button
+                ${"Pulse Nano, the local classifier (text only: images and custom schemas still need a cloud classifier), is set up in "}<button
                     type="button"
                     class="link"
                     onClick=${() => openSheet({ type: "models" })}
