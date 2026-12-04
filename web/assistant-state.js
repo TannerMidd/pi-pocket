@@ -1068,15 +1068,18 @@ export function handleAssistantKeyDown(event) {
         releaseHold("key");
     }
 
-    // The shortcut's key, still down: its repeats stay the shortcut's, also after a modifier came up first, so they never
-    // reach what has focus (the overlay's buttons, a field).
-    if (event.repeat && event.code === pressedCode) {
-        event.preventDefault();
+    // The shortcut's key, still down: its repeats stay the shortcut's, also after a modifier came up first or another key
+    // went down, so they never reach what has focus (the overlay's buttons, a field). It stays recorded until its own
+    // keyup or a blur; a new press of it (no repeat) means that keyup got lost.
+    if (event.code === pressedCode) {
+        if (event.repeat) {
+            event.preventDefault();
 
-        return true;
+            return true;
+        }
+
+        pressedCode = null;
     }
-
-    pressedCode = null;
 
     if (!isAssistantShortcut(event, apple, shortcut)) {
         if (

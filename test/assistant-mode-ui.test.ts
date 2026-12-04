@@ -4764,3 +4764,81 @@ test("the refusals cover system, browser, and text keys on each platform", real,
     assert.equal(result.altGrUpKeepsAltHold, false, "AltGr is not Alt off Apple");
     assert.equal(result.ctrlShiftSpaceFree, "", "the Windows default is free");
 });
+
+test(
+    "without Hush, the shortcut's key stays its own while held, also after another key goes down and the modifiers come up",
+    real,
+    async () => {
+        try {
+            await inPage(`
+                window.fakeDictation.unregister();
+                (await import("/theme.js")).setPrefs({ assistantShortcut: { code: "Enter", ctrl: false, alt: true, shift: false, meta: false } });
+                ${key("keydown", "Enter", "Enter", { altKey: true })}
+                return "null";
+            `);
+            await see(
+                `document.querySelector('.assistant-overlay[data-state="no-hush"]') !== null && document.activeElement?.closest(".assistant-notice-actions") !== null`,
+                "no-hush, with Open Extensions focused",
+            );
+
+            const seen = await inPage<{ repeat: boolean; up: boolean }>(`
+                ${key("keydown", "ShiftLeft", "Shift", { altKey: true, shiftKey: true }, "document.activeElement")}
+                ${key("keyup", "AltLeft", "Alt", { shiftKey: true }, "document.activeElement")}
+                ${key("keyup", "ShiftLeft", "Shift", {}, "document.activeElement")}
+                const repeat = new KeyboardEvent("keydown", { code: "Enter", key: "Enter", repeat: true, bubbles: true, cancelable: true });
+                document.activeElement.dispatchEvent(repeat);
+                const up = new KeyboardEvent("keyup", { code: "Enter", key: "Enter", bubbles: true, cancelable: true });
+                document.activeElement.dispatchEvent(up);
+                return JSON.stringify({ repeat: repeat.defaultPrevented, up: up.defaultPrevented });
+            `);
+
+            assert.deepEqual(seen, { repeat: true, up: true });
+            assert.equal(
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('.assistant-overlay[data-state="no-hush"]') !== null)`,
+                ),
+                true,
+                "Open Extensions was not pressed",
+            );
+        } finally {
+            await inPage(`
+                (await import("/theme.js")).setPrefs({ assistantShortcut: null });
+                (await import("/assistant-mode.js")).closeAssistant();
+                window.fakeDictation.register();
+                return "null";
+            `);
+            await see(`document.querySelector(".assistant-overlay") === null`, "overlay closed");
+        }
+    },
+);
+
+test(
+    "on a tablet (coarse pointer), App settings still has the Shortcut field and Reset, for a hardware keyboard",
+    real,
+    async () => {
+        try {
+            await page.setViewport(VIEWPORTS.tablet);
+            await page.navigate(`${base}/s/${session}`);
+            await see(
+                `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null && matchMedia("(pointer: coarse)").matches`,
+                "tablet loaded, with a coarse pointer",
+            );
+            await inPage(`
+                (await import("/store.js")).openSheet({ type: "menu", section: "settings" });
+                return "null";
+            `);
+            await see(
+                `document.querySelector(".shortcut-field") !== null && document.querySelector('.shortcut-setting button[aria-label="Reset shortcut"]') !== null`,
+                "the Shortcut field and Reset show on a tablet",
+            );
+        } finally {
+            await inPage(`(await import("/store.js")).closeSheet(); return "null"`);
+            await page.setViewport(VIEWPORTS.desktop);
+            await page.navigate(`${base}/s/${session}`);
+            await see(
+                `Boolean(window.fakeDictation) && document.querySelector(".composer textarea") !== null`,
+                "desktop again",
+            );
+        }
+    },
+);

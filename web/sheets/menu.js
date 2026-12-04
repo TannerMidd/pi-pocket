@@ -832,7 +832,7 @@ function settings() {
                             onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
                         />
                     </div>
-                    ${!touch && html`<${ShortcutSetting} disabled=${p.assistantMode === false} />`}
+                    <${ShortcutSetting} disabled=${p.assistantMode === false} />
                     <div class="setting-row">
                         <div class="setting-text">
                             <span>Spoken replies</span>
