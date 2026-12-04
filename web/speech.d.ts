@@ -13,3 +13,4 @@ export function speechProvider(): RegisteredSpeech | undefined;
 export function speechAvailable(): boolean;
 export function unlockSpeech(): void;
 export function speechText(markdown: string, maxChars?: number): string;
+export function plainText(markdown: string, maxChars?: number): string;

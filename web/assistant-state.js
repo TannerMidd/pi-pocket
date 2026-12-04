@@ -12,7 +12,7 @@ import {
 } from "./assistant-shortcut.js";
 import { askTurn, followTurn, newRequestId, TERMINAL } from "./assistant-turn.js";
 import { clearSavedPipDraft, markPipSeen, pipAvailable, savePipDraft } from "./pip.js";
-import { speechAvailable, speechProvider, speechText, unlockSpeech } from "./speech.js";
+import { plainText, speechAvailable, speechProvider, speechText, unlockSpeech } from "./speech.js";
 import { closeSheet, notify, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { itemsOf, says, summarize } from "./turns.js";
@@ -1005,7 +1005,8 @@ function setFinishedAnswerAnnouncement() {
     } else if (state.aborted) {
         state.answerAnnouncement = "Stopped";
     } else {
-        state.answerAnnouncement = speechText(state.answer, SPEECH_CHARS);
+        // A screen reader says paths and code its own way, and a braille display shows them: keep them as written.
+        state.answerAnnouncement = plainText(state.answer, SPEECH_CHARS);
     }
 }
 

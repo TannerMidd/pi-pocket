@@ -250,6 +250,7 @@ test("normalizeSpeechText handles real PiP replies across times, decades, years,
             "Compare v0.32.0 against 1.31.1 on 60 secs timeout.",
             "Compare version zero point thirty-two point zero against one point thirty-one point one on sixty seconds timeout.",
         ],
+        ["Here is the fix: ```js\nx();\n``` Done.", "Here is the fix: a code block Done."],
         ["   \u0000\u0007  ", ""],
     ];
 
