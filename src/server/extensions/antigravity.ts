@@ -1781,8 +1781,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
     let lastPrunedAt = 0;
 
-    const catalogRoute = <K extends "models" | "agents", T>(
-        key: K,
+    const catalogRoute = <T>(
+        key: "models" | "agents",
         load: (binary: string, signal?: AbortSignal) => Promise<T[]>,
     ) => {
         let cached: { setting: string; binary: string; items: T[]; fetchedAt: number } | undefined;
