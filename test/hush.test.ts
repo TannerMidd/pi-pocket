@@ -136,7 +136,10 @@ test("Hush is off until the owner turns it on, and then waits for setup", async 
     const early = await call("Gale", "listen", "POST", { pcm: pcm(0.2, true) });
 
     assert.equal(early.status, 409);
-    assert.match(String(early.data.error), /not set up/);
+    assert.match(
+        String(early.data.error),
+        /not set up\. The owner sets it up in Menu → Pocket Models/,
+    );
 });
 
 test("Set up downloads each file the manifest lists, and refuses one that does not match", async () => {
