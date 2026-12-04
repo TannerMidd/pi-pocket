@@ -8,18 +8,17 @@ import {
     type Focusable,
     isKeyRelease,
     isKeyRepeat,
-    type Markdown,
     matchesKey,
 } from "@earendil-works/pi-tui";
 import type { PocketTransport } from "./client.ts";
-import { renderRow } from "./entries.ts";
 import { ago, spread, truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { Live } from "./live.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { type SubagentSummary, transcript } from "./state.ts";
+import { type SessionView, type SubagentSummary, transcriptParts } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
+import { TranscriptView } from "./transcript.ts";
 
 export type SubagentStateKind = "waiting" | "working" | "limited" | "failed" | "stopped" | "done";
 
@@ -231,17 +230,18 @@ export class SubagentsOverlay implements Component, Focusable {
     }
 }
 
-/** Scrollable viewer for one subagent's live transcript, with `o` to open the child session and answer approvals. */
+/** Scrollable viewer for one subagent's live transcript, reusing `TranscriptView`'s virtualized line source. */
 export class SubagentTranscriptOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
     readonly #agent: SubagentSummary;
     readonly #live: Live;
+    readonly #transcript = new TranscriptView();
     readonly #onOpenSession: (() => void) | undefined;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
     readonly #maxHeight: () => number;
-    readonly #markdown = new Map<string, Markdown>();
+    #lastView: SessionView | undefined;
     #scroll = 0;
     #followEnd = true;
     #lastHeight = 0;
@@ -259,6 +259,11 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
         this.#maxHeight = options.maxHeight ?? (() => 18);
+        this.#transcript.getViewport = () => ({
+            scrollTop: this.#scroll,
+            viewportHeight: Math.max(4, this.#maxHeight()),
+            followingEnd: this.#followEnd,
+        });
         this.#live = new Live(options.client);
         this.#live.onChange = () => this.#onRender();
         this.#live.open(options.agent.conversationId);
@@ -303,7 +308,7 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     }
 
     invalidate(): void {
-        this.#markdown.clear();
+        this.#transcript.invalidate();
     }
 
     render(width: number): readonly string[] {
@@ -322,45 +327,52 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
             );
         }
 
-        const rows = transcript(view, this.#live.client.base);
-        const allLines: string[] = [];
+        if (view !== this.#lastView) {
+            this.#lastView = view;
+            this.#transcript.me = this.#live.state.me?.name ?? "";
+            const parts = transcriptParts(view, this.#live.client.base);
 
-        if (view.approvals.length > 0) {
-            allLines.push(
-                theme.warning(
-                    `! ${view.approvals.length} pending approval${view.approvals.length === 1 ? "" : "s"} — press o to open session and answer`,
-                ),
+            this.#transcript.setParts(
+                parts.committed,
+                parts.live,
+                parts.committedOverrides,
+                parts.overrideVersion,
             );
         }
 
-        // Finding 33: loop instead of spread-push so large single entries never exceed JS argument limits.
-        for (let i = 0; i < rows.length; i++) {
-            const rendered = renderRow(rows[i]!, inner, {
-                me: this.#live.state.me?.name ?? "",
-                multiplayer: false,
-                markdownCache: this.#markdown,
-                selected: false,
-                expanded: false,
-                tick: 0,
-            });
+        const banner =
+            view.approvals.length > 0
+                ? [
+                      theme.warning(
+                          `! ${view.approvals.length} pending approval${view.approvals.length === 1 ? "" : "s"} — press o to open session and answer`,
+                      ),
+                  ]
+                : [];
+        const lines = this.#transcript.render(inner);
+        const total = banner.length + lines.length;
 
-            for (let j = 0; j < rendered.length; j++) {
-                allLines.push(rendered[j]!);
-            }
-        }
-
-        this.#lastHeight = allLines.length;
-        const maxScroll = Math.max(0, allLines.length - maxVisible);
+        this.#lastHeight = total;
+        const maxScroll = Math.max(0, total - maxVisible);
 
         if (this.#followEnd || this.#scroll >= maxScroll) {
             this.#scroll = maxScroll;
             this.#followEnd = true;
         }
 
-        const visible =
-            allLines.length === 0
-                ? [theme.muted("No messages yet.")]
-                : allLines.slice(this.#scroll, this.#scroll + maxVisible);
+        const visible: string[] = [];
+
+        if (total === 0) {
+            visible.push(theme.muted("No messages yet."));
+        } else {
+            const end = Math.min(total, this.#scroll + maxVisible);
+
+            for (let idx = this.#scroll; idx < end; idx++) {
+                visible.push(
+                    idx < banner.length ? banner[idx]! : (lines[idx - banner.length] ?? ""),
+                );
+            }
+        }
+
         const stateTag = view.approvals.length > 0 ? "waits" : view.live.busy ? "working" : "idle";
         const pos = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
         const footer = [

@@ -6,7 +6,6 @@ import { initTheme, highlightCode as piHighlightCode } from "@earendil-works/pi-
 import {
     backgroundAnsi,
     foregroundAnsi,
-    type MarkdownTheme,
     parseColor,
     type SelectListTheme,
     type TerminalColorMode,
@@ -140,7 +139,7 @@ export interface TuiTheme {
     readonly bar: (text: string) => string;
     /** Compact badge on the surface color. */
     readonly chip: (text: string, color?: PaletteColor) => string;
-    readonly markdown: MarkdownTheme;
+    readonly highlightCode: (code: string, lang: string | undefined) => string[];
     readonly select: SelectListTheme;
 }
 
@@ -211,25 +210,6 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
         return `${surfaceBg}${colorOpen} ${text} \x1b[39;49m`;
     };
 
-    // Prose and code block text keep the terminal's default foreground so it stays crisp on light and dark backgrounds.
-    const markdown: MarkdownTheme = {
-        heading: (text) => boldFn(accentFg(text)),
-        link: (text) => underlineFn(accentFg(text)),
-        linkUrl: mutedFg,
-        code: cyanFg,
-        codeBlock: plain,
-        codeBlockBorder: faintFg,
-        quote: (text) => italicFn(mutedFg(text)),
-        quoteBorder: faintFg,
-        hr: faintFg,
-        listBullet: accentFg,
-        bold: boldFn,
-        italic: italicFn,
-        strikethrough: strikethroughFn,
-        underline: underlineFn,
-        highlightCode: (code, lang) => highlightCodeSafe(code, lang, mode),
-    };
-
     const select: SelectListTheme = {
         selectedPrefix: accentFg,
         selectedText: (text) => boldFn(accentFg(text)),
@@ -261,7 +241,7 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
         border: borderFg,
         bar,
         chip,
-        markdown,
+        highlightCode: (code, lang) => highlightCodeSafe(code, lang, mode),
         select,
     };
 }

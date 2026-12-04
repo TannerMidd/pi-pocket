@@ -75,6 +75,7 @@ export class FindOverlay implements Component, Focusable {
     readonly #maxHeight: () => number;
     readonly #input: Input;
     readonly #list = new ScrollableList<FindMatch>();
+    #cachedMatches: { rows: readonly Row[]; query: string; matches: FindMatch[] } | undefined;
 
     constructor(options: {
         getRows: () => readonly Row[];
@@ -106,7 +107,19 @@ export class FindOverlay implements Component, Focusable {
     }
 
     #matches(): FindMatch[] {
-        return findTranscriptMatches(this.#getRows(), this.#input.getValue());
+        const rows = this.#getRows();
+        const query = this.#input.getValue();
+        const cached = this.#cachedMatches;
+
+        if (cached !== undefined && cached.rows === rows && cached.query === query) {
+            return cached.matches;
+        }
+
+        const matches = findTranscriptMatches(rows, query);
+
+        this.#cachedMatches = { rows, query, matches };
+
+        return matches;
     }
 
     #jumpSelected(): void {

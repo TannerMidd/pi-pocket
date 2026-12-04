@@ -204,163 +204,33 @@ export class RowHeightIndex {
     }
 }
 
-/**
- * Create a virtualized `readonly string[]` proxy so `pi-tui`'s `layout.js` reads `.length` in O(1) and `[lineIndex]`
- * only for visible viewport rows without allocating or concatenating all lines across 20,000+ entries.
- */
-export function createVirtualLines(
-    getLength: () => number,
-    getLine: (index: number) => string | undefined,
-    materializeAll: () => string[],
-): readonly string[] {
-    const backing: string[] = [];
+/** Narrow line-source contract consumed by `TranscriptView`, `SubagentTranscriptOverlay`, and the pi-tui adapter. */
+export interface VirtualLineSource {
+    readonly length: number;
+    lineAt(index: number): string | undefined;
+    slice(start?: number, end?: number): string[];
+    materialize(): string[];
+}
 
-    return new Proxy(backing, {
-        get(_target, prop, receiver) {
+/**
+ * Narrow adapter exposing a `VirtualLineSource` as the minimal `readonly string[]` surface that `@earendil-works/pi-tui`'s
+ * `layout.js` and `tui-alt-screen.js` consume (`.length`, `[index]`, `.slice`, and `[Symbol.iterator]`).
+ * Heavy full-history reads must go through the explicit `source.materialize()` operation rather than Proxy array traps.
+ */
+export function asReadonlyLineArray(source: VirtualLineSource): readonly string[] {
+    return new Proxy([] as string[], {
+        get(_target, prop) {
             if (prop === "length") {
-                return getLength();
+                return source.length;
             }
 
-            if (typeof prop === "string") {
-                const index = Number(prop);
-
-                if (Number.isInteger(index) && index >= 0 && String(index) === prop) {
-                    return getLine(index);
-                }
-
-                switch (prop) {
-                    case "at":
-                        return (at: number) => {
-                            const len = getLength();
-                            const resolved = at < 0 ? len + at : at;
-
-                            return resolved >= 0 && resolved < len ? getLine(resolved) : undefined;
-                        };
-
-                    case "slice":
-                        return (start?: number, end?: number) => {
-                            const len = getLength();
-                            const s =
-                                start === undefined
-                                    ? 0
-                                    : start < 0
-                                      ? Math.max(0, len + start)
-                                      : Math.min(len, start);
-                            const e =
-                                end === undefined
-                                    ? len
-                                    : end < 0
-                                      ? Math.max(0, len + end)
-                                      : Math.min(len, end);
-                            const out: string[] = [];
-
-                            for (let i = s; i < e; i++) {
-                                out.push(getLine(i) ?? "");
-                            }
-
-                            return out;
-                        };
-
-                    case "join":
-                        return (sep?: string) => materializeAll().join(sep);
-
-                    case "map":
-                        return <U>(fn: (value: string, idx: number, arr: string[]) => U) =>
-                            materializeAll().map(fn);
-
-                    case "filter":
-                        return (fn: (value: string, idx: number, arr: string[]) => unknown) =>
-                            materializeAll().filter(fn);
-
-                    case "some":
-                        return (fn: (value: string, idx: number, arr: string[]) => unknown) => {
-                            const len = getLength();
-
-                            for (let i = 0; i < len; i++) {
-                                if (fn(getLine(i) ?? "", i, backing)) {
-                                    return true;
-                                }
-                            }
-
-                            return false;
-                        };
-
-                    case "every":
-                        return (fn: (value: string, idx: number, arr: string[]) => unknown) => {
-                            const len = getLength();
-
-                            for (let i = 0; i < len; i++) {
-                                if (!fn(getLine(i) ?? "", i, backing)) {
-                                    return false;
-                                }
-                            }
-
-                            return true;
-                        };
-
-                    case "includes":
-                        return (search: string, fromIndex = 0) => {
-                            const len = getLength();
-                            const start = fromIndex < 0 ? Math.max(0, len + fromIndex) : fromIndex;
-
-                            for (let i = start; i < len; i++) {
-                                if (getLine(i) === search) {
-                                    return true;
-                                }
-                            }
-
-                            return false;
-                        };
-
-                    case "findIndex":
-                        return (fn: (value: string, idx: number, arr: string[]) => unknown) => {
-                            const len = getLength();
-
-                            for (let i = 0; i < len; i++) {
-                                if (fn(getLine(i) ?? "", i, backing)) {
-                                    return i;
-                                }
-                            }
-
-                            return -1;
-                        };
-
-                    case "find":
-                        return (fn: (value: string, idx: number, arr: string[]) => unknown) => {
-                            const len = getLength();
-
-                            for (let i = 0; i < len; i++) {
-                                const val = getLine(i) ?? "";
-
-                                if (fn(val, i, backing)) {
-                                    return val;
-                                }
-                            }
-
-                            return undefined;
-                        };
-
-                    case "forEach":
-                        return (fn: (value: string, idx: number, arr: string[]) => void) => {
-                            const len = getLength();
-
-                            for (let i = 0; i < len; i++) {
-                                fn(getLine(i) ?? "", i, backing);
-                            }
-                        };
-
-                    case "reduce":
-                        return (...args: unknown[]) =>
-                            (materializeAll().reduce as (...a: unknown[]) => unknown)(...args);
-
-                    default:
-                        break;
-                }
+            if (prop === "slice") {
+                return (start?: number, end?: number) => source.slice(start, end);
             }
 
             if (prop === Symbol.iterator) {
                 return function* () {
-                    const all = materializeAll();
+                    const all = source.materialize();
 
                     for (let i = 0; i < all.length; i++) {
                         yield all[i]!;
@@ -368,18 +238,26 @@ export function createVirtualLines(
                 };
             }
 
-            return Reflect.get(backing, prop, receiver);
+            if (typeof prop === "string") {
+                const index = Number(prop);
+
+                if (Number.isInteger(index) && index >= 0 && String(index) === prop) {
+                    return source.lineAt(index);
+                }
+            }
+
+            return undefined;
         },
         has(_target, prop) {
             if (typeof prop === "string") {
                 const index = Number(prop);
 
                 if (Number.isInteger(index) && index >= 0 && String(index) === prop) {
-                    return index < getLength();
+                    return index < source.length;
                 }
             }
 
-            return prop in backing;
+            return prop === "length" || prop === "slice";
         },
     });
 }

@@ -96,15 +96,6 @@ export function probeStatusSupport(
     });
 }
 
-/** Compatibility wrapper returning only whether OSC 7501 is supported. */
-export async function detectStatusSupport(
-    input: NodeJS.ReadStream = process.stdin,
-    output: NodeJS.WriteStream = process.stdout,
-    timeoutMs = 350,
-): Promise<boolean> {
-    return (await probeStatusSupport(input, output, timeoutMs)).supported;
-}
-
 /** Sends a status report when it changes, to a terminal that takes them; nothing to one that does not. */
 export class StatusOutput {
     readonly supported: boolean;

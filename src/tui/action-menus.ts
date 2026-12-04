@@ -1,12 +1,36 @@
 /**
- * Phone-friendly printable action menu item builders for the Picker and Session screens (finding 27).
+ * Phone-friendly printable action menu item builders driven from the single `KEY_BINDINGS` table (findings 27, 50 & 62).
  */
 import type { SendMode } from "./composer.ts";
-import { effectiveActionHint, type KeyOverrides } from "./keys.ts";
+import {
+    effectiveActionHint,
+    KEY_BINDINGS,
+    type KeyOverrides,
+    type ScreenActionId,
+} from "./keys.ts";
 import type { ActionMenuItem } from "./list-view.ts";
 import type { RunningShell, SessionSummary } from "./live.ts";
 import type { PickerGroupMode } from "./picker.ts";
 import type { Approval, Row } from "./state.ts";
+
+function actionItem(
+    action: ScreenActionId,
+    onRun: () => void,
+    options: { overrides?: KeyOverrides; id?: string; label?: string } = {},
+): ActionMenuItem {
+    const binding = KEY_BINDINGS.find(
+        (entry) => entry.action === action && entry.menu !== undefined,
+    );
+    const hint = effectiveActionHint(action, options.overrides);
+
+    return {
+        id: options.id ?? action,
+        ...(binding?.menu?.key === undefined ? {} : { key: binding.menu.key }),
+        label: options.label ?? binding?.menu?.label ?? action,
+        ...(hint === undefined ? {} : { hint }),
+        onRun,
+    };
+}
 
 export function buildPickerActionMenuItems(options: {
     current: SessionSummary | undefined;
@@ -23,18 +47,10 @@ export function buildPickerActionMenuItems(options: {
     onHelp: () => void;
     onQuit: () => void;
 }): ActionMenuItem[] {
-    const { current } = options;
-    const hint = (action: Parameters<typeof effectiveActionHint>[0], fallback: string) =>
-        effectiveActionHint(action, options.keyOverrides) ?? fallback;
+    const { current, keyOverrides: overrides } = options;
 
     return [
-        {
-            id: "new",
-            key: "n",
-            label: "New session",
-            hint: hint("newSession", "Ctrl+N"),
-            onRun: options.onNew,
-        },
+        actionItem("newSession", options.onNew, { overrides, id: "new" }),
         ...(current === undefined
             ? []
             : [
@@ -81,20 +97,8 @@ export function buildPickerActionMenuItems(options: {
             hint: "Ctrl+A",
             onRun: options.onToggleArchived,
         },
-        {
-            id: "help",
-            key: "?",
-            label: "Keyboard shortcuts",
-            hint: hint("help", "F1"),
-            onRun: options.onHelp,
-        },
-        {
-            id: "quit",
-            key: "q",
-            label: "Quit pocket-tui",
-            hint: "Ctrl+C",
-            onRun: options.onQuit,
-        },
+        actionItem("help", options.onHelp, { overrides }),
+        { id: "quit", key: "q", label: "Quit pocket-tui", hint: "Ctrl+C", onRun: options.onQuit },
     ];
 }
 
@@ -128,175 +132,105 @@ export function buildSessionActionMenuItems(options: {
     onHelp: () => void;
     onQuit: () => void;
 }): ActionMenuItem[] {
-    const { selected } = options;
-    const hint = (action: Parameters<typeof effectiveActionHint>[0], fallback: string) =>
-        effectiveActionHint(action, options.keyOverrides) ?? fallback;
+    const { selected, keyOverrides: overrides, declinableApproval: declinable } = options;
     // Finding 50: bind the stop-shell menu action to the exact displayed shell task, never "latest at click time".
-    const displayedShell =
-        options.shells.length > 0 ? options.shells[options.shells.length - 1] : undefined;
-    const displayedSessionId = options.sessionId;
-    const declinable = options.declinableApproval;
-
-    return [
-        {
-            id: "sessions",
-            key: "s",
-            label: "Switch session",
-            hint: hint("sessions", "Ctrl+O"),
-            onRun: options.onSessions,
-        },
-        {
-            id: "new",
-            key: "n",
-            label: "New session",
-            hint: hint("newSession", "Ctrl+N"),
-            onRun: options.onNew,
-        },
-        {
-            id: "model",
-            key: "l",
-            label: "Model & thinking",
-            hint: hint("openModelPicker", "Ctrl+L"),
-            onRun: options.onModel,
-        },
-        {
-            id: "attach",
-            key: "a",
-            label: "Attach local file",
-            hint: hint("openAttach", "Alt+A"),
-            onRun: options.onAttach,
-        },
-        ...((options.pendingUploadCount ?? 0) > 0 && options.onCancelUpload !== undefined
-            ? [
-                  {
-                      id: "cancel-upload",
-                      key: "k",
-                      label: "Cancel pending upload",
-                      hint: "Ctrl+K",
-                      onRun: options.onCancelUpload,
-                  },
-              ]
-            : []),
-        ...(declinable !== undefined && options.onDeclineApproval !== undefined
-            ? [
-                  {
-                      id: `decline:${declinable.id}`,
-                      key: "d",
-                      label:
-                          declinable.form !== undefined
-                              ? "Decline waiting question"
-                              : `Decline ${declinable.tool}`,
-                      hint: "/decline",
-                      onRun: () => options.onDeclineApproval!(declinable),
-                  },
-              ]
-            : []),
-        ...(options.busy
-            ? [
-                  {
-                      id: "mode",
-                      key: "t",
-                      label: `Cycle send mode (${options.sendMode === "followUp" ? "queue" : options.sendMode})`,
-                      hint: hint("cycleSendMode", "Ctrl+T"),
-                      onRun: options.onCycleSendMode,
-                  },
-                  {
-                      id: "stop-pi",
-                      key: "p",
-                      label: "Stop Pi",
-                      hint: "Esc",
-                      onRun: () => options.onStopRun(displayedSessionId),
-                  },
-              ]
-            : []),
-        ...(displayedShell !== undefined
-            ? [
-                  {
-                      id: `stop-shell:${displayedShell.sessionId}:${displayedShell.taskId}`,
-                      key: "x",
-                      label: `Stop shell ($ ${displayedShell.command})`,
-                      hint: hint("stopShell", "Alt+X"),
-                      onRun: () => options.onStopShell(displayedShell),
-                  },
-              ]
-            : []),
-        ...(options.pendingRetryCount > 0
-            ? [
-                  {
-                      id: "retry-failed",
-                      key: "r",
-                      label: `Retry failed send (${options.pendingRetryCount})`,
-                      hint: hint("retryFailed", "Alt+R"),
-                      onRun: options.onRetryFailed,
-                  },
-              ]
-            : []),
-        {
-            id: "queue",
-            key: "u",
-            label: "Queued & held messages",
-            hint: hint("openQueue", "Ctrl+Q"),
-            onRun: options.onQueue,
-        },
-        {
-            id: "subagents",
-            key: "g",
-            label: "Subagents",
-            hint: hint("openSubagents", "Alt+S"),
-            onRun: options.onSubagents,
-        },
-        {
-            id: "bg",
-            key: "b",
-            label: "Background tasks",
-            hint: hint("openBackground", "Alt+G"),
-            onRun: options.onBackground,
-        },
-        ...(selected !== undefined
-            ? [
-                  {
-                      id: "view",
-                      key: "v",
-                      label: "View full detail",
-                      hint: hint("openDetail", "Alt+V"),
-                      onRun: () => options.onViewDetail(selected),
-                  },
-                  {
-                      id: "copy",
-                      key: "c",
-                      label: "Copy selected entry",
-                      hint: "c",
-                      onRun: () => options.onCopyRow(selected),
-                  },
-              ]
-            : []),
-        {
-            id: "find",
-            key: "/",
-            label: "Find in transcript",
-            hint: hint("openFind", "Alt+F"),
-            onRun: options.onFind,
-        },
-        {
-            id: "people",
-            key: "w",
-            label: "Who is here",
-            hint: hint("showPeople", "Alt+P"),
-            onRun: options.onPeople,
-        },
-        {
-            id: "help",
-            key: "?",
-            label: "Keyboard shortcuts",
-            hint: hint("help", "F1"),
-            onRun: options.onHelp,
-        },
-        {
-            id: "quit",
-            key: "q",
-            label: "Quit pocket-tui",
-            hint: "Ctrl+C",
-            onRun: options.onQuit,
-        },
+    const shell = options.shells.length > 0 ? options.shells[options.shells.length - 1] : undefined;
+    const sessionId = options.sessionId;
+    const items: ActionMenuItem[] = [
+        actionItem("sessions", options.onSessions, { overrides }),
+        actionItem("newSession", options.onNew, { overrides, id: "new" }),
+        actionItem("openModelPicker", options.onModel, { overrides, id: "model" }),
+        actionItem("openAttach", options.onAttach, { overrides, id: "attach" }),
     ];
+
+    if ((options.pendingUploadCount ?? 0) > 0 && options.onCancelUpload !== undefined) {
+        items.push({
+            id: "cancel-upload",
+            key: "k",
+            label: "Cancel pending upload",
+            hint: "Ctrl+K",
+            onRun: options.onCancelUpload,
+        });
+    }
+
+    if (declinable !== undefined && options.onDeclineApproval !== undefined) {
+        items.push({
+            id: `decline:${declinable.id}`,
+            key: "d",
+            label:
+                declinable.form !== undefined
+                    ? "Decline waiting question"
+                    : `Decline ${declinable.tool}`,
+            hint: "/decline",
+            onRun: () => options.onDeclineApproval!(declinable),
+        });
+    }
+
+    if (options.busy) {
+        items.push(
+            actionItem("cycleSendMode", options.onCycleSendMode, {
+                overrides,
+                id: "mode",
+                label: `Cycle send mode (${options.sendMode === "followUp" ? "queue" : options.sendMode})`,
+            }),
+            {
+                id: "stop-pi",
+                key: "p",
+                label: "Stop Pi",
+                hint: "Esc",
+                onRun: () => options.onStopRun(sessionId),
+            },
+        );
+    }
+
+    if (shell !== undefined) {
+        items.push(
+            actionItem("stopShell", () => options.onStopShell(shell), {
+                overrides,
+                id: `stop-shell:${shell.sessionId}:${shell.taskId}`,
+                label: `Stop shell ($ ${shell.command})`,
+            }),
+        );
+    }
+
+    if (options.pendingRetryCount > 0) {
+        items.push(
+            actionItem("retryFailed", options.onRetryFailed, {
+                overrides,
+                id: "retry-failed",
+                label: `Retry failed send (${options.pendingRetryCount})`,
+            }),
+        );
+    }
+
+    items.push(
+        actionItem("openQueue", options.onQueue, { overrides, id: "queue" }),
+        actionItem("openSubagents", options.onSubagents, { overrides, id: "subagents" }),
+        actionItem("openBackground", options.onBackground, { overrides, id: "bg" }),
+    );
+
+    if (selected !== undefined) {
+        items.push(
+            actionItem("openDetail", () => options.onViewDetail(selected), {
+                overrides,
+                id: "view",
+            }),
+            {
+                id: "copy",
+                key: "c",
+                label: "Copy selected entry",
+                hint: "c",
+                onRun: () => options.onCopyRow(selected),
+            },
+        );
+    }
+
+    items.push(
+        actionItem("openFind", options.onFind, { overrides, id: "find" }),
+        actionItem("showPeople", options.onPeople, { overrides, id: "people" }),
+        actionItem("help", options.onHelp, { overrides }),
+        { id: "quit", key: "q", label: "Quit pocket-tui", hint: "Ctrl+C", onRun: options.onQuit },
+    );
+
+    return items;
 }

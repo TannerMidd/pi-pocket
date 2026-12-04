@@ -168,28 +168,22 @@ export class SessionController {
     ): Promise<void> {
         const targetId = anchor.entryId;
 
-        if (targetId === undefined) {
-            this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
-            this.#hooks.requestRender();
+        const viewNow = this.#live.state.view;
+
+        if (targetId === undefined || viewNow?.entries.has(targetId) === true) {
+            if (targetId === undefined || viewNow?.id === sessionId) {
+                this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+                this.#hooks.requestRender();
+            }
 
             return;
         }
-
-        const viewNow = this.#live.state.view;
 
         if (viewNow === undefined || viewNow.id !== sessionId) {
             return;
         }
 
-        if (viewNow.entries.has(targetId)) {
-            this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
-            this.#hooks.requestRender();
-
-            return;
-        }
-
         if (!viewNow.order.includes(targetId)) {
-            // Finding 17: surface an explicit outcome when the saved reading anchor is no longer in context.
             this.#hooks.flash("Saved reading position is no longer in this context.");
             this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
             this.#hooks.requestRender();
@@ -330,19 +324,11 @@ export class SessionController {
                 return;
             }
 
-            if (earlier.length === 0) {
-                // Finding 43: guard against empty successful pages causing repeated layout-driven loads.
-                this.#latchedPage = { sessionId, before, reason: "empty" };
-
-                return;
-            }
-
             const prevStart = loadedFrom(view);
-            const merged = mergeEarlierEntries(view, earlier);
-            const nextStart = loadedFrom(merged);
+            const merged = earlier.length === 0 ? view : mergeEarlierEntries(view, earlier);
 
-            if (nextStart >= prevStart) {
-                // Finding 43: guard against no-progress responses causing unbounded layout retries.
+            if (earlier.length === 0 || loadedFrom(merged) >= prevStart) {
+                // Finding 43: guard against empty or no-progress pages causing repeated layout-driven loads.
                 this.#latchedPage = { sessionId, before, reason: "empty" };
 
                 return;

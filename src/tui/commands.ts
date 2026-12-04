@@ -28,109 +28,46 @@ export interface SlashCommandDef {
     extensionId?: string;
 }
 
+const BUILTIN_SPECS: readonly (readonly [string, string | undefined, string])[] = [
+    ["model", "[name]", "Switch model or open model picker"],
+    ["thinking", "[level]", "Set thinking level"],
+    ["compact", "[what to keep]", "Summarize older messages to free up context"],
+    ["reset", "[handoff note]", "Start a new context (history stays)"],
+    ["new", "[folder]", "Start a new session"],
+    ["name", "[title]", "Rename this session"],
+    ["cwd", "[folder]", "Change working directory"],
+    ["instructions", "[text]", "Set session instructions for Pi"],
+    ["attach", "<path>", "Upload and attach a local file"],
+    ["cancel-upload", undefined, "Cancel a pending local file upload"],
+    ["decline", undefined, "Decline the active waiting approval or question"],
+    ["queue", undefined, "Edit or withdraw queued messages"],
+    ["mode", "[steer|queue|interrupt]", "Cycle or set send mode while Pi works"],
+    ["stop", undefined, "Stop Pi's current run"],
+    ["stop-shell", undefined, "Stop a running ! or !! shell command"],
+    ["retry", "[drop]", "Retry a failed send/shell/command unchanged (or /retry drop)"],
+    ["restore-draft", undefined, "Restore a draft saved aside during queue edit"],
+    ["view", undefined, "Open full detail view for selected/latest entry"],
+    ["find", "[text]", "Search loaded transcript and jump to a match"],
+    ["copy", undefined, "Copy Pi's last reply to clipboard"],
+    ["session", undefined, "Show model, context use, cost, and folder"],
+    ["resume", undefined, "Switch to another session"],
+    ["subagents", undefined, "Inspect this session's subagents"],
+    ["bg", undefined, "Inspect running background tasks"],
+    ["people", undefined, "Show who is present in this session"],
+    ["menu", undefined, "Open phone-friendly action menu"],
+    ["help", undefined, "Show keyboard shortcuts"],
+];
+
 /** Built-in slash commands matching the web app (`web/commands.js`). */
 export function builtinCommands(extensions: readonly string[] = []): SlashCommandDef[] {
-    const has = (name: string) => extensions.includes(name);
-    const list: SlashCommandDef[] = [
-        {
-            name: "model",
-            args: "[name]",
-            description: "Switch model or open model picker",
-            source: "builtin",
-        },
-        { name: "thinking", args: "[level]", description: "Set thinking level", source: "builtin" },
-        {
-            name: "compact",
-            args: "[what to keep]",
-            description: "Summarize older messages to free up context",
-            source: "builtin",
-        },
-        {
-            name: "reset",
-            args: "[handoff note]",
-            description: "Start a new context (history stays)",
-            source: "builtin",
-        },
-        { name: "new", args: "[folder]", description: "Start a new session", source: "builtin" },
-        { name: "name", args: "[title]", description: "Rename this session", source: "builtin" },
-        {
-            name: "cwd",
-            args: "[folder]",
-            description: "Change working directory",
-            source: "builtin",
-        },
-        {
-            name: "instructions",
-            args: "[text]",
-            description: "Set session instructions for Pi",
-            source: "builtin",
-        },
-        {
-            name: "attach",
-            args: "<path>",
-            description: "Upload and attach a local file",
-            source: "builtin",
-        },
-        {
-            name: "cancel-upload",
-            description: "Cancel a pending local file upload",
-            source: "builtin",
-        },
-        {
-            name: "decline",
-            description: "Decline the active waiting approval or question",
-            source: "builtin",
-        },
-        { name: "queue", description: "Edit or withdraw queued messages", source: "builtin" },
-        {
-            name: "mode",
-            args: "[steer|queue|interrupt]",
-            description: "Cycle or set send mode while Pi works",
-            source: "builtin",
-        },
-        { name: "stop", description: "Stop Pi's current run", source: "builtin" },
-        {
-            name: "stop-shell",
-            description: "Stop a running ! or !! shell command",
-            source: "builtin",
-        },
-        {
-            name: "retry",
-            args: "[drop]",
-            description: "Retry a failed send/shell/command unchanged (or /retry drop)",
-            source: "builtin",
-        },
-        {
-            name: "restore-draft",
-            description: "Restore a draft saved aside during queue edit",
-            source: "builtin",
-        },
-        {
-            name: "view",
-            description: "Open full detail view for selected/latest entry",
-            source: "builtin",
-        },
-        {
-            name: "find",
-            args: "[text]",
-            description: "Search loaded transcript and jump to a match",
-            source: "builtin",
-        },
-        { name: "copy", description: "Copy Pi's last reply to clipboard", source: "builtin" },
-        {
-            name: "session",
-            description: "Show model, context use, cost, and folder",
-            source: "builtin",
-        },
-        { name: "resume", description: "Switch to another session", source: "builtin" },
-        { name: "subagents", description: "Inspect this session's subagents", source: "builtin" },
-        { name: "bg", description: "Inspect running background tasks", source: "builtin" },
-        { name: "people", description: "Show who is present in this session", source: "builtin" },
-        { name: "menu", description: "Open phone-friendly action menu", source: "builtin" },
-        { name: "help", description: "Show keyboard shortcuts", source: "builtin" },
-    ];
+    const list: SlashCommandDef[] = BUILTIN_SPECS.map(([name, args, description]) => ({
+        name,
+        ...(args === undefined ? {} : { args }),
+        description,
+        source: "builtin",
+    }));
 
-    if (has("pocket-plan")) {
+    if (extensions.includes("pocket-plan")) {
         list.push({
             name: "plan",
             description: "Toggle plan mode (Pi proposes before changing files)",
@@ -138,7 +75,7 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
         });
     }
 
-    if (has("pocket-goals")) {
+    if (extensions.includes("pocket-goals")) {
         list.push({
             name: "until",
             args: "<command>",

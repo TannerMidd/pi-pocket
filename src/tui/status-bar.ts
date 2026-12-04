@@ -223,15 +223,17 @@ export function formatFooter(
     const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
     const conn = options.connectionState ?? "open";
 
-    // Calmer design: while reconnecting or signed out, never advertise `Esc stop`; show the connection's next action.
     if (context !== "picker" && conn !== "open") {
         const sessionsKey = effectiveActionHint("sessions", options.keyOverrides) ?? "Ctrl+O";
-        const parts = [
-            conn === "signIn" ? `${t.bold("r")} retry sign-in` : `${t.bold("r")} reconnect`,
-            `${t.bold(sessionsKey)} sessions`,
-            `${t.bold("?")} help`,
-        ];
-        const hints = fitSegments(parts, t.faint(" · "), hintBudget);
+        const hints = fitSegments(
+            [
+                conn === "signIn" ? `${t.bold("r")} retry sign-in` : `${t.bold("r")} reconnect`,
+                `${t.bold(sessionsKey)} sessions`,
+                `${t.bold("?")} help`,
+            ],
+            t.faint(" · "),
+            hintBudget,
+        );
 
         return showLink ? spread(` ${hints}`, `${webLink} `, options.width) : ` ${hints}`;
     }
@@ -247,11 +249,7 @@ export function formatFooter(
         ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
     });
 
-    if (!showLink) {
-        return ` ${hints}`;
-    }
-
-    return spread(` ${hints}`, `${webLink} `, options.width);
+    return showLink ? spread(` ${hints}`, `${webLink} `, options.width) : ` ${hints}`;
 }
 
 /** Bottom footer bar displaying the 3–5 most useful keys for the current focus context. */

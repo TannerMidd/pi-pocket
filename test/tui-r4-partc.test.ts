@@ -263,7 +263,9 @@ test("finding 42: late approval success never steals focus from picker, and pend
     // Also verify scoped pending-token cleanup on WaitingCard directly.
     const card = new WaitingCard();
 
-    card.show({ id: "a1", tool: "bash", subject: "pwd", reason: "" });
+    card.showAll([{ id: "a1", tool: "bash", subject: "pwd", reason: "", requestedBy: "u1" }], {
+        me: { id: "u1", name: "Owner", role: "owner" },
+    });
     const older = card.beginPending("a1");
     const newer = card.beginPending("a1");
 

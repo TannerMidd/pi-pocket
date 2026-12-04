@@ -87,17 +87,16 @@ export class Live {
         };
     }
 
+    #clearCompletedShells(): void {
+        this.#completedShellsSession = undefined;
+        this.#completedShells.clear();
+    }
+
     /** Record a newly started `!` / `!!` shell command so the TUI can display and stop it (findings 26 & 56). */
     trackRunningShell(shell: Omit<RunningShell, "startedAt"> & { startedAt?: number }): void {
-        // Finding 56: if the committed completion entry already arrived before the start receipt resolved, do not add.
         if (
-            this.#completedShellsSession === shell.sessionId &&
-            this.#completedShells.has(shell.taskId)
-        ) {
-            return;
-        }
-
-        if (
+            (this.#completedShellsSession === shell.sessionId &&
+                this.#completedShells.has(shell.taskId)) ||
             this.state.runningShells.some(
                 (each) => each.sessionId === shell.sessionId && each.taskId === shell.taskId,
             )
@@ -106,12 +105,10 @@ export class Live {
         }
 
         // Finding 56: always stamp startedAt with the same local clock used for TTL checks.
-        const record: RunningShell = {
-            ...shell,
-            startedAt: shell.startedAt ?? this.#clock.now(),
-        };
-
-        this.state.runningShells = [...this.state.runningShells, record];
+        this.state.runningShells = [
+            ...this.state.runningShells,
+            { ...shell, startedAt: shell.startedAt ?? this.#clock.now() },
+        ];
         this.onChange();
     }
 
@@ -133,35 +130,27 @@ export class Live {
         );
     }
 
+    #recordCompletedShell(entry: ViewEvent["entries"][number]): void {
+        if (entry.kind === "shell" && entry.taskId !== undefined) {
+            this.#completedShells.set(entry.taskId, {
+                command: entry.command,
+                status: entry.status,
+                ...(entry.code === undefined ? {} : { code: entry.code }),
+            });
+        }
+    }
+
     /** Incrementally maintain the committed-shell completion index (O(delta) on deltas, O(N) only on full views). */
     #indexCompletedShells(view: SessionView, event: ViewEvent): void {
-        if (event.full === true || this.#completedShellsSession !== view.id) {
-            this.#completedShellsSession = view.id;
-            this.#completedShells.clear();
+        const source =
+            event.full === true || this.#completedShellsSession !== view.id
+                ? ((this.#completedShellsSession = view.id),
+                  this.#completedShells.clear(),
+                  view.entries.values())
+                : event.entries;
 
-            for (const entry of view.entries.values()) {
-                if (entry.kind === "shell" && entry.taskId !== undefined) {
-                    this.#completedShells.set(entry.taskId, {
-                        command: entry.command,
-                        status: entry.status,
-                        ...(entry.code === undefined ? {} : { code: entry.code }),
-                    });
-                }
-            }
-
-            return;
-        }
-
-        for (let i = 0; i < event.entries.length; i++) {
-            const entry = event.entries[i]!;
-
-            if (entry.kind === "shell" && entry.taskId !== undefined) {
-                this.#completedShells.set(entry.taskId, {
-                    command: entry.command,
-                    status: entry.status,
-                    ...(entry.code === undefined ? {} : { code: entry.code }),
-                });
-            }
+        for (const entry of source) {
+            this.#recordCompletedShell(entry);
         }
     }
 
@@ -228,8 +217,7 @@ export class Live {
         this.state.viewPersonId = undefined;
         this.state.presence = [];
         this.state.runningShells = [];
-        this.#completedShellsSession = undefined;
-        this.#completedShells.clear();
+        this.#clearCompletedShells();
         this.state.seenAt.clear();
         this.state.missing = undefined;
 
@@ -257,8 +245,7 @@ export class Live {
         if (this.state.view?.id !== session) {
             this.state.view = undefined;
             this.state.viewPersonId = undefined;
-            this.#completedShellsSession = undefined;
-            this.#completedShells.clear();
+            this.#clearCompletedShells();
         }
 
         this.#connect();
@@ -272,7 +259,6 @@ export class Live {
 
         if (options.reloadCredentials === true) {
             this.client.reloadToken?.();
-            // Finding 37: reloading credentials may switch to a different person; drop all prior identity state now.
             this.#clearAuthenticatedState({ clearModels: true, signIn: false });
         } else {
             this.state.signIn = false;
@@ -289,16 +275,17 @@ export class Live {
         this.#abort?.abort();
     }
 
-    #clearTimers(): void {
-        if (this.#reconnectTimer !== undefined) {
-            this.#clock.clearTimeout(this.#reconnectTimer);
-            this.#reconnectTimer = undefined;
+    #clearTimeout(timer: TimerHandle | undefined): undefined {
+        if (timer !== undefined) {
+            this.#clock.clearTimeout(timer);
         }
 
-        if (this.#firstDataTimer !== undefined) {
-            this.#clock.clearTimeout(this.#firstDataTimer);
-            this.#firstDataTimer = undefined;
-        }
+        return undefined;
+    }
+
+    #clearTimers(): void {
+        this.#reconnectTimer = this.#clearTimeout(this.#reconnectTimer);
+        this.#firstDataTimer = this.#clearTimeout(this.#firstDataTimer);
 
         if (this.#watchdogTimer !== undefined) {
             this.#clock.clearInterval(this.#watchdogTimer);
@@ -338,11 +325,7 @@ export class Live {
         }
 
         this.#settled = true;
-
-        if (this.#firstDataTimer !== undefined) {
-            this.#clock.clearTimeout(this.#firstDataTimer);
-            this.#firstDataTimer = undefined;
-        }
+        this.#firstDataTimer = this.#clearTimeout(this.#firstDataTimer);
 
         const reconnected = this.state.reconnectAttempt > 0;
 
@@ -474,9 +457,7 @@ export class Live {
                 };
                 const prevId = state.me?.id ?? "";
                 const nextUser =
-                    hello.user !== undefined &&
-                    typeof hello.user.id === "string" &&
-                    hello.user.id !== ""
+                    typeof hello.user?.id === "string" && hello.user.id !== ""
                         ? hello.user
                         : undefined;
                 const nextId = nextUser?.id ?? "";
@@ -501,23 +482,21 @@ export class Live {
                     state.models = hello.models;
                 }
 
+                if (Array.isArray(hello.folderFavorites)) {
+                    state.folderFavorites = hello.folderFavorites;
+                }
+
                 if (hello.server !== undefined) {
                     state.server = hello.server;
 
                     if (typeof hello.server.now === "number") {
-                        const firstConnect = !this.#hasServerClock;
-
-                        this.#hasServerClock = true;
-                        this.#clockOffset = hello.server.now - this.#clock.now();
-
-                        if (firstConnect) {
+                        if (!this.#hasServerClock) {
+                            this.#hasServerClock = true;
                             state.sinceServer = hello.server.now;
                         }
-                    }
-                }
 
-                if (Array.isArray(hello.folderFavorites)) {
-                    state.folderFavorites = hello.folderFavorites;
+                        this.#clockOffset = hello.server.now - this.#clock.now();
+                    }
                 }
 
                 state.signIn = false;
@@ -530,21 +509,19 @@ export class Live {
                 break;
             }
 
-            case "models": {
+            case "models":
                 if (Array.isArray(data)) {
                     state.models = data as ModelSummary[];
                 }
 
                 break;
-            }
 
-            case "folder-favorites": {
+            case "folder-favorites":
                 if (Array.isArray(data)) {
                     state.folderFavorites = data as string[];
                 }
 
                 break;
-            }
 
             case "sessions":
                 state.sessions = (data as SessionSummary[]).filter((each) => each.pip !== true);
@@ -564,17 +541,12 @@ export class Live {
             case "view": {
                 const view = data as ViewEvent;
 
-                if (
-                    view.conversation.id !== state.session ||
-                    state.me === undefined ||
-                    state.me.id === ""
-                ) {
+                if (view.conversation.id !== state.session || !state.me?.id) {
                     return;
                 }
 
                 const next = applyView(state.view, view);
 
-                // A live message that does not fit what this client has: a new connection brings it whole.
                 if (next === null) {
                     this.#connect();
 

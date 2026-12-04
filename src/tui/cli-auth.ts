@@ -109,6 +109,16 @@ export class NonTtyLineReader {
         this.#input = input;
     }
 
+    #deliver(line: string): void {
+        const waiter = this.#waiters.shift();
+
+        if (waiter !== undefined) {
+            waiter(line);
+        } else {
+            this.#lines.push(line);
+        }
+    }
+
     #ensureStarted(): void {
         if (this.#started) {
             return;
@@ -123,13 +133,7 @@ export class NonTtyLineReader {
             this.#buf = parts.pop() ?? "";
 
             for (const part of parts) {
-                const waiter = this.#waiters.shift();
-
-                if (waiter !== undefined) {
-                    waiter(part.trim());
-                } else {
-                    this.#lines.push(part.trim());
-                }
+                this.#deliver(part.trim());
             }
         });
         this.#input.on("end", () => {
@@ -139,13 +143,7 @@ export class NonTtyLineReader {
                 const rem = this.#buf.trim();
 
                 this.#buf = "";
-                const waiter = this.#waiters.shift();
-
-                if (waiter !== undefined) {
-                    waiter(rem);
-                } else {
-                    this.#lines.push(rem);
-                }
+                this.#deliver(rem);
             }
 
             while (this.#waiters.length > 0) {

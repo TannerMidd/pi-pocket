@@ -286,31 +286,14 @@ export async function copyToClipboard(
     }
 
     const trimNote = truncated ? ` (trimmed to ${Math.round(maxBytes / 1024)} KiB)` : "";
+    const status: CopyResult["status"] = nativeSent ? "copied" : oscSent ? "requested" : "failed";
+    const message = nativeSent
+        ? `Copied to clipboard${trimNote}.`
+        : oscSent
+          ? `Copy requested via terminal${trimNote}.`
+          : "Clipboard copy unavailable in this terminal.";
 
-    if (nativeSent) {
-        return {
-            ok: true,
-            status: "copied",
-            truncated,
-            message: `Copied to clipboard${trimNote}.`,
-        };
-    }
-
-    if (oscSent) {
-        return {
-            ok: true,
-            status: "requested",
-            truncated,
-            message: `Copy requested via terminal${trimNote}.`,
-        };
-    }
-
-    return {
-        ok: false,
-        status: "failed",
-        truncated,
-        message: "Clipboard copy unavailable in this terminal.",
-    };
+    return { ok: nativeSent || oscSent, status, truncated, message };
 }
 
 /**

@@ -52,6 +52,19 @@ export interface ScreenActionsHost {
     copyToClipboard?(text: string): Promise<CopyResult | void> | CopyResult | void;
 }
 
+const UNREADABLE_RESPONSE = "The answer could not be read. Send it again: it goes once.";
+
+function assertFiniteId(value: unknown): void {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new ApiError(0, UNREADABLE_RESPONSE);
+    }
+}
+
+const SHELL_PREFIX_HINT =
+    "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).";
+const PENDING_UPLOAD_HINT =
+    "Attachment upload still in progress. Wait for it to finish, or press Ctrl+K to cancel.";
+
 /** Handles message submission, shell/slash commands, run aborts, approvals, and clipboard copy. */
 export class ScreenActions {
     readonly #host: ScreenActionsHost;
@@ -69,6 +82,40 @@ export class ScreenActions {
         await copyRowWithFetch(this.#host, row);
     }
 
+    #flashAndRender(message: string): void {
+        this.#host.flash(message);
+        this.#host.requestRender();
+    }
+
+    #authRequiredMessage(verb: string): string {
+        return this.#host.live.state.signIn
+            ? `Sign in again before ${verb} (press r after logging in).`
+            : "Waiting for authenticated session view…";
+    }
+
+    #isImmediateCommand(message: string): boolean {
+        if (parseShellCommand(message) !== null) {
+            return true;
+        }
+
+        const parsed = parseSlashCommand(message, this.#host.sessions.slashCommands());
+
+        return (
+            parsed !== null &&
+            (parsed.command.source === "builtin" || parsed.command.source === "extension")
+        );
+    }
+
+    #restoreDraftIfEmpty(slot: DraftSlotHandle, text: string): void {
+        if (
+            text.trim() !== "" &&
+            this.#host.composer.isSlotAlive(slot) &&
+            slot.editor.getText().trim() === ""
+        ) {
+            this.#host.composer.setSlotText(slot, text);
+        }
+    }
+
     /**
      * Pre-submit gate called before `Editor.submitValue()` clears draft text, cursor, and undo history (finding 48).
      * Returns false to keep the draft intact in place when submission is currently blocked.
@@ -83,12 +130,7 @@ export class ScreenActions {
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
 
         if (!this.#host.live.isSessionAuthenticated(session)) {
-            this.#host.flash(
-                this.#host.live.state.signIn
-                    ? "Sign in again before sending (press r after logging in)."
-                    : "Waiting for authenticated session view…",
-            );
-            this.#host.requestRender();
+            this.#flashAndRender(this.#authRequiredMessage("sending"));
 
             return false;
         }
@@ -96,33 +138,27 @@ export class ScreenActions {
         const message = text.trim();
 
         if (isIncompleteShellPrefix(message)) {
-            this.#host.flash(
-                "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).",
-            );
-            this.#host.requestRender();
+            this.#flashAndRender(SHELL_PREFIX_HINT);
 
             return false;
         }
 
-        if (this.#host.composer.slotHasPendingUploads(slot)) {
-            const isShell = parseShellCommand(message) !== null;
-            const parsed = parseSlashCommand(message, this.#host.sessions.slashCommands());
-            const isCommand =
-                isShell ||
-                (parsed !== null &&
-                    (parsed.command.source === "builtin" || parsed.command.source === "extension"));
+        if (this.#host.composer.slotHasPendingUploads(slot) && !this.#isImmediateCommand(message)) {
+            this.#flashAndRender(PENDING_UPLOAD_HINT);
 
-            if (!isCommand) {
-                this.#host.flash(
-                    "Attachment upload still in progress. Wait for it to finish, or press Ctrl+K to cancel.",
-                );
-                this.#host.requestRender();
-
-                return false;
-            }
+            return false;
         }
 
         return true;
+    }
+
+    async #submitNewOperation(
+        slot: DraftSlotHandle,
+        historyText: string,
+        op: FailedOperation,
+    ): Promise<void> {
+        this.#host.composer.addToSlotHistory(slot, historyText);
+        await this.#executeOperation(slot, op, { fromRetryQueue: false, clearEditorFirst: true });
     }
 
     async send(text: string): Promise<void> {
@@ -135,22 +171,9 @@ export class ScreenActions {
         // Finding 38: capture one stable slot object for the entire send, recovery, and unlock lifecycle.
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
 
-        // Findings 37 & 38: refuse sends until an authenticated view matches both person and session.
         if (!this.#host.live.isSessionAuthenticated(session)) {
-            if (
-                text.trim() !== "" &&
-                this.#host.composer.isSlotAlive(slot) &&
-                slot.editor.getText().trim() === ""
-            ) {
-                this.#host.composer.setSlotText(slot, text);
-            }
-
-            this.#host.flash(
-                this.#host.live.state.signIn
-                    ? "Sign in again before sending (press r after logging in)."
-                    : "Waiting for authenticated session view…",
-            );
-            this.#host.requestRender();
+            this.#restoreDraftIfEmpty(slot, text);
+            this.#flashAndRender(this.#authRequiredMessage("sending"));
 
             return;
         }
@@ -181,16 +204,9 @@ export class ScreenActions {
             return;
         }
 
-        // Finding 6: reserve bare `!`/`!!` so incomplete shell prefixes never fall through to Pi with chips.
         if (isIncompleteShellPrefix(message)) {
-            if (slot.editor.getText().trim() === "") {
-                this.#host.composer.setSlotText(slot, text);
-            }
-
-            this.#host.flash(
-                "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).",
-            );
-            this.#host.requestRender();
+            this.#restoreDraftIfEmpty(slot, text);
+            this.#flashAndRender(SHELL_PREFIX_HINT);
 
             return;
         }
@@ -198,7 +214,7 @@ export class ScreenActions {
         const shell = parseShellCommand(message);
 
         if (shell !== null) {
-            const op: FailedOperation = {
+            return this.#submitNewOperation(slot, message, {
                 kind: "shell",
                 sessionId: session,
                 rawInput: message,
@@ -207,22 +223,14 @@ export class ScreenActions {
                 requestId: randomUUID(),
                 uncertain: false,
                 error: "",
-            };
-
-            this.#host.composer.addToSlotHistory(slot, message);
-            await this.#executeOperation(slot, op, {
-                fromRetryQueue: false,
-                clearEditorFirst: true,
             });
-
-            return;
         }
 
         const parsed = parseSlashCommand(message, this.#host.sessions.slashCommands());
 
         if (parsed !== null && parsed.command.source === "extension") {
             if (parsed.command.extensionId !== undefined) {
-                const op: FailedOperation = {
+                await this.#submitNewOperation(slot, message, {
                     kind: "extension",
                     sessionId: session,
                     rawInput: message,
@@ -232,12 +240,6 @@ export class ScreenActions {
                     requestId: randomUUID(),
                     uncertain: false,
                     error: "",
-                };
-
-                this.#host.composer.addToSlotHistory(slot, message);
-                await this.#executeOperation(slot, op, {
-                    fromRetryQueue: false,
-                    clearEditorFirst: true,
                 });
             }
 
@@ -249,21 +251,13 @@ export class ScreenActions {
             this.#host.composer.setSlotText(slot, "");
             await runBuiltinSlashCommand(
                 {
-                    live: this.#host.live,
-                    composer: this.#host.composer,
-                    launchers: this.#host.launchers,
-                    draftKey: (id) => this.#host.draftKey(id),
-                    getTranscriptRows: () => this.#host.getTranscriptRows(),
-                    getSelectedRow: () => this.#host.getSelectedRow(),
-                    openSessionActionMenu: () => this.#host.openSessionActionMenu(),
-                    showPicker: () => this.#host.showPicker(),
+                    ...this.#host,
                     showPeopleFlash: () => this.showPeopleFlash(),
                     stopRun: () => this.stopRun(),
                     stopShell: () => this.stopShell(),
                     declineActiveWaiting: () => this.declineActiveWaiting(),
                     retryFailed: (drop) => this.retryFailed(drop),
                     copyRow: (row) => this.copyRow(row),
-                    flash: (msg) => this.#host.flash(msg),
                 },
                 session,
                 parsed.command,
@@ -274,23 +268,19 @@ export class ScreenActions {
             return;
         }
 
-        // Finding 21: do not send a composed message while its local file attachment upload is still pending.
         if (this.#host.composer.slotHasPendingUploads(slot)) {
-            if (text.trim() !== "" && slot.editor.getText().trim() === "") {
-                this.#host.composer.setSlotText(slot, text);
-            }
-
-            this.#host.flash(
-                "Attachment upload still in progress. Wait for it to finish, or press Ctrl+K to cancel.",
-            );
-            this.#host.requestRender();
+            this.#restoreDraftIfEmpty(slot, text);
+            this.#flashAndRender(PENDING_UPLOAD_HINT);
 
             return;
         }
 
-        const busy = this.#host.live.state.view?.live.busy === true;
-        const mode = busy ? this.#host.composer.slotSendMode(slot) : undefined;
-        const op: FailedOperation = {
+        const mode =
+            this.#host.live.state.view?.live.busy === true
+                ? this.#host.composer.slotSendMode(slot)
+                : undefined;
+
+        await this.#submitNewOperation(slot, message, {
             kind: "submit",
             sessionId: session,
             text: message,
@@ -299,12 +289,6 @@ export class ScreenActions {
             requestId: randomUUID(),
             uncertain: false,
             error: "",
-        };
-
-        this.#host.composer.addToSlotHistory(slot, message);
-        await this.#executeOperation(slot, op, {
-            fromRetryQueue: false,
-            clearEditorFirst: true,
         });
     }
 
@@ -321,30 +305,23 @@ export class ScreenActions {
         if (drop) {
             const count = this.#host.composer.dropPendingRetries(slot);
 
-            this.#host.flash(
+            this.#flashAndRender(
                 count > 0
                     ? `Discarded ${count} failed item${count === 1 ? "" : "s"}.`
                     : "No failed sends to discard.",
             );
-            this.#host.requestRender();
 
             return;
         }
 
-        if (!this.#host.live.isSessionAuthenticated(session)) {
-            this.#host.flash(
-                this.#host.live.state.signIn
-                    ? "Sign in again before retrying (press r after logging in)."
-                    : "Waiting for authenticated session view…",
-            );
-            this.#host.requestRender();
+        const blocked = !this.#host.live.isSessionAuthenticated(session)
+            ? this.#authRequiredMessage("retrying")
+            : this.#host.composer.isSlotSending(slot)
+              ? "Wait for the current send to finish before retrying."
+              : undefined;
 
-            return;
-        }
-
-        if (this.#host.composer.isSlotSending(slot)) {
-            this.#host.flash("Wait for the current send to finish before retrying.");
-            this.#host.requestRender();
+        if (blocked !== undefined) {
+            this.#flashAndRender(blocked);
 
             return;
         }
@@ -352,16 +329,80 @@ export class ScreenActions {
         const op = this.#host.composer.takePendingRetry(slot);
 
         if (op === undefined) {
-            this.#host.flash("No failed sends to retry.");
-            this.#host.requestRender();
+            this.#flashAndRender("No failed sends to retry.");
 
             return;
         }
 
-        await this.#executeOperation(slot, op, {
-            fromRetryQueue: true,
-            clearEditorFirst: false,
+        await this.#executeOperation(slot, op, { fromRetryQueue: true, clearEditorFirst: false });
+    }
+
+    async #runOperation(slot: DraftSlotHandle, op: FailedOperation): Promise<void> {
+        if (op.kind === "shell") {
+            const res = await this.#host.live.client.runShell(
+                op.sessionId,
+                op.command,
+                op.context,
+                op.requestId,
+            );
+
+            assertFiniteId(res?.taskId);
+
+            if (this.#host.composer.isSlotAlive(slot)) {
+                this.#host.live.trackRunningShell({
+                    sessionId: op.sessionId,
+                    taskId: res.taskId,
+                    command: op.command,
+                    context: op.context,
+                });
+                this.#host.flash(
+                    op.context
+                        ? `Running !${op.command} (/stop-shell to stop)`
+                        : `Running !!${op.command} (visible to people, not sent to Pi · /stop-shell to stop)`,
+                );
+            }
+
+            return;
+        }
+
+        if (op.kind === "extension") {
+            const res = await this.#host.live.client.extensionCommand(
+                op.sessionId,
+                op.commandId,
+                op.args,
+                op.requestId,
+            );
+
+            assertFiniteId(res?.taskId);
+
+            if (
+                this.#host.composer.isSlotAlive(slot) &&
+                res.type === "toast" &&
+                typeof res.message === "string"
+            ) {
+                this.#host.flash(res.message);
+            }
+
+            return;
+        }
+
+        const submitModeRevision = this.#host.composer.slotSendModeRevision(slot);
+        const res = await this.#host.live.client.submit(op.sessionId, op.text, op.requestId, {
+            ...(op.mode === undefined ? {} : { mode: op.mode }),
+            ...(op.attachments.length === 0 ? {} : { attachments: [...op.attachments] }),
         });
+
+        assertFiniteId(res?.submissionId);
+
+        // Finding 55: reset interrupt only on the originating slot and only if mode was not changed in flight.
+        if (
+            this.#host.composer.isSlotAlive(slot) &&
+            op.mode === "interrupt" &&
+            this.#host.composer.slotSendModeRevision(slot) === submitModeRevision &&
+            this.#host.composer.slotSendMode(slot) === "interrupt"
+        ) {
+            this.#host.composer.setSlotSendMode(slot, "steer");
+        }
     }
 
     async #executeOperation(
@@ -387,87 +428,7 @@ export class ScreenActions {
         this.#host.requestRender();
 
         try {
-            if (op.kind === "shell") {
-                const res = await this.#host.live.client.runShell(
-                    op.sessionId,
-                    op.command,
-                    op.context,
-                    op.requestId,
-                );
-
-                if (typeof res?.taskId !== "number" || !Number.isFinite(res.taskId)) {
-                    throw new ApiError(
-                        0,
-                        "The answer could not be read. Send it again: it goes once.",
-                    );
-                }
-
-                if (this.#host.composer.isSlotAlive(slot)) {
-                    this.#host.live.trackRunningShell({
-                        sessionId: op.sessionId,
-                        taskId: res.taskId,
-                        command: op.command,
-                        context: op.context,
-                    });
-                    this.#host.flash(
-                        op.context
-                            ? `Running !${op.command} (/stop-shell to stop)`
-                            : `Running !!${op.command} (visible to people, not sent to Pi · /stop-shell to stop)`,
-                    );
-                }
-            } else if (op.kind === "extension") {
-                const res = await this.#host.live.client.extensionCommand(
-                    op.sessionId,
-                    op.commandId,
-                    op.args,
-                    op.requestId,
-                );
-
-                if (typeof res?.taskId !== "number" || !Number.isFinite(res.taskId)) {
-                    throw new ApiError(
-                        0,
-                        "The answer could not be read. Send it again: it goes once.",
-                    );
-                }
-
-                if (
-                    this.#host.composer.isSlotAlive(slot) &&
-                    res.type === "toast" &&
-                    typeof res.message === "string"
-                ) {
-                    this.#host.flash(res.message);
-                }
-            } else {
-                const submitModeRevision = this.#host.composer.slotSendModeRevision(slot);
-                const res = await this.#host.live.client.submit(
-                    op.sessionId,
-                    op.text,
-                    op.requestId,
-                    {
-                        ...(op.mode === undefined ? {} : { mode: op.mode }),
-                        ...(op.attachments.length === 0
-                            ? {}
-                            : { attachments: [...op.attachments] }),
-                    },
-                );
-
-                if (typeof res?.submissionId !== "number" || !Number.isFinite(res.submissionId)) {
-                    throw new ApiError(
-                        0,
-                        "The answer could not be read. Send it again: it goes once.",
-                    );
-                }
-
-                // Finding 55: reset interrupt only on the originating slot and only if mode was not changed in flight.
-                if (
-                    this.#host.composer.isSlotAlive(slot) &&
-                    op.mode === "interrupt" &&
-                    this.#host.composer.slotSendModeRevision(slot) === submitModeRevision &&
-                    this.#host.composer.slotSendMode(slot) === "interrupt"
-                ) {
-                    this.#host.composer.setSlotSendMode(slot, "steer");
-                }
-            }
+            await this.#runOperation(slot, op);
         } catch (error) {
             if (!this.#host.composer.isSlotAlive(slot)) {
                 return;
@@ -481,38 +442,26 @@ export class ScreenActions {
                 uncertain,
                 error: errMsg,
             };
-
-            let placed: "editor" | "queued";
-
-            if (options.fromRetryQueue) {
-                this.#host.composer.restorePendingRetry(slot, failedOp);
-                placed = "queued";
-            } else {
-                placed = this.#host.composer.recordFailedOperation(slot, failedOp);
-            }
+            const placed: "editor" | "queued" = options.fromRetryQueue
+                ? (this.#host.composer.restorePendingRetry(slot, failedOp), "queued")
+                : this.#host.composer.recordFailedOperation(slot, failedOp);
 
             const retryHint =
                 placed === "queued"
                     ? "use /retry or Alt+R to retry unchanged"
                     : "send again to retry safely";
-
-            if (op.kind === "shell") {
-                this.#host.flash(
-                    uncertain
-                        ? `Outcome unknown (${retryHint}): ${errMsg}`
-                        : `Shell failed (${placed === "queued" ? "/retry to retry · " : ""}${errMsg})`,
-                );
-            } else if (op.kind === "extension") {
-                this.#host.flash(
-                    uncertain
+            const msg =
+                op.kind === "extension"
+                    ? uncertain
                         ? `/${op.commandName}: outcome unknown (${retryHint})`
-                        : `/${op.commandName}: ${errMsg}`,
-                );
-            } else {
-                this.#host.flash(
-                    uncertain ? `Outcome unknown (${retryHint}): ${errMsg}` : `Not sent: ${errMsg}`,
-                );
-            }
+                        : `/${op.commandName}: ${errMsg}`
+                    : uncertain
+                      ? `Outcome unknown (${retryHint}): ${errMsg}`
+                      : op.kind === "shell"
+                        ? `Shell failed (${placed === "queued" ? "/retry to retry · " : ""}${errMsg})`
+                        : `Not sent: ${errMsg}`;
+
+            this.#host.flash(msg);
         } finally {
             this.#host.composer.setSlotSending(slot, false);
             this.#host.requestRender();
@@ -532,10 +481,9 @@ export class ScreenActions {
             return;
         }
 
-        const busy = this.#host.live.state.view?.live.busy === true;
         const shells = this.#host.live.runningShellsFor(session);
 
-        if (!busy && shells.length > 0) {
+        if (this.#host.live.state.view?.live.busy !== true && shells.length > 0) {
             this.#host.flash(
                 `Pi is idle. Shell "$ ${shells[0]!.command}" is still running — use /stop-shell (or Alt+X) to stop it.`,
             );
@@ -569,32 +517,20 @@ export class ScreenActions {
 
         const shells = this.#host.live.runningShellsFor(session);
 
-        if (taskId !== undefined) {
-            const target = shells.find((each) => each.taskId === taskId);
+        const target =
+            taskId !== undefined
+                ? shells.find((each) => each.taskId === taskId)
+                : shells[shells.length - 1];
 
-            if (target === undefined) {
-                this.#host.flash("That shell command is no longer running.");
-
-                return;
-            }
-
-            try {
-                await this.#host.live.client.stopShell(session, target.taskId);
-                this.#host.flash(`Stopping shell: $ ${target.command}`);
-            } catch (error) {
-                this.#host.flash(`Cannot stop shell: ${(error as Error).message}`);
-            }
+        if (target === undefined) {
+            this.#host.flash(
+                taskId !== undefined
+                    ? "That shell command is no longer running."
+                    : "No running shell command in this session.",
+            );
 
             return;
         }
-
-        if (shells.length === 0) {
-            this.#host.flash("No running shell command in this session.");
-
-            return;
-        }
-
-        const target = shells[shells.length - 1]!;
 
         try {
             await this.#host.live.client.stopShell(session, target.taskId);
@@ -608,14 +544,12 @@ export class ScreenActions {
     async declineActiveWaiting(): Promise<void> {
         const active = this.#host.getActiveApproval();
 
-        if (active === undefined) {
-            this.#host.flash("No waiting approval or question to decline.");
-
-            return;
-        }
-
-        if (!active.canDecline) {
-            this.#host.flash("You do not have permission to decline this request.");
+        if (active === undefined || !active.canDecline) {
+            this.#host.flash(
+                active === undefined
+                    ? "No waiting approval or question to decline."
+                    : "You do not have permission to decline this request.",
+            );
 
             return;
         }
@@ -629,13 +563,11 @@ export class ScreenActions {
         allow: boolean,
         values?: Record<string, string>,
     ): Promise<void> {
-        if (this.#host.live.state.signIn) {
-            this.#host.flash("Sign in again before answering approvals.");
+        if (this.#host.live.state.signIn || this.#answering.has(approval.id)) {
+            if (this.#host.live.state.signIn) {
+                this.#host.flash("Sign in again before answering approvals.");
+            }
 
-            return;
-        }
-
-        if (this.#answering.has(approval.id)) {
             return;
         }
 

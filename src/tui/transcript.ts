@@ -21,14 +21,22 @@ import {
 } from "./transcript-cache.ts";
 import { TranscriptIndex } from "./transcript-index.ts";
 import {
-    createVirtualLines,
+    asReadonlyLineArray,
     PagingScrollView,
     type RowBounds,
     type ScrollAnchor,
     type ViewportWindow,
+    type VirtualLineSource,
 } from "./transcript-virtual.ts";
 
-export { isExpandable, PagingScrollView, type RowBounds, type ScrollAnchor, type ViewportWindow };
+export {
+    isExpandable,
+    PagingScrollView,
+    type RowBounds,
+    type ScrollAnchor,
+    type ViewportWindow,
+    type VirtualLineSource,
+};
 
 const EAGER_ROW_THRESHOLD = 80;
 
@@ -155,21 +163,6 @@ export class TranscriptView implements Component, Focusable {
         }
     }
 
-    /** Compatibility entry point for callers passing a single flat `Row[]`. */
-    setRows(rows: readonly Row[]): void {
-        let splitAt = rows.length;
-
-        while (splitAt > 0 && rows[splitAt - 1]!.key.startsWith("live")) {
-            splitAt--;
-        }
-
-        if (splitAt === rows.length) {
-            this.setParts(rows, []);
-        } else {
-            this.setParts(rows.slice(0, splitAt), rows.slice(splitAt));
-        }
-    }
-
     /** Reset selection and expanded state when switching sessions. */
     resetSessionState(): void {
         this.#selectedKey = undefined;
@@ -232,7 +225,7 @@ export class TranscriptView implements Component, Focusable {
         return true;
     }
 
-    selectPrev(): void {
+    #selectStep(delta: -1 | 1): void {
         const total = this.rowCount;
 
         if (total === 0) {
@@ -241,19 +234,15 @@ export class TranscriptView implements Component, Focusable {
 
         const current = this.selectedIndex;
 
-        this.selectIndex(current === -1 ? total - 1 : current - 1);
+        this.selectIndex(current === -1 ? total - 1 : current + delta);
+    }
+
+    selectPrev(): void {
+        this.#selectStep(-1);
     }
 
     selectNext(): void {
-        const total = this.rowCount;
-
-        if (total === 0) {
-            return;
-        }
-
-        const current = this.selectedIndex;
-
-        this.selectIndex(current === -1 ? total - 1 : current + 1);
+        this.#selectStep(1);
     }
 
     clearSelection(): void {
@@ -317,44 +306,34 @@ export class TranscriptView implements Component, Focusable {
             this.selectPrev();
         } else if (matchesKey(data, "down") || data === "j") {
             this.selectNext();
-        } else if (data === "u") {
-            this.onScrollLines(-10);
-        } else if (data === "d") {
-            this.onScrollLines(10);
-        } else if (data === "g") {
-            if (!repeat) {
-                this.onScrollEdge("start");
-            }
-        } else if (data === "G") {
-            if (!repeat) {
-                this.onScrollEdge("end");
-            }
+        } else if (data === "u" || data === "d") {
+            this.onScrollLines(data === "u" ? -10 : 10);
         } else if (repeat) {
             return;
-        } else if (data === "v") {
-            const row = this.selectedRow();
-
-            if (row !== undefined) {
-                this.onViewDetail(row);
-            }
+        } else if (data === "g" || data === "G") {
+            this.onScrollEdge(data === "g" ? "start" : "end");
         } else if (data === "m" || data === ".") {
             this.onActionMenu();
-        } else if (matchesKey(data, "enter") || data === " " || data === "e") {
-            const row = this.selectedRow();
-
-            if (row !== undefined && isExpandable(row)) {
-                this.#toggleRowExpanded(row);
-            } else if (row !== undefined && matchesKey(data, "enter")) {
-                this.onViewDetail(row);
-            }
-        } else if (data === "c" || data === "y") {
-            const row = this.selectedRow();
-
-            if (row !== undefined) {
-                this.onCopy(row);
-            }
         } else if (matchesKey(data, "escape") || data === "i" || data === "q") {
             this.onLeave();
+        } else {
+            const row = this.selectedRow();
+
+            if (row === undefined) {
+                return;
+            }
+
+            if (data === "v") {
+                this.onViewDetail(row);
+            } else if (data === "c" || data === "y") {
+                this.onCopy(row);
+            } else if (matchesKey(data, "enter") || data === " " || data === "e") {
+                if (isExpandable(row)) {
+                    this.#toggleRowExpanded(row);
+                } else if (matchesKey(data, "enter")) {
+                    this.onViewDetail(row);
+                }
+            }
         }
     }
 
@@ -383,6 +362,18 @@ export class TranscriptView implements Component, Focusable {
         }
 
         return drawn;
+    }
+
+    #ensureCommittedByKey(key: string | undefined, width: number): void {
+        if (key === undefined) {
+            return;
+        }
+
+        const idx = this.#index.committedKeyToIndex.get(key);
+
+        if (idx !== undefined) {
+            this.#ensureCommittedRendered(idx, width, false);
+        }
     }
 
     #lineAt(lineIndex: number, width: number): string | undefined {
@@ -424,23 +415,79 @@ export class TranscriptView implements Component, Focusable {
     #materializeAll(width: number): string[] {
         const out: string[] = [];
 
-        for (let i = 0; i < this.#index.committed.length; i++) {
-            const drawn = this.#ensureCommittedRendered(i, width, false);
-
-            for (let j = 0; j < drawn.lines.length; j++) {
-                out.push(drawn.lines[j]!);
+        const append = (lines: readonly string[]) => {
+            for (let j = 0; j < lines.length; j++) {
+                out.push(lines[j]!);
             }
+        };
+
+        for (let i = 0; i < this.#index.committed.length; i++) {
+            append(this.#ensureCommittedRendered(i, width, false).lines);
         }
 
         for (let i = 0; i < this.#index.live.length; i++) {
-            const drawn = this.#renderRow(this.#index.live[i]!, width);
-
-            for (let j = 0; j < drawn.lines.length; j++) {
-                out.push(drawn.lines[j]!);
-            }
+            append(this.#renderRow(this.#index.live[i]!, width).lines);
         }
 
         return out;
+    }
+
+    /** Explicit full materialization of all transcript lines at `width` (for export/search/tests). */
+    materializeLines(width: number): string[] {
+        this.render(width);
+
+        return this.#materializeAll(width);
+    }
+
+    #createLineSource(width: number): VirtualLineSource {
+        const total = () => this.#index.heights.total + this.#index.liveTotalHeight;
+
+        const clamp = (value: number | undefined, len: number, fallback: number): number => {
+            if (value === undefined) {
+                return fallback;
+            }
+
+            return value < 0 ? Math.max(0, len + value) : Math.min(len, value);
+        };
+
+        return {
+            get length() {
+                return total();
+            },
+            lineAt: (index) => this.#lineAt(index, width),
+            slice: (start, end) => {
+                const len = total();
+                const s = clamp(start, len, 0);
+                const e = clamp(end, len, len);
+                const out: string[] = [];
+
+                for (let i = s; i < e; i++) {
+                    out.push(this.#lineAt(i, width) ?? "");
+                }
+
+                return out;
+            },
+            materialize: () => this.#materializeAll(width),
+        };
+    }
+
+    #storeFrame(width: number, hasAnimated: boolean, lines: readonly string[]): readonly string[] {
+        this.#lastFrame = {
+            width,
+            committed: this.#index.committed,
+            overrideVersion: this.#index.overrideVersion,
+            live: this.#index.live,
+            selectedKey: this.#selectedKey,
+            expandedVersion: this.#expandedVersion,
+            multiplayer: this.multiplayer,
+            me: this.me,
+            empty: this.empty,
+            tick: this.tick,
+            hasAnimated,
+            lines,
+        };
+
+        return lines;
     }
 
     #measureVisibleCommitted(width: number, liveTotal: number): void {
@@ -495,24 +542,7 @@ export class TranscriptView implements Component, Focusable {
         }
 
         if (this.#index.rowCount === 0 && this.empty !== "") {
-            const lines = ["", theme.muted(`  ${this.empty}`)];
-
-            this.#lastFrame = {
-                width,
-                committed: this.#index.committed,
-                overrideVersion: this.#index.overrideVersion,
-                live: this.#index.live,
-                selectedKey: this.#selectedKey,
-                expandedVersion: this.#expandedVersion,
-                multiplayer: this.multiplayer,
-                me: this.me,
-                empty: this.empty,
-                tick: this.tick,
-                hasAnimated: false,
-                lines,
-            };
-
-            return lines;
+            return this.#storeFrame(width, false, ["", theme.muted(`  ${this.empty}`)]);
         }
 
         if (this.#layoutWidth !== width) {
@@ -549,49 +579,20 @@ export class TranscriptView implements Component, Focusable {
             this.#ensureCommittedRendered(idx, width, false);
         }
 
-        for (const key of [this.#prevSelectedKey, this.#selectedKey]) {
-            if (key !== undefined) {
-                const idx = this.#index.committedKeyToIndex.get(key);
-
-                if (idx !== undefined) {
-                    this.#ensureCommittedRendered(idx, width, false);
-                }
-            }
-        }
-
+        this.#ensureCommittedByKey(this.#prevSelectedKey, width);
+        this.#ensureCommittedByKey(this.#selectedKey, width);
         this.#prevSelectedKey = this.#selectedKey;
 
         for (const key of this.#expanded) {
-            const idx = this.#index.committedKeyToIndex.get(key);
-
-            if (idx !== undefined) {
-                this.#ensureCommittedRendered(idx, width, false);
-            }
+            this.#ensureCommittedByKey(key, width);
         }
 
         this.#measureVisibleCommitted(width, liveTotal);
 
-        const lines = createVirtualLines(
-            () => this.#index.heights.total + this.#index.liveTotalHeight,
-            (index) => this.#lineAt(index, width),
-            () => this.#materializeAll(width),
-        );
-
-        this.#lastFrame = {
+        return this.#storeFrame(
             width,
-            committed: this.#index.committed,
-            overrideVersion: this.#index.overrideVersion,
-            live: this.#index.live,
-            selectedKey: this.#selectedKey,
-            expandedVersion: this.#expandedVersion,
-            multiplayer: this.multiplayer,
-            me: this.me,
-            empty: this.empty,
-            tick: this.tick,
             hasAnimated,
-            lines,
-        };
-
-        return lines;
+            asReadonlyLineArray(this.#createLineSource(width)),
+        );
     }
 }

@@ -1,40 +1,18 @@
 /**
  * Event wiring, action menu launchers, and session-view synchronization helpers extracted from `screen.ts`.
  */
-import type { TuiAltScreen } from "@earendil-works/pi-tui";
 import { buildPickerActionMenuItems, buildSessionActionMenuItems } from "./action-menus.ts";
-import type { ScreenActions } from "./actions.ts";
-import type { Composer } from "./composer.ts";
-import type { KeyOverrides } from "./keys.ts";
-import type { Live } from "./live.ts";
-import type { OverlayLaunchers } from "./overlay-launchers.ts";
-import type { OverlayManager } from "./overlays.ts";
-import type { Picker } from "./picker.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { formatApprovalNotice } from "./screen-helpers.ts";
-import { type SessionController, userHistoryMessages } from "./session-controller.ts";
+import type { ScreenRefs } from "./screen-helpers.ts";
+import { userHistoryMessages } from "./session-controller.ts";
 import { transcriptParts } from "./state.ts";
-import type { PagingScrollView, RowBounds, ScrollAnchor, TranscriptView } from "./transcript.ts";
-import type { WaitingCard } from "./waiting-card.ts";
+import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript.ts";
 
-export interface ScreenWiringDeps {
-    readonly tui: TuiAltScreen;
-    readonly live: Live;
-    readonly transcript: TranscriptView;
-    readonly scroll: PagingScrollView;
-    readonly picker: Picker;
-    readonly card: WaitingCard;
-    readonly composer: Composer;
-    readonly sessions: SessionController;
-    readonly launchers: OverlayLaunchers;
-    readonly actions: ScreenActions;
+export interface ScreenWiringCallbacks {
     getPreviousSession(): number | undefined;
-    openSession(id: number): void;
     takePendingAnchor(): { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
     bumpFocusGeneration(): void;
-    ensureVisible(bounds: RowBounds | undefined): void;
     refreshStatusStrip(): void;
-    updateFooter(): void;
     openPickerActionMenu(): void;
     openSessionActionMenu(): void;
     handleKey(data: string): { consume?: boolean } | undefined;
@@ -42,9 +20,9 @@ export interface ScreenWiringDeps {
 }
 
 /** Connect component callbacks, input listeners, and live stream notifications for `Screen`. */
-export function wireScreenComponents(deps: ScreenWiringDeps): void {
+export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks): void {
     const { tui, live, transcript, scroll, picker, card, composer, sessions, launchers, actions } =
-        deps;
+        refs;
 
     transcript.getViewport = () => ({
         scrollTop: scroll.scrollTop,
@@ -57,13 +35,13 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
     transcript.onHeightChange = () => tui.requestRender();
 
     scroll.onScrollUp = (userInitiated) => {
-        deps.refreshStatusStrip();
+        cb.refreshStatusStrip();
         setImmediate(() => sessions.maybeLoadEarlier(userInitiated));
     };
 
     scroll.onAfterLayout = () => {
-        deps.refreshStatusStrip();
-        const pending = deps.takePendingAnchor();
+        cb.refreshStatusStrip();
+        const pending = cb.takePendingAnchor();
 
         if (pending === undefined || scroll.scrollSeq !== pending.expectedScrollSeq) {
             return;
@@ -83,20 +61,20 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
     };
 
     picker.height = () => tui.terminal.rows - 2;
-    picker.onPick = (session) => deps.openSession(session.id);
+    picker.onPick = (session) => refs.openSession(session.id);
 
     picker.onBack = () => {
-        const prev = deps.getPreviousSession();
+        const prev = cb.getPreviousSession();
 
         if (prev !== undefined) {
-            deps.openSession(prev);
+            refs.openSession(prev);
         }
     };
 
     picker.onNew = () => launchers.openNewSession();
     picker.onRename = (session) => launchers.openRenameSession(session);
     picker.onArchive = (session) => launchers.openArchiveConfirm(session);
-    picker.onMenu = () => deps.openPickerActionMenu();
+    picker.onMenu = () => cb.openPickerActionMenu();
 
     picker.onSelectionVanished = () => {
         tui.flash("Session list changed; press again to act on the newly highlighted session.");
@@ -106,9 +84,9 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
     picker.onChange = () => tui.requestRender();
 
     transcript.onSelectChange = (bounds) => {
-        deps.ensureVisible(bounds);
+        ensureRowBoundsVisible(scroll, bounds);
         sessions.maybeLoadEarlier(true);
-        deps.updateFooter();
+        refs.updateFooter();
         tui.requestRender();
     };
 
@@ -122,11 +100,11 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
 
     transcript.onViewDetail = (row) => launchers.openDetailOverlay(row);
     transcript.onCopy = (row) => void actions.copyRow(row);
-    transcript.onActionMenu = () => deps.openSessionActionMenu();
+    transcript.onActionMenu = () => cb.openSessionActionMenu();
 
     transcript.onScrollLines = (delta) => {
         scroll.scrollBy(delta);
-        deps.refreshStatusStrip();
+        cb.refreshStatusStrip();
         tui.requestRender();
     };
 
@@ -137,71 +115,55 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
             scroll.scrollToEnd();
         }
 
-        deps.refreshStatusStrip();
+        cb.refreshStatusStrip();
         tui.requestRender();
     };
 
     transcript.onLeave = () => {
         transcript.clearSelection();
-        deps.bumpFocusGeneration();
+        cb.bumpFocusGeneration();
         tui.setFocus(composer.editor);
-        deps.updateFooter();
+        refs.updateFooter();
         tui.requestRender();
     };
 
     card.onAnswer = (approval, allow, values) => void actions.answer(approval, allow, values);
 
     card.onSelectChange = () => {
-        deps.updateFooter();
+        refs.updateFooter();
         tui.requestRender();
     };
 
     card.onLeave = () => {
-        deps.bumpFocusGeneration();
+        cb.bumpFocusGeneration();
         tui.setFocus(composer.editor);
-        deps.updateFooter();
+        refs.updateFooter();
         tui.requestRender();
     };
 
-    tui.addInputListener((data) => deps.handleKey(data));
-    live.onChange = () => deps.onLiveChange();
+    tui.addInputListener((data) => cb.handleKey(data));
+    live.onChange = () => cb.onLiveChange();
 
     // Calmer design: suppress floating top-right waiting notices (status line summarizes waits calmly).
     live.onNotice = (text) => {
         const clean = sanitizeLine(text);
 
-        if (/\b(approval|question)\s+waiting\b/i.test(clean)) {
-            return;
+        if (!/\b(approval|question)\s+waiting\b/i.test(clean)) {
+            tui.flash(clean);
         }
-
-        tui.flash(clean);
     };
 }
 
-export interface SessionViewSyncDeps {
-    readonly tui: TuiAltScreen;
-    readonly overlays: OverlayManager;
-    readonly live: Live;
-    readonly transcript: TranscriptView;
-    readonly scroll: PagingScrollView;
-    readonly composer: Composer;
-    readonly card: WaitingCard;
-    readonly sessions: SessionController;
-    readonly spinnerTick: number;
-    readonly cardFor: string | undefined;
-    draftKey(sessionId: number): string;
-    updateFooter(): void;
-}
-
 /** Sync transcript, scroll restore, composer strips/history, and approval focus for the active session view. */
-export function syncSessionViewState(deps: SessionViewSyncDeps): {
-    cardFor: string | undefined;
-    replacedWaitNotice: string | undefined;
-} {
-    const { tui, overlays, live, transcript, scroll, composer, card, sessions } = deps;
+export function syncSessionViewState(
+    refs: ScreenRefs,
+    spinnerTick: number,
+    prevCardFor: string | undefined,
+): { cardFor: string | undefined; replacedWaitNotice: string | undefined } {
+    const { tui, overlays, live, transcript, scroll, composer, card, sessions } = refs;
     const state = live.state;
     const view = state.view;
-    let cardFor = deps.cardFor;
+    let cardFor = prevCardFor;
     let replacedWaitNotice: string | undefined;
 
     transcript.empty =
@@ -212,7 +174,7 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): {
               : "No messages yet. Say something below.";
     transcript.me = state.me?.name ?? "";
     transcript.multiplayer = (view?.viewers.length ?? 0) > 1;
-    transcript.tick = deps.spinnerTick;
+    transcript.tick = spinnerTick;
 
     if (view === undefined) {
         transcript.setParts([], []);
@@ -247,7 +209,7 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): {
     composer.setQueue(view?.inbox ?? [], view?.held ?? []);
 
     if (view !== undefined) {
-        const draftKey = deps.draftKey(view.id);
+        const draftKey = refs.draftKey(view.id);
 
         composer.selectSession(draftKey);
 
@@ -271,14 +233,15 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): {
         cardFor = waiting?.id;
 
         if (waiting !== undefined) {
-            // Surface replacement notice quietly in the status line rather than a top-right flash over the header.
-            replacedWaitNotice = formatApprovalNotice(waiting, approvals.length, true).replace(
-                /\s*\(Tab to (?:review|answer)\)$/,
-                "",
-            );
+            const countSuffix = approvals.length > 1 ? ` (${approvals.length} pending)` : "";
+
+            replacedWaitNotice =
+                waiting.form === undefined
+                    ? `Approval changed to ${sanitizeLine(waiting.tool)}${countSuffix}`
+                    : `Question changed to ${sanitizeLine(waiting.form.title)}${countSuffix}`;
         }
 
-        deps.updateFooter();
+        refs.updateFooter();
     } else if (waiting !== undefined && waiting.id !== cardFor) {
         cardFor = waiting.id;
     } else if (waiting === undefined) {
@@ -286,41 +249,32 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): {
 
         if (!overlays.open && tui.getFocusedComponent() === card) {
             tui.setFocus(composer.editor);
-            deps.updateFooter();
+            refs.updateFooter();
         }
     }
 
-    deps.updateFooter();
+    refs.updateFooter();
 
     return { cardFor, replacedWaitNotice };
 }
 
 /** Clear all person-scoped drafts, overlays, approvals, transcript rows, and caches on identity change. */
-export function resetScreenForIdentityChange(deps: {
-    tui: TuiAltScreen;
-    overlays: OverlayManager;
-    composer: Composer;
-    card: WaitingCard;
-    transcript: TranscriptView;
-    sessions: SessionController;
-    picker: Picker;
-    mode: "picker" | "session";
-}): void {
-    deps.overlays.closeAll();
-    deps.composer.clearAllSlots();
-    deps.composer.setSubmitAllowed(false);
-    deps.card.clearSecrets();
-    deps.card.showAll([]);
-    deps.transcript.resetSessionState();
-    deps.transcript.setParts([], []);
-    deps.sessions.resetIdentityState();
+export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | "session"): void {
+    refs.overlays.closeAll();
+    refs.composer.clearAllSlots();
+    refs.composer.setSubmitAllowed(false);
+    refs.card.clearSecrets();
+    refs.card.showAll([]);
+    refs.transcript.resetSessionState();
+    refs.transcript.setParts([], []);
+    refs.sessions.resetIdentityState();
 
-    if (deps.mode === "picker") {
-        deps.picker.sessions = [];
-        deps.picker.loaded = false;
-        deps.tui.setFocus(deps.picker);
+    if (mode === "picker") {
+        refs.picker.sessions = [];
+        refs.picker.loaded = false;
+        refs.tui.setFocus(refs.picker);
     } else {
-        deps.tui.setFocus(deps.composer.editor);
+        refs.tui.setFocus(refs.composer.editor);
     }
 }
 
@@ -343,107 +297,89 @@ export function ensureRowBoundsVisible(
     }
 }
 
-export function openPickerActionMenuFor(deps: {
-    picker: Picker;
-    launchers: OverlayLaunchers;
-    keyOverrides?: KeyOverrides;
-    openSession(id: number): void;
-    quit(): void;
-}): void {
-    deps.launchers.openActionMenu(
+export function openPickerActionMenuFor(refs: ScreenRefs): void {
+    refs.launchers.openActionMenu(
         "Session actions",
         buildPickerActionMenuItems({
-            current: deps.picker.selectedSession(),
-            groupMode: deps.picker.groupMode,
-            showArchived: deps.picker.showArchived,
-            ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
-            onNew: () => deps.launchers.openNewSession(),
-            onOpen: (id) => deps.openSession(id),
-            onRename: (session) => deps.launchers.openRenameSession(session),
-            onArchive: (session) => deps.launchers.openArchiveConfirm(session),
-            onStartFilter: () => deps.picker.startFilter(),
-            onToggleGroupMode: () => deps.picker.toggleGroupMode(),
-            onToggleArchived: () => deps.picker.toggleArchived(),
-            onHelp: () => deps.launchers.openHelp(),
-            onQuit: () => deps.quit(),
+            current: refs.picker.selectedSession(),
+            groupMode: refs.picker.groupMode,
+            showArchived: refs.picker.showArchived,
+            ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+            onNew: () => refs.launchers.openNewSession(),
+            onOpen: (id) => refs.openSession(id),
+            onRename: (session) => refs.launchers.openRenameSession(session),
+            onArchive: (session) => refs.launchers.openArchiveConfirm(session),
+            onStartFilter: () => refs.picker.startFilter(),
+            onToggleGroupMode: () => refs.picker.toggleGroupMode(),
+            onToggleArchived: () => refs.picker.toggleArchived(),
+            onHelp: () => refs.launchers.openHelp(),
+            onQuit: () => refs.quit(),
         }),
     );
 }
 
-export function openSessionActionMenuFor(deps: {
-    tui: TuiAltScreen;
-    live: Live;
-    composer: Composer;
-    card: WaitingCard;
-    transcript: TranscriptView;
-    launchers: OverlayLaunchers;
-    actions: ScreenActions;
-    keyOverrides?: KeyOverrides;
-    draftKey(sessionId: number): string;
-    showPicker(): void;
-    quit(): void;
-}): void {
-    const view = deps.live.state.view;
-    const session = deps.live.state.session;
+export function openSessionActionMenuFor(refs: ScreenRefs): void {
+    const view = refs.live.state.view;
+    const session = refs.live.state.session;
     const pendingUploadCount =
-        session !== undefined && deps.composer.hasPendingUploads(deps.draftKey(session)) ? 1 : 0;
+        session !== undefined && refs.composer.hasPendingUploads(refs.draftKey(session)) ? 1 : 0;
     const declinableApproval =
-        deps.card.approval !== undefined && deps.card.currentRights.canDecline
-            ? deps.card.approval
+        refs.card.approval !== undefined && refs.card.currentRights.canDecline
+            ? refs.card.approval
             : undefined;
 
-    deps.launchers.openActionMenu(
+    refs.launchers.openActionMenu(
         "Session actions",
         buildSessionActionMenuItems({
             busy: view?.live.busy === true,
             sessionId: session,
-            sendMode: deps.composer.sendMode,
-            shells: deps.live.runningShellsFor(session),
+            sendMode: refs.composer.sendMode,
+            shells: refs.live.runningShellsFor(session),
             pendingUploadCount,
             declinableApproval,
-            pendingRetryCount: deps.composer.pendingRetries().length,
-            selected: deps.transcript.selectedRow(),
-            ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
-            onSessions: () => deps.showPicker(),
-            onNew: () => deps.launchers.openNewSession(),
-            onModel: () => deps.launchers.openModelPicker(),
-            onAttach: () => deps.launchers.openAttachPrompt(),
+            pendingRetryCount: refs.composer.pendingRetries().length,
+            selected: refs.transcript.selectedRow(),
+            ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+            onSessions: () => refs.showPicker(),
+            onNew: () => refs.launchers.openNewSession(),
+            onModel: () => refs.launchers.openModelPicker(),
+            onAttach: () => refs.launchers.openAttachPrompt(),
             onCancelUpload: () => {
                 if (session === undefined) {
                     return;
                 }
 
-                const cancelled = deps.composer.cancelPendingUploads(deps.draftKey(session));
+                const cancelled = refs.composer.cancelPendingUploads(refs.draftKey(session));
 
-                deps.tui.flash(
+                refs.tui.flash(
                     cancelled > 0
                         ? `Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`
                         : "No pending upload to cancel.",
                 );
-                deps.tui.requestRender();
+                refs.tui.requestRender();
             },
             onDeclineApproval: (approval) => {
-                deps.card.resetForm();
-                void deps.actions.answer(approval, false);
+                refs.card.resetForm();
+                void refs.actions.answer(approval, false);
             },
             onCycleSendMode: () => {
-                const mode = deps.composer.cycleSendMode();
+                const mode = refs.composer.cycleSendMode();
 
-                deps.tui.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
-                deps.tui.requestRender();
+                refs.tui.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
+                refs.tui.requestRender();
             },
-            onStopRun: (sessionId) => void deps.actions.stopRun(sessionId),
-            onStopShell: (shell) => void deps.actions.stopShell(shell.taskId, shell.sessionId),
-            onRetryFailed: () => void deps.actions.retryFailed(false),
-            onQueue: () => deps.launchers.openQueueOverlay(),
-            onSubagents: () => deps.launchers.openSubagentsOverlay(),
-            onBackground: () => deps.launchers.openBackgroundOverlay(),
-            onViewDetail: (row) => deps.launchers.openDetailOverlay(row),
-            onCopyRow: (row) => void deps.actions.copyRow(row),
-            onFind: () => deps.launchers.openFindOverlay(),
-            onPeople: () => deps.actions.showPeopleFlash(),
-            onHelp: () => deps.launchers.openHelp(),
-            onQuit: () => deps.quit(),
+            onStopRun: (sessionId) => void refs.actions.stopRun(sessionId),
+            onStopShell: (shell) => void refs.actions.stopShell(shell.taskId, shell.sessionId),
+            onRetryFailed: () => void refs.actions.retryFailed(false),
+            onQueue: () => refs.launchers.openQueueOverlay(),
+            onSubagents: () => refs.launchers.openSubagentsOverlay(),
+            onBackground: () => refs.launchers.openBackgroundOverlay(),
+            onViewDetail: (row) => refs.launchers.openDetailOverlay(row),
+            onCopyRow: (row) => void refs.actions.copyRow(row),
+            onFind: () => refs.launchers.openFindOverlay(),
+            onPeople: () => refs.actions.showPeopleFlash(),
+            onHelp: () => refs.launchers.openHelp(),
+            onQuit: () => refs.quit(),
         }),
     );
 }

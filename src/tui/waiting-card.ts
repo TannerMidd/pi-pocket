@@ -50,7 +50,6 @@ export class WaitingCard implements Component, Focusable {
     #answers: FieldAnswer[] = [];
     #typing: FieldInput | undefined;
     #pendingTokens = new Map<string, Set<symbol>>();
-    #legacyPendingTokens = new Map<string, symbol>();
     #validationError: string | undefined;
 
     get focused(): boolean {
@@ -92,29 +91,6 @@ export class WaitingCard implements Component, Focusable {
 
         if (set.size === 0) {
             this.#pendingTokens.delete(approvalId);
-        }
-    }
-
-    /** Mark whether an answer submission is currently in flight for `approvalId` (prevents double submit). */
-    setPending(approvalId: string | undefined, active = true): void {
-        if (approvalId === undefined) {
-            this.#pendingTokens.clear();
-            this.#legacyPendingTokens.clear();
-
-            return;
-        }
-
-        if (active) {
-            if (!this.#legacyPendingTokens.has(approvalId)) {
-                this.#legacyPendingTokens.set(approvalId, this.beginPending(approvalId));
-            }
-        } else {
-            const token = this.#legacyPendingTokens.get(approvalId);
-
-            if (token !== undefined) {
-                this.#legacyPendingTokens.delete(approvalId);
-                this.endPending(approvalId, token);
-            }
         }
     }
 
@@ -172,11 +148,6 @@ export class WaitingCard implements Component, Focusable {
         this.resetForm();
     }
 
-    /** Show a single approval (compatibility wrapper around `showAll`). */
-    show(approval: Approval | undefined, context?: ApprovalContext): void {
-        this.showAll(approval === undefined ? [] : [approval], context ?? this.#context);
-    }
-
     /** Show all pending approvals in `approvals`, defaulting to the first actionable one (finding 23). */
     showAll(approvals: readonly Approval[], context: ApprovalContext = {}): void {
         const prevId = this.approval?.id;
@@ -232,22 +203,8 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
-        this.#typing?.clear();
-        this.#typing = undefined;
-
-        for (const answer of this.#answers) {
-            answer.other = "";
-            answer.picked.clear();
-        }
-
         this.approval = approval;
-        this.#field = 0;
-        this.#cursor = 0;
-        this.#answers = (approval?.form?.fields ?? []).map(() => ({
-            picked: new Set(),
-            other: "",
-        }));
-        this.#startField();
+        this.resetForm();
     }
 
     #cycleApproval(delta: number): void {
@@ -291,22 +248,21 @@ export class WaitingCard implements Component, Focusable {
         const placeholder =
             field.placeholder === undefined ? undefined : sanitizeLine(field.placeholder);
 
+        const onEscape = () => {
+            if ((field.choices ?? []).length > 0) {
+                this.#typing = undefined;
+            } else {
+                this.resetForm();
+                this.onLeave();
+            }
+        };
+
         if (field.secret === true) {
             const masked = new MaskedInput(placeholder);
 
             masked.focused = true;
             masked.onSubmit = (value) => this.#typed(value);
-
-            masked.onEscape = () => {
-                const choices = field.choices ?? [];
-
-                if (choices.length > 0) {
-                    this.#typing = undefined;
-                } else {
-                    this.resetForm();
-                    this.onLeave();
-                }
-            };
+            masked.onEscape = onEscape;
 
             return masked;
         }
@@ -318,17 +274,7 @@ export class WaitingCard implements Component, Focusable {
 
         input.focused = true;
         input.onSubmit = (value) => this.#typed(value);
-
-        input.onEscape = () => {
-            const choices = field.choices ?? [];
-
-            if (choices.length > 0) {
-                this.#typing = undefined;
-            } else {
-                this.resetForm();
-                this.onLeave();
-            }
-        };
+        input.onEscape = onEscape;
 
         return {
             get focused() {
@@ -436,16 +382,8 @@ export class WaitingCard implements Component, Focusable {
             }
         }
 
-        if (this.isPending) {
-            if (!repeat && matchesKey(data, "escape")) {
-                this.onLeave();
-            }
-
-            return;
-        }
-
-        // Finding 4: do not accept decisions on a replacement approval until the user explicitly reviews it.
-        if (this.#requiresFreshReview) {
+        // Finding 4: do not accept decisions while pending or on a replacement approval until freshly reviewed.
+        if (this.isPending || this.#requiresFreshReview) {
             if (!repeat && matchesKey(data, "escape")) {
                 this.onLeave();
             }

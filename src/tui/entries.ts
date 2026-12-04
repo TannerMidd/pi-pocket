@@ -3,7 +3,7 @@
  * (with syntax-highlighted code blocks), foldable thinking rows, compact expandable tool calls with spinner and
  * duration, quiet timestamps, notices, errors, and web link-outs.
  */
-import { type Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
     formatDuration,
     formatTime,
@@ -27,7 +27,6 @@ export interface StreamingMarkdownCache {
 export interface EntryRenderOptions {
     me: string;
     multiplayer: boolean;
-    markdownCache: Map<string, Markdown>;
     streamingMarkdownCache?: Map<string, StreamingMarkdownCache>;
     selected: boolean;
     expanded: boolean;
@@ -166,10 +165,7 @@ export function splitStreamingMarkdown(text: string): { prefix: string; tail: st
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,
-    options: Pick<
-        EntryRenderOptions,
-        "markdownCache" | "streamingMarkdownCache" | "selected" | "activeTheme"
-    >,
+    options: Pick<EntryRenderOptions, "streamingMarkdownCache" | "selected" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const safeText = sanitizeMultiline(row.text);
@@ -239,6 +235,33 @@ export function renderAssistantRow(
     return withSelection(out, options.selected, t);
 }
 
+/** Append wrapped lines inside a muted left rail, capped to `MAX_EXPANDED_LINES` with a `… N more` footer. */
+function pushCappedRailLines(
+    lines: string[],
+    text: string,
+    inner: number,
+    rail: string,
+    style: (s: string) => string,
+    t: TuiTheme,
+    maxRawLines?: number,
+): void {
+    const rawLines = text.split("\n");
+    const source = maxRawLines === undefined ? rawLines : rawLines.slice(0, maxRawLines);
+    const wrapped = source.flatMap((line) => wrapTextWithAnsi(line, inner));
+
+    for (const line of wrapped.slice(0, MAX_EXPANDED_LINES)) {
+        lines.push(`${rail}${style(line)}`);
+    }
+
+    const hidden =
+        Math.max(0, wrapped.length - MAX_EXPANDED_LINES) +
+        (maxRawLines === undefined ? 0 : Math.max(0, rawLines.length - maxRawLines));
+
+    if (hidden > 0) {
+        lines.push(`${rail}${t.faint(`… ${hidden} more line${hidden === 1 ? "" : "s"}`)}`);
+    }
+}
+
 /** Render a thinking row: folded to one quiet dim line by default, expandable to show the thought. */
 export function renderThinkingRow(
     row: Extract<Row, { kind: "thinking" }>,
@@ -248,19 +271,15 @@ export function renderThinkingRow(
     const t = options.activeTheme ?? theme;
     const chevron = options.expanded ? "▾" : "▸";
     const lineCount = row.text === "" ? 0 : row.text.trim().split("\n").length;
-
-    let label: string;
-
-    if (row.live) {
-        label = `${spinnerFrame(options.tick)} thinking…`;
-    } else if (row.redacted === true) {
-        label = "thought (redacted)";
-    } else if (row.partial === true && row.text === "") {
-        label = "thought (press Enter to load)";
-    } else {
-        label = lineCount <= 1 ? "thought" : `thought (${lineCount} lines)`;
-    }
-
+    const label = row.live
+        ? `${spinnerFrame(options.tick)} thinking…`
+        : row.redacted === true
+          ? "thought (redacted)"
+          : row.partial === true && row.text === ""
+            ? "thought (press Enter to load)"
+            : lineCount <= 1
+              ? "thought"
+              : `thought (${lineCount} lines)`;
     const contentWidth = Math.max(12, width - 1);
     const header = truncate(`  ${t.faint(chevron)} ${t.muted(t.italic(label))}`, contentWidth);
 
@@ -273,22 +292,15 @@ export function renderThinkingRow(
 
     if (bodyText === "") {
         lines.push(t.muted(t.italic(row.redacted ? "    (redacted)" : "    (loading…)")));
-
-        return withSelection(lines, options.selected, t);
-    }
-
-    const inner = Math.max(10, width - 6);
-    const wrapped = bodyText.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
-    const shown = wrapped.slice(0, MAX_EXPANDED_LINES);
-
-    for (const line of shown) {
-        lines.push(`    ${t.faint("│")} ${t.muted(t.italic(line))}`);
-    }
-
-    if (wrapped.length > MAX_EXPANDED_LINES) {
-        const more = wrapped.length - MAX_EXPANDED_LINES;
-
-        lines.push(`    ${t.faint("│")} ${t.faint(`… ${more} more line${more === 1 ? "" : "s"}`)}`);
+    } else {
+        pushCappedRailLines(
+            lines,
+            bodyText,
+            Math.max(10, width - 6),
+            `    ${t.faint("│")} `,
+            (s) => t.muted(t.italic(s)),
+            t,
+        );
     }
 
     return withSelection(lines, options.selected, t);
@@ -396,27 +408,15 @@ export function renderCallRow(
         // Result / live output section
         if (row.result !== undefined && row.result !== "") {
             lines.push(`${rail}${t.muted(t.bold(row.state === "running" ? "output" : "result"))}`);
-
-            const rawLines = sanitizeMultiline(row.result).split("\n");
-            const wrapped = rawLines
-                .slice(0, MAX_EXPANDED_LINES * 2)
-                .flatMap((line) => wrapTextWithAnsi(line, inner));
-            const shown = wrapped.slice(0, MAX_EXPANDED_LINES);
-            const resultColor = row.state === "failed" ? t.danger : t.muted;
-
-            for (const line of shown) {
-                lines.push(`${rail}${resultColor(line)}`);
-            }
-
-            const hiddenLines =
-                Math.max(0, wrapped.length - MAX_EXPANDED_LINES) +
-                Math.max(0, rawLines.length - MAX_EXPANDED_LINES * 2);
-
-            if (hiddenLines > 0) {
-                lines.push(
-                    `${rail}${t.faint(`… ${hiddenLines} more line${hiddenLines === 1 ? "" : "s"}`)}`,
-                );
-            }
+            pushCappedRailLines(
+                lines,
+                sanitizeMultiline(row.result),
+                inner,
+                rail,
+                row.state === "failed" ? t.danger : t.muted,
+                t,
+                MAX_EXPANDED_LINES * 2,
+            );
 
             if (row.resultClipped !== undefined && row.resultClipped > row.result.length) {
                 lines.push(
@@ -453,19 +453,14 @@ export function renderNoticeRow(
     );
 
     if (expandable && options.expanded) {
-        const inner = Math.max(10, contentWidth - 7);
-        const rail = `    ${t.faint("│")} `;
-        const wrapped = sanitizeMultiline(row.output!)
-            .split("\n")
-            .flatMap((line) => wrapTextWithAnsi(line, inner));
-
-        for (const line of wrapped.slice(0, MAX_EXPANDED_LINES)) {
-            lines.push(`${rail}${t.muted(line)}`);
-        }
-
-        if (wrapped.length > MAX_EXPANDED_LINES) {
-            lines.push(`${rail}${t.faint(`… ${wrapped.length - MAX_EXPANDED_LINES} more lines`)}`);
-        }
+        pushCappedRailLines(
+            lines,
+            sanitizeMultiline(row.output!),
+            Math.max(10, contentWidth - 7),
+            `    ${t.faint("│")} `,
+            t.muted,
+            t,
+        );
     }
 
     return withSelection(lines, options.selected, t);

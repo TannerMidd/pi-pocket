@@ -70,14 +70,21 @@ export class Picker implements Component, Focusable {
     onSelectionVanished: (previousId: number) => void = () => {};
     onChange: () => void = () => {};
 
+    #resetCursor(resetTop = false): void {
+        this.cursor = 0;
+        this.#selectedId = undefined;
+        this.#renderedSelectedId = undefined;
+
+        if (resetTop) {
+            this.#top = 0;
+        }
+    }
+
     /** Reset selection and filter when freshly opening the picker. */
     resetSelection(): void {
         this.filter = "";
         this.filterActive = false;
-        this.cursor = 0;
-        this.#selectedId = undefined;
-        this.#renderedSelectedId = undefined;
-        this.#top = 0;
+        this.#resetCursor(true);
     }
 
     /** Enter filter mode programmatically (e.g. from the picker action menu). */
@@ -89,20 +96,14 @@ export class Picker implements Component, Focusable {
     /** Toggle Recent / Folders grouping programmatically. */
     toggleGroupMode(): void {
         this.groupMode = this.groupMode === "recent" ? "folder" : "recent";
-        this.cursor = 0;
-        this.#selectedId = undefined;
-        this.#renderedSelectedId = undefined;
-        this.#top = 0;
+        this.#resetCursor(true);
         this.onChange();
     }
 
     /** Toggle archived sessions visibility programmatically. */
     toggleArchived(): void {
         this.showArchived = !this.showArchived;
-        this.cursor = 0;
-        this.#selectedId = undefined;
-        this.#renderedSelectedId = undefined;
-        this.#top = 0;
+        this.#resetCursor(true);
         this.onChange();
     }
 
@@ -216,6 +217,23 @@ export class Picker implements Component, Focusable {
         return this.#syncSelection(selectable);
     }
 
+    #step(delta: number, selectable: readonly SessionSummary[]): void {
+        this.#syncSelection(selectable);
+        this.#moveTo(this.cursor + delta, selectable);
+        this.onChange();
+    }
+
+    #actOnSelected(
+        selectable: readonly SessionSummary[],
+        fn: (session: SessionSummary) => void,
+    ): void {
+        const target = this.#resolveActionTarget(selectable);
+
+        if (target !== undefined) {
+            fn(target);
+        }
+    }
+
     handleInput(data: string): void {
         if (isKeyRelease(data)) {
             return;
@@ -225,31 +243,18 @@ export class Picker implements Component, Focusable {
         const { selectable } = this.#layout();
 
         if (matchesKey(data, "up")) {
-            this.#syncSelection(selectable);
-            this.#moveTo(this.cursor - 1, selectable);
-            this.onChange();
+            this.#step(-1, selectable);
         } else if (matchesKey(data, "down")) {
-            this.#syncSelection(selectable);
-            this.#moveTo(this.cursor + 1, selectable);
-            this.onChange();
+            this.#step(1, selectable);
         } else if (matchesKey(data, "pageUp")) {
-            this.#syncSelection(selectable);
-            this.#moveTo(this.cursor - 10, selectable);
-            this.onChange();
+            this.#step(-10, selectable);
         } else if (matchesKey(data, "pageDown")) {
-            this.#syncSelection(selectable);
-            this.#moveTo(this.cursor + 10, selectable);
-            this.onChange();
+            this.#step(10, selectable);
         } else if (matchesKey(data, "enter")) {
             if (!repeat) {
-                const target = this.#resolveActionTarget(selectable);
-
-                if (target !== undefined) {
-                    this.onPick(target);
-                }
+                this.#actOnSelected(selectable, (s) => this.onPick(s));
             }
         } else if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
-            // Finding 13: suppress key repeats on non-idempotent grouping toggles.
             if (!repeat) {
                 this.toggleGroupMode();
             }
@@ -263,19 +268,11 @@ export class Picker implements Component, Focusable {
             }
         } else if (matchesKey(data, "ctrl+r") || matchesKey(data, "f2")) {
             if (!repeat) {
-                const target = this.#resolveActionTarget(selectable);
-
-                if (target !== undefined) {
-                    this.onRename(target);
-                }
+                this.#actOnSelected(selectable, (s) => this.onRename(s));
             }
         } else if (matchesKey(data, "ctrl+x")) {
             if (!repeat) {
-                const target = this.#resolveActionTarget(selectable);
-
-                if (target !== undefined) {
-                    this.onArchive(target);
-                }
+                this.#actOnSelected(selectable, (s) => this.onArchive(s));
             }
         } else if (matchesKey(data, "escape")) {
             if (repeat) {
@@ -285,9 +282,7 @@ export class Picker implements Component, Focusable {
             if (this.filter !== "" || this.filterActive) {
                 this.filter = "";
                 this.filterActive = false;
-                this.cursor = 0;
-                this.#selectedId = undefined;
-                this.#renderedSelectedId = undefined;
+                this.#resetCursor();
                 this.onChange();
             } else {
                 this.onBack();
@@ -298,32 +293,20 @@ export class Picker implements Component, Focusable {
                     this.filterActive = false;
                 } else {
                     this.filter = this.filter.slice(0, -1);
-                    this.cursor = 0;
-                    this.#selectedId = undefined;
-                    this.#renderedSelectedId = undefined;
+                    this.#resetCursor();
                 }
 
                 this.onChange();
             } else if (data.length === 1 && data >= " " && data !== "\x7f") {
                 this.filter += data;
-                this.cursor = 0;
-                this.#selectedId = undefined;
-                this.#renderedSelectedId = undefined;
+                this.#resetCursor();
                 this.onChange();
             }
-        } else {
+        } else if (data === "j" || data === "k") {
             // Finding 27: phone-friendly printable keys in picker browse mode (no Ctrl/Alt required).
-            if (data === "j") {
-                this.#syncSelection(selectable);
-                this.#moveTo(this.cursor + 1, selectable);
-                this.onChange();
-            } else if (data === "k") {
-                this.#syncSelection(selectable);
-                this.#moveTo(this.cursor - 1, selectable);
-                this.onChange();
-            } else if (repeat) {
-                return;
-            } else if (data === "/") {
+            this.#step(data === "j" ? 1 : -1, selectable);
+        } else if (!repeat) {
+            if (data === "/") {
                 this.startFilter();
             } else if (data === "m" || data === ".") {
                 this.onMenu();
@@ -334,17 +317,9 @@ export class Picker implements Component, Focusable {
             } else if (data === "a") {
                 this.toggleArchived();
             } else if (data === "r") {
-                const target = this.#resolveActionTarget(selectable);
-
-                if (target !== undefined) {
-                    this.onRename(target);
-                }
+                this.#actOnSelected(selectable, (s) => this.onRename(s));
             } else if (data === "x") {
-                const target = this.#resolveActionTarget(selectable);
-
-                if (target !== undefined) {
-                    this.onArchive(target);
-                }
+                this.#actOnSelected(selectable, (s) => this.onArchive(s));
             } else if (data === "q") {
                 this.onBack();
             }

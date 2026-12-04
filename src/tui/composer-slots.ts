@@ -227,10 +227,14 @@ export function applyQueuedEditToSlot(
     const hasExisting = currentText.trim() !== "" || slot.attachments.length > 0;
     const unchangedDuringAwait = slot.revision === expectedRevision;
 
-    if (!hasExisting) {
-        setTextQuietly(slot, cleanText);
-        slot.attachments = [...edited.attachments];
+    const apply = (text: string, attachments: readonly UploadedAttachment[]) => {
+        setTextQuietly(slot, text);
+        slot.attachments = [...attachments];
         slot.editorRetry = undefined;
+    };
+
+    if (!hasExisting) {
+        apply(cleanText, edited.attachments);
 
         return "loaded";
     }
@@ -238,26 +242,16 @@ export function applyQueuedEditToSlot(
     if (unchangedDuringAwait) {
         slot.stashedDrafts = [
             ...slot.stashedDrafts,
-            {
-                label: "previous draft",
-                text: currentText,
-                attachments: [...slot.attachments],
-            },
+            { label: "previous draft", text: currentText, attachments: [...slot.attachments] },
         ];
-        setTextQuietly(slot, cleanText);
-        slot.attachments = [...edited.attachments];
-        slot.editorRetry = undefined;
+        apply(cleanText, edited.attachments);
 
         return "stashed-previous";
     }
 
     slot.stashedDrafts = [
         ...slot.stashedDrafts,
-        {
-            label: "queued edit",
-            text: cleanText,
-            attachments: [...edited.attachments],
-        },
+        { label: "queued edit", text: cleanText, attachments: [...edited.attachments] },
     ];
 
     return "stashed-incoming";

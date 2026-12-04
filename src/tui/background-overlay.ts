@@ -205,21 +205,17 @@ export class BackgroundOverlay implements Component, Focusable {
             return frameBox("Background tasks", [theme.muted("Loading…")], width, "Esc close");
         }
 
-        if (this.#error !== undefined) {
-            return frameBox(
-                "Background tasks",
-                [theme.danger(sanitizeLine(this.#error))],
-                width,
-                "r retry · Esc close",
-            );
-        }
+        if (this.#error !== undefined || this.#tasks.length === 0) {
+            const msg =
+                this.#error !== undefined
+                    ? theme.danger(sanitizeLine(this.#error))
+                    : theme.muted("No background tasks in this session.");
 
-        if (this.#tasks.length === 0) {
             return frameBox(
                 "Background tasks",
-                [theme.muted("No background tasks in this session.")],
+                [msg],
                 width,
-                "r refresh · Esc close",
+                this.#error !== undefined ? "r retry · Esc close" : "r refresh · Esc close",
             );
         }
 

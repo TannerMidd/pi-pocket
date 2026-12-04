@@ -550,8 +550,7 @@ test("finding 33 & 34 mutation boundaries: 160k-line full materialization + suba
     const tv = new TranscriptView();
 
     tv.setParts([{ kind: "user", key: "huge-1", entryId: 1, text: hugeText }], []);
-    const lines = tv.render(80);
-    const materialized = lines.filter(() => true);
+    const materialized = tv.materializeLines(80);
 
     assert.ok(materialized.length >= 160_000);
 

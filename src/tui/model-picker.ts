@@ -183,22 +183,26 @@ export class ModelPickerOverlay implements Component, Focusable {
         const repeat = isKeyRepeat(data);
         const flat = this.#flatModels();
 
+        const step = (delta: number) => {
+            this.#cursor = Math.max(
+                0,
+                Math.min(Math.max(0, flat.length - 1), this.#cursor + delta),
+            );
+            this.#onRender();
+        };
+
         if (matchesKey(data, "escape")) {
             if (!repeat) {
                 this.#onCancel();
             }
         } else if (matchesKey(data, "up")) {
-            this.#cursor = Math.max(0, this.#cursor - 1);
-            this.#onRender();
+            step(-1);
         } else if (matchesKey(data, "down")) {
-            this.#cursor = Math.min(Math.max(0, flat.length - 1), this.#cursor + 1);
-            this.#onRender();
+            step(1);
         } else if (matchesKey(data, "pageUp")) {
-            this.#cursor = Math.max(0, this.#cursor - 8);
-            this.#onRender();
+            step(-8);
         } else if (matchesKey(data, "pageDown")) {
-            this.#cursor = Math.min(Math.max(0, flat.length - 1), this.#cursor + 8);
-            this.#onRender();
+            step(8);
         } else if (matchesKey(data, "tab") && this.#hasScoped) {
             if (!repeat) {
                 this.#scopedOnly = !this.#scopedOnly;
@@ -206,18 +210,13 @@ export class ModelPickerOverlay implements Component, Focusable {
                 this.#top = 0;
                 this.#onRender();
             }
-        } else if (matchesKey(data, "left") && this.#input.getValue() === "") {
-            if (!repeat) {
-                this.#cycleThinking(-1);
-            }
-        } else if (matchesKey(data, "right") && this.#input.getValue() === "") {
-            if (!repeat) {
-                this.#cycleThinking(1);
-            }
-        } else if (matchesKey(data, "ctrl+t")) {
-            if (!repeat) {
-                this.#cycleThinking(1);
-            }
+        } else if (
+            !repeat &&
+            (matchesKey(data, "ctrl+t") ||
+                (this.#input.getValue() === "" &&
+                    (matchesKey(data, "left") || matchesKey(data, "right"))))
+        ) {
+            this.#cycleThinking(matchesKey(data, "left") ? -1 : 1);
         } else if (matchesKey(data, "enter")) {
             if (!repeat) {
                 this.#confirm();

@@ -104,10 +104,13 @@ export function wrapCodeLine(
     return out;
 }
 
-/**
- * Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links or nested OSC 8
- * anchors — findings 1 & 59).
- */
+function pushLines(out: string[], lines: readonly string[], prefix = ""): void {
+    for (let i = 0; i < lines.length; i++) {
+        out.push(prefix === "" ? lines[i]! : `${prefix}${lines[i]!}`);
+    }
+}
+
+/** Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links or nested OSC 8 anchors — findings 1 & 59). */
 function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme, inLink = false): string {
     if (tokens === undefined || tokens.length === 0) {
         return "";
@@ -120,89 +123,59 @@ function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme, inLink 
             case "text": {
                 const tok = token as Tokens.Text;
 
-                if (tok.tokens !== undefined && tok.tokens.length > 0) {
-                    out += renderInline(tok.tokens, t, inLink);
-                } else {
-                    out += inLink ? sanitizeLine(tok.text) : linkifyUrls(tok.text);
-                }
-
+                out +=
+                    tok.tokens !== undefined && tok.tokens.length > 0
+                        ? renderInline(tok.tokens, t, inLink)
+                        : inLink
+                          ? sanitizeLine(tok.text)
+                          : linkifyUrls(tok.text);
                 break;
             }
 
-            case "escape": {
-                const tok = token as Tokens.Escape;
-
-                out += sanitizeLine(tok.text);
+            case "escape":
+            case "html":
+                out += sanitizeLine((token as Tokens.Escape | Tokens.HTML).text);
                 break;
-            }
 
-            case "strong": {
-                const tok = token as Tokens.Strong;
-
-                out += t.bold(renderInline(tok.tokens, t, inLink));
+            case "strong":
+                out += t.bold(renderInline((token as Tokens.Strong).tokens, t, inLink));
                 break;
-            }
 
-            case "em": {
-                const tok = token as Tokens.Em;
-
-                out += t.italic(renderInline(tok.tokens, t, inLink));
+            case "em":
+                out += t.italic(renderInline((token as Tokens.Em).tokens, t, inLink));
                 break;
-            }
 
-            case "del": {
-                const tok = token as Tokens.Del;
-
-                out += t.strikethrough(renderInline(tok.tokens, t, inLink));
+            case "del":
+                out += t.strikethrough(renderInline((token as Tokens.Del).tokens, t, inLink));
                 break;
-            }
 
-            case "codespan": {
-                const tok = token as Tokens.Codespan;
-
-                out += t.cyan(sanitizeLine(tok.text));
+            case "codespan":
+                out += t.cyan(sanitizeLine((token as Tokens.Codespan).text));
                 break;
-            }
 
             case "link": {
                 const tok = token as Tokens.Link;
                 const label =
                     renderInline(tok.tokens, t, true) || sanitizeLine(tok.text || tok.href);
 
-                if (inLink) {
-                    out += label;
-                } else {
-                    const linked = safeHyperlink(label, tok.href);
-
-                    out += t.underline(t.accent(linked));
-                }
-
+                out += inLink ? label : t.underline(t.accent(safeHyperlink(label, tok.href)));
                 break;
             }
 
             case "image": {
                 const tok = token as Tokens.Image;
                 const alt = sanitizeLine(tok.text || "image");
-                const linked = inLink ? alt : safeHyperlink(alt, tok.href);
 
-                out += t.muted(`[image: ${linked}]`);
+                out += t.muted(`[image: ${inLink ? alt : safeHyperlink(alt, tok.href)}]`);
                 break;
             }
 
             case "checkbox":
-                // Handled at list-item level so loose-list paragraph tokens never echo raw checkbox tokens.
                 break;
 
             case "br":
                 out += "\n";
                 break;
-
-            case "html": {
-                const tok = token as Tokens.HTML;
-
-                out += sanitizeLine(tok.text);
-                break;
-            }
 
             default:
                 if ("text" in token && typeof token.text === "string") {
@@ -253,19 +226,14 @@ function renderCodeBlock(
     }
 
     const rawLines = cleanCode === "" ? [""] : cleanCode.split("\n");
-    const highlighted = t.markdown.highlightCode
-        ? t.markdown.highlightCode(cleanCode, cleanLang || undefined)
-        : rawLines;
+    const highlighted = t.highlightCode(cleanCode, cleanLang || undefined);
 
     for (let i = 0; i < rawLines.length; i++) {
         const rawLine = rawLines[i]!;
         // `cleanCode` was already sanitized before highlighting, so `highlighted[i]` carries only trusted SGR colors.
         const styledLine = highlighted[i] ?? rawLine;
-        const wrapped = wrapCodeLine(rawLine, styledLine, codeWidth, t);
 
-        for (let j = 0; j < wrapped.length; j++) {
-            lines.push(`${rail}${wrapped[j]!}`);
-        }
+        pushLines(lines, wrapCodeLine(rawLine, styledLine, codeWidth, t), rail);
     }
 
     return lines;
@@ -310,34 +278,20 @@ function renderBlocks(
                 break;
             }
 
-            case "paragraph": {
-                const tok = token as Tokens.Paragraph;
-
-                pushGap();
-                const inline = renderInline(tok.tokens, t);
-
-                for (const seg of inline.split("\n")) {
-                    const wrapped = wrapTextWithAnsi(seg, inner);
-
-                    for (let j = 0; j < wrapped.length; j++) {
-                        out.push(`${indent}${wrapped[j]!}`);
-                    }
-                }
-
-                break;
-            }
+            case "paragraph":
 
             case "text": {
-                const tok = token as Tokens.Text;
+                const tok = token as Tokens.Paragraph | Tokens.Text;
+
+                if (token.type === "paragraph") {
+                    pushGap();
+                }
+
                 const inline =
                     tok.tokens !== undefined ? renderInline(tok.tokens, t) : linkifyUrls(tok.text);
 
                 for (const seg of inline.split("\n")) {
-                    const wrapped = wrapTextWithAnsi(seg, inner);
-
-                    for (let j = 0; j < wrapped.length; j++) {
-                        out.push(`${indent}${wrapped[j]!}`);
-                    }
+                    pushLines(out, wrapTextWithAnsi(seg, inner), indent);
                 }
 
                 break;
@@ -347,12 +301,7 @@ function renderBlocks(
                 const tok = token as Tokens.Code;
 
                 pushGap();
-                const codeLines = renderCodeBlock(tok.text, tok.lang, width, indent, t);
-
-                for (let j = 0; j < codeLines.length; j++) {
-                    out.push(codeLines[j]!);
-                }
-
+                pushLines(out, renderCodeBlock(tok.text, tok.lang, width, indent, t));
                 break;
             }
 
@@ -363,23 +312,13 @@ function renderBlocks(
                 const quotePrefix = `${indent}${t.faint("│")} `;
                 const remainingAfterRail = width - visibleWidth(quotePrefix);
 
-                // Finding 60: stop adding nested quote rails once inner cell budget drops below 10 columns
-                // so deeply nested blockquotes around CJK/emoji prose never exceed the terminal width.
+                // Finding 60: stop adding nested quote rails once inner cell budget drops below 10 columns.
                 if (remainingAfterRail < 10) {
-                    const flatLines = renderBlocks(tok.tokens, width, indent, t, listDepth);
-
-                    for (let j = 0; j < flatLines.length; j++) {
-                        out.push(flatLines[j]!);
-                    }
-
+                    pushLines(out, renderBlocks(tok.tokens, width, indent, t, listDepth));
                     break;
                 }
 
-                const innerLines = renderBlocks(tok.tokens, remainingAfterRail, "", t, listDepth);
-
-                for (let j = 0; j < innerLines.length; j++) {
-                    const line = innerLines[j]!;
-
+                for (const line of renderBlocks(tok.tokens, remainingAfterRail, "", t, listDepth)) {
                     out.push(
                         line === ""
                             ? `${indent}${t.faint("│")}`
@@ -436,30 +375,17 @@ function renderBlocks(
                                 "tokens" in child && Array.isArray(child.tokens)
                                     ? renderInline(child.tokens, t)
                                     : linkifyUrls(child.text);
-                            const wrapped = wrapIndented(
-                                inline,
-                                emittedFirst ? contPrefix : firstPrefix,
-                                contPrefix,
-                                width,
+
+                            pushLines(
+                                out,
+                                wrapIndented(
+                                    inline,
+                                    emittedFirst ? contPrefix : firstPrefix,
+                                    contPrefix,
+                                    width,
+                                ),
                             );
-
-                            for (let j = 0; j < wrapped.length; j++) {
-                                out.push(wrapped[j]!);
-                            }
-
                             emittedFirst = true;
-                        } else if (child.type === "list") {
-                            const nested = renderBlocks(
-                                [child],
-                                width,
-                                contPrefix,
-                                t,
-                                listDepth + 1,
-                            );
-
-                            for (let j = 0; j < nested.length; j++) {
-                                out.push(nested[j]!);
-                            }
                         } else {
                             const nested = renderBlocks(
                                 [child],
@@ -469,11 +395,9 @@ function renderBlocks(
                                 listDepth + 1,
                             );
 
-                            for (let j = 0; j < nested.length; j++) {
-                                out.push(nested[j]!);
-                            }
+                            pushLines(out, nested);
 
-                            if (nested.length > 0) {
+                            if (child.type !== "list" && nested.length > 0) {
                                 emittedFirst = true;
                             }
                         }
@@ -488,15 +412,11 @@ function renderBlocks(
             }
 
             case "table": {
-                const tok = token as Tokens.Table;
-
                 pushGap();
-                const tableLines = renderMarkdownTable(tok, width, indent, t, renderInline);
-
-                for (let j = 0; j < tableLines.length; j++) {
-                    out.push(tableLines[j]!);
-                }
-
+                pushLines(
+                    out,
+                    renderMarkdownTable(token as Tokens.Table, width, indent, t, renderInline),
+                );
                 break;
             }
 

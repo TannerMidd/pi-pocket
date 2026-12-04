@@ -13,6 +13,24 @@ import {
 
 export { KEY_BINDINGS, type KeyBinding, type KeyContext, type KeyOverrides, type ScreenActionId };
 
+const KEY_ALIASES: Readonly<Record<string, string>> = {
+    ctrl: "Ctrl",
+    control: "Ctrl",
+    alt: "Alt",
+    meta: "Alt",
+    shift: "Shift",
+    up: "↑",
+    down: "↓",
+    left: "←",
+    right: "→",
+    escape: "Esc",
+    esc: "Esc",
+    enter: "Enter",
+    return: "Enter",
+    tab: "Tab",
+    space: "Space",
+};
+
 /** Format a pi-tui key pattern (e.g. `"alt+m"`, `"ctrl+up"`, `"f1"`) as a human-readable hint label (finding 62). */
 export function formatKeyPattern(pattern: string): string {
     const parts = pattern
@@ -23,60 +41,19 @@ export function formatKeyPattern(pattern: string): string {
     return parts
         .map((part, idx) => {
             const lower = part.toLowerCase();
+            const alias = KEY_ALIASES[lower];
 
-            if (lower === "ctrl" || lower === "control") {
-                return "Ctrl";
-            }
-
-            if (lower === "alt" || lower === "meta") {
-                return "Alt";
-            }
-
-            if (lower === "shift") {
-                return "Shift";
-            }
-
-            if (lower === "up") {
-                return "↑";
-            }
-
-            if (lower === "down") {
-                return "↓";
-            }
-
-            if (lower === "left") {
-                return "←";
-            }
-
-            if (lower === "right") {
-                return "→";
-            }
-
-            if (lower === "escape" || lower === "esc") {
-                return "Esc";
-            }
-
-            if (lower === "enter" || lower === "return") {
-                return "Enter";
-            }
-
-            if (lower === "tab") {
-                return "Tab";
-            }
-
-            if (lower === "space") {
-                return "Space";
+            if (alias !== undefined) {
+                return alias;
             }
 
             if (/^f\d{1,2}$/.test(lower)) {
                 return lower.toUpperCase();
             }
 
-            if (idx === parts.length - 1 && part.length === 1) {
-                return parts.length > 1 ? part.toUpperCase() : part;
-            }
-
-            return part;
+            return idx === parts.length - 1 && part.length === 1 && parts.length > 1
+                ? part.toUpperCase()
+                : part;
         })
         .join("+");
 }

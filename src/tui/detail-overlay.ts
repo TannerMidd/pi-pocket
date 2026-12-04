@@ -143,7 +143,6 @@ export function formatRowDetailLines(row: Row, inner: number): string[] {
 export class DetailOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
-    readonly #rowKey: string;
     readonly #getRow: () => Row | undefined;
     readonly #fetchFull: (row: Row) => Promise<{ fetched: boolean; error?: string }>;
     readonly #onCopy: (row: Row) => void;
@@ -167,7 +166,6 @@ export class DetailOverlay implements Component, Focusable {
         onRender: () => void;
         maxHeight?: () => number;
     }) {
-        this.#rowKey = options.row.key;
         this.#fallbackRow = options.row;
         this.#getRow = options.getRow;
         this.#fetchFull = options.fetchFull;
@@ -179,10 +177,6 @@ export class DetailOverlay implements Component, Focusable {
         if (fullEntryIdsToFetch(options.row).length > 0) {
             void this.#loadFull(options.row);
         }
-    }
-
-    get rowKey(): string {
-        return this.#rowKey;
     }
 
     #currentRow(): Row {

@@ -1,7 +1,6 @@
 /**
  * Per-row rendered-line cache and row-classification helpers for `TranscriptView` (finding 20).
  */
-import type { Markdown } from "@earendil-works/pi-tui";
 import { renderRow, type StreamingMarkdownCache } from "./entries.ts";
 import type { Row } from "./state.ts";
 
@@ -99,7 +98,6 @@ export interface CachedRow {
 /** Owns the per-row line cache, Markdown caches, and pruning for `TranscriptView`. */
 export class TranscriptRowCache {
     readonly #drawn = new Map<string, CachedRow>();
-    readonly #markdown = new Map<string, Markdown>();
     readonly #streamingMarkdown = new Map<string, StreamingMarkdownCache>();
 
     cachedHeight(key: string, width: number): number | undefined {
@@ -146,7 +144,6 @@ export class TranscriptRowCache {
             lines: renderRow(row, width, {
                 me: options.me,
                 multiplayer: options.multiplayer,
-                markdownCache: this.#markdown,
                 streamingMarkdownCache: this.#streamingMarkdown,
                 selected: options.selected,
                 expanded: options.expanded,
@@ -161,7 +158,6 @@ export class TranscriptRowCache {
 
     deleteKey(key: string): void {
         this.#drawn.delete(key);
-        this.#markdown.delete(key);
         this.#streamingMarkdown.delete(key);
     }
 
@@ -175,7 +171,6 @@ export class TranscriptRowCache {
 
     clear(): void {
         this.#drawn.clear();
-        this.#markdown.clear();
         this.#streamingMarkdown.clear();
     }
 }

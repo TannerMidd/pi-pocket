@@ -304,6 +304,28 @@ export class ConfirmOverlay implements Component, Focusable {
     }
 }
 
+function handleModalInput(data: string, input: Input, onCancel: () => void): boolean {
+    if (isKeyRelease(data)) {
+        return false;
+    }
+
+    if (matchesKey(data, "escape")) {
+        if (!isKeyRepeat(data)) {
+            onCancel();
+        }
+
+        return false;
+    }
+
+    if (isKeyRepeat(data) && matchesKey(data, "enter")) {
+        return false;
+    }
+
+    input.handleInput(data);
+
+    return true;
+}
+
 /** Single-line text input dialog overlay (e.g. renaming a session). */
 export class InputOverlay implements Component, Focusable {
     focused = false;
@@ -339,23 +361,7 @@ export class InputOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
-        if (isKeyRelease(data)) {
-            return;
-        }
-
-        if (matchesKey(data, "escape")) {
-            if (!isKeyRepeat(data)) {
-                this.#onCancel();
-            }
-
-            return;
-        }
-
-        if (isKeyRepeat(data) && matchesKey(data, "enter")) {
-            return;
-        }
-
-        this.#input.handleInput(data);
+        handleModalInput(data, this.#input, this.#onCancel);
     }
 
     invalidate(): void {}
@@ -411,35 +417,18 @@ export class AttachOverlay implements Component, Focusable {
         this.#input.onSubmit = (value) => {
             const raw = value.trim();
 
-            if (raw === "") {
-                return;
+            if (raw !== "") {
+                this.#onSubmit(resolveLocalAttachPath(raw, this.#localCwd));
             }
-
-            this.#onSubmit(resolveLocalAttachPath(raw, this.#localCwd));
         };
 
         this.#input.onEscape = () => options.onCancel();
     }
 
     handleInput(data: string): void {
-        if (isKeyRelease(data)) {
-            return;
+        if (handleModalInput(data, this.#input, this.#onCancel)) {
+            this.#onRender();
         }
-
-        if (matchesKey(data, "escape")) {
-            if (!isKeyRepeat(data)) {
-                this.#onCancel();
-            }
-
-            return;
-        }
-
-        if (isKeyRepeat(data) && matchesKey(data, "enter")) {
-            return;
-        }
-
-        this.#input.handleInput(data);
-        this.#onRender();
     }
 
     invalidate(): void {}

@@ -1,6 +1,6 @@
 /**
- * Helpers extracted from `screen.ts`: terminal resize proxy, layout root construction, approval arrival/change
- * notices, and keyboard routing context assembly.
+ * Helpers extracted from `screen.ts`: shared component-bag interface, terminal resize proxy, layout root
+ * construction, and keyboard routing context assembly.
  */
 import {
     isKeyRelease,
@@ -9,6 +9,8 @@ import {
     type Terminal,
     VStack,
 } from "@earendil-works/pi-tui";
+import type { TuiAltScreen } from "@earendil-works/pi-tui";
+import type { ScreenActions } from "./actions.ts";
 import type { Composer } from "./composer.ts";
 import type { Header } from "./header.ts";
 import { type FocusTarget, type KeyRouteContext, routeScreenKey } from "./key-router.ts";
@@ -17,13 +19,81 @@ import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { HelpOverlay, type OverlayManager } from "./overlays.ts";
 import type { Picker } from "./picker.ts";
-import type { RexBridge, ScreenMode } from "./rex-bridge.ts";
+import {
+    type ClipboardPolicy,
+    type CopyResult,
+    copyToClipboard,
+    type NativeClipboardLike,
+    type RexBridge,
+    type ScreenMode,
+} from "./rex-bridge.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { SessionController } from "./session-controller.ts";
-import type { Approval } from "./state.ts";
 import type { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { PagingScrollView, TranscriptView } from "./transcript.ts";
 import type { WaitingCard } from "./waiting-card.ts";
+
+/** Shared references to `Screen`'s live components and controllers, passed once across screen helpers. */
+export interface ScreenRefs {
+    readonly tui: TuiAltScreen;
+    readonly overlays: OverlayManager;
+    readonly live: Live;
+    readonly rex: RexBridge;
+    readonly transcript: TranscriptView;
+    readonly scroll: PagingScrollView;
+    readonly picker: Picker;
+    readonly card: WaitingCard;
+    readonly composer: Composer;
+    readonly sessions: SessionController;
+    readonly launchers: OverlayLaunchers;
+    readonly actions: ScreenActions;
+    readonly keyOverrides?: KeyOverrides;
+    draftKey(sessionId: number): string;
+    openSession(id: number): void;
+    showPicker(): void;
+    updateFooter(): void;
+    quit(): void;
+}
+
+/** Build the policy-aware clipboard copy handler shared by row copy and mouse selection (findings 29 & 47). */
+export function createScreenCopyHandler(options: {
+    policy: ClipboardPolicy;
+    terminal: Terminal;
+    usesProcessTerminal: boolean;
+    copyOverride?: (text: string) => Promise<CopyResult | void> | CopyResult | void;
+    nativeClipboard?: NativeClipboardLike;
+}): (text: string) => Promise<CopyResult> {
+    return async (text: string): Promise<CopyResult> => {
+        if (options.policy === "off") {
+            return {
+                ok: false,
+                status: "disabled",
+                truncated: false,
+                message: "Clipboard copy is disabled (POCKET_TUI_CLIPBOARD=off).",
+            };
+        }
+
+        if (options.copyOverride !== undefined) {
+            return (
+                (await options.copyOverride(text)) ?? {
+                    ok: true,
+                    status: "copied",
+                    truncated: false,
+                    message: "Copied to clipboard.",
+                }
+            );
+        }
+
+        return copyToClipboard(text, {
+            write: (data) => options.terminal.write(data),
+            native: options.usesProcessTerminal || options.nativeClipboard !== undefined,
+            ...(options.nativeClipboard === undefined
+                ? {}
+                : { nativeClipboard: options.nativeClipboard }),
+            policy: options.policy,
+        });
+    };
+}
 
 /** Wrap an injected test `Terminal` so `Screen`'s resize invalidation hook fires alongside `TuiAltScreen`'s. */
 export function wrapTerminalResize(base: Terminal, onResizeHook: () => void): Terminal {
@@ -82,144 +152,113 @@ export function createScreenRoots(parts: {
     return { sessionRoot, pickerRoot };
 }
 
-/** Format the flash notice when an approval arrives or replaces an earlier focused approval (finding 4). */
-export function formatApprovalNotice(
-    waiting: Approval,
-    totalCount: number,
-    replaced: boolean,
-): string {
-    const countSuffix = totalCount > 1 ? ` (${totalCount} pending)` : "";
-
-    if (replaced) {
-        return waiting.form === undefined
-            ? `Approval changed to ${sanitizeLine(waiting.tool)}${countSuffix} (Tab to review)`
-            : `Question changed to ${sanitizeLine(waiting.form.title)}${countSuffix} (Tab to answer)`;
-    }
-
-    return waiting.form === undefined
-        ? `Approval waiting: ${sanitizeLine(waiting.tool)}${countSuffix} (Tab to review)`
-        : `Question waiting: ${sanitizeLine(waiting.form.title)}${countSuffix} (Tab to answer)`;
-}
-
-export interface ScreenKeyContextDeps {
+export interface ScreenKeyDispatchState {
     mode: ScreenMode;
     focus: FocusTarget;
-    overlays: OverlayManager;
-    picker: Picker;
-    composer: Composer;
-    card: WaitingCard;
-    transcript: TranscriptView;
-    live: Live;
-    rex: RexBridge;
-    sessions: SessionController;
-    launchers: OverlayLaunchers;
-    keyOverrides?: KeyOverrides;
-    flash: (message: string) => void;
-    requestRender: () => void;
-    quit: () => void;
-    showPicker: () => void;
-    showPeople: () => void;
     applyFocus: KeyRouteContext["applyFocus"];
-    stopRun: () => void;
-    stopShell: () => void;
-    retryFailed: () => void;
 }
 
 /** Assemble the `KeyRouteContext` for `routeScreenKey` from `Screen`'s live components. */
-export function buildScreenKeyContext(deps: ScreenKeyContextDeps): KeyRouteContext {
+export function buildScreenKeyContext(
+    refs: ScreenRefs,
+    state: ScreenKeyDispatchState,
+): KeyRouteContext {
+    const flash = (msg: string) => refs.tui.flash(sanitizeLine(msg));
+    const requestRender = () => refs.tui.requestRender();
+
     return {
-        mode: deps.mode,
-        overlayOpen: deps.overlays.open,
-        helpOverlayOpen: deps.overlays.topComponent instanceof HelpOverlay,
-        focus: deps.focus,
-        pickerFilter: deps.picker.filter,
-        pickerFilterActive: deps.picker.filterActive,
-        composerText: deps.composer.getText(),
-        composerAttachments: deps.composer.attachments.length,
-        composerPendingUploads: deps.composer.hasPendingUploads() ? 1 : 0,
-        composerAutocompleteOpen: deps.composer.isShowingAutocomplete(),
-        hasWaitingCard: deps.card.approval !== undefined,
-        hasTranscriptRows: deps.transcript.rowCount > 0,
-        hasTranscriptSelection: deps.transcript.selectedIndex !== -1,
-        busy: deps.live.state.view?.live.busy === true,
-        signIn: deps.live.state.signIn,
-        disconnected: deps.live.state.connection === "closed",
-        ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
-        markSeen: () => deps.rex.markSeen(deps.mode, deps.live.state),
+        mode: state.mode,
+        overlayOpen: refs.overlays.open,
+        helpOverlayOpen: refs.overlays.topComponent instanceof HelpOverlay,
+        focus: state.focus,
+        pickerFilter: refs.picker.filter,
+        pickerFilterActive: refs.picker.filterActive,
+        composerText: refs.composer.getText(),
+        composerAttachments: refs.composer.attachments.length,
+        composerPendingUploads: refs.composer.hasPendingUploads() ? 1 : 0,
+        composerAutocompleteOpen: refs.composer.isShowingAutocomplete(),
+        hasWaitingCard: refs.card.approval !== undefined,
+        hasTranscriptRows: refs.transcript.rowCount > 0,
+        hasTranscriptSelection: refs.transcript.selectedIndex !== -1,
+        busy: refs.live.state.view?.live.busy === true,
+        signIn: refs.live.state.signIn,
+        disconnected: refs.live.state.connection === "closed",
+        ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+        markSeen: () => refs.rex.markSeen(state.mode, refs.live.state),
         reconnect: () => {
-            if (deps.live.state.signIn) {
-                deps.flash("Retrying sign-in…");
-                deps.live.reconnect({ reloadCredentials: true });
+            if (refs.live.state.signIn) {
+                flash("Retrying sign-in…");
+                refs.live.reconnect({ reloadCredentials: true });
             } else {
-                deps.flash("Reconnecting…");
-                deps.live.reconnect();
+                flash("Reconnecting…");
+                refs.live.reconnect();
             }
         },
-        closeTopOverlay: () => deps.overlays.closeTop(),
+        closeTopOverlay: () => refs.overlays.closeTop(),
         clearComposer: () => {
-            deps.composer.setText("");
-            deps.requestRender();
+            refs.composer.setText("");
+            requestRender();
         },
-        quit: deps.quit,
-        openHelp: () => deps.launchers.openHelp(),
-        showPicker: deps.showPicker,
-        openNewSession: () => deps.launchers.openNewSession(),
-        scheduleLoadEarlier: () => setImmediate(() => deps.sessions.maybeLoadEarlier(true)),
-        selectPrev: () => deps.transcript.selectPrev(),
-        selectNext: () => deps.transcript.selectNext(),
-        toggleSelectedOrLatest: () => deps.transcript.toggleSelectedOrLatest(),
+        quit: refs.quit,
+        openHelp: () => refs.launchers.openHelp(),
+        showPicker: refs.showPicker,
+        openNewSession: () => refs.launchers.openNewSession(),
+        scheduleLoadEarlier: () => setImmediate(() => refs.sessions.maybeLoadEarlier(true)),
+        selectPrev: () => refs.transcript.selectPrev(),
+        selectNext: () => refs.transcript.selectNext(),
+        toggleSelectedOrLatest: () => refs.transcript.toggleSelectedOrLatest(),
         openDetail: () => {
             const target =
-                deps.transcript.selectedRow() ??
-                deps.transcript.rowAt(deps.transcript.rowCount - 1);
+                refs.transcript.selectedRow() ??
+                refs.transcript.rowAt(refs.transcript.rowCount - 1);
 
             if (target !== undefined) {
-                deps.launchers.openDetailOverlay(target);
+                refs.launchers.openDetailOverlay(target);
             }
         },
-        openFind: () => deps.launchers.openFindOverlay(),
-        openSubagents: () => deps.launchers.openSubagentsOverlay(),
-        openBackground: () => deps.launchers.openBackgroundOverlay(),
-        showPeople: deps.showPeople,
-        openModelPicker: () => deps.launchers.openModelPicker(),
-        openQueue: () => deps.launchers.openQueueOverlay(),
+        openFind: () => refs.launchers.openFindOverlay(),
+        openSubagents: () => refs.launchers.openSubagentsOverlay(),
+        openBackground: () => refs.launchers.openBackgroundOverlay(),
+        showPeople: () => refs.actions.showPeopleFlash(),
+        openModelPicker: () => refs.launchers.openModelPicker(),
+        openQueue: () => refs.launchers.openQueueOverlay(),
         cycleSendMode: () => {
-            const mode = deps.composer.cycleSendMode();
+            const mode = refs.composer.cycleSendMode();
 
-            deps.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
-            deps.requestRender();
+            flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
+            requestRender();
         },
-        openAttach: () => deps.launchers.openAttachPrompt(),
+        openAttach: () => refs.launchers.openAttachPrompt(),
         cancelPendingUploads: () => {
-            const cancelled = deps.composer.cancelPendingUploads();
+            const cancelled = refs.composer.cancelPendingUploads();
 
             if (cancelled > 0) {
-                deps.flash(`Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`);
-                deps.requestRender();
+                flash(`Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`);
+                requestRender();
             }
 
             return cancelled;
         },
         removeLastAttachment: () => {
-            const removed = deps.composer.removeLastAttachment();
+            const removed = refs.composer.removeLastAttachment();
 
             if (removed !== undefined) {
-                deps.flash(`Removed ${removed.name}.`);
-                deps.requestRender();
+                flash(`Removed ${removed.name}.`);
+                requestRender();
 
                 return true;
             }
 
             return false;
         },
-        applyFocus: deps.applyFocus,
+        applyFocus: state.applyFocus,
         clearTranscriptSelection: () => {
-            deps.transcript.clearSelection();
-            deps.requestRender();
+            refs.transcript.clearSelection();
+            requestRender();
         },
-        stopRun: deps.stopRun,
-        stopShell: deps.stopShell,
-        retryFailed: deps.retryFailed,
+        stopRun: () => void refs.actions.stopRun(),
+        stopShell: () => void refs.actions.stopShell(),
+        retryFailed: () => void refs.actions.retryFailed(),
     };
 }
 
@@ -228,28 +267,31 @@ export function buildScreenKeyContext(deps: ScreenKeyContextDeps): KeyRouteConte
  */
 export function dispatchScreenKey(
     data: string,
-    deps: ScreenKeyContextDeps,
+    refs: ScreenRefs,
+    state: ScreenKeyDispatchState,
 ): { consume?: boolean } | undefined {
     if (
         !isKeyRelease(data) &&
         !isKeyRepeat(data) &&
-        deps.mode === "session" &&
-        !deps.overlays.open &&
-        deps.focus === "composer" &&
-        !deps.composer.isShowingAutocomplete() &&
+        state.mode === "session" &&
+        !refs.overlays.open &&
+        state.focus === "composer" &&
+        !refs.composer.isShowingAutocomplete() &&
         matchesKey(data, "enter") &&
-        !deps.composer.isSending() &&
-        !deps.live.isSessionAuthenticated(deps.live.state.session)
+        !refs.composer.isSending() &&
+        !refs.live.isSessionAuthenticated(refs.live.state.session)
     ) {
-        deps.flash(
-            deps.live.state.signIn
-                ? "Sign in again before sending (press r after logging in)."
-                : "Waiting for authenticated session view…",
+        refs.tui.flash(
+            sanitizeLine(
+                refs.live.state.signIn
+                    ? "Sign in again before sending (press r after logging in)."
+                    : "Waiting for authenticated session view…",
+            ),
         );
-        deps.requestRender();
+        refs.tui.requestRender();
 
         return { consume: true };
     }
 
-    return routeScreenKey(data, buildScreenKeyContext(deps));
+    return routeScreenKey(data, buildScreenKeyContext(refs, state));
 }

@@ -4,21 +4,18 @@
  * overlays, spinner animation, key router, session controller, actions, and Rex outputs.
  */
 import { ProcessTerminal, type Terminal, TuiAltScreen, type VStack } from "@earendil-works/pi-tui";
-import type { ScreenActions } from "./actions.ts";
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import type { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import type { FocusTarget } from "./key-router.ts";
 import { effectiveActionHint, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
-import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
 import type { ResumeCommand } from "./rex.ts";
 import {
     type ClipboardPolicy,
     type CopyResult,
-    copyToClipboard,
     detectClipboardPolicy,
     deriveStatusStripOptions,
     type NativeClipboardLike,
@@ -26,11 +23,16 @@ import {
     RexBridge,
     type ScreenMode,
 } from "./rex-bridge.ts";
-import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
+import { validateHttpUrl } from "./sanitize.ts";
 import { createScreenControllers } from "./screen-controllers.ts";
-import { createScreenRoots, dispatchScreenKey, wrapTerminalResize } from "./screen-helpers.ts";
 import {
-    ensureRowBoundsVisible,
+    createScreenCopyHandler,
+    createScreenRoots,
+    dispatchScreenKey,
+    type ScreenRefs,
+    wrapTerminalResize,
+} from "./screen-helpers.ts";
+import {
     openPickerActionMenuFor,
     openSessionActionMenuFor,
     resetScreenForIdentityChange,
@@ -86,14 +88,13 @@ export class Screen {
     readonly #live: Live;
     readonly #rex: RexBridge;
     readonly #sessions: SessionController;
-    readonly #launchers: OverlayLaunchers;
-    readonly #actions: ScreenActions;
+    readonly #composer: Composer;
+    readonly #refs: ScreenRefs;
     readonly #header = new Header();
     readonly #transcript = new TranscriptView();
     readonly #scroll: PagingScrollView;
     readonly #card = new WaitingCard();
     readonly #statusStrip = new StatusStrip();
-    readonly #composer: Composer;
     readonly #footer = new StatusBar();
     readonly #picker = new Picker();
     readonly #sessionRoot: VStack;
@@ -140,39 +141,17 @@ export class Screen {
                 : wrapTerminalResize(baseTerminal, this.#onResize);
         const urlOpener = options.openUrl ?? ((url: string) => openUrl(url));
         const effectiveClipboardPolicy = options.clipboardPolicy ?? detectClipboardPolicy();
-
-        const performCopy = async (text: string): Promise<CopyResult> => {
-            if (effectiveClipboardPolicy === "off") {
-                return {
-                    ok: false,
-                    status: "disabled",
-                    truncated: false,
-                    message: "Clipboard copy is disabled (POCKET_TUI_CLIPBOARD=off).",
-                };
-            }
-
-            if (options.copyToClipboard !== undefined) {
-                const res = await options.copyToClipboard(text);
-
-                return (
-                    res ?? {
-                        ok: true,
-                        status: "copied",
-                        truncated: false,
-                        message: "Copied to clipboard.",
-                    }
-                );
-            }
-
-            return copyToClipboard(text, {
-                write: (data) => terminal.write(data),
-                native: this.#usesProcessTerminal || options.nativeClipboard !== undefined,
-                ...(options.nativeClipboard === undefined
-                    ? {}
-                    : { nativeClipboard: options.nativeClipboard }),
-                policy: effectiveClipboardPolicy,
-            });
-        };
+        const performCopy = createScreenCopyHandler({
+            policy: effectiveClipboardPolicy,
+            terminal,
+            usesProcessTerminal: this.#usesProcessTerminal,
+            ...(options.copyToClipboard === undefined
+                ? {}
+                : { copyOverride: options.copyToClipboard }),
+            ...(options.nativeClipboard === undefined
+                ? {}
+                : { nativeClipboard: options.nativeClipboard }),
+        });
 
         this.tui = new TuiAltScreen(terminal, true, undefined, {
             mouse: options.mouse === true,
@@ -226,7 +205,7 @@ export class Screen {
             draftKey: (id) => this.#draftKey(id),
             openSession: (id) => this.openSession(id),
             showPicker: () => this.#showPicker(),
-            openSessionActionMenu: () => this.#openSessionActionMenu(),
+            openSessionActionMenu: () => openSessionActionMenuFor(this.#refs),
             schedulePostLayoutAnchor: (anchor, expectedScrollSeq) => {
                 this.#pendingAnchor = { anchor, expectedScrollSeq };
             },
@@ -236,8 +215,26 @@ export class Screen {
 
         this.#sessions = controllers.sessions;
         this.#composer = controllers.composer;
-        this.#launchers = controllers.launchers;
-        this.#actions = controllers.actions;
+        this.#refs = {
+            tui: this.tui,
+            overlays: this.overlays,
+            live: this.#live,
+            rex: this.#rex,
+            transcript: this.#transcript,
+            scroll: this.#scroll,
+            picker: this.#picker,
+            card: this.#card,
+            composer: this.#composer,
+            sessions: this.#sessions,
+            launchers: controllers.launchers,
+            actions: controllers.actions,
+            ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
+            draftKey: (id) => this.#draftKey(id),
+            openSession: (id) => this.openSession(id),
+            showPicker: () => this.#showPicker(),
+            updateFooter: () => this.#updateFooter(),
+            quit: () => options.quit(),
+        };
 
         const { sessionRoot, pickerRoot } = createScreenRoots({
             header: this.#header,
@@ -251,19 +248,8 @@ export class Screen {
 
         this.#sessionRoot = sessionRoot;
         this.#pickerRoot = pickerRoot;
-        wireScreenComponents({
-            tui: this.tui,
-            live: this.#live,
-            transcript: this.#transcript,
-            scroll: this.#scroll,
-            picker: this.#picker,
-            card: this.#card,
-            composer: this.#composer,
-            sessions: this.#sessions,
-            launchers: this.#launchers,
-            actions: this.#actions,
+        wireScreenComponents(this.#refs, {
             getPreviousSession: () => this.#previousSession,
-            openSession: (id) => this.openSession(id),
             takePendingAnchor: () => {
                 const pending = this.#pendingAnchor;
 
@@ -274,11 +260,9 @@ export class Screen {
             bumpFocusGeneration: () => {
                 this.#focusGeneration++;
             },
-            ensureVisible: (bounds) => ensureRowBoundsVisible(this.#scroll, bounds),
             refreshStatusStrip: () => this.#refreshStatusStrip(),
-            updateFooter: () => this.#updateFooter(),
-            openPickerActionMenu: () => this.#openPickerActionMenu(),
-            openSessionActionMenu: () => this.#openSessionActionMenu(),
+            openPickerActionMenu: () => openPickerActionMenuFor(this.#refs),
+            openSessionActionMenu: () => openSessionActionMenuFor(this.#refs),
             handleKey: (data) => this.#key(data),
             onLiveChange: () => this.#onLiveChange(),
         });
@@ -408,36 +392,6 @@ export class Screen {
         );
     }
 
-    #openPickerActionMenu(): void {
-        openPickerActionMenuFor({
-            picker: this.#picker,
-            launchers: this.#launchers,
-            ...(this.#options.keyOverrides === undefined
-                ? {}
-                : { keyOverrides: this.#options.keyOverrides }),
-            openSession: (id) => this.openSession(id),
-            quit: () => this.#options.quit(),
-        });
-    }
-
-    #openSessionActionMenu(): void {
-        openSessionActionMenuFor({
-            tui: this.tui,
-            live: this.#live,
-            composer: this.#composer,
-            card: this.#card,
-            transcript: this.#transcript,
-            launchers: this.#launchers,
-            actions: this.#actions,
-            ...(this.#options.keyOverrides === undefined
-                ? {}
-                : { keyOverrides: this.#options.keyOverrides }),
-            draftKey: (id) => this.#draftKey(id),
-            showPicker: () => this.#showPicker(),
-            quit: () => this.#options.quit(),
-        });
-    }
-
     #updateFooter(): void {
         const context = this.#focusContext();
         const cardRights =
@@ -474,26 +428,9 @@ export class Screen {
     }
 
     #key(data: string): { consume?: boolean } | undefined {
-        return dispatchScreenKey(data, {
+        return dispatchScreenKey(data, this.#refs, {
             mode: this.#mode,
             focus: this.#currentFocus(),
-            overlays: this.overlays,
-            picker: this.#picker,
-            composer: this.#composer,
-            card: this.#card,
-            transcript: this.#transcript,
-            live: this.#live,
-            rex: this.#rex,
-            sessions: this.#sessions,
-            launchers: this.#launchers,
-            ...(this.#options.keyOverrides === undefined
-                ? {}
-                : { keyOverrides: this.#options.keyOverrides }),
-            flash: (msg) => this.tui.flash(sanitizeLine(msg)),
-            requestRender: () => this.tui.requestRender(),
-            quit: () => this.#options.quit(),
-            showPicker: () => this.#showPicker(),
-            showPeople: () => this.#actions.showPeopleFlash(),
             applyFocus: (next) => {
                 if (next.clearSelection) {
                     this.#transcript.clearSelection();
@@ -524,9 +461,6 @@ export class Screen {
                 this.#updateFooter();
                 this.tui.requestRender();
             },
-            stopRun: () => void this.#actions.stopRun(),
-            stopShell: () => void this.#actions.stopShell(),
-            retryFailed: () => void this.#actions.retryFailed(),
         });
     }
 
@@ -561,23 +495,6 @@ export class Screen {
         }
     }
 
-    #resetSensitiveSurfacesForIdentityChange(): void {
-        this.#cardFor = undefined;
-        this.#replacedWaitNotice = undefined;
-        this.#pendingAnchor = undefined;
-        this.#focusGeneration++;
-        resetScreenForIdentityChange({
-            tui: this.tui,
-            overlays: this.overlays,
-            composer: this.#composer,
-            card: this.#card,
-            transcript: this.#transcript,
-            sessions: this.#sessions,
-            picker: this.#picker,
-            mode: this.#mode,
-        });
-    }
-
     /** Draw what `Live` has now, and tell the terminal. */
     #changed(): void {
         const state = this.#live.state;
@@ -600,7 +517,11 @@ export class Screen {
                 this.#hadAuthenticatedPerson = true;
             }
 
-            this.#resetSensitiveSurfacesForIdentityChange();
+            this.#cardFor = undefined;
+            this.#replacedWaitNotice = undefined;
+            this.#pendingAnchor = undefined;
+            this.#focusGeneration++;
+            resetScreenForIdentityChange(this.#refs, this.#mode);
         } else if (personId !== "" && this.#lastPersonId === "") {
             if (!this.#hadAuthenticatedPerson && state.session !== undefined) {
                 this.#composer.rekeySession(
@@ -631,38 +552,22 @@ export class Screen {
             this.#picker.sinceServer = state.sinceServer;
             this.#picker.loaded = state.sessionsLoaded;
         } else {
-            this.#syncSessionView();
+            const result = syncSessionViewState(this.#refs, this.#spinnerTick, this.#cardFor);
+
+            this.#cardFor = result.cardFor;
+
+            if (result.replacedWaitNotice !== undefined) {
+                this.#replacedWaitNotice = result.replacedWaitNotice;
+            } else if (result.cardFor === undefined) {
+                this.#replacedWaitNotice = undefined;
+            }
+
             this.#refreshStatusStrip();
         }
 
         this.#syncSpinner();
         this.#rex.report(this.#mode, state);
         this.tui.requestRender();
-    }
-
-    #syncSessionView(): void {
-        const result = syncSessionViewState({
-            tui: this.tui,
-            overlays: this.overlays,
-            live: this.#live,
-            transcript: this.#transcript,
-            scroll: this.#scroll,
-            composer: this.#composer,
-            card: this.#card,
-            sessions: this.#sessions,
-            spinnerTick: this.#spinnerTick,
-            cardFor: this.#cardFor,
-            draftKey: (id) => this.#draftKey(id),
-            updateFooter: () => this.#updateFooter(),
-        });
-
-        this.#cardFor = result.cardFor;
-
-        if (result.replacedWaitNotice !== undefined) {
-            this.#replacedWaitNotice = result.replacedWaitNotice;
-        } else if (result.cardFor === undefined) {
-            this.#replacedWaitNotice = undefined;
-        }
     }
 
     /** Stop drawing: the terminal is the shell's again. */

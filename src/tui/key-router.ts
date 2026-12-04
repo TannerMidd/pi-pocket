@@ -109,83 +109,36 @@ export interface KeyRouteContext {
     retryFailed?(): void;
 }
 
-function runAction(action: ScreenActionId, ctx: KeyRouteContext): void {
-    switch (action) {
-        case "help":
-            if (ctx.overlayOpen) {
-                if (ctx.helpOverlayOpen !== false) {
-                    ctx.closeTopOverlay();
-                }
-            } else {
-                ctx.openHelp();
+const ACTION_DISPATCH: Readonly<Record<ScreenActionId, (ctx: KeyRouteContext) => void>> = {
+    help: (ctx) => {
+        if (ctx.overlayOpen) {
+            if (ctx.helpOverlayOpen !== false) {
+                ctx.closeTopOverlay();
             }
+        } else {
+            ctx.openHelp();
+        }
+    },
+    sessions: (ctx) => ctx.showPicker(),
+    newSession: (ctx) => ctx.openNewSession(),
+    selectPrev: (ctx) => ctx.selectPrev(),
+    selectNext: (ctx) => ctx.selectNext(),
+    toggleExpand: (ctx) => ctx.toggleSelectedOrLatest(),
+    openDetail: (ctx) => ctx.openDetail?.(),
+    openFind: (ctx) => ctx.openFind?.(),
+    openSubagents: (ctx) => ctx.openSubagents(),
+    openBackground: (ctx) => ctx.openBackground(),
+    showPeople: (ctx) => ctx.showPeople(),
+    openModelPicker: (ctx) => ctx.openModelPicker(),
+    openQueue: (ctx) => ctx.openQueue(),
+    cycleSendMode: (ctx) => ctx.cycleSendMode(),
+    openAttach: (ctx) => ctx.openAttach(),
+    stopShell: (ctx) => ctx.stopShell?.(),
+    retryFailed: (ctx) => ctx.retryFailed?.(),
+};
 
-            break;
-
-        case "sessions":
-            ctx.showPicker();
-            break;
-
-        case "newSession":
-            ctx.openNewSession();
-            break;
-
-        case "selectPrev":
-            ctx.selectPrev();
-            break;
-
-        case "selectNext":
-            ctx.selectNext();
-            break;
-
-        case "toggleExpand":
-            ctx.toggleSelectedOrLatest();
-            break;
-
-        case "openDetail":
-            ctx.openDetail?.();
-            break;
-
-        case "openFind":
-            ctx.openFind?.();
-            break;
-
-        case "openSubagents":
-            ctx.openSubagents();
-            break;
-
-        case "openBackground":
-            ctx.openBackground();
-            break;
-
-        case "showPeople":
-            ctx.showPeople();
-            break;
-
-        case "openModelPicker":
-            ctx.openModelPicker();
-            break;
-
-        case "openQueue":
-            ctx.openQueue();
-            break;
-
-        case "cycleSendMode":
-            ctx.cycleSendMode();
-            break;
-
-        case "openAttach":
-            ctx.openAttach();
-            break;
-
-        case "stopShell":
-            ctx.stopShell?.();
-            break;
-
-        case "retryFailed":
-            ctx.retryFailed?.();
-            break;
-    }
+function runAction(action: ScreenActionId, ctx: KeyRouteContext): void {
+    ACTION_DISPATCH[action](ctx);
 }
 
 /** Route screen-wide keys before the currently focused component handles input. */

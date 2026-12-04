@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { BackgroundOverlay } from "./background-overlay.ts";
+import type { UploadedAttachment } from "./client.ts";
 import type { Composer } from "./composer.ts";
 import { DetailOverlay } from "./detail-overlay.ts";
 import { FindOverlay } from "./find-overlay.ts";
@@ -24,7 +25,7 @@ import {
 } from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { readLocalFileBounded, resolveLocalAttachPath } from "./session-controller.ts";
+import { readLocalFileBounded } from "./session-controller.ts";
 import type { Row, SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
 
@@ -308,7 +309,9 @@ export class OverlayLaunchers {
         const overlay = new QueueOverlay(getEntries, {
             onEditQueued: (item) => {
                 this.#host.overlays.closeTop();
-                void this.#editQueued(session, item.id);
+                void this.#editPending(session, "queued", () =>
+                    this.#host.live.client.editQueued(session, item.id),
+                );
             },
             onWithdrawQueued: (item) => {
                 void this.#queueAction(
@@ -324,7 +327,9 @@ export class OverlayLaunchers {
             },
             onEditHeld: (item) => {
                 this.#host.overlays.closeTop();
-                void this.#editHeld(session, item.key);
+                void this.#editPending(session, "held", () =>
+                    this.#host.live.client.heldAction(session, "edit", item.key),
+                );
             },
             onDropHeld: (item) => {
                 void this.#queueAction(
@@ -357,12 +362,16 @@ export class OverlayLaunchers {
         this.#host.requestRender();
     }
 
-    async #editQueued(session: number, submissionId: number): Promise<void> {
+    async #editPending(
+        session: number,
+        label: "queued" | "held",
+        fetch: () => Promise<{ text?: string; attachments?: readonly UploadedAttachment[] }>,
+    ): Promise<void> {
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
         const revision = this.#host.composer.slotRevision(slot);
 
         try {
-            const edited = await this.#host.live.client.editQueued(session, submissionId);
+            const edited = await fetch();
 
             if (!this.#host.composer.isSlotAlive(slot)) {
                 return;
@@ -370,10 +379,7 @@ export class OverlayLaunchers {
 
             const outcome = this.#host.composer.applyQueuedEdit(
                 slot,
-                {
-                    text: edited.text,
-                    attachments: edited.attachments ?? [],
-                },
+                { text: edited.text ?? "", attachments: edited.attachments ?? [] },
                 revision,
             );
 
@@ -381,47 +387,10 @@ export class OverlayLaunchers {
                 this.#host.focusComposer();
                 this.#host.flash(
                     outcome === "stashed-previous"
-                        ? "Loaded queued message; previous draft saved aside (/restore-draft)."
+                        ? `Loaded ${label} message; previous draft saved aside (/restore-draft).`
                         : outcome === "stashed-incoming"
-                          ? "Kept your newer typing; queued message saved aside (/restore-draft)."
-                          : "Moved queued message into composer.",
-                );
-            }
-        } catch (error) {
-            this.#host.flash((error as Error).message);
-        }
-
-        this.#host.requestRender();
-    }
-
-    async #editHeld(session: number, key: string): Promise<void> {
-        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
-        const revision = this.#host.composer.slotRevision(slot);
-
-        try {
-            const edited = await this.#host.live.client.heldAction(session, "edit", key);
-
-            if (!this.#host.composer.isSlotAlive(slot)) {
-                return;
-            }
-
-            const outcome = this.#host.composer.applyQueuedEdit(
-                slot,
-                {
-                    text: edited.text ?? "",
-                    attachments: edited.attachments ?? [],
-                },
-                revision,
-            );
-
-            if (this.#host.live.state.session === session) {
-                this.#host.focusComposer();
-                this.#host.flash(
-                    outcome === "stashed-previous"
-                        ? "Loaded held message; previous draft saved aside (/restore-draft)."
-                        : outcome === "stashed-incoming"
-                          ? "Kept your newer typing; held message saved aside (/restore-draft)."
-                          : "Moved held message into composer.",
+                          ? `Kept your newer typing; ${label} message saved aside (/restore-draft).`
+                          : `Moved ${label} message into composer.`,
                 );
             }
         } catch (error) {
@@ -458,7 +427,7 @@ export class OverlayLaunchers {
             ...(initialValue === undefined ? {} : { initialValue }),
             onSubmit: (resolvedPath) => {
                 this.#host.overlays.closeTop();
-                void this.attachLocalFile(resolvedPath, { alreadyResolved: true });
+                void this.attachLocalFile(resolvedPath);
             },
             onCancel: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
@@ -467,10 +436,7 @@ export class OverlayLaunchers {
         this.#host.overlays.show(overlay, { width: "84%", minWidth: 34 });
     }
 
-    async attachLocalFile(
-        rawPath: string,
-        options: { alreadyResolved?: boolean; maxBytes?: number } = {},
-    ): Promise<void> {
+    async attachLocalFile(fullPath: string, maxBytes?: number): Promise<void> {
         const session = this.#host.live.state.session;
 
         if (session === undefined) {
@@ -478,11 +444,6 @@ export class OverlayLaunchers {
         }
 
         const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
-        // Finding 21: resolve relative local paths against the local launch directory, never the server workspace.
-        const fullPath =
-            options.alreadyResolved === true
-                ? rawPath
-                : resolveLocalAttachPath(rawPath, this.#host.localCwd);
         const name = basename(fullPath) || "attachment";
         const uploadId = randomUUID();
         const abort = new AbortController();
@@ -498,7 +459,7 @@ export class OverlayLaunchers {
 
         try {
             const bytes = await readLocalFileBounded(fullPath, {
-                ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+                ...(maxBytes === undefined ? {} : { maxBytes }),
                 signal: abort.signal,
             });
             const uploaded = await this.#host.live.client.uploadFile(

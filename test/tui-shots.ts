@@ -599,7 +599,8 @@ async function switchToSession(
     sendKeys(tmuxSession, "C-o");
     await settlePane(
         tmuxSession,
-        (plain) => plain.includes("Filter:") && plain.includes("Recent"),
+        (plain) =>
+            (plain.includes("/ filter") || plain.includes("Filter:")) && plain.includes("Recent"),
         `open picker for ${label}`,
     );
     sendLiteral(tmuxSession, `/${query}`);
@@ -668,7 +669,7 @@ async function startSizeAndCapturePicker(
     // 1. Picker (Recent)
     const pickerRecent = await settlePane(
         tmuxSession,
-        (p) => p.includes("Filter:") && p.includes("Checkout v2"),
+        (p) => (p.includes("/ filter") || p.includes("Filter:")) && p.includes("Checkout v2"),
         "picker-recent",
     );
 
@@ -678,7 +679,9 @@ async function startSizeAndCapturePicker(
     sendKeys(tmuxSession, "Tab");
     const pickerFolders = await settlePane(
         tmuxSession,
-        (p) => p.includes("Filter:") && (p.includes("shop-web") || p.includes("/dev/")),
+        (p) =>
+            (p.includes("/ filter") || p.includes("Filter:")) &&
+            (p.includes("shop-web") || p.includes("/dev/")),
         "picker-folders",
     );
 
@@ -696,7 +699,11 @@ async function startSizeAndCapturePicker(
 
     record("new-session", newSessionShot);
     sendKeys(tmuxSession, "Escape");
-    await waitForPane(tmuxSession, (p) => p.includes("Filter:"), "close new-session");
+    await waitForPane(
+        tmuxSession,
+        (p) => p.includes("/ filter") || p.includes("Filter:"),
+        "close new-session",
+    );
 
     return { size, tmuxSession, shots };
 }
@@ -969,7 +976,11 @@ async function runSizeSessionScenarios(
     sendKeys(tmuxSession, "Enter");
     await waitForPane(
         tmuxSession,
-        (p) => p.includes("1 queued") || p.includes("queued"),
+        (p) =>
+            p.includes("1 queued") ||
+            p.includes("queued") ||
+            p.includes("↳ steer") ||
+            p.includes("↳ queue"),
         "message queued while working",
     );
     sendKeys(tmuxSession, "C-q");

@@ -52,40 +52,7 @@ export interface BackgroundTask {
 }
 
 /** Structural transport contract implemented by `PocketClient` and fake test clients. */
-export type PocketTransport = Pick<
-    PocketClient,
-    | "base"
-    | "tab"
-    | "api"
-    | "listen"
-    | "submit"
-    | "stop"
-    | "answer"
-    | "createSession"
-    | "updateSession"
-    | "listFolders"
-    | "configure"
-    | "withdrawQueued"
-    | "editQueued"
-    | "moveQueued"
-    | "heldAction"
-    | "runShell"
-    | "stopShell"
-    | "prompts"
-    | "extensionCommand"
-    | "files"
-    | "compact"
-    | "reset"
-    | "setPlan"
-    | "setInstructions"
-    | "setGoal"
-    | "loadEarlier"
-    | "backgroundTasks"
-    | "backgroundOutput"
-    | "stopBackgroundTask"
-    | "setTyping"
-    | "uploadFile"
-> & {
+export type PocketTransport = Omit<PocketClient, "reloadToken"> & {
     reloadToken?: () => boolean;
 };
 
@@ -149,20 +116,12 @@ export class PocketClient {
         return { authorization: `Bearer ${this.#token}`, "x-pocket": "1", ...extra };
     }
 
-    /** Call `/api/<path>`: a GET without `body`, a POST with one. Throws `ApiError` with the server's message. */
-    async api<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    async #requestJson<T>(url: string, init: RequestInit, parseErrorMessage: string): Promise<T> {
         let response: Response;
         let text: string;
 
         try {
-            response = await fetch(`${this.base}/api/${path}`, {
-                method: body === undefined ? "GET" : "POST",
-                headers: this.#headers(
-                    body === undefined ? {} : { "content-type": "application/json" },
-                ),
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-                ...(signal === undefined ? {} : { signal }),
-            });
+            response = await fetch(url, init);
             text = await response.text();
         } catch (error) {
             if ((error as Error).name === "AbortError") {
@@ -193,10 +152,26 @@ export class PocketClient {
 
         // Finding 14: an unreadable HTTP 200 (e.g. proxy sign-in HTML or truncated JSON) is NEVER a valid success.
         if (parseFailed) {
-            throw new ApiError(0, "The server's response could not be read.");
+            throw new ApiError(0, parseErrorMessage);
         }
 
         return data as T;
+    }
+
+    /** Call `/api/<path>`: a GET without `body`, a POST with one. Throws `ApiError` with the server's message. */
+    async api<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+        return this.#requestJson<T>(
+            `${this.base}/api/${path}`,
+            {
+                method: body === undefined ? "GET" : "POST",
+                headers: this.#headers(
+                    body === undefined ? {} : { "content-type": "application/json" },
+                ),
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                ...(signal === undefined ? {} : { signal }),
+            },
+            "The server's response could not be read.",
+        );
     }
 
     /**
@@ -495,51 +470,15 @@ export class PocketClient {
         mime = "application/octet-stream",
         signal?: AbortSignal,
     ): Promise<UploadedAttachment> {
-        let response: Response;
-        let text: string;
-
-        try {
-            response = await fetch(
-                `${this.base}/api/c/${session}/upload?name=${encodeURIComponent(name)}`,
-                {
-                    method: "POST",
-                    headers: this.#headers({ "content-type": mime }),
-                    body: Buffer.from(bytes),
-                    ...(signal === undefined ? {} : { signal }),
-                },
-            );
-            text = await response.text();
-        } catch (error) {
-            if ((error as Error).name === "AbortError") {
-                throw error;
-            }
-
-            throw new ApiError(0, `Cannot reach ${this.base}.`);
-        }
-
-        let data: unknown = {};
-        let parseFailed = false;
-
-        try {
-            data = text === "" ? {} : JSON.parse(text);
-        } catch {
-            parseFailed = true;
-            data = { error: `HTTP ${response.status}` };
-        }
-
-        if (!response.ok) {
-            const message = (data as { error?: unknown }).error;
-
-            throw new ApiError(
-                response.status,
-                typeof message === "string" ? message : `HTTP ${response.status}`,
-            );
-        }
-
-        if (parseFailed) {
-            throw new ApiError(0, "The server's upload response could not be read.");
-        }
-
-        return data as UploadedAttachment;
+        return this.#requestJson<UploadedAttachment>(
+            `${this.base}/api/c/${session}/upload?name=${encodeURIComponent(name)}`,
+            {
+                method: "POST",
+                headers: this.#headers({ "content-type": mime }),
+                body: Buffer.from(bytes),
+                ...(signal === undefined ? {} : { signal }),
+            },
+            "The server's upload response could not be read.",
+        );
     }
 }

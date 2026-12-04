@@ -1,13 +1,13 @@
 /**
  * Built-in slash command execution and pure formatting helpers extracted from `actions.ts`.
  */
+import type { ScreenActionsHost } from "./actions.ts";
 import type { SlashCommandDef } from "./commands.ts";
-import type { Composer, SendMode } from "./composer.ts";
+import type { SendMode } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
-import type { Live, ModelSummary } from "./live.ts";
-import type { OverlayLaunchers } from "./overlay-launchers.ts";
+import type { ModelSummary } from "./live.ts";
 import { type CopyResult, copyToClipboard } from "./rex-bridge.ts";
-import { fullEntryIdsToFetch, type SessionController } from "./session-controller.ts";
+import { fullEntryIdsToFetch } from "./session-controller.ts";
 import { type Approval, type Row, rowCopyText, type SessionView } from "./state.ts";
 
 /** Match a `/model <query>` argument against the available models (exact match preferred over multi-word substring). */
@@ -53,30 +53,215 @@ export function formatSessionSummaryFlash(view: SessionView | undefined, home?: 
 
 /** Format the confirmation toast after answering an approval or ask card. */
 export function formatApprovalFlash(approval: Approval, allow: boolean): string {
-    if (approval.form !== undefined) {
-        return allow ? "Answered." : "Declined.";
-    }
-
-    return allow ? "Allowed." : "Declined.";
+    return allow ? (approval.form !== undefined ? "Answered." : "Allowed.") : "Declined.";
 }
 
-export interface BuiltinCommandHost {
-    readonly live: Live;
-    readonly composer: Composer;
-    readonly launchers: OverlayLaunchers;
-    draftKey(sessionId: number): string;
-    getTranscriptRows(): readonly Row[];
-    getSelectedRow(): Row | undefined;
-    openSessionActionMenu(): void;
-    showPicker(): void;
+export type BuiltinCommandHost = ScreenActionsHost & {
     showPeopleFlash(): void;
     stopRun(): Promise<void>;
     stopShell(): Promise<void>;
     declineActiveWaiting(): Promise<void>;
     retryFailed(drop?: boolean): Promise<void>;
     copyRow(row: Row): Promise<void>;
-    flash(message: string): void;
-}
+};
+
+type BuiltinHandler = (
+    host: BuiltinCommandHost,
+    session: number,
+    arg: string,
+) => Promise<void> | void;
+
+const SEND_MODE_ARGS: Record<string, SendMode> = {
+    steer: "steer",
+    queue: "followUp",
+    followup: "followUp",
+    interrupt: "interrupt",
+};
+
+const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
+    model: async (host, session, arg) => {
+        if (arg === "") {
+            host.launchers.openModelPicker();
+
+            return;
+        }
+
+        const found = matchModelQuery(host.live.state.models, arg);
+
+        if (found.length === 1) {
+            await host.launchers.applyModel(session, found[0]!, undefined);
+        } else {
+            host.launchers.openModelPicker(found.length === 0 ? "" : arg);
+        }
+    },
+    thinking: async (host, session, arg) => {
+        if (arg === "") {
+            host.launchers.openModelPicker();
+
+            return;
+        }
+
+        const levels = host.live.state.view?.agent?.levels ?? ["off"];
+        const level = arg.toLowerCase();
+
+        if (!levels.includes(level)) {
+            host.flash(
+                levels.length > 1
+                    ? `Thinking can be: ${levels.join(", ")}`
+                    : "Current model does not support thinking levels.",
+            );
+
+            return;
+        }
+
+        await host.live.client.configure(session, { thinkingLevel: level });
+        host.flash(`Thinking: ${level}`);
+    },
+    compact: async (host, session, arg) => {
+        await host.live.client.compact(session, arg || undefined);
+        host.flash("Compacting context…");
+    },
+    reset: async (host, session, arg) => {
+        await host.live.client.reset(session, arg || undefined);
+        host.flash("Started a new context.");
+    },
+    new: async (host, _session, arg) => {
+        if (arg === "") {
+            host.launchers.openNewSession();
+        } else {
+            await host.launchers.createSession(arg, false);
+        }
+    },
+    name: async (host, session, arg) => {
+        if (arg !== "") {
+            await host.launchers.renameSession(session, arg);
+
+            return;
+        }
+
+        const summary = host.live.state.sessions.find((s) => s.id === session);
+
+        if (summary !== undefined) {
+            host.launchers.openRenameSession(summary);
+        }
+    },
+    cwd: async (host, session, arg) => {
+        if (arg === "") {
+            const view = host.live.state.view;
+
+            host.flash(
+                `Folder: ${tilde(view?.agent?.cwd ?? view?.cwd ?? "", host.live.state.server?.home)}`,
+            );
+        } else {
+            await host.live.client.configure(session, { cwd: arg });
+            host.flash(`Changed folder to ${arg}`);
+        }
+    },
+    plan: async (host, session) => {
+        const next = !(host.live.state.view?.plan.on ?? false);
+
+        await host.live.client.setPlan(session, next);
+        host.flash(next ? "Plan mode is on." : "Plan mode is off.");
+    },
+    instructions: async (host, session, arg) => {
+        if (arg === "") {
+            const inst = host.live.state.view?.agent?.instructions;
+
+            host.flash(
+                inst ? `Instructions: ${inst.slice(0, 80)}` : "No session instructions set.",
+            );
+        } else {
+            await host.live.client.setInstructions(session, arg);
+            host.flash("Updated session instructions.");
+        }
+    },
+    until: async (host, session, arg) => {
+        if (arg === "") {
+            host.flash("Usage: /until <command>");
+        } else {
+            await host.live.client.setGoal(session, arg);
+            host.flash(`Goal set: ${arg}`);
+        }
+    },
+    attach: (host, _s, arg) => host.launchers.openAttachPrompt(arg === "" ? undefined : arg),
+    "cancel-upload": (host, session) => {
+        const n = host.composer.cancelPendingUploads(host.draftKey(session));
+
+        host.flash(
+            n > 0
+                ? `Cancelled ${n} pending upload${n === 1 ? "" : "s"}.`
+                : "No pending attachment upload to cancel.",
+        );
+    },
+    decline: (host) => host.declineActiveWaiting(),
+    queue: (host) => host.launchers.openQueueOverlay(),
+    mode: (host, _s, arg) => {
+        const lower = arg.toLowerCase();
+        const mapped = lower === "" ? host.composer.cycleSendMode() : SEND_MODE_ARGS[lower];
+
+        if (mapped === undefined) {
+            host.flash("Usage: /mode [steer|queue|interrupt]");
+
+            return;
+        }
+
+        const nextMode = lower === "" ? mapped : host.composer.setSendMode(mapped);
+
+        host.flash(`Send mode: ${nextMode === "followUp" ? "queue" : nextMode}`);
+    },
+    stop: (host) => host.stopRun(),
+    "stop-shell": (host) => host.stopShell(),
+    retry: (host, _s, arg) => {
+        const lower = arg.toLowerCase();
+
+        return host.retryFailed(lower === "drop" || lower === "clear");
+    },
+    "restore-draft": (host, session) => {
+        const restored = host.composer.restoreStashedDraft(
+            host.composer.slotFor(host.draftKey(session)),
+        );
+
+        host.flash(
+            restored === undefined ? "No saved draft to restore." : `Restored ${restored.label}.`,
+        );
+    },
+    view: (host) => {
+        const rows = host.getTranscriptRows();
+        const target = host.getSelectedRow() ?? rows[rows.length - 1];
+
+        if (target === undefined) {
+            host.flash("No transcript entry to inspect.");
+        } else {
+            host.launchers.openDetailOverlay(target);
+        }
+    },
+    find: (host, _s, arg) => host.launchers.openFindOverlay(arg === "" ? undefined : arg),
+    copy: async (host) => {
+        const rows = host.getTranscriptRows();
+        let last: Row | undefined;
+
+        for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i]!.kind === "assistant") {
+                last = rows[i];
+                break;
+            }
+        }
+
+        if (last === undefined) {
+            host.flash("Pi has not replied yet.");
+        } else {
+            await host.copyRow(last);
+        }
+    },
+    session: (host) =>
+        host.flash(formatSessionSummaryFlash(host.live.state.view, host.live.state.server?.home)),
+    resume: (host) => host.showPicker(),
+    subagents: (host) => host.launchers.openSubagentsOverlay(),
+    bg: (host) => host.launchers.openBackgroundOverlay(),
+    people: (host) => host.showPeopleFlash(),
+    menu: (host) => host.openSessionActionMenu(),
+    help: (host) => host.launchers.openHelp(),
+};
 
 /** Dispatch a built-in slash command against `host`. */
 export async function runBuiltinSlashCommand(
@@ -85,259 +270,16 @@ export async function runBuiltinSlashCommand(
     command: SlashCommandDef,
     arg: string,
 ): Promise<void> {
-    const state = host.live.state;
-    const view = state.view;
-    const launchers = host.launchers;
+    const handler = BUILTIN_HANDLERS[command.name];
+
+    if (handler === undefined) {
+        host.flash(`Unknown command /${command.name}`);
+
+        return;
+    }
 
     try {
-        switch (command.name) {
-            case "model":
-                if (arg === "") {
-                    launchers.openModelPicker();
-                } else {
-                    const found = matchModelQuery(state.models, arg);
-
-                    if (found.length === 1) {
-                        await launchers.applyModel(session, found[0]!, undefined);
-                    } else {
-                        launchers.openModelPicker(found.length === 0 ? "" : arg);
-                    }
-                }
-
-                break;
-
-            case "thinking": {
-                if (arg === "") {
-                    launchers.openModelPicker();
-                    break;
-                }
-
-                const levels = view?.agent?.levels ?? ["off"];
-                const level = arg.toLowerCase();
-
-                if (!levels.includes(level)) {
-                    host.flash(
-                        levels.length > 1
-                            ? `Thinking can be: ${levels.join(", ")}`
-                            : "Current model does not support thinking levels.",
-                    );
-                    break;
-                }
-
-                await host.live.client.configure(session, { thinkingLevel: level });
-                host.flash(`Thinking: ${level}`);
-                break;
-            }
-
-            case "compact":
-                await host.live.client.compact(session, arg || undefined);
-                host.flash("Compacting context…");
-                break;
-
-            case "reset":
-                await host.live.client.reset(session, arg || undefined);
-                host.flash("Started a new context.");
-                break;
-
-            case "new":
-                if (arg === "") {
-                    launchers.openNewSession();
-                } else {
-                    await launchers.createSession(arg, false);
-                }
-
-                break;
-
-            case "name":
-                if (arg === "") {
-                    const summary = state.sessions.find((s) => s.id === session);
-
-                    if (summary !== undefined) {
-                        launchers.openRenameSession(summary);
-                    }
-                } else {
-                    await launchers.renameSession(session, arg);
-                }
-
-                break;
-
-            case "cwd":
-                if (arg === "") {
-                    host.flash(
-                        `Folder: ${tilde(view?.agent?.cwd ?? view?.cwd ?? "", state.server?.home)}`,
-                    );
-                } else {
-                    await host.live.client.configure(session, { cwd: arg });
-                    host.flash(`Changed folder to ${arg}`);
-                }
-
-                break;
-
-            case "plan": {
-                const next = !(view?.plan.on ?? false);
-
-                await host.live.client.setPlan(session, next);
-                host.flash(next ? "Plan mode is on." : "Plan mode is off.");
-                break;
-            }
-
-            case "instructions":
-                if (arg === "") {
-                    host.flash(
-                        view?.agent?.instructions
-                            ? `Instructions: ${view.agent.instructions.slice(0, 80)}`
-                            : "No session instructions set.",
-                    );
-                } else {
-                    await host.live.client.setInstructions(session, arg);
-                    host.flash("Updated session instructions.");
-                }
-
-                break;
-
-            case "until":
-                if (arg === "") {
-                    host.flash("Usage: /until <command>");
-                } else {
-                    await host.live.client.setGoal(session, arg);
-                    host.flash(`Goal set: ${arg}`);
-                }
-
-                break;
-
-            case "attach":
-                launchers.openAttachPrompt(arg === "" ? undefined : arg);
-                break;
-
-            case "cancel-upload": {
-                const cancelled = host.composer.cancelPendingUploads(host.draftKey(session));
-
-                host.flash(
-                    cancelled > 0
-                        ? `Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`
-                        : "No pending attachment upload to cancel.",
-                );
-                break;
-            }
-
-            case "decline":
-                await host.declineActiveWaiting();
-                break;
-
-            case "queue":
-                launchers.openQueueOverlay();
-                break;
-
-            case "mode": {
-                const lower = arg.toLowerCase();
-                let nextMode: SendMode;
-
-                if (lower === "") {
-                    nextMode = host.composer.cycleSendMode();
-                } else if (lower === "steer") {
-                    nextMode = host.composer.setSendMode("steer");
-                } else if (lower === "queue" || lower === "followup") {
-                    nextMode = host.composer.setSendMode("followUp");
-                } else if (lower === "interrupt") {
-                    nextMode = host.composer.setSendMode("interrupt");
-                } else {
-                    host.flash("Usage: /mode [steer|queue|interrupt]");
-                    break;
-                }
-
-                host.flash(`Send mode: ${nextMode === "followUp" ? "queue" : nextMode}`);
-                break;
-            }
-
-            case "stop":
-                await host.stopRun();
-                break;
-
-            case "stop-shell":
-                await host.stopShell();
-                break;
-
-            case "retry":
-                await host.retryFailed(
-                    arg.toLowerCase() === "drop" || arg.toLowerCase() === "clear",
-                );
-                break;
-
-            case "restore-draft": {
-                const slot = host.composer.slotFor(host.draftKey(session));
-                const restored = host.composer.restoreStashedDraft(slot);
-
-                host.flash(
-                    restored === undefined
-                        ? "No saved draft to restore."
-                        : `Restored ${restored.label}.`,
-                );
-                break;
-            }
-
-            case "view": {
-                const selected = host.getSelectedRow();
-                const rows = host.getTranscriptRows();
-                const target = selected ?? rows[rows.length - 1];
-
-                if (target === undefined) {
-                    host.flash("No transcript entry to inspect.");
-                } else {
-                    launchers.openDetailOverlay(target);
-                }
-
-                break;
-            }
-
-            case "find":
-                launchers.openFindOverlay(arg === "" ? undefined : arg);
-                break;
-
-            case "copy": {
-                const rows = host.getTranscriptRows();
-                const last = [...rows].reverse().find((row) => row.kind === "assistant");
-
-                if (last === undefined) {
-                    host.flash("Pi has not replied yet.");
-                } else {
-                    await host.copyRow(last);
-                }
-
-                break;
-            }
-
-            case "session":
-                host.flash(formatSessionSummaryFlash(view, state.server?.home));
-                break;
-
-            case "resume":
-                host.showPicker();
-                break;
-
-            case "subagents":
-                launchers.openSubagentsOverlay();
-                break;
-
-            case "bg":
-                launchers.openBackgroundOverlay();
-                break;
-
-            case "people":
-                host.showPeopleFlash();
-                break;
-
-            case "menu":
-                host.openSessionActionMenu();
-                break;
-
-            case "help":
-                launchers.openHelp();
-                break;
-
-            default:
-                host.flash(`Unknown command /${command.name}`);
-                break;
-        }
+        await handler(host, session, arg);
     } catch (error) {
         host.flash(`/${command.name}: ${(error as Error).message}`);
     }
@@ -363,22 +305,12 @@ function truncationWarning(row: Row): string | undefined {
     return undefined;
 }
 
-export interface CopyRowHost {
-    readonly live: Live;
-    readonly sessions: SessionController;
-    getTranscriptRows(): readonly Row[];
-    nextCopyGeneration(): number;
-    isCopyGenerationCurrent(gen: number): boolean;
-    flash(message: string): void;
-    copyToClipboard?(text: string): Promise<CopyResult | void> | CopyResult | void;
-}
-
 /**
  * Copy `row` to the clipboard, fetching its full entry from the server first when clipped/partial (finding 25),
  * guarding against late overwrites and cross-session row-key collisions (finding 51), and clearly warning when
  * copied content remains truncated.
  */
-export async function copyRowWithFetch(host: CopyRowHost, row: Row): Promise<void> {
+export async function copyRowWithFetch(host: ScreenActionsHost, row: Row): Promise<void> {
     const gen = host.nextCopyGeneration();
     const originSession = host.live.state.session;
     const originAuthGen = host.live.state.authGeneration;

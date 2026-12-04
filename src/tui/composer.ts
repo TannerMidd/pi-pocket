@@ -263,24 +263,14 @@ export class Composer {
     }
 
     cycleSendMode(): SendMode {
-        const slot = this.#active;
-        const next = SEND_MODES[(SEND_MODES.indexOf(slot.sendMode) + 1) % SEND_MODES.length]!;
+        const next =
+            SEND_MODES[(SEND_MODES.indexOf(this.#active.sendMode) + 1) % SEND_MODES.length]!;
 
-        slot.sendMode = next;
-        slot.sendModeRevision++;
-        this.#refreshChips();
-
-        return next;
+        return this.setSlotSendMode(this.#active, next);
     }
 
     setSendMode(mode: SendMode): SendMode {
-        const slot = this.#active;
-
-        slot.sendMode = mode;
-        slot.sendModeRevision++;
-        this.#refreshChips();
-
-        return mode;
+        return this.setSlotSendMode(this.#active, mode);
     }
 
     setRunningShells(shells: readonly RunningShellBadge[]): void {

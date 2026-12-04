@@ -35,28 +35,20 @@ export class ScrollableList<T> {
     #selectedId: string | undefined;
     #renderedSelectedId: string | undefined;
     #cursor = 0;
-    #scrollLine = 0;
-
-    get cursor(): number {
-        return this.#cursor;
-    }
-
-    get selectedId(): string | undefined {
-        return this.#selectedId;
-    }
+    #topItem = 0;
 
     reset(): void {
         this.#selectedId = undefined;
         this.#renderedSelectedId = undefined;
         this.#cursor = 0;
-        this.#scrollLine = 0;
+        this.#topItem = 0;
     }
 
     sync(items: readonly T[], getId: (item: T) => string): T | undefined {
         if (items.length === 0) {
             this.#cursor = 0;
             this.#selectedId = undefined;
-            this.#scrollLine = 0;
+            this.#topItem = 0;
 
             return undefined;
         }
@@ -181,7 +173,10 @@ export class ScrollableList<T> {
         return false;
     }
 
-    /** Render visible lines windowing to `maxLines` while guaranteeing the selected item stays on screen. */
+    /**
+     * Render visible lines windowing to `maxLines` in O(viewport) without formatting off-screen items,
+     * while guaranteeing the selected item (including multi-line items) stays on screen.
+     */
     render(
         items: readonly T[],
         options: {
@@ -198,42 +193,67 @@ export class ScrollableList<T> {
             return { lines: [], selected: undefined, selectedIndex: -1, scrollInfo: "" };
         }
 
-        const allLines: string[] = [];
-        let selStart = 0;
-        let selEnd = 1;
-
-        for (let idx = 0; idx < items.length; idx++) {
-            const item = items[idx]!;
-            const isSelected = idx === this.#cursor;
-            const start = allLines.length;
-            const rendered = options.renderItem(item, isSelected, idx);
-
-            for (let j = 0; j < rendered.length; j++) {
-                allLines.push(rendered[j]!);
-            }
-
-            if (isSelected) {
-                selStart = start;
-                selEnd = Math.max(start + 1, allLines.length);
-            }
-        }
-
         const viewport = Math.max(2, options.maxLines);
 
-        if (selStart < this.#scrollLine) {
-            this.#scrollLine = selStart;
-        } else if (selEnd > this.#scrollLine + viewport) {
-            this.#scrollLine = selEnd - selStart <= viewport ? selEnd - viewport : selStart;
+        this.#topItem = Math.max(0, Math.min(this.#topItem, items.length - 1));
+
+        if (this.#cursor < this.#topItem) {
+            this.#topItem = this.#cursor;
         }
 
-        const maxScroll = Math.max(0, allLines.length - viewport);
+        // Render forward from #topItem up to `viewport` lines; if cursor lies below the window, anchor upward from cursor.
+        const renderWindow = (startIdx: number): { lines: string[]; lastIdx: number } => {
+            const lines: string[] = [];
+            let lastIdx = startIdx - 1;
 
-        this.#scrollLine = Math.max(0, Math.min(this.#scrollLine, maxScroll));
-        const visible = allLines.slice(this.#scrollLine, this.#scrollLine + viewport);
-        const scrollInfo = allLines.length > viewport ? `${this.#cursor + 1}/${items.length}` : "";
+            for (let idx = startIdx; idx < items.length && lines.length < viewport; idx++) {
+                const rendered = options.renderItem(items[idx]!, idx === this.#cursor, idx);
+
+                for (let j = 0; j < rendered.length && lines.length < viewport; j++) {
+                    lines.push(rendered[j]!);
+                }
+
+                lastIdx = idx;
+            }
+
+            return { lines, lastIdx };
+        };
+
+        let win = renderWindow(this.#topItem);
+
+        if (this.#cursor > win.lastIdx) {
+            let budget = viewport;
+            let start = this.#cursor;
+
+            while (start >= 0) {
+                const len = Math.max(
+                    1,
+                    options.renderItem(items[start]!, start === this.#cursor, start).length,
+                );
+
+                if (start < this.#cursor && len > budget) {
+                    start++;
+                    break;
+                }
+
+                budget -= len;
+
+                if (budget <= 0 || start === 0) {
+                    break;
+                }
+
+                start--;
+            }
+
+            this.#topItem = Math.max(0, start);
+            win = renderWindow(this.#topItem);
+        }
+
+        const overflows = this.#topItem > 0 || win.lastIdx < items.length - 1;
+        const scrollInfo = overflows ? `${this.#cursor + 1}/${items.length}` : "";
 
         return {
-            lines: visible,
+            lines: win.lines,
             selected,
             selectedIndex: this.#cursor,
             scrollInfo,

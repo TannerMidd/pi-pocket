@@ -217,13 +217,11 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const view = sampleView();
     const rows = transcript(view, BASE);
     const none = createTheme("none");
-    const markdownCache = new Map();
 
     const thinking = rows.find((row) => row.kind === "thinking")!;
     const foldedThinking = renderRow(thinking, 60, {
         me: "Alice",
         multiplayer: false,
-        markdownCache,
         selected: false,
         expanded: false,
         tick: 0,
@@ -236,7 +234,6 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const openThinking = renderRow(thinking, 60, {
         me: "Alice",
         multiplayer: false,
-        markdownCache,
         selected: true,
         expanded: true,
         tick: 0,
@@ -253,7 +250,6 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const foldedCall = renderRow(call, 80, {
         me: "Alice",
         multiplayer: false,
-        markdownCache,
         selected: false,
         expanded: false,
         tick: 0,
@@ -266,7 +262,6 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const openCall = renderRow(call, 80, {
         me: "Alice",
         multiplayer: false,
-        markdownCache,
         selected: false,
         expanded: true,
         tick: 0,
@@ -281,7 +276,6 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const mdLines = renderRow(assistant, 44, {
         me: "Alice",
         multiplayer: false,
-        markdownCache,
         selected: false,
         expanded: false,
         tick: 0,
@@ -529,7 +523,7 @@ test("transcript view caches frames in O(1) across repeated renders with thousan
               },
     );
 
-    tv.setRows(rows);
+    tv.setParts(rows, []);
     const first = tv.render(80);
     const second = tv.render(80);
 
