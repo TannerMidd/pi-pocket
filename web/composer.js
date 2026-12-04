@@ -104,10 +104,7 @@ import {
 export { StatusLine };
 
 const coarse = matchMedia("(pointer: coarse)").matches;
-/**
- * A session opened by an Alt shortcut on an Apple keyboard, whose message box leaves the focus where it is: Option types
- * characters in a box, where the app's Alt shortcuts do nothing, so the next Alt+1…9 would type ™ there instead.
- */
+/** A session opened by Alt+Up/Down on an Apple keyboard does not automatically focus its message box. */
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
@@ -387,8 +384,8 @@ export function Composer() {
         setSearching(false);
     }, [conversationId]);
     // A session opens with the caret in its message box, ready to type: not on a touch screen, where the keyboard would
-    // come up over the conversation, nor after an Alt shortcut on an Apple keyboard (`openingByAlt`), nor while another
-    // text field has the focus (the docked chat a mention opened, the session search): words typed there stay there.
+    // come up over the conversation, nor after Alt+Up/Down on an Apple keyboard (`openingByAlt`), nor while another text
+    // field has the focus (the docked chat a mention opened, the session search): words typed there stay there.
     useEffect(() => {
         const byAlt = openedByAlt === conversationId;
         const active = document.activeElement;

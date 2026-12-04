@@ -846,25 +846,36 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Option types characters on Apple keyboards, and AltGr does on many layouts: no Alt shortcuts there while typing.
-    const altTypes = event.getModifierState?.("AltGraph") || (APPLE && typingIn(event.target));
+    // Option types characters on Apple keyboards, and AltGr does on many layouts.
+    const altShortcut =
+        event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState?.("AltGraph");
+    const altTypes = APPLE && typingIn(event.target);
+    const digit = altShortcut && /^Digit([1-9])$/.exec(event.code);
+    const inBox =
+        event.target === document.activeElement &&
+        event.target instanceof HTMLTextAreaElement &&
+        event.target.matches(".composer textarea");
 
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !altTypes) {
-        const digit = /^Digit([1-9])$/.exec(event.code);
+    // In the Mac message box, take only an unshifted Option digit that names a session.
+    if (
+        digit &&
+        (!altTypes ||
+            (inBox && !event.shiftKey && event.keyCode !== 229 && event.key !== "Process"))
+    ) {
+        const session = workspaceOrder()[Number(digit[1]) - 1];
 
-        if (digit) {
-            const session = workspaceOrder()[Number(digit[1]) - 1];
-
+        if (session || !altTypes) {
             event.preventDefault();
 
             if (session) {
-                openingByAlt(session.id);
                 navigate(session.id);
             }
 
             return;
         }
+    }
 
+    if (altShortcut && !altTypes) {
         if (event.code === "ArrowDown" || event.code === "ArrowUp") {
             event.preventDefault();
             step(event.code === "ArrowDown" ? 1 : -1);
