@@ -10,14 +10,16 @@ import { PocketAutocompleteProvider } from "./commands.ts";
 import { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import { type FocusTarget, routeScreenKey } from "./key-router.ts";
-import type { KeyContext } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./keys.ts";
 import type { ActionMenuItem } from "./list-view.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
-import { OverlayManager } from "./overlays.ts";
+import { HelpOverlay, OverlayManager } from "./overlays.ts";
 import { Picker } from "./picker.ts";
 import type { ResumeCommand } from "./rex.ts";
 import {
+    type ClipboardPolicy,
+    type CopyResult,
     copyToClipboard,
     deriveStatusStripOptions,
     openUrl,
@@ -59,8 +61,12 @@ export interface ScreenOptions {
     clock?: Clock;
     /** Optional URL opener override (defaults to desktop openUrl). */
     openUrl?: (url: string) => void;
-    /** Optional clipboard writer override (defaults to OSC 52 + native clipboard). */
-    copyToClipboard?: (text: string) => void;
+    /** Optional clipboard writer override (defaults to policy-aware OSC 52 + native clipboard). */
+    copyToClipboard?: (text: string) => CopyResult | void;
+    /** Clipboard policy override (`terminal` | `native` | `both` | `off`, finding 29). */
+    clipboardPolicy?: ClipboardPolicy;
+    /** Optional keybinding overrides parsed from `POCKET_TUI_KEYS` (findings 27 & 36). */
+    keyOverrides?: KeyOverrides;
     /** Local launch directory for resolving relative local file attachments (defaults to process.cwd()). */
     localCwd?: string;
 }
@@ -232,7 +238,15 @@ export class Screen {
             },
             openSession: (id) => this.openSession(id),
             getTerminalRows: () => this.tui.terminal.rows,
+            getTranscriptRows: () => this.#transcript.rows,
             getRowByKey: (key) => this.#transcript.rows.find((row) => row.key === key),
+            jumpToRow: (row) => {
+                if (this.#transcript.selectKey(row.key)) {
+                    this.tui.setFocus(this.#transcript);
+                    this.#updateFooter();
+                    this.tui.requestRender();
+                }
+            },
             fetchFullIfNeeded: (row) => this.#sessions.fetchFullIfNeeded(row),
             copyRow: (row) => void this.#actions.copyRow(row),
             flash: (msg) => this.tui.flash(sanitizeLine(msg)),
@@ -261,13 +275,16 @@ export class Screen {
             requestRender: () => this.tui.requestRender(),
             copyToClipboard: (text) => {
                 if (this.#options.copyToClipboard !== undefined) {
-                    this.#options.copyToClipboard(text);
-                } else {
-                    copyToClipboard(text, {
-                        write: (data) => this.tui.terminal.write(data),
-                        native: this.#usesProcessTerminal,
-                    });
+                    return this.#options.copyToClipboard(text);
                 }
+
+                return copyToClipboard(text, {
+                    write: (data) => this.tui.terminal.write(data),
+                    native: this.#usesProcessTerminal,
+                    ...(this.#options.clipboardPolicy === undefined
+                        ? {}
+                        : { policy: this.#options.clipboardPolicy }),
+                });
             },
         });
 
@@ -692,6 +709,13 @@ export class Screen {
                   ]
                 : []),
             {
+                id: "find",
+                key: "/",
+                label: "Find in transcript",
+                hint: "Alt+F",
+                onRun: () => this.#launchers.openFindOverlay(),
+            },
+            {
                 id: "people",
                 key: "w",
                 label: "Who is here",
@@ -767,6 +791,7 @@ export class Screen {
         return routeScreenKey(data, {
             mode: this.#mode,
             overlayOpen: this.overlays.open,
+            helpOverlayOpen: this.overlays.topComponent instanceof HelpOverlay,
             focus: this.#currentFocus(),
             pickerFilter: this.#picker.filter,
             pickerFilterActive: this.#picker.filterActive,
@@ -779,6 +804,9 @@ export class Screen {
             hasTranscriptSelection: this.#transcript.selectedIndex !== -1,
             busy: this.#live.state.view?.live.busy === true,
             signIn: this.#live.state.signIn,
+            ...(this.#options.keyOverrides === undefined
+                ? {}
+                : { keyOverrides: this.#options.keyOverrides }),
             markSeen: () => this.#rex.markSeen(this.#mode, this.#live.state),
             reconnect: () => {
                 this.tui.flash("Retrying sign-in…");
@@ -806,6 +834,7 @@ export class Screen {
                     this.#launchers.openDetailOverlay(target);
                 }
             },
+            openFind: () => this.#launchers.openFindOverlay(),
             openSubagents: () => this.#launchers.openSubagentsOverlay(),
             openBackground: () => this.#launchers.openBackgroundOverlay(),
             showPeople: () => this.#actions.showPeopleFlash(),

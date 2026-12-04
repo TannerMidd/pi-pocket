@@ -88,6 +88,12 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
             description: "Open full detail view for selected/latest entry",
             source: "builtin",
         },
+        {
+            name: "find",
+            args: "[text]",
+            description: "Search loaded transcript and jump to a match",
+            source: "builtin",
+        },
         { name: "copy", description: "Copy Pi's last reply to clipboard", source: "builtin" },
         {
             name: "session",

@@ -268,23 +268,3 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
 
 /** Active theme for the process. */
 export const theme: TuiTheme = createTheme();
-
-export const bold = theme.bold;
-export const dim = theme.dim;
-export const italic = theme.italic;
-export const underline = theme.underline;
-export const strikethrough = theme.strikethrough;
-export const inverse = theme.inverse;
-
-export const red = theme.danger;
-export const green = theme.success;
-export const yellow = theme.warning;
-export const blue = theme.accent;
-export const magenta = theme.magenta;
-export const cyan = theme.cyan;
-export const orange = theme.orange;
-export const muted = theme.muted;
-export const faint = theme.faint;
-
-export const markdownTheme: MarkdownTheme = theme.markdown;
-export const selectTheme: SelectListTheme = theme.select;

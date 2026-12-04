@@ -72,6 +72,7 @@ export class NewSessionOverlay implements Component, Focusable {
     readonly #onCreate: (cwd: string, worktree: boolean) => void;
     readonly #onCancel: () => void;
     readonly #onRender: () => void;
+    readonly #maxHeight: () => number;
     readonly #input: Input;
     #listing: FolderListing | undefined;
     #loading = true;
@@ -90,6 +91,7 @@ export class NewSessionOverlay implements Component, Focusable {
         onCreate: (cwd: string, worktree: boolean) => void;
         onCancel: () => void;
         onRender: () => void;
+        maxHeight?: () => number;
     }) {
         this.#client = options.client;
         this.#favorites = options.favorites;
@@ -99,6 +101,7 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#onCreate = options.onCreate;
         this.#onCancel = options.onCancel;
         this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 12);
         this.#input = new Input({
             prompt: "Path: ",
             placeholder: "folder or pick below",
@@ -248,7 +251,7 @@ export class NewSessionOverlay implements Component, Focusable {
         const inner = Math.max(20, width - 4);
         const rows: string[] = [...this.#input.render(inner), theme.faint("─".repeat(inner))];
         const choices = this.#choices();
-        const maxRows = 12;
+        const maxRows = Math.max(4, Math.min(12, this.#maxHeight()));
 
         this.#cursor = Math.min(this.#cursor, Math.max(0, choices.length - 1));
         this.#top = Math.min(

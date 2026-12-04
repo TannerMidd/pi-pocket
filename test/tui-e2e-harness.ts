@@ -459,10 +459,6 @@ export class FakePocketClient implements PocketTransport {
         }));
     }
 
-    folderFavorites(): Promise<string[]> {
-        return this.#invoke("folderFavorites", [], () => []);
-    }
-
     configure(
         session: number,
         patch: {
@@ -760,7 +756,9 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         terminal,
         clock,
         openUrl: (url) => openedUrls.push(url),
-        copyToClipboard: (text) => copiedTexts.push(text),
+        copyToClipboard: (text) => {
+            copiedTexts.push(text);
+        },
         ...(options.localCwd === undefined ? {} : { localCwd: options.localCwd }),
         resumeCommand: (session) => {
             resumeCommands.push(session);

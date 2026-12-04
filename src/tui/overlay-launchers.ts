@@ -8,6 +8,7 @@ import { basename } from "node:path";
 import { BackgroundOverlay } from "./background-overlay.ts";
 import type { Composer } from "./composer.ts";
 import { DetailOverlay } from "./detail-overlay.ts";
+import { FindOverlay } from "./find-overlay.ts";
 import { shortModelName } from "./format.ts";
 import { type ActionMenuItem, ActionMenuOverlay } from "./list-view.ts";
 import type { Live, ModelSummary, SessionSummary } from "./live.ts";
@@ -35,7 +36,9 @@ export interface OverlayHost {
     focusComposer(): void;
     openSession(id: number): void;
     getTerminalRows(): number;
+    getTranscriptRows(): readonly Row[];
     getRowByKey(key: string): Row | undefined;
+    jumpToRow(row: Row): void;
     fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }>;
     copyRow(row: Row): void;
     flash(message: string): void;
@@ -88,6 +91,26 @@ export class OverlayLaunchers {
         this.#host.overlays.show(overlay, { width: "92%", minWidth: 34, maxHeight: "88%" });
     }
 
+    openFindOverlay(initialQuery?: string): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const overlay = new FindOverlay({
+            getRows: () => this.#host.getTranscriptRows(),
+            ...(initialQuery === undefined ? {} : { initialQuery }),
+            onJump: (row) => {
+                this.#host.overlays.closeTop();
+                this.#host.jumpToRow(row);
+            },
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(6),
+        });
+
+        this.#host.overlays.show(overlay, { width: "86%", minWidth: 34, maxHeight: "82%" });
+    }
+
     openHelp(): void {
         if (this.#host.overlays.open) {
             return;
@@ -122,6 +145,7 @@ export class OverlayLaunchers {
             },
             onCancel: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(8),
         });
 
         this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
@@ -226,19 +250,23 @@ export class OverlayLaunchers {
             },
             onCancel: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(8),
         });
 
         this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
     }
 
-    async applyModel(session: number, model: ModelSummary, thinkingLevel: string): Promise<void> {
+    async applyModel(session: number, model: ModelSummary, thinkingLevel?: string): Promise<void> {
         try {
+            // Finding 31: omit thinkingLevel unless explicitly changed so the server preserves its remembered level.
             await this.#host.live.client.configure(session, {
                 model: { provider: model.provider, modelId: model.id },
-                thinkingLevel,
+                ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
             });
             this.#host.flash(
-                `Model: ${shortModelName(model.name)}${thinkingLevel !== "off" ? ` (${thinkingLevel})` : ""}`,
+                thinkingLevel === undefined
+                    ? `Model: ${shortModelName(model.name)}`
+                    : `Model: ${shortModelName(model.name)} (thinking: ${thinkingLevel})`,
             );
         } catch (error) {
             this.#host.flash(`Could not switch model: ${(error as Error).message}`);

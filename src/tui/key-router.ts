@@ -3,6 +3,7 @@
  * Kept independent of `ProcessTerminal` / `TuiAltScreen` so focus rules and key bindings can be unit-tested directly.
  */
 import { isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
+import { type KeyOverrides, matchBindingAction, type ScreenActionId } from "./keys.ts";
 import type { ScreenMode } from "./rex-bridge.ts";
 
 export type FocusTarget = "composer" | "card" | "transcript";
@@ -57,6 +58,8 @@ export function canTriggerQuestionHelp(
 export interface KeyRouteContext {
     mode: ScreenMode;
     overlayOpen: boolean;
+    /** True when the topmost overlay is specifically HelpOverlay (finding 36: F1 toggles Help, not unrelated dialogs). */
+    helpOverlayOpen?: boolean;
     focus: FocusTarget;
     pickerFilter: string;
     pickerFilterActive?: boolean;
@@ -69,6 +72,7 @@ export interface KeyRouteContext {
     hasTranscriptSelection: boolean;
     busy: boolean;
     signIn?: boolean;
+    keyOverrides?: KeyOverrides;
 
     markSeen(): void;
     reconnect?(): void;
@@ -83,6 +87,7 @@ export interface KeyRouteContext {
     selectNext(): void;
     toggleSelectedOrLatest(): void;
     openDetail?(): void;
+    openFind?(): void;
     openSubagents(): void;
     openBackground(): void;
     showPeople(): void;
@@ -100,6 +105,81 @@ export interface KeyRouteContext {
     clearTranscriptSelection(): void;
     stopRun(): void;
     stopShell?(): void;
+}
+
+function runAction(action: ScreenActionId, ctx: KeyRouteContext): void {
+    switch (action) {
+        case "help":
+            if (ctx.overlayOpen) {
+                if (ctx.helpOverlayOpen !== false) {
+                    ctx.closeTopOverlay();
+                }
+            } else {
+                ctx.openHelp();
+            }
+
+            break;
+
+        case "sessions":
+            ctx.showPicker();
+            break;
+
+        case "newSession":
+            ctx.openNewSession();
+            break;
+
+        case "selectPrev":
+            ctx.selectPrev();
+            break;
+
+        case "selectNext":
+            ctx.selectNext();
+            break;
+
+        case "toggleExpand":
+            ctx.toggleSelectedOrLatest();
+            break;
+
+        case "openDetail":
+            ctx.openDetail?.();
+            break;
+
+        case "openFind":
+            ctx.openFind?.();
+            break;
+
+        case "openSubagents":
+            ctx.openSubagents();
+            break;
+
+        case "openBackground":
+            ctx.openBackground();
+            break;
+
+        case "showPeople":
+            ctx.showPeople();
+            break;
+
+        case "openModelPicker":
+            ctx.openModelPicker();
+            break;
+
+        case "openQueue":
+            ctx.openQueue();
+            break;
+
+        case "cycleSendMode":
+            ctx.cycleSendMode();
+            break;
+
+        case "openAttach":
+            ctx.openAttach();
+            break;
+
+        case "stopShell":
+            ctx.stopShell?.();
+            break;
+    }
 }
 
 /** Route screen-wide keys before the currently focused component handles input. */
@@ -139,16 +219,33 @@ export function routeScreenKey(
         return { consume: true };
     }
 
-    if (matchesKey(data, "f1")) {
+    const overrides = ctx.keyOverrides ?? {};
+    const composerEmpty = ctx.composerText === "";
+
+    // Finding 36: F1 help binding comes from the single KEY_BINDINGS table and only closes HelpOverlay (not unrelated dialogs).
+    const helpBinding = matchBindingAction(
+        data,
+        "global",
+        { composerEmpty, busy: ctx.busy },
+        overrides,
+    );
+
+    if (helpBinding?.action === "help") {
         if (repeat) {
             return { consume: true };
         }
 
         if (ctx.overlayOpen) {
-            ctx.closeTopOverlay();
-        } else {
-            ctx.openHelp();
+            if (ctx.helpOverlayOpen !== false) {
+                ctx.closeTopOverlay();
+
+                return { consume: true };
+            }
+
+            return undefined;
         }
+
+        ctx.openHelp();
 
         return { consume: true };
     }
@@ -194,17 +291,10 @@ export function routeScreenKey(
         return { consume: true };
     }
 
-    if (matchesKey(data, "ctrl+o")) {
-        if (!repeat) {
-            ctx.showPicker();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+n")) {
-        if (!repeat) {
-            ctx.openNewSession();
+    // Global table-driven bindings (`Ctrl+O`, `Ctrl+N`, or user remappings).
+    if (helpBinding !== undefined && helpBinding.action !== undefined) {
+        if (!repeat || helpBinding.allowRepeat === true) {
+            runAction(helpBinding.action, ctx);
         }
 
         return { consume: true };
@@ -214,7 +304,7 @@ export function routeScreenKey(
         return undefined;
     }
 
-    if (matchesKey(data, "ctrl+d") && ctx.focus === "composer" && ctx.composerText === "") {
+    if (matchesKey(data, "ctrl+d") && ctx.focus === "composer" && composerEmpty) {
         if (!repeat) {
             ctx.quit();
         }
@@ -226,100 +316,23 @@ export function routeScreenKey(
         ctx.scheduleLoadEarlier();
     }
 
-    // Move transcript selection from anywhere with Ctrl+Up/Down or Alt+Up/Down.
-    if (matchesKey(data, "ctrl+up") || matchesKey(data, "alt+up")) {
-        ctx.selectPrev();
+    // Finding 36: dispatch all session shortcuts directly from the single KEY_BINDINGS table.
+    const sessionBinding = matchBindingAction(
+        data,
+        "session",
+        { composerEmpty, busy: ctx.busy },
+        overrides,
+    );
 
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+down") || matchesKey(data, "alt+down")) {
-        ctx.selectNext();
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+e") || (matchesKey(data, "ctrl+e") && ctx.composerText === "")) {
-        if (!repeat) {
-            ctx.toggleSelectedOrLatest();
+    if (sessionBinding !== undefined && sessionBinding.action !== undefined) {
+        if (!repeat || sessionBinding.allowRepeat === true) {
+            runAction(sessionBinding.action, ctx);
         }
 
         return { consume: true };
     }
 
-    if (matchesKey(data, "alt+v")) {
-        if (!repeat) {
-            ctx.openDetail?.();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+x")) {
-        if (!repeat) {
-            ctx.stopShell?.();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+s")) {
-        if (!repeat) {
-            ctx.openSubagents();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+g")) {
-        if (!repeat) {
-            ctx.openBackground();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+p")) {
-        if (!repeat) {
-            ctx.showPeople();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+l")) {
-        if (!repeat) {
-            ctx.openModelPicker();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+q")) {
-        if (!repeat) {
-            ctx.openQueue();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+t") && ctx.busy) {
-        if (!repeat) {
-            ctx.cycleSendMode();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "alt+a") || (matchesKey(data, "ctrl+u") && ctx.composerText === "")) {
-        if (!repeat) {
-            ctx.openAttach();
-        }
-
-        return { consume: true };
-    }
-
-    if (matchesKey(data, "ctrl+k") && ctx.composerText === "" && !repeat) {
+    if (matchesKey(data, "ctrl+k") && composerEmpty && !repeat) {
         if ((ctx.composerPendingUploads ?? 0) > 0 && (ctx.cancelPendingUploads?.() ?? 0) > 0) {
             return { consume: true };
         }

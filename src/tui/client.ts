@@ -64,7 +64,6 @@ export type PocketTransport = Pick<
     | "createSession"
     | "updateSession"
     | "listFolders"
-    | "folderFavorites"
     | "configure"
     | "withdrawQueued"
     | "editQueued"
@@ -329,11 +328,6 @@ export class PocketClient {
         const qs = params.toString();
 
         return this.api(`fs${qs === "" ? "" : `?${qs}`}`);
-    }
-
-    /** Fetch this person's favorite folders. */
-    folderFavorites(): Promise<string[]> {
-        return this.api("folder-favorites");
     }
 
     /** Change model, thinking level, or folder for `session`. */

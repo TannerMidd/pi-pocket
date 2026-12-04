@@ -226,6 +226,10 @@ export function resumeArgv(options: {
     node: string;
     url: string;
     session: number | undefined;
+    /** Optional explicit non-secret mouse override to preserve across Rex resume (finding 34). */
+    mouseOverride?: boolean | undefined;
+    /** Optional non-secret insecure-HTTP override to preserve across Rex resume (finding 34). */
+    allowInsecureHttp?: boolean | undefined;
 }): string[] {
     const program =
         options.onPath === options.script ? ["pocket-tui"] : [options.node, options.script];
@@ -235,5 +239,11 @@ export function resumeArgv(options: {
         "--url",
         options.url,
         ...(options.session === undefined ? [] : ["--session", String(options.session)]),
+        ...(options.mouseOverride === true
+            ? ["--mouse"]
+            : options.mouseOverride === false
+              ? ["--no-mouse"]
+              : []),
+        ...(options.allowInsecureHttp === true ? ["--allow-insecure-http"] : []),
     ];
 }

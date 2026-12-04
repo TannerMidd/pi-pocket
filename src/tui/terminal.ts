@@ -18,40 +18,68 @@ import {
     terminalTitle,
 } from "./rex.ts";
 
+/** Strip recognized OSC 7501 and DA1 probe replies, returning any ordinary user input typed during startup (finding 34). */
+export function extractProbeLeftover(raw: string): string {
+    return raw
+        .replace(/\x1b\]7501;\?[^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+        .replace(/\x1b\[\?[0-9;]*c/g, "");
+}
+
+export interface StatusProbeResult {
+    supported: boolean;
+    /** Any ordinary user bytes (typing) received during the probe, to replay once the TUI starts. */
+    leftover: string;
+    /** True when the person pressed Ctrl+C during the startup probe. */
+    interrupted: boolean;
+}
+
 /**
- * Ask the terminal whether it takes OSC 7501, before the screen starts: the query, then primary device attributes,
- * which every terminal answers. A status reply first means yes; the attributes first, or no answer in `timeoutMs`, no.
- * `POCKET_TUI_STATUS=1` or `0` decides without asking.
+ * Ask the terminal whether it takes OSC 7501, before the screen starts (finding 34):
+ * - honors `Ctrl+C` (`\x03`) immediately instead of swallowing it during the timeout
+ * - preserves any non-protocol user typing in `leftover` so startup input is never lost
+ * - `POCKET_TUI_STATUS=1` or `0` decides without asking
  */
-export function detectStatusSupport(
+export function probeStatusSupport(
     input: NodeJS.ReadStream = process.stdin,
     output: NodeJS.WriteStream = process.stdout,
-    timeoutMs = 1000,
-): Promise<boolean> {
+    timeoutMs = 350,
+): Promise<StatusProbeResult> {
     const forced = process.env.POCKET_TUI_STATUS;
 
     if (forced === "1" || forced === "0") {
-        return Promise.resolve(forced === "1");
+        return Promise.resolve({ supported: forced === "1", leftover: "", interrupted: false });
     }
 
     if (!input.isTTY || !output.isTTY) {
-        return Promise.resolve(false);
+        return Promise.resolve({ supported: false, leftover: "", interrupted: false });
     }
 
     return new Promise((resolve) => {
         const wasRaw = input.isRaw;
         let heard = "";
 
-        const finish = (supported: boolean) => {
+        const finish = (supported: boolean, interrupted = false) => {
             clearTimeout(timer);
             input.off("data", hear);
             input.setRawMode(wasRaw);
             input.pause();
-            resolve(supported);
+            resolve({
+                supported,
+                leftover: interrupted ? "" : extractProbeLeftover(heard),
+                interrupted,
+            });
         };
 
         const hear = (chunk: Buffer) => {
-            heard += chunk.toString("latin1");
+            const text = chunk.toString("latin1");
+
+            if (text.includes("\u0003")) {
+                finish(false, true);
+
+                return;
+            }
+
+            heard += text;
             const supported = statusSupport(heard);
 
             if (supported !== undefined) {
@@ -66,6 +94,15 @@ export function detectStatusSupport(
         input.resume();
         output.write(STATUS_QUERY + DEVICE_ATTRIBUTES_QUERY);
     });
+}
+
+/** Compatibility wrapper returning only whether OSC 7501 is supported. */
+export async function detectStatusSupport(
+    input: NodeJS.ReadStream = process.stdin,
+    output: NodeJS.WriteStream = process.stdout,
+    timeoutMs = 350,
+): Promise<boolean> {
+    return (await probeStatusSupport(input, output, timeoutMs)).supported;
 }
 
 /** Sends a status report when it changes, to a terminal that takes them; nothing to one that does not. */

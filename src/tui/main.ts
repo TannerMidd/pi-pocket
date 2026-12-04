@@ -17,22 +17,18 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { PocketClient, redeemInvite, tokenOfLoginLink } from "./client.ts";
 import { credentialsFile, forgetToken, lastServer, savedToken, saveToken } from "./credentials.ts";
+import { parseKeyOverrides } from "./keys.ts";
 import { Live } from "./live.ts";
 import { resumeArgv } from "./rex.ts";
+import type { ClipboardPolicy } from "./rex-bridge.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { Screen } from "./screen.ts";
-import {
-    detectStatusSupport,
-    onPath,
-    ResumeOutput,
-    StatusOutput,
-    TitleOutput,
-} from "./terminal.ts";
+import { onPath, probeStatusSupport, ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 
 const HELP = `pocket-tui: Pi Pocket in a terminal.
 
 Usage:
-  pocket-tui [--url URL] [--session ID] [--mouse | --no-mouse] [--allow-insecure-http]
+  pocket-tui [--url URL] [--session ID] [--mouse | --no-mouse] [--clipboard MODE] [--allow-insecure-http]
   pocket-tui login [URL | INVITE-LINK] [--allow-insecure-http]
                                           Sign in to a server and save the sign-in.
   pocket-tui logout [--url URL]           Forget the saved sign-in.
@@ -45,6 +41,9 @@ PI_POCKET_ALLOW_INSECURE_HTTP=1) only on a trusted private network or tunnel.
 
 Mouse wheel scrolling is off by default so native text selection works in Rex
 (desktop and iPhone). Pass --mouse or set POCKET_TUI_MOUSE=1 to enable it.
+
+Clipboard policy: --clipboard terminal|native|both|off (or POCKET_TUI_CLIPBOARD;
+defaults to terminal over SSH and both locally).
 
 In a session: Enter sends, Shift/Alt+Enter or Ctrl+J adds a line, Esc stops Pi,
 Ctrl+L picks model/thinking, Ctrl+N starts a session, Ctrl+O opens the picker,
@@ -139,6 +138,87 @@ function carriesCredentials(raw: string): boolean {
     }
 }
 
+/**
+ * Single buffered line reader for non-TTY stdin (finding 34): preserves bytes after the first newline across
+ * multiple prompts (e.g. invite URL followed by name) without leaking listeners.
+ */
+export class NonTtyLineReader {
+    readonly #input: NodeJS.ReadableStream;
+    readonly #lines: string[] = [];
+    readonly #waiters: ((line: string) => void)[] = [];
+    #buf = "";
+    #ended = false;
+    #started = false;
+
+    constructor(input: NodeJS.ReadableStream) {
+        this.#input = input;
+    }
+
+    #ensureStarted(): void {
+        if (this.#started) {
+            return;
+        }
+
+        this.#started = true;
+        this.#input.setEncoding("utf8");
+        this.#input.on("data", (chunk: string) => {
+            this.#buf += chunk;
+            const parts = this.#buf.split(/\r?\n/);
+
+            this.#buf = parts.pop() ?? "";
+
+            for (const part of parts) {
+                const waiter = this.#waiters.shift();
+
+                if (waiter !== undefined) {
+                    waiter(part.trim());
+                } else {
+                    this.#lines.push(part.trim());
+                }
+            }
+        });
+        this.#input.on("end", () => {
+            this.#ended = true;
+
+            if (this.#buf !== "") {
+                const rem = this.#buf.trim();
+
+                this.#buf = "";
+                const waiter = this.#waiters.shift();
+
+                if (waiter !== undefined) {
+                    waiter(rem);
+                } else {
+                    this.#lines.push(rem);
+                }
+            }
+
+            while (this.#waiters.length > 0) {
+                this.#waiters.shift()!("");
+            }
+        });
+        this.#input.resume();
+    }
+
+    nextLine(): Promise<string> {
+        this.#ensureStarted();
+
+        if (this.#lines.length > 0) {
+            return Promise.resolve(this.#lines.shift()!);
+        }
+
+        if (this.#ended) {
+            return Promise.resolve("");
+        }
+
+        return new Promise((resolve) => {
+            this.#waiters.push(resolve);
+        });
+    }
+}
+
+let sharedNonTtyReader: NonTtyLineReader | undefined;
+
 /** Read one line from the terminal. With `hidden`, what is typed does not show: a link or a token is a secret. */
 function ask(question: string, hidden: boolean): Promise<string> {
     const input = process.stdin;
@@ -146,20 +226,9 @@ function ask(question: string, hidden: boolean): Promise<string> {
     process.stderr.write(question);
 
     if (!input.isTTY) {
-        return new Promise((resolve) => {
-            let text = "";
+        sharedNonTtyReader ??= new NonTtyLineReader(input);
 
-            input.setEncoding("utf8");
-            input.on("data", (chunk: string) => {
-                text += chunk;
-
-                if (text.includes("\n")) {
-                    input.pause();
-                    resolve(text.split("\n")[0]!.trim());
-                }
-            });
-            input.on("end", () => resolve(text.trim()));
-        });
+        return sharedNonTtyReader.nextLine();
     }
 
     return new Promise((resolve) => {
@@ -292,7 +361,9 @@ async function run(
     url: string | undefined,
     session: number | undefined,
     mouse: boolean,
+    mouseOverride: boolean | undefined,
     allowInsecureHttp: boolean,
+    clipboardPolicy: ClipboardPolicy | undefined,
 ): Promise<void> {
     const envUrlRaw = bootstrapSecrets.pocketUrl;
     const envToken = bootstrapSecrets.pocketToken;
@@ -302,6 +373,7 @@ async function run(
     );
 
     let token: string | undefined;
+    let hasSavedProfile = false;
 
     if (envToken !== undefined) {
         // Bind PI_POCKET_TOKEN strictly to PI_POCKET_URL so a shell token never leaks to another --url.
@@ -320,8 +392,10 @@ async function run(
         }
 
         token = envToken;
+        hasSavedProfile = savedToken(base) !== undefined;
     } else {
         token = savedToken(base);
+        hasSavedProfile = token !== undefined && token !== "";
     }
 
     if (token === undefined || token === "") {
@@ -330,9 +404,21 @@ async function run(
         );
     }
 
-    const resumeToken = bootstrapSecrets.resumeToken;
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        fail("pocket-tui requires an interactive terminal (TTY).");
+    }
+
+    // Finding 34: only advertise OSC 7577 resume when a saved profile exists for `base` (an env-only token
+    // is not available in Rex's fresh resume shell, and secrets must never be placed in resume argv).
+    const resumeToken = hasSavedProfile ? bootstrapSecrets.resumeToken : undefined;
     const write = (bytes: string) => process.stdout.write(bytes);
-    const status = new StatusOutput(write, await detectStatusSupport());
+    const probe = await probeStatusSupport();
+
+    if (probe.interrupted) {
+        process.exit(130);
+    }
+
+    const status = new StatusOutput(write, probe.supported);
 
     // pocket-tui reports the status itself: Pi's terminal library must not ask the terminal again, or report.
     process.env.PI_PROGRAM_STATUS = "0";
@@ -343,6 +429,7 @@ async function run(
     });
     const live = new Live(client);
     const found = onPath("pocket-tui");
+    const keyOverrides = parseKeyOverrides(process.env.POCKET_TUI_KEYS);
     let quitting = false;
 
     const screen = new Screen({
@@ -351,6 +438,8 @@ async function run(
         resume,
         title,
         mouse,
+        ...(clipboardPolicy === undefined ? {} : { clipboardPolicy }),
+        ...(Object.keys(keyOverrides).length === 0 ? {} : { keyOverrides }),
         resumeCommand: (id) => ({
             argv: resumeArgv({
                 onPath: found,
@@ -358,6 +447,8 @@ async function run(
                 node: process.execPath,
                 url: base,
                 session: id,
+                mouseOverride,
+                allowInsecureHttp,
             }),
         }),
         // The person quits: the terminal must not bring pocket-tui back, and the status record goes.
@@ -385,6 +476,11 @@ async function run(
 
     process.on("SIGCONT", () => screen.resumed());
     screen.start(session);
+
+    // Finding 34: replay any ordinary typing captured during the brief startup feature probe.
+    if (probe.leftover !== "") {
+        process.stdin.emit("data", Buffer.from(probe.leftover, "latin1"));
+    }
 }
 
 async function main(): Promise<void> {
@@ -398,6 +494,7 @@ async function main(): Promise<void> {
                 session: { type: "string", short: "s" },
                 mouse: { type: "boolean" },
                 "no-mouse": { type: "boolean" },
+                clipboard: { type: "string" },
                 "allow-insecure-http": { type: "boolean" },
                 help: { type: "boolean", short: "h" },
             },
@@ -412,6 +509,7 @@ async function main(): Promise<void> {
         session?: string;
         mouse?: boolean;
         "no-mouse"?: boolean;
+        clipboard?: string;
         "allow-insecure-http"?: boolean;
         help?: boolean;
     };
@@ -472,14 +570,39 @@ async function main(): Promise<void> {
     }
 
     const envMouse = process.env.POCKET_TUI_MOUSE;
+    const mouseOverride =
+        values["no-mouse"] === true ? false : values.mouse === true ? true : undefined;
     const mouse =
-        values["no-mouse"] === true
-            ? false
-            : values.mouse === true
-              ? true
-              : envMouse === "1" || envMouse === "true";
+        mouseOverride !== undefined ? mouseOverride : envMouse === "1" || envMouse === "true";
 
-    await run(values.url, session, mouse, allowInsecureHttp);
+    let clipboardPolicy: ClipboardPolicy | undefined;
+
+    if (values.clipboard !== undefined) {
+        const mode = values.clipboard.trim().toLowerCase();
+
+        if (mode !== "terminal" && mode !== "native" && mode !== "both" && mode !== "off") {
+            fail("Invalid --clipboard value. Use terminal, native, both, or off.");
+        }
+
+        clipboardPolicy = mode;
+    }
+
+    await run(values.url, session, mouse, mouseOverride, allowInsecureHttp, clipboardPolicy);
 }
 
-await main().catch((error: unknown) => fail((error as Error).message));
+let isEntrypoint = false;
+
+if (process.argv[1] !== undefined) {
+    try {
+        const argPath = realpathSync(process.argv[1]);
+
+        isEntrypoint =
+            argPath === SCRIPT || argPath === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+        isEntrypoint = false;
+    }
+}
+
+if (isEntrypoint) {
+    await main().catch((error: unknown) => fail((error as Error).message));
+}

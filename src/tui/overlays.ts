@@ -65,7 +65,7 @@ export function frameBox(
 /** Manages modal overlays shown on a `TuiAltScreen`. */
 export class OverlayManager {
     readonly #tui: TuiAltScreen;
-    readonly #stack: { handle: OverlayHandle; onClose?: () => void }[] = [];
+    readonly #stack: { component: Component; handle: OverlayHandle; onClose?: () => void }[] = [];
 
     constructor(tui: TuiAltScreen) {
         this.#tui = tui;
@@ -73,6 +73,10 @@ export class OverlayManager {
 
     get open(): boolean {
         return this.#stack.length > 0;
+    }
+
+    get topComponent(): Component | undefined {
+        return this.#stack.at(-1)?.component;
     }
 
     /** Push an overlay onto the stack. */
@@ -86,7 +90,7 @@ export class OverlayManager {
             ...options,
         });
 
-        this.#stack.push({ handle, ...(onClose === undefined ? {} : { onClose }) });
+        this.#stack.push({ component, handle, ...(onClose === undefined ? {} : { onClose }) });
         this.#tui.requestRender();
 
         return handle;

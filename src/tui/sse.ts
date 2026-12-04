@@ -19,9 +19,21 @@ export class EventParser {
 
     push(text: string): ServerEvent[] {
         const out: ServerEvent[] = [];
-        const lines = (this.#rest + text).split(/\r\n|\r|\n/);
+        const combined = this.#rest + text;
 
-        this.#rest = lines.pop() ?? "";
+        // Finding 30: retain a trailing CR until the next chunk arrives so a CRLF split across chunks
+        // never manufactures an empty line and resets the event type mid-frame.
+        let body = combined;
+        let holdCr = false;
+
+        if (body.endsWith("\r")) {
+            body = body.slice(0, -1);
+            holdCr = true;
+        }
+
+        const lines = body.split(/\r\n|\r|\n/);
+
+        this.#rest = (lines.pop() ?? "") + (holdCr ? "\r" : "");
 
         for (const line of lines) {
             if (line === "") {

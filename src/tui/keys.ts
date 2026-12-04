@@ -2,13 +2,44 @@
  * Single key-binding table for pocket-tui. Drives footer hints (always reserving help/menu affordances down to 40
  * columns for finding 27), the help overlay, and configurable key remapping.
  */
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { type KeyId, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 
 export type KeyContext = "global" | "picker" | "session" | "transcript" | "waiting" | "waiting-ask";
+
+/** Dispatchable screen-level action identifiers driven directly by `KEY_BINDINGS` (finding 36). */
+export type ScreenActionId =
+    | "help"
+    | "sessions"
+    | "newSession"
+    | "selectPrev"
+    | "selectNext"
+    | "toggleExpand"
+    | "openDetail"
+    | "openFind"
+    | "openSubagents"
+    | "openBackground"
+    | "showPeople"
+    | "openModelPicker"
+    | "openQueue"
+    | "cycleSendMode"
+    | "openAttach"
+    | "stopShell";
+
+export type KeyOverrides = Partial<Record<ScreenActionId, readonly string[]>>;
 
 export interface KeyBinding {
     /** Where the key applies. */
     context: KeyContext;
+    /** Optional action ID: when present, this row drives key dispatch in `key-router.ts` as well as help/footer. */
+    action?: ScreenActionId;
+    /** Exact key patterns matched by `matchesKey` for dispatch. */
+    match?: readonly string[];
+    /** Additional key patterns matched only when the composer is empty. */
+    matchWhenEmpty?: readonly string[];
+    /** Only dispatch when Pi is busy. */
+    requireBusy?: boolean;
+    /** Whether key repeat events should re-trigger this action (default false). */
+    allowRepeat?: boolean;
     /** Human-readable key label shown in help and the footer. */
     key: string;
     /** Short label for the footer (1-2 words). */
@@ -133,6 +164,8 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
+        action: "openModelPicker",
+        match: ["ctrl+l"],
         key: "Ctrl+L",
         short: "model",
         description: "Open the model and thinking-level picker (or /model)",
@@ -140,6 +173,8 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
+        action: "sessions",
+        match: ["ctrl+o"],
         key: "Ctrl+O",
         short: "sessions",
         description: "Open the session picker (or /resume)",
@@ -167,33 +202,69 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
+        action: "openQueue",
+        match: ["ctrl+q"],
         key: "Ctrl+Q / /queue",
         short: "queue",
         description: "Edit, withdraw, or change mode of queued/held messages",
     },
     {
         context: "session",
+        action: "cycleSendMode",
+        match: ["ctrl+t"],
+        requireBusy: true,
         key: "Ctrl+T / /mode",
         short: "mode",
         description: "While Pi works, cycle send mode: steer / queue / interrupt",
     },
     {
         context: "session",
+        action: "openAttach",
+        match: ["alt+a"],
+        matchWhenEmpty: ["ctrl+u"],
         key: "Alt+A / Ctrl+U / /attach",
         short: "attach",
         description: "Attach a local file by path (Ctrl+K cancels upload or removes last chip)",
     },
     {
         context: "session",
+        action: "stopShell",
+        match: ["alt+x"],
         key: "Alt+X / /stop-shell",
         short: "stop shell",
         description: "Stop a running ! or !! shell command (separate from stopping Pi)",
     },
     {
         context: "session",
-        key: "Alt+S / Alt+G / Alt+P",
-        short: "sub/bg",
-        description: "Subagents (/subagents), background tasks (/bg), people (/people)",
+        action: "openFind",
+        match: ["alt+f"],
+        key: "Alt+F / /find",
+        short: "find",
+        description: "Search loaded transcript entries and jump to a match",
+    },
+    {
+        context: "session",
+        action: "openSubagents",
+        match: ["alt+s"],
+        key: "Alt+S / /subagents",
+        short: "subagents",
+        description: "Open subagents list (and open a child session to answer its approvals)",
+    },
+    {
+        context: "session",
+        action: "openBackground",
+        match: ["alt+g"],
+        key: "Alt+G / /bg",
+        short: "bg",
+        description: "Open background tasks list",
+    },
+    {
+        context: "session",
+        action: "showPeople",
+        match: ["alt+p"],
+        key: "Alt+P / /people",
+        short: "people",
+        description: "Show who is present and typing in this session",
     },
     {
         context: "session",
@@ -209,15 +280,38 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
-        key: "Ctrl+↑/↓",
-        short: "select",
-        description: "Move selection through transcript entries without leaving the composer",
+        action: "selectPrev",
+        match: ["ctrl+up", "alt+up"],
+        allowRepeat: true,
+        key: "Ctrl+↑ / Alt+↑",
+        short: "prev",
+        description: "Select the previous transcript entry without leaving the composer",
     },
     {
         context: "session",
-        key: "Alt+E / Alt+V",
-        short: "expand/view",
-        description: "Expand inline (Alt+E / Ctrl+E) or open full detail pager (Alt+V / /view)",
+        action: "selectNext",
+        match: ["ctrl+down", "alt+down"],
+        allowRepeat: true,
+        key: "Ctrl+↓ / Alt+↓",
+        short: "next",
+        description: "Select the next transcript entry without leaving the composer",
+    },
+    {
+        context: "session",
+        action: "toggleExpand",
+        match: ["alt+e"],
+        matchWhenEmpty: ["ctrl+e"],
+        key: "Alt+E / Ctrl+E",
+        short: "expand",
+        description: "Open or fold the selected (or latest) tool call or thought inline",
+    },
+    {
+        context: "session",
+        action: "openDetail",
+        match: ["alt+v"],
+        key: "Alt+V / /view",
+        short: "detail",
+        description: "Open the scrollable full-entry detail pager for selected/latest entry",
     },
     {
         context: "session",
@@ -348,23 +442,106 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     // Global
     {
         context: "global",
+        action: "help",
+        match: ["f1"],
         key: "F1",
         short: "help",
         description: "Open or close keyboard shortcuts help",
     },
     {
         context: "global",
+        action: "sessions",
+        match: ["ctrl+o"],
         key: "Ctrl+O",
         short: "sessions",
         description: "Open the session picker from anywhere",
     },
     {
         context: "global",
+        action: "newSession",
+        match: ["ctrl+n"],
         key: "Ctrl+N",
         short: "new session",
         description: "Start a new session from anywhere",
     },
 ];
+
+/**
+ * Parse optional JSON key-remapping overrides from `POCKET_TUI_KEYS` (findings 27 & 36), e.g.:
+ * `{"openModelPicker":["alt+m"],"sessions":["alt+o"]}`. Invalid entries are ignored safely.
+ */
+export function parseKeyOverrides(raw: string | undefined): KeyOverrides {
+    if (raw === undefined || raw.trim() === "") {
+        return {};
+    }
+
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return {};
+        }
+
+        const out: KeyOverrides = {};
+
+        for (const [key, val] of Object.entries(parsed)) {
+            if (typeof val === "string" && val.trim() !== "") {
+                out[key as ScreenActionId] = [val.trim()];
+            } else if (Array.isArray(val)) {
+                const list = val.filter(
+                    (each): each is string => typeof each === "string" && each.trim() !== "",
+                );
+
+                if (list.length > 0) {
+                    out[key as ScreenActionId] = list;
+                }
+            }
+        }
+
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Look up a matching dispatchable binding in `KEY_BINDINGS` for `context` (single source of truth for help, footer,
+ * and key dispatch — finding 36). Supports user overrides via `overrides`.
+ */
+export function matchBindingAction(
+    data: string,
+    context: "global" | "session",
+    state: { composerEmpty: boolean; busy: boolean },
+    overrides: KeyOverrides = {},
+): KeyBinding | undefined {
+    for (const binding of KEY_BINDINGS) {
+        if (binding.context !== context || binding.action === undefined) {
+            continue;
+        }
+
+        if (binding.requireBusy === true && !state.busy) {
+            continue;
+        }
+
+        const custom = overrides[binding.action];
+        const patterns = custom ?? binding.match ?? [];
+
+        if (patterns.some((pattern) => matchesKey(data, pattern as KeyId))) {
+            return binding;
+        }
+
+        if (
+            custom === undefined &&
+            state.composerEmpty &&
+            binding.matchWhenEmpty !== undefined &&
+            binding.matchWhenEmpty.some((pattern) => matchesKey(data, pattern as KeyId))
+        ) {
+            return binding;
+        }
+    }
+
+    return undefined;
+}
 
 /** The prioritized footer hints for `context` (3-5 items). */
 export function footerBindingList(

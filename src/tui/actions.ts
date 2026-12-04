@@ -8,7 +8,7 @@ import type { Composer, SendMode } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
 import type { Live, ModelSummary } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
-import { copyToClipboard, formatPeopleSummary } from "./rex-bridge.ts";
+import { type CopyResult, copyToClipboard, formatPeopleSummary } from "./rex-bridge.ts";
 import { fullEntryIdsToFetch, type SessionController } from "./session-controller.ts";
 import { type Approval, type Row, rowCopyText, type SessionView } from "./state.ts";
 
@@ -79,7 +79,7 @@ export interface ScreenActionsHost {
     showPicker(): void;
     flash(message: string): void;
     requestRender(): void;
-    copyToClipboard?(text: string): void;
+    copyToClipboard?(text: string): CopyResult | void;
 }
 
 /** Handles message submission, shell/slash commands, run aborts, approvals, and clipboard copy. */
@@ -146,20 +146,29 @@ export class ScreenActions {
             return;
         }
 
+        let copyResult: CopyResult | undefined;
+
         if (this.#host.copyToClipboard !== undefined) {
-            this.#host.copyToClipboard(text);
+            copyResult = this.#host.copyToClipboard(text) ?? undefined;
         } else {
-            copyToClipboard(text);
+            copyResult = copyToClipboard(text);
+        }
+
+        if (copyResult !== undefined && !copyResult.ok) {
+            this.#host.flash(copyResult.message);
+
+            return;
         }
 
         const cutReason = this.#truncationWarning(target);
+        const baseMsg = copyResult?.message ?? "Copied to clipboard.";
 
         if (fetchError !== undefined) {
             this.#host.flash(`Copied preview (could not fetch full entry: ${fetchError}).`);
         } else if (cutReason !== undefined) {
-            this.#host.flash(`Copied to clipboard (cut: ${cutReason}).`);
+            this.#host.flash(`${baseMsg.replace(/\.$/, "")} (cut: ${cutReason}).`);
         } else {
-            this.#host.flash("Copied to clipboard.");
+            this.#host.flash(baseMsg);
         }
     }
 
@@ -215,6 +224,7 @@ export class ScreenActions {
                 }
 
                 this.#host.composer.clearRequestId(draftKey, requestId);
+
                 // Finding 26: retain the running shell taskId so the person can see and stop it separately from Pi.
                 this.#host.live.trackRunningShell({
                     sessionId: session,
@@ -314,6 +324,11 @@ export class ScreenActions {
             }
 
             this.#host.composer.clearRequestId(draftKey, requestId);
+
+            // Finding 31: Interrupt is a one-send choice; reset to steer immediately after a successful interrupt.
+            if (mode === "interrupt") {
+                this.#host.composer.setSendMode("steer");
+            }
         } catch (error) {
             const uncertain = error instanceof ApiError && error.status === 0;
 
@@ -411,11 +426,7 @@ export class ScreenActions {
                         const found = matchModelQuery(state.models, arg);
 
                         if (found.length === 1) {
-                            await launchers.applyModel(
-                                session,
-                                found[0]!,
-                                view?.agent?.thinkingLevel ?? "off",
-                            );
+                            await launchers.applyModel(session, found[0]!, undefined);
                         } else {
                             launchers.openModelPicker(found.length === 0 ? "" : arg);
                         }
@@ -573,6 +584,10 @@ export class ScreenActions {
 
                     break;
                 }
+
+                case "find":
+                    launchers.openFindOverlay(arg === "" ? undefined : arg);
+                    break;
 
                 case "copy": {
                     const rows = this.#host.getTranscriptRows();

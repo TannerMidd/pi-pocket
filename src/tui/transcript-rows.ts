@@ -433,27 +433,35 @@ function getCommittedProjection(
 
                 break;
 
-            case "compaction":
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: "The context was compacted.",
-                    ...(entry.summary.trim() === "" ? {} : { output: entry.summary }),
-                });
-                break;
+            case "compaction": {
+                const hasSummary = entry.summary.trim() !== "";
 
-            case "reset":
                 rows.push({
                     kind: "note",
                     key,
                     entryId: entry.id,
-                    text: "A new context started.",
-                    ...(entry.text === undefined || entry.text.trim() === ""
-                        ? {}
-                        : { output: entry.text }),
+                    text: hasSummary
+                        ? "The context was compacted (Enter/v for summary)."
+                        : "The context was compacted.",
+                    ...(hasSummary ? { output: entry.summary } : {}),
                 });
                 break;
+            }
+
+            case "reset": {
+                const hasNote = entry.text !== undefined && entry.text.trim() !== "";
+
+                rows.push({
+                    kind: "note",
+                    key,
+                    entryId: entry.id,
+                    text: hasNote
+                        ? "A new context started (Enter/v for note)."
+                        : "A new context started.",
+                    ...(hasNote ? { output: entry.text! } : {}),
+                });
+                break;
+            }
 
             case "shell":
                 rows.push({

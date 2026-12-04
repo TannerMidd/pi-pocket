@@ -24,16 +24,18 @@ Server selection order: `--url`, then `PI_POCKET_URL`, then the server from your
 
 ### Options and environment variables
 
-| Flag / env                                                  | Default       | Purpose                                                                                                                                              |
-| ----------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--url URL` / `PI_POCKET_URL`                               | last `login`  | Base URL of the Pi Pocket server (HTTPS required for non-loopback hosts by default)                                                                  |
-| `--allow-insecure-http` / `PI_POCKET_ALLOW_INSECURE_HTTP=1` | off           | Allow plain `http://` to a non-loopback host (use only on a trusted private network or tunnel)                                                       |
-| `--session ID`, `-s ID`                                     | picker        | Open session `#ID` immediately                                                                                                                       |
-| `--mouse` / `--no-mouse` / `POCKET_TUI_MOUSE=1\|0`          | off (`false`) | Enable or disable terminal mouse capture for wheel scrolling. Off by default so native drag-to-select works effortlessly in Rex on macOS and iPhone. |
-| `PI_POCKET_TOKEN`                                           | saved file    | Bearer token (must be paired with `PI_POCKET_URL`; stripped from the environment at startup)                                                         |
-| `COLORTERM`                                                 | auto          | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
-| `NO_COLOR`                                                  | unset         | Disables all ANSI color escape codes                                                                                                                 |
-| `POCKET_TUI_STATUS=1\|0`                                    | auto-detect   | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
+| Flag / env                                                  | Default                          | Purpose                                                                                                                                              |
+| ----------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url URL` / `PI_POCKET_URL`                               | last `login`                     | Base URL of the Pi Pocket server (HTTPS required for non-loopback hosts by default)                                                                  |
+| `--allow-insecure-http` / `PI_POCKET_ALLOW_INSECURE_HTTP=1` | off                              | Allow plain `http://` to a non-loopback host (use only on a trusted private network or tunnel)                                                       |
+| `--session ID`, `-s ID`                                     | picker                           | Open session `#ID` immediately                                                                                                                       |
+| `--mouse` / `--no-mouse` / `POCKET_TUI_MOUSE=1\|0`          | off (`false`)                    | Enable or disable terminal mouse capture for wheel scrolling. Off by default so native drag-to-select works effortlessly in Rex on macOS and iPhone. |
+| `--clipboard MODE` / `POCKET_TUI_CLIPBOARD`                 | `terminal` over SSH, else `both` | Clipboard copy policy: `terminal` (OSC 52 only, 100 KiB cap; requires `set -s set-clipboard on` in tmux), `native`, `both`, or `off`.                |
+| `POCKET_TUI_KEYS`                                           | defaults                         | Optional JSON object remapping action IDs to key patterns (e.g. `{"openModelPicker":["alt+m"]}`).                                                    |
+| `PI_POCKET_TOKEN`                                           | saved file                       | Bearer token (must be paired with `PI_POCKET_URL`; stripped from the environment at startup)                                                         |
+| `COLORTERM`                                                 | auto                             | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
+| `NO_COLOR`                                                  | unset                            | Disables all ANSI color escape codes                                                                                                                 |
+| `POCKET_TUI_STATUS=1\|0`                                    | auto-detect                      | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
 
 ## Sign in
 
@@ -225,5 +227,5 @@ rex.set("resume.trust.pocket-tui", {
 
 - Inline rendering of images, artifacts, designs, `ui` surfaces, and the built-in browser panel (shows clickable OSC 8 links to the web app instead).
 - People chat sidebar, shared notes editor, pins, reactions, and take-turns controls.
-- Full-session text search (`/find`), git branch switcher sheet (`/branch`), file-diff reviewer (`/changes`), schedules editor, memory sheet, provider OAuth login flows, and PiP panel.
+- Selection-based fork/resend at an earlier message, working-tree diff reviewer (`/changes`), git branch switcher sheet (`/branch`), schedules editor, memory sheet, provider OAuth login flows, and PiP panel (use the web link in the footer for these).
 - Resuming Pi CLI terminal sessions (`~/.pi/agent/sessions/`).

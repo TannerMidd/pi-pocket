@@ -1,0 +1,212 @@
+/**
+ * Loaded-transcript search overlay (`/find`, finding 32): searches user/assistant messages, thoughts, tool calls,
+ * and shell/command entries case-insensitively inside our shared `ScrollableList`, and jumps directly to the
+ * selected entry in the transcript.
+ */
+import { type Component, type Focusable, Input, matchesKey } from "@earendil-works/pi-tui";
+import { spread, truncate } from "./format.ts";
+import { ScrollableList } from "./list-view.ts";
+import { frameBox } from "./overlays.ts";
+import { sanitizeLine } from "./sanitize.ts";
+import { type Row, rowCopyText } from "./state.ts";
+import { theme } from "./theme.ts";
+
+export interface FindMatch {
+    row: Row;
+    rowIndex: number;
+    label: string;
+    snippet: string;
+}
+
+/** Search loaded transcript `rows` for `query` (case-insensitive substring match), newest or natural order. */
+export function findTranscriptMatches(rows: readonly Row[], query: string): FindMatch[] {
+    const needle = query.trim().toLowerCase();
+
+    if (needle === "") {
+        return [];
+    }
+
+    const matches: FindMatch[] = [];
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        const text = rowCopyText(row);
+        const lower = text.toLowerCase();
+        const at = lower.indexOf(needle);
+
+        if (at === -1) {
+            continue;
+        }
+
+        const flat = sanitizeLine(text.replace(/\s+/g, " "));
+        const snippetStart = Math.max(0, at - 24);
+        const rawSnippet = flat.slice(snippetStart, snippetStart + 120);
+        const snippet = snippetStart > 0 ? `…${rawSnippet}` : rawSnippet;
+        const label =
+            row.kind === "call"
+                ? row.name
+                : row.kind === "user"
+                  ? "you"
+                  : row.kind === "assistant"
+                    ? "pi"
+                    : row.kind;
+
+        matches.push({ row, rowIndex: i, label, snippet });
+    }
+
+    return matches;
+}
+
+export class FindOverlay implements Component, Focusable {
+    focused = false;
+    readonly capturesViewportInput = true;
+    readonly #getRows: () => readonly Row[];
+    readonly #onJump: (row: Row) => void;
+    readonly #onClose: () => void;
+    readonly #onRender: () => void;
+    readonly #maxHeight: () => number;
+    readonly #input: Input;
+    readonly #list = new ScrollableList<FindMatch>();
+
+    constructor(options: {
+        getRows: () => readonly Row[];
+        initialQuery?: string;
+        onJump: (row: Row) => void;
+        onClose: () => void;
+        onRender: () => void;
+        maxHeight?: () => number;
+    }) {
+        this.#getRows = options.getRows;
+        this.#onJump = options.onJump;
+        this.#onClose = options.onClose;
+        this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 12);
+        this.#input = new Input({
+            prompt: "Find: ",
+            placeholder: "search loaded transcript…",
+        });
+
+        if (options.initialQuery !== undefined && options.initialQuery !== "") {
+            this.#input.setValue(options.initialQuery);
+        }
+
+        this.#input.focused = true;
+        this.#input.onEscape = () => this.#onClose();
+        this.#input.onSubmit = () => this.#jumpSelected();
+    }
+
+    #matches(): FindMatch[] {
+        return findTranscriptMatches(this.#getRows(), this.#input.getValue());
+    }
+
+    #jumpSelected(): void {
+        const matches = this.#matches();
+        const picked = this.#list.selected(matches, (m) => m.row.key);
+
+        if (picked !== undefined) {
+            this.#onJump(picked.row);
+        }
+    }
+
+    handleInput(data: string): void {
+        const matches = this.#matches();
+
+        if (matchesKey(data, "escape")) {
+            this.#onClose();
+
+            return;
+        }
+
+        if (matchesKey(data, "up")) {
+            this.#list.move(-1, matches, (m) => m.row.key);
+            this.#onRender();
+
+            return;
+        }
+
+        if (matchesKey(data, "down")) {
+            this.#list.move(1, matches, (m) => m.row.key);
+            this.#onRender();
+
+            return;
+        }
+
+        if (matchesKey(data, "pageUp")) {
+            this.#list.move(-8, matches, (m) => m.row.key);
+            this.#onRender();
+
+            return;
+        }
+
+        if (matchesKey(data, "pageDown")) {
+            this.#list.move(8, matches, (m) => m.row.key);
+            this.#onRender();
+
+            return;
+        }
+
+        if (matchesKey(data, "enter")) {
+            this.#jumpSelected();
+
+            return;
+        }
+
+        const before = this.#input.getValue();
+
+        this.#input.handleInput(data);
+
+        if (this.#input.getValue() !== before) {
+            this.#list.reset();
+        }
+
+        this.#onRender();
+    }
+
+    invalidate(): void {}
+
+    render(width: number): readonly string[] {
+        const inner = Math.max(20, width - 4);
+        const query = this.#input.getValue().trim();
+        const matches = this.#matches();
+        const body: string[] = [...this.#input.render(inner), theme.faint("─".repeat(inner))];
+
+        let scrollInfo = "";
+
+        if (query === "") {
+            body.push(theme.muted("Type text to search loaded transcript entries."));
+        } else if (matches.length === 0) {
+            body.push(theme.muted("No matches in loaded entries."));
+        } else {
+            const view = this.#list.render(matches, {
+                getId: (m) => m.row.key,
+                maxLines: Math.max(3, this.#maxHeight() - 2),
+                renderItem: (match, here) => {
+                    const cursor = here ? theme.accent("›") : " ";
+                    const tag = theme.cyan(`[${sanitizeLine(match.label)}]`);
+                    const left = `${cursor} ${tag} ${here ? theme.bold(match.snippet) : match.snippet}`;
+                    const right = inner >= 44 ? theme.faint(`#${match.rowIndex + 1}`) : "";
+
+                    return [right === "" ? truncate(left, inner) : spread(left, right, inner)];
+                },
+            });
+
+            scrollInfo = view.scrollInfo;
+
+            for (let i = 0; i < view.lines.length; i++) {
+                body.push(view.lines[i]!);
+            }
+        }
+
+        const title =
+            query === ""
+                ? "Find in transcript"
+                : `Find (${matches.length} match${matches.length === 1 ? "" : "es"})`;
+
+        return frameBox(title, body, width, [
+            "Enter jump",
+            "↑↓ select",
+            "Esc close",
+            ...(scrollInfo === "" ? [] : [scrollInfo]),
+        ]);
+    }
+}

@@ -60,12 +60,14 @@ export class ModelPickerOverlay implements Component, Focusable {
     readonly capturesViewportInput = true;
     readonly #models: readonly ModelSummary[];
     readonly #currentModel: { provider: string; modelId: string } | null;
-    readonly #onSelect: (model: ModelSummary, thinkingLevel: string) => void;
+    readonly #onSelect: (model: ModelSummary, thinkingLevel: string | undefined) => void;
     readonly #onCancel: () => void;
     readonly #onRender: () => void;
+    readonly #maxHeight: () => number;
     readonly #input: Input;
     #scopedOnly: boolean;
     #thinkingLevel: string;
+    #thinkingChanged = false;
     #cursor = 0;
     #top = 0;
 
@@ -74,9 +76,10 @@ export class ModelPickerOverlay implements Component, Focusable {
         currentModel: { provider: string; modelId: string } | null;
         currentThinking: string;
         initialQuery?: string;
-        onSelect: (model: ModelSummary, thinkingLevel: string) => void;
+        onSelect: (model: ModelSummary, thinkingLevel: string | undefined) => void;
         onCancel: () => void;
         onRender: () => void;
+        maxHeight?: () => number;
     }) {
         this.#models = options.models;
         this.#currentModel = options.currentModel;
@@ -84,6 +87,7 @@ export class ModelPickerOverlay implements Component, Focusable {
         this.#onSelect = options.onSelect;
         this.#onCancel = options.onCancel;
         this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 12);
         this.#scopedOnly = options.models.some((model) => model.scoped === true);
         this.#input = new Input({
             prompt: "Search: ",
@@ -153,6 +157,7 @@ export class ModelPickerOverlay implements Component, Focusable {
         const idx = Math.max(0, levels.indexOf(current));
 
         this.#thinkingLevel = levels[(idx + delta + levels.length) % levels.length]!;
+        this.#thinkingChanged = true;
         this.#onRender();
     }
 
@@ -163,7 +168,9 @@ export class ModelPickerOverlay implements Component, Focusable {
             return;
         }
 
-        this.#onSelect(model, this.#effectiveThinking(model));
+        // Finding 31: only send thinkingLevel when the person explicitly changed it so the server preserves
+        // its remembered per-model thinking preference.
+        this.#onSelect(model, this.#thinkingChanged ? this.#effectiveThinking(model) : undefined);
     }
 
     handleInput(data: string): void {
@@ -232,7 +239,7 @@ export class ModelPickerOverlay implements Component, Focusable {
         const cursorRow = rows.findIndex(
             (row) => row.kind === "model" && row.modelIndex === this.#cursor,
         );
-        const maxRows = 12;
+        const maxRows = Math.max(4, Math.min(12, this.#maxHeight()));
 
         if (cursorRow >= 0) {
             const desiredTop =

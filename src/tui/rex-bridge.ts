@@ -155,32 +155,141 @@ export class RexBridge {
     }
 }
 
-/** Copy text using OSC 52 (works over SSH / Rex / tmux) and native clipboard when available. */
+export type ClipboardPolicy = "terminal" | "native" | "both" | "off";
+
+/** Maximum UTF-8 bytes sent via OSC 52 by default (finding 29: prevents unbounded terminal escape payloads). */
+export const DEFAULT_MAX_CLIPBOARD_BYTES = 100 * 1024;
+
+export interface CopyResult {
+    ok: boolean;
+    status: "copied" | "requested" | "disabled" | "failed";
+    truncated: boolean;
+    message: string;
+}
+
+/**
+ * Choose the default clipboard destination policy (finding 29):
+ * - respects explicit `POCKET_TUI_CLIPBOARD` (`terminal` | `native` | `both` | `off`)
+ * - defaults to `terminal` (OSC 52 only) on remote SSH sessions so copies never hit the remote host's clipboard
+ * - defaults to `both` on local sessions
+ */
+export function detectClipboardPolicy(env: NodeJS.ProcessEnv = process.env): ClipboardPolicy {
+    const raw = (env.POCKET_TUI_CLIPBOARD ?? "").trim().toLowerCase();
+
+    if (raw === "terminal" || raw === "native" || raw === "both" || raw === "off") {
+        return raw;
+    }
+
+    if (env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT) {
+        return "terminal";
+    }
+
+    return "both";
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+    if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+        return { text, truncated: false };
+    }
+
+    let bytes = 0;
+    let end = 0;
+
+    for (const ch of text) {
+        const size = Buffer.byteLength(ch, "utf8");
+
+        if (bytes + size > maxBytes) {
+            break;
+        }
+
+        bytes += size;
+        end += ch.length;
+    }
+
+    return { text: text.slice(0, end), truncated: true };
+}
+
+/**
+ * Copy text honoring clipboard policy (`terminal` | `native` | `both` | `off`) and byte cap (finding 29).
+ * Reports `"Copy requested"` when using OSC 52 without native confirmation since terminals cannot acknowledge receipt.
+ */
 export function copyToClipboard(
     text: string,
-    options: { write?: (data: string) => void; native?: boolean } = {},
-): void {
+    options: {
+        write?: (data: string) => void;
+        native?: boolean;
+        policy?: ClipboardPolicy;
+        maxBytes?: number;
+    } = {},
+): CopyResult {
+    const policy =
+        options.policy ?? (options.native === false ? "terminal" : detectClipboardPolicy());
+
+    if (policy === "off") {
+        return {
+            ok: false,
+            status: "disabled",
+            truncated: false,
+            message: "Clipboard copy is disabled (POCKET_TUI_CLIPBOARD=off).",
+        };
+    }
+
+    const maxBytes = options.maxBytes ?? DEFAULT_MAX_CLIPBOARD_BYTES;
+    const { text: payload, truncated } = truncateUtf8Bytes(text, maxBytes);
     const write = options.write ?? ((data: string) => process.stdout.write(data));
+    let oscSent = false;
+    let nativeSent = false;
 
-    try {
-        const encoded = Buffer.from(text, "utf8").toString("base64");
+    if (policy === "terminal" || policy === "both") {
+        try {
+            const encoded = Buffer.from(payload, "utf8").toString("base64");
 
-        write(`\x1b]52;c;${encoded}\x1b\\`);
-    } catch {
-        // Ignore output write errors.
+            write(`\x1b]52;c;${encoded}\x1b\\`);
+            oscSent = true;
+        } catch {
+            // Ignore terminal write failure; fall back to native if policy allows.
+        }
     }
 
-    if (options.native === false) {
-        return;
+    if ((policy === "native" || policy === "both") && options.native !== false) {
+        try {
+            const clip = getNativeClipboard();
+
+            if (clip?.setText !== undefined) {
+                void clip.setText(payload)?.catch(() => {});
+                nativeSent = true;
+            }
+        } catch {
+            // Native clipboard is optional (headless / remote sessions).
+        }
     }
 
-    try {
-        void getNativeClipboard()
-            ?.setText?.(text)
-            ?.catch(() => {});
-    } catch {
-        // Native clipboard is optional (headless / remote sessions).
+    const trimNote = truncated ? ` (trimmed to ${Math.round(maxBytes / 1024)} KiB)` : "";
+
+    if (nativeSent) {
+        return {
+            ok: true,
+            status: "copied",
+            truncated,
+            message: `Copied to clipboard${trimNote}.`,
+        };
     }
+
+    if (oscSent) {
+        return {
+            ok: true,
+            status: "requested",
+            truncated,
+            message: `Copy requested via terminal${trimNote}.`,
+        };
+    }
+
+    return {
+        ok: false,
+        status: "failed",
+        truncated,
+        message: "Clipboard copy unavailable in this terminal.",
+    };
 }
 
 /**
