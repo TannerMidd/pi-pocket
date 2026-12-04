@@ -53,6 +53,8 @@ const NOT_HERE_SAFE =
     "Dictation is set up on the server, but this tab is in safe mode, with extensions' browser parts off: open Pi Pocket without ?noext=1 to talk here.";
 const NOT_HERE_YET =
     "Dictation is set up on the server, but this tab has not loaded Hush yet: reload the page to talk here.";
+const NOT_HERE_INSECURE =
+    "Dictation is set up on the server, but browsers give the microphone only to secure pages: open Pi Pocket over HTTPS, or on this machine, to talk here.";
 const HIDDEN_WORDS =
     "Hush is for the owner and the people who can send messages here; you can view only.";
 const PULSE_DOES =
@@ -874,8 +876,14 @@ function readyWords({ hush, voiceReady, owner, pip }) {
     return owner ? "Dictation runs on this server. Spoken replies are not set up." : ASK_VOICE;
 }
 
-/** Why the model the server has does not talk in this tab: safe mode, or a browser module that did not load. */
-const whyNotHere = () => (safeMode() ? NOT_HERE_SAFE : NOT_HERE_YET);
+/** Why the model the server has does not talk in this tab: a page that is not secure, safe mode, or a module not loaded. */
+const whyNotHere = () => {
+    if (globalThis.isSecureContext === false) {
+        return NOT_HERE_INSECURE;
+    }
+
+    return safeMode() ? NOT_HERE_SAFE : NOT_HERE_YET;
+};
 
 /** What Get assistant ready downloads: `spoken` true, false, or "ready" (Pippen voice is set up already). */
 const downloadWords = (spoken) =>

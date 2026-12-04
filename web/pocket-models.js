@@ -87,6 +87,18 @@ export function downloadProgress(status) {
     };
 }
 
+/**
+ * Keep a model's status. A model that becomes ready (set up here, in another tab, or by another owner) drops its card's
+ * old error; one that stays ready keeps it, such as a failed update or remove.
+ */
+function setStatus(id, status) {
+    if (status?.state === "ready" && statuses[id]?.state !== "ready" && !busy[id]) {
+        errors[id] = null;
+    }
+
+    statuses[id] = status;
+}
+
 async function readStatus(id) {
     const { file, module } = EXTENSION_MODELS[id];
 
@@ -97,7 +109,7 @@ async function readStatus(id) {
     }
 
     try {
-        statuses[id] = await api(`x/${module}/status`);
+        setStatus(id, await api(`x/${module}/status`));
     } catch (error) {
         // The owner may use every route: theirs is a module just turned off. Anyone else may not use it.
         if (error?.status === 404) {
@@ -178,7 +190,7 @@ onExtensionEvent(({ module, event, data }) => {
     const id = MODULE_IDS[module];
 
     if (id !== undefined && event === "status" && typeof data?.state === "string") {
-        statuses[id] = data;
+        setStatus(id, data);
         changed();
     }
 });
@@ -309,6 +321,7 @@ async function setUpOnce(id, phase, { update = false }) {
         throw new Error(`Update failed: ${status.updateError}`);
     }
 
+    errors[id] = null;
     phase("done");
 
     return status;

@@ -515,8 +515,31 @@ test(
         assert.match(await textOf(`${card("hush")}.querySelector(".error-box")`), /answered 503/);
         assert.equal(await foot("hush"), "Retry · Hush on");
 
+        // A card's own failure keeps its words on the card until a later setup, from anywhere, makes it ready.
+        releases.failOnce("hush");
+        const asked = releases.downloads();
+
         await click(card("hush"), "Retry");
-        await see(`${card("hush")}?.dataset.state === "ready"`, "Hush ready after Retry");
+
+        for (let tries = 0; releases.downloads() === asked; tries++) {
+            assert.ok(tries < 200, "Retry asked for the model again");
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+
+        await see(
+            `${card("hush")}?.dataset.state === "failed" && ${button(card("hush"), "Retry")}?.disabled === false && ${card("hush")}.querySelector(".error-box") !== null`,
+            "Retry failed, and the card says why",
+        );
+        // The sheet draws again as the statuses come back: click the group's button once it is there.
+        await see(
+            `(() => { const go = document.querySelector(".models-go"); go?.disabled === false && go.click(); return go?.disabled === false; })()`,
+            "the group's button, clicked",
+        );
+        await see(`${card("hush")}?.dataset.state === "ready"`, "Hush ready from the group");
+        await see(
+            `${card("hush")}.querySelector(".error-box") === null`,
+            "the card's old failure is gone",
+        );
         await see(titleIs("Ready to talk"), "ready again");
     },
 );
