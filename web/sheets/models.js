@@ -11,7 +11,6 @@ import {
     downloadProgress,
     EXTENSION_MODELS,
     getAssistantReady,
-    loadsHere,
     LOCAL_CLASSIFIER,
     modelsState,
     removeModel,
@@ -876,7 +875,7 @@ function readyWords({ hush, voiceReady, owner, pip }) {
 }
 
 /** Why the model the server has does not talk in this tab: safe mode, or a browser module that did not load. */
-const whyNotHere = () => (safeMode() || loadsHere("hush") ? NOT_HERE_SAFE : NOT_HERE_YET);
+const whyNotHere = () => (safeMode() ? NOT_HERE_SAFE : NOT_HERE_YET);
 
 /** What Get assistant ready downloads: `spoken` true, false, or "ready" (Pippen voice is set up already). */
 const downloadWords = (spoken) =>
