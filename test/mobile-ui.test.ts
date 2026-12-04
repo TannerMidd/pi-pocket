@@ -14,7 +14,7 @@ import {
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -186,6 +186,8 @@ before(async () => {
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
     writeFileSync(join(work, "web.env"), "PORT=3000\nHOST=127.0.0.1\n");
+    mkdirSync(join(work, "Q2 review", "plan"), { recursive: true });
+    writeFileSync(join(work, "Q2 review", "Site visit.md"), "Visit on Tuesday.\n");
     app = await openApp(scriptedModel(route));
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -787,6 +789,77 @@ test("local Markdown file links use the viewer", real, async () => {
                 `return JSON.stringify(document.querySelector(".file-viewer")?.textContent.includes("PORT=3000") === true)`,
             )) === true,
         "the environment file contents",
+    );
+});
+
+test("paths with spaces in their names open the viewer", real, async () => {
+    const spaced = await newSession(app);
+
+    await say(
+        app,
+        spaced,
+        [
+            "The notes are in `./Q2 review/Site visit.md`, the slides in `./Q2 review/plan/`.",
+            "Also [the notes](<Q2 review/Site visit.md>).",
+            "Commands stay code: `npm run build`, `/compact keep the plan`.",
+            "With paths too: `node --check web/app.js`, `git diff src/app.ts`, `/model openai/gpt-5`.",
+            "And `./scripts/run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, `/etc/hosts (read-only)`.",
+            "At home: `~/Site visit.md`, and versions: `reports/v1.0 review/plan.md`.",
+        ].join("\n\n"),
+    );
+    await fresh();
+    await goTo(spaced);
+    await reach({ path: `/s/${spaced}` }, "the reply with spaced paths");
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector('.reply .md code[data-path]') !== null)`,
+            )) === true,
+        "the rendered paths",
+    );
+    const found = await inPage<{ code: Record<string, string | null>; link: string | null }>(`
+        return JSON.stringify({
+            code: Object.fromEntries(
+                [...document.querySelectorAll(".reply .md code")].map((code) => [
+                    code.textContent,
+                    code.getAttribute("data-path"),
+                ]),
+            ),
+            link: document.querySelector(".reply .md a")?.getAttribute("data-path") ?? null,
+        });
+    `);
+
+    assert.equal(found.code["./Q2 review/Site visit.md"], "./Q2 review/Site visit.md");
+    assert.equal(found.code["./Q2 review/plan/"], "./Q2 review/plan/");
+    assert.equal(found.link, "Q2 review/Site visit.md");
+    assert.equal(found.code["npm run build"], null, "a command stays code");
+    assert.equal(found.code["/compact keep the plan"], null, "a slash command stays code");
+
+    assert.equal(found.code["~/Site visit.md"], "~/Site visit.md");
+    assert.equal(found.code["reports/v1.0 review/plan.md"], "reports/v1.0 review/plan.md");
+
+    for (const command of [
+        "node --check web/app.js",
+        "git diff src/app.ts",
+        "/model openai/gpt-5",
+        "./scripts/run.sh prod",
+        "/usr/bin/env node",
+        "src/a.ts and src/b.ts",
+        "/etc/hosts (read-only)",
+    ]) {
+        assert.equal(found.code[command], null, `${command} stays code`);
+    }
+
+    await page.evaluate(
+        `document.querySelector('.reply .md code[data-path="./Q2 review/Site visit.md"]').click()`,
+    );
+    await reach({ sheet: "file", layers: 1 }, "the spaced file opened");
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".file-viewer")?.textContent.includes("Visit on Tuesday.") === true)`,
+            )) === true,
+        "the spaced file's contents",
     );
 });
 
