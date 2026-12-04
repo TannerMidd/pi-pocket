@@ -3,8 +3,8 @@
  *
  * Install: `installStagedNpmPackages` runs npm with `--ignore-scripts` in a private staging folder beside the target,
  * checks the result, and swaps it into place (the old folder comes back if the swap fails). The pinned versions and
- * the table of platforms with prebuilt `onnxruntime-node` CPU binaries live here too. Hush keeps its own copy: it
- * imports nothing of Pi Pocket's but types, as a drop-in would.
+ * the table of platforms with prebuilt `onnxruntime-node` CPU binaries live here too; Hush and Pippen voice use them
+ * through `extensions/local-models/local-model.ts`.
  *
  * Load: on Linux (and macOS), `onnxruntime-node` dynamically links against `libonnxruntime.so.1` with
  * versioned symbols tied to its exact minor release (e.g., `VERS_1.30.0` vs `VERS_1.31.1`). If two
