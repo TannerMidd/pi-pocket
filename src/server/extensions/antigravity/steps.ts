@@ -1,5 +1,5 @@
 // Antigravity's run viewer: turns a run's whole `agy --output-format stream-json` log into ordered steps, line by line,
-// so the browser's virtual agy TUI can show Neon's text, thinking, tool calls, the plan, tokens, and the agy-report.
+// so the browser's virtual agy TUI can show the agent's text, thinking, tool calls, the plan, tokens, and the agy-report.
 // Each change to a step bumps its revision: the route sends only the steps changed since the revision a browser has.
 
 /** One model call's or one run's tokens, as agy counts them. */
@@ -31,7 +31,7 @@ type AgyStep = {
     /** `ACTIVE`, `DONE`, or `ERROR`. */
     state: string;
     seconds?: number;
-    /** Neon's words (`text`), without the agy-report block, which the report box shows. */
+    /** The agent's words (`text`), without the agy-report block, which the report box shows. */
     text?: string;
     /** The step's text held an agy-report block, taken out of `text`. */
     hasReport?: boolean;
@@ -344,7 +344,7 @@ export function reportOf(response: string): {
     return { error, ...(notes ? { notes } : {}) };
 }
 
-/** Neon's words without its agy-report block (the last one), whole or still streaming. */
+/** The agent's words without its agy-report block (the last one), whole or still streaming. */
 function withoutReport(said: string): { text: string; hasReport: boolean } {
     const block = reportBlocks(said).at(-1);
 
@@ -361,11 +361,9 @@ function withoutReport(said: string): { text: string; hasReport: boolean } {
 }
 
 export type StepParser = {
-    /** Read one more line of the log. */
     line(raw: string): void;
     /** Steps changed after revision `since`, in their order, and the run as it is now. */
     since(since: number): { rev: number; steps: AgyStep[]; meta: AgyRunMeta };
-    /** Every step, in order. */
     all(): AgyStep[];
     /** The log's start is gone (a sweep): no step that comes now is the run's own task. */
     lost(): void;

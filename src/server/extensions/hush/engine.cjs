@@ -2,7 +2,7 @@
  * Hush's speech engine: a child process of the server running Moonshine Base (ONNX INT8) and Silero VAD directly on
  * `onnxruntime-node` (the runtime Pulse Nano uses, with no `sherpa-onnx` dependency), with a decode-only tokenizer of
  * its own built from the model's `vocab.json` (or legacy `tokenizer.json` for un-updated v0.3.0 installs). Running in
- * a child process keeps native inference off the main event loop and lets the OS reclaim 100% of its memory once idle.
+ * a child process keeps native inference off the main event loop and lets the OS take back all its memory once idle.
  * Audio and text stay in memory: nothing heard is written to disk or to a log. Pre-optimized v0.3.1 bundles load
  * straight from the model folder; older un-optimized bundles cache their optimized graphs and tokenizer table in the
  * cache folder once per machine.
@@ -490,7 +490,7 @@ function disposeStep(out) {
     }
 }
 
-/** Infer decoder KV dimensions from the merged decoder's input metadata so Tiny and Base both work cleanly. */
+/** Infer decoder KV dimensions from the merged decoder's input metadata so Tiny and Base both work. */
 function readDecoderShape(session) {
     const inputs = session.inputNames ?? [];
     let layers = 0;

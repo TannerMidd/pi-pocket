@@ -1,10 +1,8 @@
 /**
  * Antigravity lets the owner's Pi hand a whole task to Google's Antigravity CLI (`agy`), run headless as a durable
  * background task with the owner's own Antigravity sign-in on this machine; it is off by default, and only the owner
- * can use it. Each run asks the owner first by default, passes Lancet Guard as a background command, shows in Running
- * now, parses stream-json into clean progress and results, and supports resuming conversations. Includes an owner-only
- * Antigravity sheet for grouped model/thinking selection (via `agy models`), custom agents (`agy agents`), guardrails,
- * and live session runs. It needs Background tasks on.
+ * can use it. Each run asks the owner first by default, and passes Lancet Guard as a background command. It needs
+ * Background tasks on.
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -148,10 +146,7 @@ function cleanCliLine(rawLine: string): string {
     return segment.trim();
 }
 
-/**
- * Parse the output of `agy models` into a deduplicated model list with family/variant metadata.
- * Handles both piped output (`<slug>\t<Label>`) and TTY padded columns (`<slug>  <Label>`).
- */
+/** `agy models` prints `<slug>\t<Label>` when piped and padded columns (`<slug>  <Label>`) on a TTY: both are read. */
 export function parseAgyModels(output: string): AgyModel[] {
     const seen = new Set<string>();
     const models: AgyModel[] = [];
@@ -344,12 +339,10 @@ function runAgyQuery(binary: string, subcommand: string, signal?: AbortSignal): 
     });
 }
 
-/** Discover models via the unmodified `agy models` CLI subcommand. */
 async function listAgyModels(binary: string, signal?: AbortSignal): Promise<AgyModel[]> {
     return parseAgyModels(await runAgyQuery(binary, "models", signal));
 }
 
-/** Discover custom agents via the unmodified `agy agents` CLI subcommand. */
 async function listAgyAgents(binary: string, signal?: AbortSignal): Promise<AgyAgent[]> {
     return parseAgyAgents(await runAgyQuery(binary, "agents", signal));
 }
@@ -429,7 +422,7 @@ function toolDetail(parameters: unknown): string | undefined {
 
 /**
  * Parse `agy --output-format stream-json` NDJSON output (init, step_update, result) plus any plain stderr notices
- * into a concise structured snapshot.
+ * into a snapshot.
  */
 export function parseAgyStream(output: string): ParsedAgyStream {
     const parsed: ParsedAgyStream = {
@@ -718,7 +711,6 @@ export function formatAgyParsed(parsed: ParsedAgyStream): string {
 
 const thousands = (value: number) => value.toLocaleString("en-US");
 
-/** Token counts of a run, on one line. */
 function usageLine(usage: StepUsage): string {
     return `${thousands(usage.input)} in, ${thousands(usage.output)} out, ${thousands(usage.thinking)} thinking, ${thousands(usage.cacheRead)} read from cache`;
 }
@@ -944,7 +936,7 @@ async function folderIn(cwd: string, folder: string | undefined): Promise<string
     return real;
 }
 
-/** Best-effort sweep of old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
+/** Sweep old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
 export async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
     const sessions = await readdir(baseDir, { withFileTypes: true }).catch(() => []);
 
@@ -1290,7 +1282,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
         return empty(exists ? "no-git" : "missing");
     }
 
-    // A clipped diff ends at its last whole line.
     const diff = said.clipped ? said.out.slice(0, said.out.lastIndexOf("\n") + 1) : said.out;
     let added = 0;
     let removed = 0;
@@ -2273,8 +2264,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         { access: "owner" },
     );
 
-    // The git diff of a file a run edited or wrote, now: the working tree against HEAD, or the whole file when git does
-    // not track it. Only a file inside the session's folder, and only with git's own diff (no external diff or filter).
     web.route(
         "GET",
         "runs/:session/:id/diff",
@@ -2369,7 +2358,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 );
             }
 
-            // Google may review what Antigravity is sent: no secret, and no hidden value of the owner, goes into it.
             const refuseSecrets = (said: string, what: string) => {
                 const kinds = secretsIn(said, conversationId);
 
