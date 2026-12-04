@@ -389,7 +389,7 @@ test("a run's steering messages: those of its time, and lines for Pi about the o
     put(join(dir, "delivered"), "2.json", { ts: 200, from: VIEWER_FROM, message: "sent one" });
     put(join(dir, "delivered"), "1.json", {
         ts: 150,
-        from: "Pi (owner-approved)",
+        from: "Pi",
         message: "Pi's",
     });
     put(join(dir, "delivered"), "0.json", { ts: 50, from: VIEWER_FROM, message: "an older run's" });

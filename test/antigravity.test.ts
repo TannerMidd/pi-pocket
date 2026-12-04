@@ -1109,17 +1109,229 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
 const workerDir = join(
     dirname(fileURLToPath(import.meta.url)),
     "..",
-    "src/server/extensions/antigravity",
+    "src/server/extensions/antigravity/pi-worker",
 );
 
-test("the pi-worker agent's hooks and patch-json pass their own checks", () => {
-    const run = spawnSync(process.execPath, [join(workerDir, "pi-worker-check.mjs")], {
+function runWorkerHook(
+    scriptName: string,
+    stdinPayload: unknown,
+    envOverrides: Record<string, string | undefined> = {},
+) {
+    const input = typeof stdinPayload === "string" ? stdinPayload : JSON.stringify(stdinPayload);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+
+    delete env.PI_POCKET_AGY_INBOX;
+
+    for (const [key, value] of Object.entries(envOverrides)) {
+        if (value === undefined) {
+            delete env[key];
+        } else {
+            env[key] = value;
+        }
+    }
+
+    const result = spawnSync(process.execPath, [join(workerDir, scriptName)], {
+        cwd: workerDir,
+        input,
+        env,
         encoding: "utf8",
-        env: { ...process.env, PI_POCKET_AGY_INBOX: "" },
+        timeout: 5_000,
     });
 
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /(\d+)\/\1 tests passed/);
+    assert.equal(result.status, 0, `${scriptName} exited ${result.status}: ${result.stderr}`);
+
+    const trimmed = result.stdout.trim();
+
+    return trimmed === "" ? null : (JSON.parse(trimmed) as Record<string, unknown>);
+}
+
+test("pi-worker hooks.json points to existing steering and guard scripts", () => {
+    const hooks = JSON.parse(readFileSync(join(workerDir, "hooks.json"), "utf8")) as {
+        "pi-worker-steering": { PreInvocation: unknown[]; Stop: unknown[] };
+        "pi-worker-guards": { PreToolUse: { matcher: string }[] };
+    };
+
+    assert.equal(hooks["pi-worker-steering"].PreInvocation.length, 1);
+    assert.equal(hooks["pi-worker-steering"].Stop.length, 1);
+    assert.equal(hooks["pi-worker-guards"].PreToolUse.length, 1);
+    assert.equal(hooks["pi-worker-guards"].PreToolUse[0]!.matcher, "run_command");
+    assert.ok(existsSync(join(workerDir, "pre-invocation.mjs")));
+    assert.ok(existsSync(join(workerDir, "stop.mjs")));
+    assert.ok(existsSync(join(workerDir, "pre-tool-use.mjs")));
+});
+
+test("pi-worker pre-invocation drains only the conversation folder, labels sender honestly, and ignores flat root files", () => {
+    const cid = "11111111-2222-3333-4444-555555555555";
+    const otherCid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const inbox = join(root, `worker-preinv-${crypto.randomUUID()}`);
+    const convDir = join(inbox, cid);
+
+    mkdirSync(convDir, { recursive: true });
+
+    // No inbox env var or empty inbox returns {}.
+    assert.deepEqual(runWorkerHook("pre-invocation.mjs", { conversationId: cid }), {});
+    assert.deepEqual(
+        runWorkerHook(
+            "pre-invocation.mjs",
+            { conversationId: cid },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+
+    // A stray file in the inbox root must not be drained into any run.
+    writeFileSync(join(inbox, "stray.json"), JSON.stringify({ from: "Pi", message: "stray" }));
+    writeFileSync(join(convDir, "0001.json.tmp"), JSON.stringify({ message: "half written" }));
+    writeFileSync(
+        join(convDir, "0002.json"),
+        JSON.stringify({ ts: 1, from: "Pi", message: "Check the edge case." }),
+    );
+    writeFileSync(
+        join(convDir, "0003.json"),
+        JSON.stringify({
+            ts: 2,
+            from: "the owner, in the run viewer",
+            message: "Stop after tests.",
+        }),
+    );
+
+    // Another conversation does not see cid's messages or the flat root file.
+    assert.deepEqual(
+        runWorkerHook(
+            "pre-invocation.mjs",
+            { conversationId: otherCid },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+
+    const first = runWorkerHook(
+        "pre-invocation.mjs",
+        { conversationId: cid },
+        { PI_POCKET_AGY_INBOX: inbox },
+    ) as { injectSteps: { userMessage: string }[] };
+
+    assert.equal(first.injectSteps.length, 1);
+
+    const injected = first.injectSteps[0]!.userMessage;
+
+    assert.match(injected, /\[Mid-run update from Pi\]:\nCheck the edge case\./);
+    assert.match(injected, /\[Mid-run update from the owner\]:\nStop after tests\./);
+    assert.doesNotMatch(injected, /owner-approved/i);
+    assert.doesNotMatch(injected, /stray/);
+    assert.equal(existsSync(join(inbox, "stray.json")), true);
+    assert.equal(existsSync(join(convDir, "0001.json.tmp")), true);
+    assert.equal(existsSync(join(convDir, "0002.json")), false);
+    assert.equal(existsSync(join(convDir, "delivered", "0002.json")), true);
+    assert.equal(existsSync(join(convDir, "delivered", "0003.json")), true);
+
+    // Drained once: next invocation gets {}.
+    assert.deepEqual(
+        runWorkerHook(
+            "pre-invocation.mjs",
+            { conversationId: cid },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+
+    // Fails open on malformed stdin and corrupt JSON in the conversation folder.
+    writeFileSync(join(convDir, "bad.json"), "{not valid json");
+    assert.deepEqual(
+        runWorkerHook("pre-invocation.mjs", "<<<not json>>>", { PI_POCKET_AGY_INBOX: inbox }),
+        {},
+    );
+    assert.deepEqual(
+        runWorkerHook(
+            "pre-invocation.mjs",
+            { conversationId: cid },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+});
+
+test("pi-worker stop drains queued conversation steering once when continuationActive is false", () => {
+    const cid = "11111111-2222-3333-4444-555555555555";
+    const inbox = join(root, `worker-stop-${crypto.randomUUID()}`);
+    const convDir = join(inbox, cid);
+
+    mkdirSync(convDir, { recursive: true });
+    writeFileSync(
+        join(convDir, "0001.json"),
+        JSON.stringify({ ts: 1, from: "Pi", message: "Check the test output before exiting." }),
+    );
+
+    assert.deepEqual(
+        runWorkerHook(
+            "stop.mjs",
+            { conversationId: cid, continuationActive: true },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+    assert.equal(existsSync(join(convDir, "0001.json")), true);
+
+    const cont = runWorkerHook(
+        "stop.mjs",
+        { conversationId: cid, continuationActive: false },
+        { PI_POCKET_AGY_INBOX: inbox },
+    ) as { decision: string; reason: string };
+
+    assert.equal(cont.decision, "continue");
+    assert.match(
+        cont.reason,
+        /\[Mid-run update from Pi — arrived before exit\]:\nCheck the test output before exiting\./,
+    );
+    assert.equal(existsSync(join(convDir, "delivered", "0001.json")), true);
+
+    assert.deepEqual(
+        runWorkerHook(
+            "stop.mjs",
+            { conversationId: cid, continuationActive: false },
+            { PI_POCKET_AGY_INBOX: inbox },
+        ),
+        {},
+    );
+});
+
+test("pi-worker pre-tool-use denies detached daemons and passes through normal commands and mentions", () => {
+    for (const cmd of [
+        "setsid node server.js > server.log 2>&1 &",
+        "cd /tmp && env FOO=1 setsid ./run.sh",
+        "nohup node server.js > server.log 2>&1 &",
+        "node server.js & disown",
+        "/usr/bin/setsid node server.js",
+        "/usr/bin/nohup node server.js &",
+        "nohup node server.js | tee server.log &",
+        "nohup node server.js 2>&1 | grep -v warn | tee server.log &",
+        "exec /usr/bin/setsid -f ./run.sh",
+        "daemonize /usr/bin/node server.js",
+    ]) {
+        const res = runWorkerHook("pre-tool-use.mjs", {
+            toolCall: { name: "run_command", args: { CommandLine: cmd } },
+        });
+
+        assert.equal(res?.decision, "deny", `Expected deny for: ${cmd}`);
+        assert.match(String(res?.reason ?? ""), /launch_requests/);
+    }
+
+    for (const cmd of [
+        'grep -n "setsid" src/server/background.ts',
+        "echo 'do not use nohup or disown'",
+        "node test.js # no setsid here",
+        "nohup node test.js",
+        "nohup node test.js | tee smoke.log",
+        "nohup node test.js | tee smoke.log; sleep 1 &",
+    ]) {
+        const res = runWorkerHook("pre-tool-use.mjs", {
+            toolCall: { name: "run_command", args: { CommandLine: cmd } },
+        });
+
+        assert.equal(res, null, `Expected passthrough for: ${cmd}`);
+    }
+
+    assert.equal(runWorkerHook("pre-tool-use.mjs", "not json"), null);
 });
 
 test("installWorker installs pi-worker once, updates its own copy, and leaves the owner's alone", async () => {

@@ -1334,7 +1334,7 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
     };
 }
 
-/** The custom agent whose hooks deliver steering messages (Pi Pocket ships it; see `agy-flow/`). */
+/** The custom agent whose hooks deliver steering messages. */
 export const STEER_AGENT = "pi-worker";
 
 /** Pi Pocket's copy of the pi-worker agent, and where Antigravity finds custom agents. */
@@ -1433,7 +1433,7 @@ async function installOnce(
 export const MAX_STEER = 4_000;
 /** Who a steering message from the run viewer is from, in its envelope. */
 export const VIEWER_FROM = "the owner, in the run viewer";
-const PI_FROM = "Pi (owner-approved)";
+const PI_FROM = "Pi";
 
 /** A steering message of a run, as its inbox holds it. */
 export type RunSteer = {

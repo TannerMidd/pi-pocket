@@ -3,7 +3,6 @@ import { join } from "node:path";
 
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Read stdin completely as UTF-8. */
 export function readStdinJson() {
     const raw = readFileSync(0, "utf8").trim();
 
@@ -22,11 +21,34 @@ function isDir(path) {
     }
 }
 
+function senderOf(from) {
+    if (typeof from === "string" && from.startsWith("the owner")) {
+        return "the owner";
+    }
+
+    return "Pi";
+}
+
 /**
- * Drain queued `.json` steering envelopes from a single directory into `<dir>/delivered/`.
- * Skips `.tmp` files and non-matching `conversationId` envelopes when both are present.
+ * Drain queued `.json` steering envelopes from `<inboxRoot>/<conversationId>/` into its `delivered/` subfolder.
+ * Skips `.tmp` files and unreadable or malformed envelopes.
  */
-function drainDir(dir, conversationId) {
+export function drainInbox(inboxRoot, conversationId) {
+    if (
+        typeof inboxRoot !== "string" ||
+        inboxRoot.trim() === "" ||
+        typeof conversationId !== "string" ||
+        !CONVERSATION_ID.test(conversationId.trim())
+    ) {
+        return [];
+    }
+
+    const dir = join(inboxRoot.trim(), conversationId.trim().toLowerCase());
+
+    if (!isDir(dir)) {
+        return [];
+    }
+
     let names;
 
     try {
@@ -65,21 +87,10 @@ function drainDir(dir, conversationId) {
         try {
             envelope = JSON.parse(text);
         } catch {
-            // Skip malformed JSON without crashing the hook; leave untouched or skip cleanly.
             continue;
         }
 
         if (envelope === null || typeof envelope !== "object") {
-            continue;
-        }
-
-        if (
-            typeof envelope.conversationId === "string" &&
-            envelope.conversationId.trim() !== "" &&
-            typeof conversationId === "string" &&
-            conversationId.trim() !== "" &&
-            envelope.conversationId.trim().toLowerCase() !== conversationId.trim().toLowerCase()
-        ) {
             continue;
         }
 
@@ -98,9 +109,8 @@ function drainDir(dir, conversationId) {
         }
 
         messages.push({
-            mode: envelope.mode === "wrap_up" ? "wrap_up" : "steer",
+            from: senderOf(envelope.from),
             message: body,
-            seq: envelope.seq,
             ts: envelope.ts,
         });
     }
@@ -108,52 +118,15 @@ function drainDir(dir, conversationId) {
     return messages;
 }
 
-/**
- * Drain steering messages from `PI_POCKET_AGY_INBOX`.
- * Supports both layouts:
- * - per-conversation subdir: `<PI_POCKET_AGY_INBOX>/<conversationId>/*.json`
- * - per-run flat dir: `<PI_POCKET_AGY_INBOX>/*.json`
- */
-export function drainInbox(inboxRoot, conversationId) {
-    if (typeof inboxRoot !== "string" || inboxRoot.trim() === "") {
-        return [];
-    }
-
-    const root = inboxRoot.trim();
-    const collected = [];
-
-    if (typeof conversationId === "string" && CONVERSATION_ID.test(conversationId.trim())) {
-        const convDir = join(root, conversationId.trim().toLowerCase());
-
-        if (isDir(convDir)) {
-            collected.push(...drainDir(convDir, conversationId));
-        }
-    }
-
-    if (isDir(root)) {
-        collected.push(...drainDir(root, conversationId));
-    }
-
-    return collected;
-}
-
-/** Format one or more steering messages into the standard injected prompt text. */
+/** Format one or more steering messages into the injected prompt text. */
 export function formatSteeringMessage(messages, arrivedAtStop = false) {
-    const blocks = messages.map((item) => {
-        if (item.mode === "wrap_up") {
-            return (
-                "[Mid-run update from Pi (owner-approved) — WRAP UP]:\n" +
-                `${item.message}\n\n` +
-                "Stop starting new work, leave modified files in a clean state, and emit your final agy-report summarizing current progress and next steps."
-            );
-        }
+    return messages
+        .map((item) => {
+            const header = arrivedAtStop
+                ? `[Mid-run update from ${item.from} — arrived before exit]:`
+                : `[Mid-run update from ${item.from}]:`;
 
-        const header = arrivedAtStop
-            ? "[Mid-run update from Pi (owner-approved) — arrived before exit]:"
-            : "[Mid-run update from Pi (owner-approved)]:";
-
-        return `${header}\n${item.message}\n\nAcknowledge and apply this update before continuing.`;
-    });
-
-    return blocks.join("\n\n---\n\n");
+            return `${header}\n${item.message}\n\nAcknowledge and apply this update before continuing.`;
+        })
+        .join("\n\n---\n\n");
 }
