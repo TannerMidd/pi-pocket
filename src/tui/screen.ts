@@ -18,7 +18,10 @@ import type { ResumeCommand } from "./rex.ts";
 import {
     type ClipboardPolicy,
     type CopyResult,
+    copyToClipboard,
+    detectClipboardPolicy,
     deriveStatusStripOptions,
+    type NativeClipboardLike,
     openUrl,
     RexBridge,
     type ScreenMode,
@@ -63,8 +66,10 @@ export interface ScreenOptions {
     /** Optional URL opener override (defaults to desktop openUrl). */
     openUrl?: (url: string) => void;
     /** Optional clipboard writer override (defaults to policy-aware OSC 52 + native clipboard). */
-    copyToClipboard?: (text: string) => CopyResult | void;
-    /** Clipboard policy override (`terminal` | `native` | `both` | `off`, finding 29). */
+    copyToClipboard?: (text: string) => Promise<CopyResult | void> | CopyResult | void;
+    /** Optional injected native clipboard backend (for deterministic testing without touching OS clipboard). */
+    nativeClipboard?: NativeClipboardLike;
+    /** Clipboard policy override (`terminal` | `native` | `both` | `off`, findings 29 & 47). */
     clipboardPolicy?: ClipboardPolicy;
     /** Optional keybinding overrides parsed from `POCKET_TUI_KEYS` (findings 27 & 36). */
     keyOverrides?: KeyOverrides;
@@ -97,6 +102,7 @@ export class Screen {
     #previousSession: number | undefined;
     #cardFor: string | undefined;
     #focusGeneration = 0;
+    #copyGeneration = 0;
     #lastPersonId = "";
     #lastAuthGeneration = 0;
     #hadAuthenticatedPerson = false;
@@ -132,10 +138,53 @@ export class Screen {
                 ? baseTerminal
                 : wrapTerminalResize(baseTerminal, this.#onResize);
         const urlOpener = options.openUrl ?? ((url: string) => openUrl(url));
+        const effectiveClipboardPolicy = options.clipboardPolicy ?? detectClipboardPolicy();
+
+        const performCopy = async (text: string): Promise<CopyResult> => {
+            if (effectiveClipboardPolicy === "off") {
+                return {
+                    ok: false,
+                    status: "disabled",
+                    truncated: false,
+                    message: "Clipboard copy is disabled (POCKET_TUI_CLIPBOARD=off).",
+                };
+            }
+
+            if (options.copyToClipboard !== undefined) {
+                const res = await options.copyToClipboard(text);
+
+                return (
+                    res ?? {
+                        ok: true,
+                        status: "copied",
+                        truncated: false,
+                        message: "Copied to clipboard.",
+                    }
+                );
+            }
+
+            return copyToClipboard(text, {
+                write: (data) => terminal.write(data),
+                native: this.#usesProcessTerminal || options.nativeClipboard !== undefined,
+                ...(options.nativeClipboard === undefined
+                    ? {}
+                    : { nativeClipboard: options.nativeClipboard }),
+                policy: effectiveClipboardPolicy,
+            });
+        };
 
         this.tui = new TuiAltScreen(terminal, true, undefined, {
             mouse: options.mouse === true,
             wheelScrollLines: "auto",
+            // Finding 47: mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
+            copyOnSelect: effectiveClipboardPolicy !== "off",
+            copySelection: async (text) => {
+                // Finding 51: a newer selection copy supersedes any earlier in-flight full-entry row copy.
+                this.#copyGeneration++;
+                const res = await performCopy(text);
+
+                return res.status === "copied" && !res.truncated ? true : res.message;
+            },
             openUrl: (url) => {
                 const valid = validateHttpUrl(url);
 
@@ -162,10 +211,10 @@ export class Screen {
             scroll: this.#scroll,
             card: this.#card,
             clock: this.#clock,
-            usesProcessTerminal: this.#usesProcessTerminal,
             localCwd: options.localCwd ?? process.cwd(),
-            clipboardPolicy: options.clipboardPolicy,
-            copyToClipboardOverride: options.copyToClipboard,
+            performCopy,
+            nextCopyGeneration: () => ++this.#copyGeneration,
+            isCopyGenerationCurrent: (gen) => this.#copyGeneration === gen,
             getMode: () => this.#mode,
             getFocusGeneration: () => this.#focusGeneration,
             bumpFocusGeneration: () => {

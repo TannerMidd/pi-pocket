@@ -46,7 +46,9 @@ export interface ScreenActionsHost {
     showPicker(): void;
     flash(message: string): void;
     requestRender(): void;
-    copyToClipboard?(text: string): CopyResult | void;
+    nextCopyGeneration(): number;
+    isCopyGenerationCurrent(gen: number): boolean;
+    copyToClipboard?(text: string): Promise<CopyResult | void> | CopyResult | void;
 }
 
 /** Handles message submission, shell/slash commands, run aborts, approvals, and clipboard copy. */
@@ -64,6 +66,62 @@ export class ScreenActions {
 
     async copyRow(row: Row): Promise<void> {
         await copyRowWithFetch(this.#host, row);
+    }
+
+    /**
+     * Pre-submit gate called before `Editor.submitValue()` clears draft text, cursor, and undo history (finding 48).
+     * Returns false to keep the draft intact in place when submission is currently blocked.
+     */
+    canSubmitActiveDraft(text: string): boolean {
+        const session = this.#host.live.state.session;
+
+        if (session === undefined) {
+            return false;
+        }
+
+        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+
+        if (!this.#host.live.isSessionAuthenticated(session)) {
+            this.#host.flash(
+                this.#host.live.state.signIn
+                    ? "Sign in again before sending (press r after logging in)."
+                    : "Waiting for authenticated session view…",
+            );
+            this.#host.requestRender();
+
+            return false;
+        }
+
+        const message = text.trim();
+
+        if (isIncompleteShellPrefix(message)) {
+            this.#host.flash(
+                "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).",
+            );
+            this.#host.requestRender();
+
+            return false;
+        }
+
+        if (this.#host.composer.slotHasPendingUploads(slot)) {
+            const isShell = parseShellCommand(message) !== null;
+            const parsed = parseSlashCommand(message, this.#host.sessions.slashCommands());
+            const isCommand =
+                isShell ||
+                (parsed !== null &&
+                    (parsed.command.source === "builtin" || parsed.command.source === "extension"));
+
+            if (!isCommand) {
+                this.#host.flash(
+                    "Attachment upload still in progress. Wait for it to finish, or press Ctrl+K to cancel.",
+                );
+                this.#host.requestRender();
+
+                return false;
+            }
+        }
+
+        return true;
     }
 
     async send(text: string): Promise<void> {
@@ -379,6 +437,7 @@ export class ScreenActions {
                     this.#host.flash(res.message);
                 }
             } else {
+                const submitModeRevision = this.#host.composer.slotSendModeRevision(slot);
                 const res = await this.#host.live.client.submit(
                     op.sessionId,
                     op.text,
@@ -398,7 +457,13 @@ export class ScreenActions {
                     );
                 }
 
-                if (this.#host.composer.isSlotAlive(slot) && op.mode === "interrupt") {
+                // Finding 55: reset interrupt only on the originating slot and only if mode was not changed in flight.
+                if (
+                    this.#host.composer.isSlotAlive(slot) &&
+                    op.mode === "interrupt" &&
+                    this.#host.composer.slotSendModeRevision(slot) === submitModeRevision &&
+                    this.#host.composer.slotSendMode(slot) === "interrupt"
+                ) {
                     this.#host.composer.setSlotSendMode(slot, "steer");
                 }
             }
@@ -453,10 +518,16 @@ export class ScreenActions {
         }
     }
 
-    async stopRun(): Promise<void> {
+    async stopRun(expectedSessionId?: number): Promise<void> {
         const session = this.#host.live.state.session;
 
         if (session === undefined) {
+            return;
+        }
+
+        if (expectedSessionId !== undefined && expectedSessionId !== session) {
+            this.#host.flash("Switched away from that session; nothing stopped.");
+
             return;
         }
 
@@ -483,9 +554,13 @@ export class ScreenActions {
         }
     }
 
-    /** Stop a running `!` / `!!` shell task separately from stopping Pi (finding 26). */
-    async stopShell(taskId?: number): Promise<void> {
-        const session = this.#host.live.state.session;
+    /**
+     * Stop a running `!` / `!!` shell task separately from stopping Pi (findings 26 & 50).
+     * When `taskId` is given (e.g. from an action menu label), targets ONLY that `(sessionId, taskId)` and
+     * never falls back to a newer shell task if the named one already finished.
+     */
+    async stopShell(taskId?: number, sessionId?: number): Promise<void> {
+        const session = sessionId ?? this.#host.live.state.session;
 
         if (session === undefined) {
             return;
@@ -493,22 +568,32 @@ export class ScreenActions {
 
         const shells = this.#host.live.runningShellsFor(session);
 
+        if (taskId !== undefined) {
+            const target = shells.find((each) => each.taskId === taskId);
+
+            if (target === undefined) {
+                this.#host.flash("That shell command is no longer running.");
+
+                return;
+            }
+
+            try {
+                await this.#host.live.client.stopShell(session, target.taskId);
+                this.#host.flash(`Stopping shell: $ ${target.command}`);
+            } catch (error) {
+                this.#host.flash(`Cannot stop shell: ${(error as Error).message}`);
+            }
+
+            return;
+        }
+
         if (shells.length === 0) {
             this.#host.flash("No running shell command in this session.");
 
             return;
         }
 
-        const target =
-            taskId === undefined
-                ? shells[shells.length - 1]!
-                : shells.find((each) => each.taskId === taskId);
-
-        if (target === undefined) {
-            this.#host.flash("That shell command is no longer running.");
-
-            return;
-        }
+        const target = shells[shells.length - 1]!;
 
         try {
             await this.#host.live.client.stopShell(session, target.taskId);

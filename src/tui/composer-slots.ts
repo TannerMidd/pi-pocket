@@ -6,6 +6,8 @@ import {
     type Component,
     type Editor,
     type Focusable,
+    getKeybindings,
+    isKeyRelease,
     KeybindingsManager,
     setKeybindings,
     TUI_KEYBINDINGS,
@@ -48,6 +50,7 @@ export interface SessionDraftSlot {
     attachments: UploadedAttachment[];
     pendingUploads: PendingUpload[];
     sendMode: SendMode;
+    sendModeRevision: number;
     sending: boolean;
     revision: number;
     seededHistory: boolean;
@@ -61,6 +64,8 @@ export class EditorSlot implements Component, Focusable {
     #focused = false;
     #current: Editor;
     onChange?: (text: string) => void;
+    /** Optional pre-submit gate (finding 48: prevents `Editor.submitValue()` from clearing draft/cursor/undo). */
+    onBeforeSubmit?: (text: string) => boolean;
 
     constructor(initial: Editor) {
         this.#current = initial;
@@ -98,6 +103,22 @@ export class EditorSlot implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (
+            !isKeyRelease(data) &&
+            this.onBeforeSubmit !== undefined &&
+            !this.#current.disableSubmit &&
+            !this.#current.isShowingAutocomplete() &&
+            getKeybindings().matches(data, "tui.input.submit")
+        ) {
+            const cursor = this.#current.getCursor();
+            const line = this.#current.getLines()[cursor.line] ?? "";
+            const isBackslashNewline = cursor.col > 0 && line[cursor.col - 1] === "\\";
+
+            if (!isBackslashNewline && !this.onBeforeSubmit(this.#current.getText())) {
+                return;
+            }
+        }
+
         this.#current.handleInput(data);
     }
 

@@ -96,6 +96,7 @@ export function buildPickerActionMenuItems(options: {
 
 export function buildSessionActionMenuItems(options: {
     busy: boolean;
+    sessionId: number | undefined;
     sendMode: SendMode;
     shells: readonly RunningShell[];
     pendingRetryCount: number;
@@ -105,8 +106,8 @@ export function buildSessionActionMenuItems(options: {
     onModel: () => void;
     onAttach: () => void;
     onCycleSendMode: () => void;
-    onStopRun: () => void;
-    onStopShell: () => void;
+    onStopRun: (sessionId: number | undefined) => void;
+    onStopShell: (shell: RunningShell) => void;
     onRetryFailed: () => void;
     onQueue: () => void;
     onSubagents: () => void;
@@ -119,6 +120,10 @@ export function buildSessionActionMenuItems(options: {
     onQuit: () => void;
 }): ActionMenuItem[] {
     const { selected } = options;
+    // Finding 50: bind the stop-shell menu action to the exact displayed shell task, never "latest at click time".
+    const displayedShell =
+        options.shells.length > 0 ? options.shells[options.shells.length - 1] : undefined;
+    const displayedSessionId = options.sessionId;
 
     return [
         {
@@ -163,18 +168,18 @@ export function buildSessionActionMenuItems(options: {
                       key: "p",
                       label: "Stop Pi",
                       hint: "Esc",
-                      onRun: options.onStopRun,
+                      onRun: () => options.onStopRun(displayedSessionId),
                   },
               ]
             : []),
-        ...(options.shells.length > 0
+        ...(displayedShell !== undefined
             ? [
                   {
-                      id: "stop-shell",
+                      id: `stop-shell:${displayedShell.sessionId}:${displayedShell.taskId}`,
                       key: "x",
-                      label: `Stop shell ($ ${options.shells[options.shells.length - 1]!.command})`,
+                      label: `Stop shell ($ ${displayedShell.command})`,
                       hint: "Alt+X",
-                      onRun: options.onStopShell,
+                      onRun: () => options.onStopShell(displayedShell),
                   },
               ]
             : []),

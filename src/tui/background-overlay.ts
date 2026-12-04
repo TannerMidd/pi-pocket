@@ -171,16 +171,25 @@ export class BackgroundOverlay implements Component, Focusable {
 
         if (data === "r") {
             void this.#refresh();
-        } else if (matchesKey(data, "enter") || data === " ") {
-            const task = this.#list.selected(this.#tasks, (t) => t.id);
+        } else if (matchesKey(data, "enter") || data === " " || data === "x") {
+            const resolved = this.#list.resolvePresented(this.#tasks, (t) => t.id);
 
-            if (task !== undefined) {
-                void this.#toggleOutput(task);
+            if (resolved.status === "vanished") {
+                this.#onFlash("Task list changed; press again to act on the highlighted task.");
+                this.#onRender();
+
+                return;
             }
-        } else if (data === "x") {
-            const task = this.#list.selected(this.#tasks, (t) => t.id);
 
-            if (task !== undefined && task.status === "running") {
+            if (resolved.status === "empty") {
+                return;
+            }
+
+            const task = resolved.item;
+
+            if (matchesKey(data, "enter") || data === " ") {
+                void this.#toggleOutput(task);
+            } else if (data === "x" && task.status === "running") {
                 this.#confirmStop = task;
                 this.#onRender();
             }

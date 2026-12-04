@@ -71,6 +71,7 @@ export class FindOverlay implements Component, Focusable {
     readonly #onJump: (row: Row) => void;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
+    readonly #onSelectionVanished: (() => void) | undefined;
     readonly #maxHeight: () => number;
     readonly #input: Input;
     readonly #list = new ScrollableList<FindMatch>();
@@ -81,12 +82,14 @@ export class FindOverlay implements Component, Focusable {
         onJump: (row: Row) => void;
         onClose: () => void;
         onRender: () => void;
+        onSelectionVanished?: () => void;
         maxHeight?: () => number;
     }) {
         this.#getRows = options.getRows;
         this.#onJump = options.onJump;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
+        this.#onSelectionVanished = options.onSelectionVanished;
         this.#maxHeight = options.maxHeight ?? (() => 12);
         this.#input = new Input({
             prompt: "Find: ",
@@ -108,10 +111,17 @@ export class FindOverlay implements Component, Focusable {
 
     #jumpSelected(): void {
         const matches = this.#matches();
-        const picked = this.#list.selected(matches, (m) => m.row.key);
+        const resolved = this.#list.resolvePresented(matches, (m) => m.row.key);
 
-        if (picked !== undefined) {
-            this.#onJump(picked.row);
+        if (resolved.status === "vanished") {
+            this.#onSelectionVanished?.();
+            this.#onRender();
+
+            return;
+        }
+
+        if (resolved.status === "ok") {
+            this.#onJump(resolved.item.row);
         }
     }
 

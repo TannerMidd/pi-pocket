@@ -21,14 +21,19 @@ export interface ScrollableListRender<T> {
     scrollInfo: string;
 }
 
+export type PresentedResolution<T> =
+    { status: "ok"; item: T } | { status: "vanished"; previousId: string } | { status: "empty" };
+
 /**
  * Shared viewport-windowed selection state for list overlays:
  * - tracks selection by stable item ID across live updates/reorders
+ * - tracks the last presented item ID so actions never hit a silent replacement before repaint (finding 49)
  * - clamps after list shrinkage
  * - keeps the selected item (including multi-line items) visible inside the measured available height
  */
 export class ScrollableList<T> {
     #selectedId: string | undefined;
+    #renderedSelectedId: string | undefined;
     #cursor = 0;
     #scrollLine = 0;
 
@@ -42,6 +47,7 @@ export class ScrollableList<T> {
 
     reset(): void {
         this.#selectedId = undefined;
+        this.#renderedSelectedId = undefined;
         this.#cursor = 0;
         this.#scrollLine = 0;
     }
@@ -77,10 +83,39 @@ export class ScrollableList<T> {
         return this.sync(items, getId);
     }
 
+    /**
+     * Resolve an action target against the item ID last presented on screen (finding 49).
+     * If the displayed item disappeared before a repaint, syncs selection to the replacement for the next frame
+     * and returns `{ status: "vanished" }` without updating `#renderedSelectedId` until the next `render()`.
+     */
+    resolvePresented(items: readonly T[], getId: (item: T) => string): PresentedResolution<T> {
+        const displayedId = this.#renderedSelectedId;
+
+        if (displayedId !== undefined) {
+            const matchIndex = items.findIndex((item) => getId(item) === displayedId);
+
+            if (matchIndex >= 0) {
+                this.#cursor = matchIndex;
+                this.#selectedId = displayedId;
+
+                return { status: "ok", item: items[matchIndex]! };
+            }
+
+            this.sync(items, getId);
+
+            return { status: "vanished", previousId: displayedId };
+        }
+
+        const item = this.sync(items, getId);
+
+        return item === undefined ? { status: "empty" } : { status: "ok", item };
+    }
+
     selectIndex(index: number, items: readonly T[], getId: (item: T) => string): T | undefined {
         if (items.length === 0) {
             this.#cursor = 0;
             this.#selectedId = undefined;
+            this.#renderedSelectedId = undefined;
 
             return undefined;
         }
@@ -89,6 +124,7 @@ export class ScrollableList<T> {
         const chosen = items[this.#cursor]!;
 
         this.#selectedId = getId(chosen);
+        this.#renderedSelectedId = this.#selectedId;
 
         return chosen;
     }
@@ -155,6 +191,8 @@ export class ScrollableList<T> {
         },
     ): ScrollableListRender<T> {
         const selected = this.sync(items, options.getId);
+
+        this.#renderedSelectedId = selected === undefined ? undefined : options.getId(selected);
 
         if (items.length === 0) {
             return { lines: [], selected: undefined, selectedIndex: -1, scrollInfo: "" };

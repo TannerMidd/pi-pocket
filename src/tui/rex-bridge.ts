@@ -209,19 +209,25 @@ function truncateUtf8Bytes(text: string, maxBytes: number): { text: string; trun
     return { text: text.slice(0, end), truncated: true };
 }
 
+export interface NativeClipboardLike {
+    setText?(text: string): Promise<void> | void;
+}
+
 /**
- * Copy text honoring clipboard policy (`terminal` | `native` | `both` | `off`) and byte cap (finding 29).
- * Reports `"Copy requested"` when using OSC 52 without native confirmation since terminals cannot acknowledge receipt.
+ * Copy text honoring clipboard policy (`terminal` | `native` | `both` | `off`) and byte cap (findings 29 & 47).
+ * Awaits native clipboard writes and reports `"Copy requested"` when only OSC 52 succeeded since terminals cannot
+ * acknowledge receipt.
  */
-export function copyToClipboard(
+export async function copyToClipboard(
     text: string,
     options: {
         write?: (data: string) => void;
         native?: boolean;
+        nativeClipboard?: NativeClipboardLike;
         policy?: ClipboardPolicy;
         maxBytes?: number;
     } = {},
-): CopyResult {
+): Promise<CopyResult> {
     const policy =
         options.policy ?? (options.native === false ? "terminal" : detectClipboardPolicy());
 
@@ -253,14 +259,14 @@ export function copyToClipboard(
 
     if ((policy === "native" || policy === "both") && options.native !== false) {
         try {
-            const clip = getNativeClipboard();
+            const clip = options.nativeClipboard ?? getNativeClipboard();
 
             if (clip?.setText !== undefined) {
-                void clip.setText(payload)?.catch(() => {});
+                await clip.setText(payload);
                 nativeSent = true;
             }
         } catch {
-            // Native clipboard is optional (headless / remote sessions).
+            // Native clipboard is optional (headless / remote sessions); fall back to OSC 52 status if sent.
         }
     }
 

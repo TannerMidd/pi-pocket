@@ -353,6 +353,7 @@ export function openSessionActionMenuFor(deps: {
         "Session actions",
         buildSessionActionMenuItems({
             busy: view?.live.busy === true,
+            sessionId: deps.live.state.session,
             sendMode: deps.composer.sendMode,
             shells: deps.live.runningShellsFor(deps.live.state.session),
             pendingRetryCount: deps.composer.pendingRetries().length,
@@ -367,8 +368,8 @@ export function openSessionActionMenuFor(deps: {
                 deps.tui.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
                 deps.tui.requestRender();
             },
-            onStopRun: () => void deps.actions.stopRun(),
-            onStopShell: () => void deps.actions.stopShell(),
+            onStopRun: (sessionId) => void deps.actions.stopRun(sessionId),
+            onStopShell: (shell) => void deps.actions.stopShell(shell.taskId, shell.sessionId),
             onRetryFailed: () => void deps.actions.retryFailed(false),
             onQueue: () => deps.launchers.openQueueOverlay(),
             onSubagents: () => deps.launchers.openSubagentsOverlay(),

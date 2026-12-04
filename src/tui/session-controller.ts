@@ -381,8 +381,12 @@ export class SessionController {
     }
 
     /** Fetch the full entry from the server when a partial or clipped row is expanded, viewed, or copied. */
-    async fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }> {
-        const session = this.#live.state.session;
+    async fetchFullIfNeeded(
+        row: Row,
+        expectedSession?: number,
+    ): Promise<{ fetched: boolean; error?: string }> {
+        const session = expectedSession ?? this.#live.state.session;
+        const authGen = this.#live.state.authGeneration;
 
         if (session === undefined) {
             return { fetched: false };
@@ -403,7 +407,11 @@ export class SessionController {
                     `c/${session}/entry/${entryId}`,
                 );
 
-                if (this.#live.state.session === session && this.#live.state.view !== undefined) {
+                if (
+                    this.#live.state.authGeneration === authGen &&
+                    this.#live.state.session === session &&
+                    this.#live.state.view !== undefined
+                ) {
                     this.#live.state.view = mergeFullEntry(this.#live.state.view, entry);
                     this.#hooks.onViewMutated();
                     fetched = true;

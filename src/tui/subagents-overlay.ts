@@ -83,6 +83,7 @@ export class SubagentsOverlay implements Component, Focusable {
     readonly #onOpenSession: ((agent: SubagentSummary) => void) | undefined;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
+    readonly #onSelectionVanished: (() => void) | undefined;
     readonly #maxHeight: () => number;
     readonly #list = new ScrollableList<SubagentSummary>();
 
@@ -92,6 +93,7 @@ export class SubagentsOverlay implements Component, Focusable {
         onOpenSession?: (agent: SubagentSummary) => void;
         onClose: () => void;
         onRender: () => void;
+        onSelectionVanished?: () => void;
         maxHeight?: () => number;
     }) {
         this.#getSubagents = options.getSubagents;
@@ -99,6 +101,7 @@ export class SubagentsOverlay implements Component, Focusable {
         this.#onOpenSession = options.onOpenSession;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
+        this.#onSelectionVanished = options.onSelectionVanished;
         this.#maxHeight = options.maxHeight ?? (() => 16);
     }
 
@@ -129,16 +132,25 @@ export class SubagentsOverlay implements Component, Focusable {
             return;
         }
 
-        const agent = this.#list.selected(list, getId);
+        if ((data === "o" && this.#onOpenSession !== undefined) || matchesKey(data, "enter")) {
+            const resolved = this.#list.resolvePresented(list, getId);
 
-        if (agent === undefined) {
-            return;
-        }
+            if (resolved.status === "vanished") {
+                this.#onSelectionVanished?.();
+                this.#onRender();
 
-        if (data === "o" && this.#onOpenSession !== undefined) {
-            this.#onOpenSession(agent);
-        } else if (matchesKey(data, "enter")) {
-            this.#onOpen(agent);
+                return;
+            }
+
+            if (resolved.status === "empty") {
+                return;
+            }
+
+            if (data === "o" && this.#onOpenSession !== undefined) {
+                this.#onOpenSession(resolved.item);
+            } else {
+                this.#onOpen(resolved.item);
+            }
         }
     }
 

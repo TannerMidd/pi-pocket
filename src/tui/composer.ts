@@ -115,6 +115,7 @@ export class Composer {
             attachments: [],
             pendingUploads: [],
             sendMode: "steer",
+            sendModeRevision: 0,
             sending: false,
             revision: 0,
             seededHistory: false,
@@ -265,6 +266,7 @@ export class Composer {
         const next = SEND_MODES[(SEND_MODES.indexOf(slot.sendMode) + 1) % SEND_MODES.length]!;
 
         slot.sendMode = next;
+        slot.sendModeRevision++;
         this.#refreshChips();
 
         return next;
@@ -274,6 +276,7 @@ export class Composer {
         const slot = this.#active;
 
         slot.sendMode = mode;
+        slot.sendModeRevision++;
         this.#refreshChips();
 
         return mode;
@@ -343,6 +346,10 @@ export class Composer {
         return (handle as SessionDraftSlot).sendMode;
     }
 
+    slotSendModeRevision(handle: DraftSlotHandle): number {
+        return (handle as SessionDraftSlot).sendModeRevision;
+    }
+
     setSlotSendMode(handle: DraftSlotHandle, mode: SendMode): SendMode {
         const slot = handle as SessionDraftSlot;
 
@@ -351,6 +358,7 @@ export class Composer {
         }
 
         slot.sendMode = mode;
+        slot.sendModeRevision++;
         this.#refreshIfActive(slot);
 
         return mode;

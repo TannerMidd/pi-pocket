@@ -29,6 +29,7 @@ export interface QueueActions {
     onSendAllHeld: () => void;
     onClose: () => void;
     onRender: () => void;
+    onSelectionVanished?: () => void;
     maxHeight?: () => number;
 }
 
@@ -76,28 +77,46 @@ export class QueueOverlay implements Component, Focusable {
             return;
         }
 
-        const current = this.#list.selected(entries, queueEntryId);
+        if (
+            matchesKey(data, "enter") ||
+            data === "e" ||
+            data === "d" ||
+            data === "x" ||
+            matchesKey(data, "backspace") ||
+            data === "m"
+        ) {
+            const resolved = this.#list.resolvePresented(entries, queueEntryId);
 
-        if (current === undefined) {
-            return;
-        }
+            if (resolved.status === "vanished") {
+                this.#actions.onSelectionVanished?.();
+                this.#actions.onRender();
 
-        if (matchesKey(data, "enter") || data === "e") {
-            if (current.kind === "queued") {
-                this.#actions.onEditQueued(current.item);
-            } else {
-                this.#actions.onEditHeld(current.item);
+                return;
             }
-        } else if (data === "d" || data === "x" || matchesKey(data, "backspace")) {
-            if (current.kind === "queued") {
-                this.#actions.onWithdrawQueued(current.item);
-            } else {
-                this.#actions.onDropHeld(current.item);
-            }
-        } else if (data === "m" && current.kind === "queued") {
-            const nextMode = current.item.mode === "steer" ? "followUp" : "steer";
 
-            this.#actions.onMoveQueued(current.item, nextMode);
+            if (resolved.status === "empty") {
+                return;
+            }
+
+            const current = resolved.item;
+
+            if (matchesKey(data, "enter") || data === "e") {
+                if (current.kind === "queued") {
+                    this.#actions.onEditQueued(current.item);
+                } else {
+                    this.#actions.onEditHeld(current.item);
+                }
+            } else if (data === "d" || data === "x" || matchesKey(data, "backspace")) {
+                if (current.kind === "queued") {
+                    this.#actions.onWithdrawQueued(current.item);
+                } else {
+                    this.#actions.onDropHeld(current.item);
+                }
+            } else if (data === "m" && current.kind === "queued") {
+                const nextMode = current.item.mode === "steer" ? "followUp" : "steer";
+
+                this.#actions.onMoveQueued(current.item, nextMode);
+            }
         } else if (data === "s" && entries.some((entry) => entry.kind === "held")) {
             this.#actions.onSendAllHeld();
         }

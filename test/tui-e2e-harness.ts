@@ -12,7 +12,9 @@ import type {
     UploadedAttachment,
 } from "../src/tui/client.ts";
 import type { Clock, TimerHandle } from "../src/tui/clock.ts";
+import type { KeyOverrides } from "../src/tui/keys.ts";
 import { Live, type ModelSummary, type ServerInfo, type SessionSummary } from "../src/tui/live.ts";
+import type { ClipboardPolicy, NativeClipboardLike } from "../src/tui/rex-bridge.ts";
 import { Screen } from "../src/tui/screen.ts";
 import type { ViewEvent } from "../src/tui/state.ts";
 import { ResumeOutput, StatusOutput, TitleOutput } from "../src/tui/terminal.ts";
@@ -618,6 +620,10 @@ export interface ScreenHarnessOptions {
     mouse?: boolean;
     clockStartMs?: number;
     localCwd?: string;
+    clipboardPolicy?: ClipboardPolicy;
+    nativeClipboard?: NativeClipboardLike;
+    useRealClipboard?: boolean;
+    keyOverrides?: KeyOverrides;
 }
 
 export interface RenderedFrame {
@@ -748,6 +754,11 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         },
     };
 
+    const useRealClipboard =
+        options.useRealClipboard === true ||
+        options.clipboardPolicy !== undefined ||
+        options.nativeClipboard !== undefined;
+
     const screen = new Screen({
         live,
         status,
@@ -757,9 +768,22 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         terminal,
         clock,
         openUrl: (url) => openedUrls.push(url),
-        copyToClipboard: (text) => {
-            copiedTexts.push(text);
-        },
+        ...(useRealClipboard
+            ? {
+                  ...(options.clipboardPolicy === undefined
+                      ? {}
+                      : { clipboardPolicy: options.clipboardPolicy }),
+                  ...(options.nativeClipboard === undefined
+                      ? {}
+                      : { nativeClipboard: options.nativeClipboard }),
+              }
+            : {
+                  clipboardPolicy: "both",
+                  copyToClipboard: (text) => {
+                      copiedTexts.push(text);
+                  },
+              }),
+        ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
         ...(options.localCwd === undefined ? {} : { localCwd: options.localCwd }),
         resumeCommand: (session) => {
             resumeCommands.push(session);

@@ -14,13 +14,13 @@ import { extractProbeLeftover } from "../src/tui/terminal.ts";
 import { TranscriptView } from "../src/tui/transcript.ts";
 import { createScreenHarness, makeViewEvent } from "./tui-e2e-harness.ts";
 
-test("finding 29: copy policy defaults to terminal over SSH, honors off, caps size, and reports copy requested for OSC 52", () => {
+test("finding 29: copy policy defaults to terminal over SSH, honors off, caps size, and reports copy requested for OSC 52", async () => {
     assert.equal(detectClipboardPolicy({ SSH_CONNECTION: "1.2.3.4 1 2 3" }), "terminal");
     assert.equal(detectClipboardPolicy({}), "both");
     assert.equal(detectClipboardPolicy({ POCKET_TUI_CLIPBOARD: "off" }), "off");
 
     const writes: string[] = [];
-    const offRes = copyToClipboard("secret", {
+    const offRes = await copyToClipboard("secret", {
         policy: "off",
         write: (d) => writes.push(d),
         native: false,
@@ -30,7 +30,7 @@ test("finding 29: copy policy defaults to terminal over SSH, honors off, caps si
     assert.equal(offRes.status, "disabled");
     assert.equal(writes.length, 0);
 
-    const oscRes = copyToClipboard("x".repeat(200), {
+    const oscRes = await copyToClipboard("x".repeat(200), {
         policy: "terminal",
         maxBytes: 64,
         write: (d) => writes.push(d),
@@ -49,6 +49,24 @@ test("finding 29: copy policy defaults to terminal over SSH, honors off, caps si
     ).toString("utf8");
 
     assert.equal(Buffer.byteLength(decoded, "utf8"), 64);
+
+    // Finding 29 (R3): await native setText() rejection and fall back honestly to "requested" when OSC 52 wrote.
+    const fallbackWrites: string[] = [];
+    const nativeFailRes = await copyToClipboard("hello", {
+        policy: "both",
+        write: (d) => fallbackWrites.push(d),
+        native: true,
+        nativeClipboard: {
+            async setText() {
+                throw new Error("no display");
+            },
+        },
+    });
+
+    assert.equal(nativeFailRes.ok, true);
+    assert.equal(nativeFailRes.status, "requested");
+    assert.match(nativeFailRes.message, /Copy requested/i);
+    assert.equal(fallbackWrites.length, 1);
 });
 
 test("finding 30: SSE parser retains trailing CR across chunk splits and full reconnect discards stale partial entries", () => {

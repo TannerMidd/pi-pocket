@@ -348,23 +348,38 @@ function truncationWarning(row: Row): string | undefined {
 }
 
 export interface CopyRowHost {
+    readonly live: Live;
     readonly sessions: SessionController;
     getTranscriptRows(): readonly Row[];
+    nextCopyGeneration(): number;
+    isCopyGenerationCurrent(gen: number): boolean;
     flash(message: string): void;
-    copyToClipboard?(text: string): CopyResult | void;
+    copyToClipboard?(text: string): Promise<CopyResult | void> | CopyResult | void;
 }
 
 /**
  * Copy `row` to the clipboard, fetching its full entry from the server first when clipped/partial (finding 25),
- * and clearly warning when copied content remains truncated.
+ * guarding against late overwrites and cross-session row-key collisions (finding 51), and clearly warning when
+ * copied content remains truncated.
  */
 export async function copyRowWithFetch(host: CopyRowHost, row: Row): Promise<void> {
+    const gen = host.nextCopyGeneration();
+    const originSession = host.live.state.session;
+    const originAuthGen = host.live.state.authGeneration;
     let target = row;
     let fetchError: string | undefined;
 
     if (fullEntryIdsToFetch(row).length > 0) {
         host.flash("Fetching full entry for copy…");
-        const res = await host.sessions.fetchFullIfNeeded(row);
+        const res = await host.sessions.fetchFullIfNeeded(row, originSession);
+
+        if (
+            !host.isCopyGenerationCurrent(gen) ||
+            host.live.state.authGeneration !== originAuthGen ||
+            host.live.state.session !== originSession
+        ) {
+            return;
+        }
 
         fetchError = res.error;
         const refreshed = host.getTranscriptRows().find((candidate) => candidate.key === row.key);
@@ -377,15 +392,21 @@ export async function copyRowWithFetch(host: CopyRowHost, row: Row): Promise<voi
     const text = rowCopyText(target);
 
     if (text === "") {
-        host.flash("Nothing to copy.");
+        if (host.isCopyGenerationCurrent(gen)) {
+            host.flash("Nothing to copy.");
+        }
 
         return;
     }
 
     const copyResult: CopyResult | undefined =
         host.copyToClipboard !== undefined
-            ? (host.copyToClipboard(text) ?? undefined)
-            : copyToClipboard(text);
+            ? ((await host.copyToClipboard(text)) ?? undefined)
+            : await copyToClipboard(text);
+
+    if (!host.isCopyGenerationCurrent(gen)) {
+        return;
+    }
 
     if (copyResult !== undefined && !copyResult.ok) {
         host.flash(copyResult.message);

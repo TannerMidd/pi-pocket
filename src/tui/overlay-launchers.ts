@@ -106,6 +106,8 @@ export class OverlayLaunchers {
             },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            onSelectionVanished: () =>
+                this.#host.flash("Matches changed; press again to jump to the highlighted match."),
             maxHeight: this.#listMaxHeight(6),
         });
 
@@ -332,6 +334,8 @@ export class OverlayLaunchers {
             },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            onSelectionVanished: () =>
+                this.#host.flash("Queue changed; press again to act on the highlighted message."),
             maxHeight: this.#listMaxHeight(6),
         });
 
@@ -539,6 +543,8 @@ export class OverlayLaunchers {
             },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            onSelectionVanished: () =>
+                this.#host.flash("Subagents changed; press again to act on the highlighted agent."),
             maxHeight: this.#listMaxHeight(6),
         });
 

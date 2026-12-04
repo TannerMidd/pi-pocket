@@ -10,12 +10,7 @@ import { Composer } from "./composer.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
-import {
-    type ClipboardPolicy,
-    type CopyResult,
-    copyToClipboard,
-    type ScreenMode,
-} from "./rex-bridge.ts";
+import { type CopyResult, type ScreenMode } from "./rex-bridge.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { SessionController } from "./session-controller.ts";
 import type { PagingScrollView, ScrollAnchor, TranscriptView } from "./transcript.ts";
@@ -29,10 +24,10 @@ export interface ScreenControllerDeps {
     readonly scroll: PagingScrollView;
     readonly card: WaitingCard;
     readonly clock: Clock;
-    readonly usesProcessTerminal: boolean;
     readonly localCwd: string;
-    readonly clipboardPolicy: ClipboardPolicy | undefined;
-    readonly copyToClipboardOverride: ((text: string) => CopyResult | void) | undefined;
+    performCopy(text: string): Promise<CopyResult>;
+    nextCopyGeneration(): number;
+    isCopyGenerationCurrent(gen: number): boolean;
     getMode(): ScreenMode;
     getFocusGeneration(): number;
     bumpFocusGeneration(): void;
@@ -90,6 +85,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
 
     const composer = new Composer(tui, (text) => void actions.send(text));
 
+    composer.editor.onBeforeSubmit = (text) => actions.canSubmitActiveDraft(text);
     composer.editor.onChange = (text) => sessions.onComposerChange(text);
     composer.setAutocompleteProvider(
         new PocketAutocompleteProvider(
@@ -161,17 +157,9 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         showPicker: () => deps.showPicker(),
         flash,
         requestRender,
-        copyToClipboard: (text) => {
-            if (deps.copyToClipboardOverride !== undefined) {
-                return deps.copyToClipboardOverride(text);
-            }
-
-            return copyToClipboard(text, {
-                write: (data) => tui.terminal.write(data),
-                native: deps.usesProcessTerminal,
-                ...(deps.clipboardPolicy === undefined ? {} : { policy: deps.clipboardPolicy }),
-            });
-        },
+        nextCopyGeneration: () => deps.nextCopyGeneration(),
+        isCopyGenerationCurrent: (gen) => deps.isCopyGenerationCurrent(gen),
+        copyToClipboard: (text) => deps.performCopy(text),
     });
 
     return { sessions, composer, launchers, actions };
