@@ -15,16 +15,12 @@ import {
     createJsonLineEngine,
     DEFAULT_IDLE_MS,
     downloadModelBundle,
-    fetchKeepingHttps,
     hasOnnxRuntime,
     INSTALL_TIMEOUT_MS,
     installOnnxRuntime,
     readInstalledVersion,
     readModelManifest,
-    swapIn,
 } from "./local-models/local-model.ts";
-
-export { fetchKeepingHttps, swapIn };
 
 /** The model's folder in `<dataDir>/models/hush/`. */
 const MODEL_NAME = "moonshine-base-int8";

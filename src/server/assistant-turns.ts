@@ -25,7 +25,7 @@ import { fingerprint } from "../../web/text-hash.js";
 
 const context = BACKGROUND_CONTEXT;
 
-export type TurnState = "queued" | "working" | "done" | "stopped" | "failed";
+type TurnState = "queued" | "working" | "done" | "stopped" | "failed";
 
 export type TurnSnapshot = {
     turn: number;

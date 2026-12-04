@@ -1,10 +1,8 @@
 /**
  * Antigravity lets the owner's Pi hand a whole task to Google's Antigravity CLI (`agy`), run headless as a durable
  * background task with the owner's own Antigravity sign-in on this machine; it is off by default, and only the owner
- * can use it. Each run asks the owner first by default, passes Lancet Guard as a background command, shows in Running
- * now, parses stream-json into clean progress and results, and supports resuming conversations. Includes an owner-only
- * Antigravity sheet for grouped model/thinking selection (via `agy models`), custom agents (`agy agents`), guardrails,
- * and live session runs. It needs Background tasks on.
+ * can use it. Each run asks the owner first by default, and passes Lancet Guard as a background command. It needs
+ * Background tasks on.
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -38,9 +36,17 @@ import { type BackgroundTask, type ByteRange, duration, outcome } from "../backg
 import { defang, quoted } from "../fence.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
-import { createStepParser, foldSummary, type StepParser } from "./antigravity/steps.ts";
+import {
+    ANSI,
+    CONVERSATION_ID,
+    createStepParser,
+    foldSummary,
+    type StepParser,
+    type StepUsage,
+    usageOf,
+} from "./antigravity/steps.ts";
 
-export const ANTIGRAVITY_EXTENSION = "pocket-antigravity";
+const ANTIGRAVITY_EXTENSION = "pocket-antigravity";
 /** How much of the start of a run's output the live list reads for its model, agent, and conversation. */
 const PROGRESS_HEAD_BYTES = 131_072;
 /** How much of a run's recent output the live list reads for its progress. */
@@ -50,7 +56,7 @@ const PROGRESS_RECENT_CHARS = 200_000;
 const KEY_PREFIX = "antigravity:";
 
 /** Under the kernel's limit for one argument (128 KiB), at up to 4 bytes a character. */
-export const MAX_TASK = 30_000;
+const MAX_TASK = 30_000;
 
 /** How long `agy models` / `agy agents` may run and how much output they may print. */
 const CLI_QUERY_TIMEOUT_MS = 15_000;
@@ -60,7 +66,6 @@ const CATALOG_CACHE_MS = 5 * 60_000;
 /** Remove old task and conversation sidecar files after 30 days (swept at most once per hour). */
 const PRUNE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
-const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 
 /** What each mode adds to `agy`'s command line. Only the owner's setting chooses it; Pi cannot. */
 const MODES: Record<string, string[]> = {
@@ -73,7 +78,7 @@ const MODES: Record<string, string[]> = {
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const BAKED_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/i;
 
-export type AgyModel = {
+type AgyModel = {
     id: string;
     label: string;
     family: string;
@@ -82,27 +87,19 @@ export type AgyModel = {
     bakedEffort: boolean;
 };
 
-export type AgyAgent = {
+type AgyAgent = {
     id: string;
     description: string;
 };
 
-export type AgyToolActivity = {
+type AgyToolActivity = {
     name: string;
     state: string;
     detail?: string;
     error?: string;
 };
 
-export type AgyUsage = {
-    input: number;
-    output: number;
-    thinking: number;
-    cacheRead: number;
-    total: number;
-};
-
-export type ParsedAgyStream = {
+type ParsedAgyStream = {
     hasEvents: boolean;
     conversationId?: string;
     model?: string;
@@ -115,7 +112,7 @@ export type ParsedAgyStream = {
     numTurns?: number;
     /** Why the run ended early (`print_timeout`, `interrupted`, `error`); absent on a normal end. */
     finishedReason?: string;
-    usage?: AgyUsage;
+    usage?: StepUsage;
     streamedText: string;
     activeStep?: string;
     tools: AgyToolActivity[];
@@ -149,15 +146,12 @@ function cleanCliLine(rawLine: string): string {
     return segment.trim();
 }
 
-/**
- * Parse the output of `agy models` into a deduplicated model list with family/variant metadata.
- * Handles both piped output (`<slug>\t<Label>`) and TTY padded columns (`<slug>  <Label>`).
- */
+/** `agy models` prints `<slug>\t<Label>` when piped and padded columns (`<slug>  <Label>`) on a TTY: both are read. */
 export function parseAgyModels(output: string): AgyModel[] {
     const seen = new Set<string>();
     const models: AgyModel[] = [];
 
-    for (const rawLine of output.replace(ANSI_ESCAPE, "").split("\n")) {
+    for (const rawLine of output.replace(ANSI, "").split("\n")) {
         const line = cleanCliLine(rawLine);
 
         if (
@@ -211,7 +205,7 @@ export function parseAgyAgents(output: string): AgyAgent[] {
     const seen = new Set<string>();
     const agents: AgyAgent[] = [];
 
-    for (const rawLine of output.replace(ANSI_ESCAPE, "").split("\n")) {
+    for (const rawLine of output.replace(ANSI, "").split("\n")) {
         const line = cleanCliLine(rawLine);
 
         if (
@@ -243,12 +237,7 @@ export function parseAgyAgents(output: string): AgyAgent[] {
 }
 
 /** Run a short read-only `agy <subcommand>` query (never reads credentials or config directly). */
-function runAgyQuery(
-    binary: string,
-    subcommand: string,
-    signal?: AbortSignal,
-    timeoutMs = CLI_QUERY_TIMEOUT_MS,
-): Promise<string> {
+function runAgyQuery(binary: string, subcommand: string, signal?: AbortSignal): Promise<string> {
     return new Promise((resolveOut, rejectOut) => {
         if (signal?.aborted) {
             rejectOut(new Error(`agy ${subcommand} was cancelled.`));
@@ -294,11 +283,11 @@ function runAgyQuery(
             finish(() =>
                 rejectOut(
                     new Error(
-                        `agy ${subcommand} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+                        `agy ${subcommand} timed out after ${Math.round(CLI_QUERY_TIMEOUT_MS / 1000)}s.`,
                     ),
                 ),
             );
-        }, timeoutMs);
+        }, CLI_QUERY_TIMEOUT_MS);
 
         signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -325,7 +314,7 @@ function runAgyQuery(
 
             if (code !== 0) {
                 const detail = (stderr || stdout)
-                    .replace(ANSI_ESCAPE, "")
+                    .replace(ANSI, "")
                     .split(/\r?\n/)
                     .map(cleanCliLine)
                     .filter((line) => line !== "")
@@ -350,22 +339,12 @@ function runAgyQuery(
     });
 }
 
-/** Discover models via the unmodified `agy models` CLI subcommand. */
-export async function listAgyModels(
-    binary: string,
-    signal?: AbortSignal,
-    timeoutMs = CLI_QUERY_TIMEOUT_MS,
-): Promise<AgyModel[]> {
-    return parseAgyModels(await runAgyQuery(binary, "models", signal, timeoutMs));
+async function listAgyModels(binary: string, signal?: AbortSignal): Promise<AgyModel[]> {
+    return parseAgyModels(await runAgyQuery(binary, "models", signal));
 }
 
-/** Discover custom agents via the unmodified `agy agents` CLI subcommand. */
-export async function listAgyAgents(
-    binary: string,
-    signal?: AbortSignal,
-    timeoutMs = CLI_QUERY_TIMEOUT_MS,
-): Promise<AgyAgent[]> {
-    return parseAgyAgents(await runAgyQuery(binary, "agents", signal, timeoutMs));
+async function listAgyAgents(binary: string, signal?: AbortSignal): Promise<AgyAgent[]> {
+    return parseAgyAgents(await runAgyQuery(binary, "agents", signal));
 }
 
 /** One word for a POSIX shell, in single quotes: nothing in it is expanded. */
@@ -373,7 +352,7 @@ export function shellQuote(word: string): string {
     return `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
-export type AgyOptions = {
+type AgyOptions = {
     binary: string;
     taskFile: string;
     folder: string;
@@ -391,7 +370,6 @@ export type AgyOptions = {
 
 /** A background task's id: 6 hex digits, or more for attempt ids (from 0x1000000). */
 const RUN_ID = /^[0-9a-f]{6,16}$/i;
-const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The conversation id in the first lines of a run's stream-json output: the `init` event's, or a step's. */
 export function conversationOf(output: string): string | undefined {
@@ -444,7 +422,7 @@ function toolDetail(parameters: unknown): string | undefined {
 
 /**
  * Parse `agy --output-format stream-json` NDJSON output (init, step_update, result) plus any plain stderr notices
- * into a concise structured snapshot.
+ * into a snapshot.
  */
 export function parseAgyStream(output: string): ParsedAgyStream {
     const parsed: ParsedAgyStream = {
@@ -456,7 +434,7 @@ export function parseAgyStream(output: string): ParsedAgyStream {
     const toolsByStep = new Map<number, AgyToolActivity>();
     const seenNotices = new Set<string>();
 
-    for (const rawLine of output.replace(ANSI_ESCAPE, "").split("\n")) {
+    for (const rawLine of output.replace(ANSI, "").split("\n")) {
         const line = cleanCliLine(rawLine);
 
         if (line === "") {
@@ -634,20 +612,10 @@ export function parseAgyStream(output: string): ParsedAgyStream {
                 parsed.finishedReason = res.finished_reason;
             }
 
-            if (res.usage !== null && typeof res.usage === "object") {
-                const usage = res.usage as Record<string, unknown>;
-                const count = (key: string) =>
-                    typeof usage[key] === "number" && Number.isFinite(usage[key])
-                        ? (usage[key] as number)
-                        : 0;
+            const usage = usageOf(res.usage);
 
-                parsed.usage = {
-                    input: count("input_tokens"),
-                    output: count("output_tokens"),
-                    thinking: count("thinking_tokens"),
-                    cacheRead: count("cache_read_tokens"),
-                    total: count("total_tokens"),
-                };
+            if (usage !== undefined) {
+                parsed.usage = usage;
             }
 
             parsed.activeStep = undefined;
@@ -743,14 +711,13 @@ export function formatAgyParsed(parsed: ParsedAgyStream): string {
 
 const thousands = (value: number) => value.toLocaleString("en-US");
 
-/** Token counts of a run, on one line. */
-export function usageLine(usage: AgyUsage): string {
+function usageLine(usage: StepUsage): string {
     return `${thousands(usage.input)} in, ${thousands(usage.output)} out, ${thousands(usage.thinking)} thinking, ${thousands(usage.cacheRead)} read from cache`;
 }
 
 /** When a conversation gets this long, the report suggests a fresh one with a short handoff file. */
-export const LONG_CONVERSATION_RUNS = 6;
-export const LONG_CONVERSATION_TOKENS = 20_000_000;
+const LONG_CONVERSATION_RUNS = 6;
+const LONG_CONVERSATION_TOKENS = 20_000_000;
 
 /** How much of a run's report its end message shows; the whole report is one `output` away. */
 const END_RESPONSE_CHARS = 1_500;
@@ -969,7 +936,7 @@ async function folderIn(cwd: string, folder: string | undefined): Promise<string
     return real;
 }
 
-/** Best-effort sweep of old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
+/** Sweep old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
 export async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
     const sessions = await readdir(baseDir, { withFileTypes: true }).catch(() => []);
 
@@ -1223,7 +1190,7 @@ async function filterOf(cwd: string, file: string): Promise<string | undefined> 
     return value === "unspecified" || value === "unset" || value === "set" ? "" : value;
 }
 
-export type FileDiff = {
+type FileDiff = {
     path: string;
     state: "modified" | "untracked" | "clean" | "missing" | "no-git";
     diff: string;
@@ -1315,7 +1282,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
         return empty(exists ? "no-git" : "missing");
     }
 
-    // A clipped diff ends at its last whole line.
     const diff = said.clipped ? said.out.slice(0, said.out.lastIndexOf("\n") + 1) : said.out;
     let added = 0;
     let removed = 0;
@@ -1339,7 +1305,7 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
 }
 
 /** The custom agent whose hooks deliver steering messages. */
-export const STEER_AGENT = "pi-worker";
+const STEER_AGENT = "pi-worker";
 
 /** Pi Pocket's copy of the pi-worker agent, and where Antigravity finds custom agents. */
 const WORKER_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "antigravity", STEER_AGENT);
@@ -1434,13 +1400,14 @@ async function installOnce(
 }
 
 /** The longest steering message: one update, not a new task. */
-export const MAX_STEER = 4_000;
+const MAX_STEER = 4_000;
+
 /** Who a steering message from the run viewer is from, in its envelope. */
 export const VIEWER_FROM = "the owner, in the run viewer";
 const PI_FROM = "Pi";
 
 /** A steering message of a run, as its inbox holds it. */
-export type RunSteer = {
+type RunSteer = {
     key: string;
     ts: number;
     from: "owner" | "pi";
@@ -1505,7 +1472,7 @@ export function runSteers(dir: string, item: Pick<BackgroundTask, "startedAt" | 
 const END_TAIL_CHARS = 1_500;
 
 /** The last `max` characters of `text`, from a line's start when one is near. */
-export function endOf(text: string, max: number): string {
+function endOf(text: string, max: number): string {
     const trimmed = text.trimEnd();
 
     if (trimmed.length <= max) {
@@ -1649,41 +1616,35 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
     // Pi's message about an ended run: how it ended and the start of its report, not raw stream-json, and what the
     // owner sent it from the run viewer, which Pi did not see.
-    if (typeof background.summarizeEnd === "function") {
-        web.onDispose(
-            background.summarizeEnd(KEY_PREFIX, (tail, id, item, conversationId) => {
-                const summary = summarizeAgyEnd(tail, id);
-                // A run stopped or cut off before its result: the id kept beside it at its start.
-                const agyConversation =
-                    parseAgyStream(tail).conversationId ??
-                    (conversationId === undefined
-                        ? undefined
-                        : keptConversationSync(conversationId, id));
+    web.onDispose(
+        background.summarizeEnd(KEY_PREFIX, (tail, id, item, conversationId) => {
+            const summary = summarizeAgyEnd(tail, id);
+            // A run stopped or cut off before its result: the id kept beside it at its start.
+            const agyConversation =
+                parseAgyStream(tail).conversationId ?? keptConversationSync(conversationId, id);
 
-                if (item === undefined || agyConversation === undefined) {
-                    return summary;
-                }
+            if (agyConversation === undefined) {
+                return summary;
+            }
 
-                const told = ownerSteerLines(
-                    runSteers(join(inboxDir, agyConversation), item),
-                    (said) => host.text.quoted(said, 600),
-                );
+            const told = ownerSteerLines(runSteers(join(inboxDir, agyConversation), item), (said) =>
+                host.text.quoted(said, 600),
+            );
 
-                if (told.length === 0) {
-                    return summary;
-                }
+            if (told.length === 0) {
+                return summary;
+            }
 
-                // No result to sum up: the end of what it printed, as Pi would get it, then the steers.
-                const lines = summary?.split("\n") ?? [
-                    "It ended without a result: its turn did not finish. The end of what it printed:",
-                    endOf(tail, END_TAIL_CHARS),
-                    `Read the rest with the antigravity tool: action output, id ${id}.`,
-                ];
+            // No result to sum up: the end of what it printed, as Pi would get it, then the steers.
+            const lines = summary?.split("\n") ?? [
+                "It ended without a result: its turn did not finish. The end of what it printed:",
+                endOf(tail, END_TAIL_CHARS),
+                `Read the rest with the antigravity tool: action output, id ${id}.`,
+            ];
 
-                return [...lines.slice(0, -1), ...told, ...lines.slice(-1)].join("\n");
-            }),
-        );
-    }
+            return [...lines.slice(0, -1), ...told, ...lines.slice(-1)].join("\n");
+        }),
+    );
 
     const text = (name: string) => {
         const value = web.setting(name);
@@ -1724,11 +1685,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
         if (CONVERSATION_ID.test(kept.trim())) {
             return kept.trim().toLowerCase();
-        }
-
-        // A server from before `background.head` (its next start has it): no conversation ids yet.
-        if (typeof background.head !== "function") {
-            return undefined;
         }
 
         const head = await background.head(conversationId, id);
@@ -1775,10 +1731,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             };
         }
 
-        const head =
-            typeof background.head === "function"
-                ? await background.head(conversationId, item.id, 131_072)
-                : undefined;
+        const head = await background.head(conversationId, item.id, 131_072);
         const parsed = head === undefined ? undefined : parseAgyStream(head.text);
         // Kept beside the run, so a long run can still be steered once its log's first lines are gone.
         const agyConversation =
@@ -1826,133 +1779,79 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return true;
     };
 
-    let cachedModels:
-        { setting: string; binary: string; models: AgyModel[]; fetchedAt: number } | undefined;
-    let cachedAgents:
-        { setting: string; binary: string; agents: AgyAgent[]; fetchedAt: number } | undefined;
     let lastPrunedAt = 0;
 
-    web.onDispose(
-        web.onSettings(() => {
-            const currentBinary = text("binary");
+    const catalogRoute = <T>(
+        key: "models" | "agents",
+        load: (binary: string, signal?: AbortSignal) => Promise<T[]>,
+    ) => {
+        let cached: { setting: string; binary: string; items: T[]; fetchedAt: number } | undefined;
 
-            if (cachedModels !== undefined && currentBinary !== cachedModels.setting) {
-                cachedModels = undefined;
-            }
+        web.onDispose(
+            web.onSettings(() => {
+                if (cached !== undefined && text("binary") !== cached.setting) {
+                    cached = undefined;
+                }
+            }),
+        );
 
-            if (cachedAgents !== undefined && currentBinary !== cachedAgents.setting) {
-                cachedAgents = undefined;
-            }
-        }),
-    );
+        web.route(
+            "GET",
+            key,
+            async ({ query, signal }) => {
+                const setting = text("binary");
+                let binary: string;
 
-    web.route(
-        "GET",
-        "models",
-        async ({ query, signal }) => {
-            const setting = text("binary");
-            let binary: string;
+                try {
+                    binary = await findAgy(setting);
+                } catch (error) {
+                    return {
+                        [key]: [],
+                        binary: "",
+                        fetchedAt: Date.now(),
+                        error: error instanceof Error ? error.message : String(error),
+                    };
+                }
 
-            try {
-                binary = await findAgy(setting);
-            } catch (error) {
-                return {
-                    models: [],
-                    binary: "",
-                    fetchedAt: Date.now(),
-                    error: error instanceof Error ? error.message : String(error),
-                };
-            }
+                const refresh = query.get("refresh") === "1";
+                const now = Date.now();
 
-            const refresh = query.get("refresh") === "1";
-            const now = Date.now();
+                if (
+                    !refresh &&
+                    cached !== undefined &&
+                    cached.setting === setting &&
+                    cached.binary === binary &&
+                    now - cached.fetchedAt < CATALOG_CACHE_MS
+                ) {
+                    return {
+                        binary: cached.binary,
+                        [key]: cached.items,
+                        fetchedAt: cached.fetchedAt,
+                    };
+                }
 
-            if (
-                !refresh &&
-                cachedModels !== undefined &&
-                cachedModels.setting === setting &&
-                cachedModels.binary === binary &&
-                now - cachedModels.fetchedAt < CATALOG_CACHE_MS
-            ) {
-                return {
-                    binary: cachedModels.binary,
-                    models: cachedModels.models,
-                    fetchedAt: cachedModels.fetchedAt,
-                };
-            }
+                try {
+                    const items = await load(binary, signal);
+                    const fetchedAt = Date.now();
 
-            try {
-                const models = await listAgyModels(binary, signal);
-                const fetchedAt = Date.now();
+                    cached = { setting, binary, items, fetchedAt };
 
-                cachedModels = { setting, binary, models, fetchedAt };
+                    return { binary, [key]: items, fetchedAt };
+                } catch (error) {
+                    return {
+                        [key]: [],
+                        binary,
+                        fetchedAt: Date.now(),
+                        error: error instanceof Error ? error.message : String(error),
+                    };
+                }
+            },
+            { access: "owner" },
+        );
+    };
 
-                return { binary, models, fetchedAt };
-            } catch (error) {
-                return {
-                    models: [],
-                    binary,
-                    fetchedAt: Date.now(),
-                    error: error instanceof Error ? error.message : String(error),
-                };
-            }
-        },
-        { access: "owner" },
-    );
-
-    web.route(
-        "GET",
-        "agents",
-        async ({ query, signal }) => {
-            const setting = text("binary");
-            let binary: string;
-
-            try {
-                binary = await findAgy(setting);
-            } catch (error) {
-                return {
-                    agents: [],
-                    binary: "",
-                    fetchedAt: Date.now(),
-                    error: error instanceof Error ? error.message : String(error),
-                };
-            }
-
-            const refresh = query.get("refresh") === "1";
-            const now = Date.now();
-
-            if (
-                !refresh &&
-                cachedAgents !== undefined &&
-                cachedAgents.setting === setting &&
-                cachedAgents.binary === binary &&
-                now - cachedAgents.fetchedAt < CATALOG_CACHE_MS
-            ) {
-                return {
-                    binary: cachedAgents.binary,
-                    agents: cachedAgents.agents,
-                    fetchedAt: cachedAgents.fetchedAt,
-                };
-            }
-
-            try {
-                const agents = await listAgyAgents(binary, signal);
-                const fetchedAt = Date.now();
-
-                cachedAgents = { setting, binary, agents, fetchedAt };
-
-                return { binary, agents, fetchedAt };
-            } catch (error) {
-                return {
-                    agents: [],
-                    binary,
-                    fetchedAt: Date.now(),
-                    error: error instanceof Error ? error.message : String(error),
-                };
-            }
-        },
-        { access: "owner" },
-    );
+    catalogRoute("models", listAgyModels);
+    catalogRoute("agents", listAgyAgents);
 
     const resolveSessionId = (
         raw: string | undefined,
@@ -1982,10 +1881,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         conversationId: ConversationId,
         id: string,
     ): Promise<ParsedAgyStream | undefined> => {
-        if (typeof background.head !== "function") {
-            return undefined;
-        }
-
         const head = await background.head(conversationId, id, PROGRESS_HEAD_BYTES);
 
         if (head === undefined) {
@@ -2092,7 +1987,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
     /**
      * On a server from before `background.lines` (its next start has it): the whole log, parsed afresh, but only when
-     * the run printed since, and at most once in 5 seconds while it works. Nothing on a server without `head` either.
+     * the run printed since, and at most once in 5 seconds while it works.
      */
     const parseWhole = async (
         conversationId: ConversationId,
@@ -2103,10 +1998,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         const last = view.parsedAt;
 
         if (
-            typeof background.head !== "function" ||
-            (last !== undefined &&
-                (last.output === item.lastOutputAt ||
-                    (item.status === "running" && now - last.at < WHOLE_PARSE_MS)))
+            last !== undefined &&
+            (last.output === item.lastOutputAt ||
+                (item.status === "running" && now - last.at < WHOLE_PARSE_MS))
         ) {
             return;
         }
@@ -2370,8 +2264,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         { access: "owner" },
     );
 
-    // The git diff of a file a run edited or wrote, now: the working tree against HEAD, or the whole file when git does
-    // not track it. Only a file inside the session's folder, and only with git's own diff (no external diff or filter).
     web.route(
         "GET",
         "runs/:session/:id/diff",
@@ -2466,7 +2358,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 );
             }
 
-            // Google may review what Antigravity is sent: no secret, and no hidden value of the owner, goes into it.
             const refuseSecrets = (said: string, what: string) => {
                 const kinds = secretsIn(said, conversationId);
 

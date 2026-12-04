@@ -13,7 +13,6 @@ export function setSpeeches(list) {
 /** The active speech provider, `{ label, speak, prepare?, unlock? }`, or undefined when none is registered. */
 export const speechProvider = () => provided()[0];
 
-/** Whether a browser module currently provides speech output. */
 export const speechAvailable = () => speechProvider() !== undefined;
 
 /** Unlock Web Audio playback inside a user gesture when the active speech provider supports it. */
@@ -160,9 +159,6 @@ function htmlText(html) {
 // its domain, a commit hash "commit" and its first 4 characters, a flag its name and "flag", and an identifier in code
 // its words. Code spans get every rule; prose only the ones that cannot misfire. `plainText` (for screen readers, which
 // say text their own way) uses none of them.
-
-/** Whether the walk says technical words aloud (`speechText`) or keeps them as written (`plainText`). */
-let phonetic = true;
 
 /** The words before a word that its rules look at ("commit", "the"): a short tail, so each word costs the same. */
 const TAIL = 48;
@@ -847,8 +843,11 @@ const bareLink = (token) =>
     token.text === token.raw ||
     (URL_START.test(token.text ?? "") && !/\s/.test((token.text ?? "").trim()));
 
-/** Inline tokens as words; `prior` is what came before them, for the rules that look back. */
-function inline(tokens, prior = "") {
+/**
+ * Inline tokens as words: technical words said aloud when `phonetic` (`speechText`), else as written (`plainText`).
+ * `prior` is what came before them, for the rules that look back.
+ */
+function inline(tokens, phonetic, prior = "") {
     const out = [];
     // The tail of what is said so far, kept short as it grows, so each token looks back at the same cost.
     let recent = tail(prior);
@@ -926,14 +925,14 @@ function inline(tokens, prior = "") {
                 say(
                     phonetic && !/^mailto:/i.test(token.href ?? "") && bareLink(token)
                         ? urlWords(token.href ?? "", context())
-                        : inline(token.tokens, context()),
+                        : inline(token.tokens, phonetic, context()),
                 );
                 break;
             default:
                 // A line break inside a paragraph is a space; `<br>` above is the one that ends a line.
                 say(
                     Array.isArray(token.tokens)
-                        ? inline(token.tokens, context())
+                        ? inline(token.tokens, phonetic, context())
                         : decodeEntities((token.text ?? "").replace(/\n/g, " ")),
                 );
         }
@@ -945,7 +944,7 @@ function inline(tokens, prior = "") {
 }
 
 /** Block tokens as paragraphs of words; a list item or a table row is a line of its own. */
-function blocks(tokens) {
+function blocks(tokens, phonetic) {
     const out = [];
 
     for (const token of tokens ?? []) {
@@ -962,18 +961,20 @@ function blocks(tokens) {
                 out.push(decodeEntities(htmlText(withoutScripts(token.text ?? ""))));
                 break;
             case "blockquote":
-                out.push(...blocks(token.tokens));
+                out.push(...blocks(token.tokens, phonetic));
                 break;
             case "list":
                 out.push(
-                    (token.items ?? []).map((item) => blocks(item.tokens).join(" ")).join("\n"),
+                    (token.items ?? [])
+                        .map((item) => blocks(item.tokens, phonetic).join(" "))
+                        .join("\n"),
                 );
                 break;
 
             case "table": {
                 const row = (cells) =>
                     cells
-                        .map((cell) => inline(cell.tokens).trim())
+                        .map((cell) => inline(cell.tokens, phonetic).trim())
                         .filter((cell) => cell !== "")
                         .join(", ");
 
@@ -984,7 +985,7 @@ function blocks(tokens) {
             default:
                 out.push(
                     Array.isArray(token.tokens)
-                        ? inline(token.tokens)
+                        ? inline(token.tokens, phonetic)
                         : decodeEntities(token.text ?? ""),
                 );
         }
@@ -1011,7 +1012,7 @@ const twice = (text) =>
         .replace(/\bflag\s+(?=(?:flag|option|switch)s?\b)/gi, "")
         .replace(/\bfolder\s+(?=(?:folder|directory)s?\b)/gi, "");
 
-/** Markdown as lines of text, technical words said aloud when `phonetic`, capped at `maxChars`. */
+/** Markdown as lines of text, technical words said aloud when `said`, capped at `maxChars`. */
 function textOf(markdown, maxChars, said) {
     const source = String(markdown ?? "")
         .replace(/\r\n?/g, "\n")
@@ -1021,17 +1022,7 @@ function textOf(markdown, maxChars, said) {
         return "";
     }
 
-    phonetic = said;
-
-    let paragraphs;
-
-    try {
-        paragraphs = blocks(new Lexer({ gfm: true }).lex(source));
-    } finally {
-        phonetic = true;
-    }
-
-    let plain = paragraphs
+    let plain = blocks(new Lexer({ gfm: true }).lex(source), said)
         .map((paragraph) =>
             (said ? twice(unadorned(paragraph)) : paragraph)
                 .split("\n")

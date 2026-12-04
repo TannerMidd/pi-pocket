@@ -11,7 +11,6 @@ const platform = () => nav()?.userAgentData?.platform || nav()?.platform || "";
 /** Whether this is an Apple device, where Option is Alt and Cmd is Meta. */
 export const onApple = () => /mac|iphone|ipad|ios/i.test(platform());
 
-/** Whether this is Windows. */
 export const onWindows = () => /^win/i.test(platform());
 
 /**
@@ -52,7 +51,7 @@ export function assistantShortcut() {
  * (`widget/cocoa/nsCocoaUtils.mm`) also sets `AltGraph`: either counts. Elsewhere AltGr types characters, so it is
  * not Alt.
  */
-export function altActive(event, apple = onApple()) {
+function altActive(event, apple = onApple()) {
     const altGraph = Boolean(event.getModifierState?.("AltGraph"));
 
     return apple ? Boolean(event.altKey || altGraph) : Boolean(event.altKey) && !altGraph;
@@ -136,7 +135,7 @@ const KEY_NAMES = {
 };
 
 /** A key's name from its `code`: the key at that place on a US keyboard. */
-export function keyName(code) {
+function keyName(code) {
     const plain = /^(?:Key|Digit)(.)$/.exec(code);
 
     if (plain) {

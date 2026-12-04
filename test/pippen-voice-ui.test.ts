@@ -355,7 +355,7 @@ test(
     "suspended AudioContext rejects after 1 s with 'Tap to allow sound' and does not hang",
     real,
     async () => {
-        // Reload cleanly with no user gesture on the new document so Pippen voice starts without a shared AudioContext.
+        // Reload with no user gesture on the new document, so Pippen voice starts without a shared AudioContext.
         await page.navigate(`${base}/s/${session}`);
         await see(`window.fakeDictation !== undefined`, "fake dictation loaded after reload");
         await see(

@@ -1,4 +1,4 @@
-// A small invented `agy --output-format stream-json` run for the run viewer's tests and screenshots: Neon adds a rate
+// A small invented `agy --output-format stream-json` run for the run viewer's tests and screenshots: the agent adds a rate
 // limiter to an invented project. No real paths, ids, or secrets. Its events have the shapes agy prints (init,
 // step_update, result), in the order it prints them, and its plans the statuses agy's `update_steps` uses (`done`,
 // `in_progress`, `pending`, `skipped`).

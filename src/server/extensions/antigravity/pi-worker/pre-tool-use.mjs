@@ -2,7 +2,6 @@ import { readStdinJson } from "./lib/inbox.mjs";
 
 const WRAPPERS = new Set(["exec", "command", "time", "nice", "sudo", "builtin"]);
 
-/** Command base name past leading assignments and common wrappers (`env`, `exec`, `sudo`, ...). */
 function commandName(words) {
     let i = 0;
 
@@ -45,11 +44,9 @@ function commandName(words) {
     return undefined;
 }
 
-/**
- * Best-effort check for detached daemon launches (`setsid`, `daemonize`, `nohup ... &`, `disown`)
- * at command position. Quoted strings and `#` comments are masked first so mentions in arguments pass.
- */
-export function detectDetachedLaunch(command) {
+// Best effort, at command position only: `bash -c '…'` and other indirect launches pass. Quoted strings and `#`
+// comments are masked first, so a mention in an argument passes too.
+function detectDetachedLaunch(command) {
     const masked = command
         .replace(/'[^']*'|"(?:\\.|[^"\\])*"|(?:^|(?<=\s))#[^\n]*/g, (match) =>
             match.startsWith("#") ? "" : "Q",
@@ -109,5 +106,5 @@ function main() {
 try {
     main();
 } catch {
-    // Passthrough (empty stdout) on unexpected hook input.
+    // Empty stdout passes the tool call through on malformed input.
 }

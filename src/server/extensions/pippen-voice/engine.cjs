@@ -2,7 +2,7 @@
  * Pippen voice's synthesis engine: a child process of the server running the FP16 ONNX Pocket TTS model (18.2M active
  * parameters, Kyutai Pocket TTS + Mimi decoder, fine-tuned Pippen voice) on `onnxruntime-node`, with a pure-JS
  * SentencePiece Unigram Viterbi tokenizer. Running in a child process keeps native CPU inference off the main event
- * loop, prevents `libonnxruntime` SONAME collisions with other local ONNX features, and lets the OS reclaim 100% of
+ * loop, prevents `libonnxruntime` SONAME collisions with other local ONNX features, and lets the OS take back all
  * its memory once idle.
  *
  * Requests (JSON lines on stdin):

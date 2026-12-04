@@ -1,6 +1,6 @@
 // Assistant mode's full-width Canvas 2D waveform: layered accent strands driven by voice level, output level, and
 // state physics on a single requestAnimationFrame loop that eases to a still frame and stops while idle (and stays
-// completely still under reduced motion).
+// still under reduced motion).
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     getOutputLevel,
@@ -164,7 +164,7 @@ function drawStillLine(ctx, W, H, dpr, palette) {
  * Full-width Canvas 2D line + soft radial halo.
  * Runs one requestAnimationFrame loop in full motion that eases to a still frame and stops once an idle state settles
  * (restarting on the next state change or audio level); draws a static line with CSS opacity cross-fades in reduced
- * motion (no rAF loop). Always stops cleanly on unmount.
+ * motion (no rAF loop). It stops on unmount.
  */
 export function VoiceLine({ visualState, holdRef }) {
     const canvasRef = useRef(null);

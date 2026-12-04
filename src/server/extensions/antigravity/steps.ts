@@ -1,5 +1,5 @@
 // Antigravity's run viewer: turns a run's whole `agy --output-format stream-json` log into ordered steps, line by line,
-// so the browser's virtual agy TUI can show Neon's text, thinking, tool calls, the plan, tokens, and the agy-report.
+// so the browser's virtual agy TUI can show the agent's text, thinking, tool calls, the plan, tokens, and the agy-report.
 // Each change to a step bumps its revision: the route sends only the steps changed since the revision a browser has.
 
 /** One model call's or one run's tokens, as agy counts them. */
@@ -11,15 +11,15 @@ export type StepUsage = {
     total: number;
 };
 
-export type PlanItem = { status: string; title: string };
+type PlanItem = { status: string; title: string };
 
-export type SubagentInfo = { type?: string; role?: string; prompt?: string };
+type SubagentInfo = { type?: string; role?: string; prompt?: string };
 
-export type AgyStepKind =
+type AgyStepKind =
     "text" | "tool" | "plan" | "subagent" | "user" | "checkpoint" | "system" | "notice";
 
 /** A step as the viewer shows it. Fields that do not apply to its kind are absent. */
-export type AgyStep = {
+type AgyStep = {
     /** `s<index>` for a step of the stream, `n<k>` for a plain line agy printed (a notice). */
     key: string;
     /** Where it first appeared: the viewer orders steps by it. */
@@ -31,7 +31,7 @@ export type AgyStep = {
     /** `ACTIVE`, `DONE`, or `ERROR`. */
     state: string;
     seconds?: number;
-    /** Neon's words (`text`), without the agy-report block, which the report box shows. */
+    /** The agent's words (`text`), without the agy-report block, which the report box shows. */
     text?: string;
     /** The step's text held an agy-report block, taken out of `text`. */
     hasReport?: boolean;
@@ -56,7 +56,7 @@ export type AgyStep = {
     agents?: SubagentInfo[];
 };
 
-export type AgyResult = {
+type AgyResult = {
     status?: string;
     error?: string;
     finishedReason?: string;
@@ -66,7 +66,7 @@ export type AgyResult = {
     usage?: StepUsage;
 };
 
-export type AgyRunMeta = {
+type AgyRunMeta = {
     conversationId?: string;
     model?: string;
     agent?: string;
@@ -92,8 +92,9 @@ const MAX_ARG = 2_000;
 const MAX_PROMPT = 1_200;
 /** How many plain lines (notices) a parser keeps. */
 const MAX_NOTICES = 40;
-const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
-const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+export const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** An agy-report block's opening line: a fence of 3 or more backticks or tildes at a line's start (CRLF too). */
 const REPORT_OPEN = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})agy-report[^\n`]*(?:\n|$)/g;
 
@@ -108,7 +109,7 @@ const text = (value: unknown): string | undefined =>
 const finite = (value: unknown): number | undefined =>
     typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
-function usageOf(value: unknown): StepUsage | undefined {
+export function usageOf(value: unknown): StepUsage | undefined {
     const usage = record(value);
 
     if (usage === undefined) {
@@ -167,7 +168,7 @@ function argsOf(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** `path` relative to `cwd` when it is inside it, else as it is. */
-export function relativeTo(cwd: string | undefined, path: string): string {
+function relativeTo(cwd: string | undefined, path: string): string {
     if (cwd === undefined || cwd === "" || cwd === ".") {
         return path;
     }
@@ -265,7 +266,7 @@ type ReportBlock = { start: number; end: number; body: string; closed: boolean }
  * The agy-report blocks of a text, in order: each opens at a line's start, and closes at a line of the same fence, as
  * long or longer, or runs to the text's end (a block still streaming). A mention inside a line is not one.
  */
-export function reportBlocks(said: string): ReportBlock[] {
+function reportBlocks(said: string): ReportBlock[] {
     const blocks: ReportBlock[] = [];
     const open = new RegExp(REPORT_OPEN.source, "g");
     let found: RegExpExecArray | null;
@@ -343,7 +344,7 @@ export function reportOf(response: string): {
     return { error, ...(notes ? { notes } : {}) };
 }
 
-/** Neon's words without its agy-report block (the last one), whole or still streaming. */
+/** The agent's words without its agy-report block (the last one), whole or still streaming. */
 function withoutReport(said: string): { text: string; hasReport: boolean } {
     const block = reportBlocks(said).at(-1);
 
@@ -360,11 +361,9 @@ function withoutReport(said: string): { text: string; hasReport: boolean } {
 }
 
 export type StepParser = {
-    /** Read one more line of the log. */
     line(raw: string): void;
     /** Steps changed after revision `since`, in their order, and the run as it is now. */
     since(since: number): { rev: number; steps: AgyStep[]; meta: AgyRunMeta };
-    /** Every step, in order. */
     all(): AgyStep[];
     /** The log's start is gone (a sweep): no step that comes now is the run's own task. */
     lost(): void;

@@ -1,6 +1,6 @@
 // Antigravity's run viewer (owner only): a run drawn the way agy draws itself, a "virtual agy TUI". It asks the
 // `runs/:session/:id/steps` route for the steps changed since the revision it holds, once a second while the run works,
-// and draws Neon's text, thinking, tool calls with their arguments and results, the plan, tokens, and the agy-report.
+// and draws the agent's text, thinking, tool calls with their arguments and results, the plan, tokens, and the agy-report.
 
 /** How many of a long run's last steps the first look shows; the rest wait behind a line that loads them. */
 const TAIL = 300;
@@ -29,7 +29,7 @@ const TOOL_NAMES = {
 const isLive = (run) => run?.status === "running" || run?.status === "starting";
 
 /** Seconds, as agy writes them: `0.4s`, `18s`, `4m12s`. */
-export function secs(value) {
+function secs(value) {
     if (typeof value !== "number" || !Number.isFinite(value)) {
         return "";
     }
@@ -44,7 +44,7 @@ export function secs(value) {
 }
 
 /** A token count, short: `540`, `48.2k`, `1.2M`. */
-export function tokens(value) {
+function tokens(value) {
     const count = Number(value) || 0;
 
     if (count >= 1_000_000) {
@@ -59,7 +59,7 @@ export function tokens(value) {
 }
 
 /** How long, in words: `3m 12s`, `1h 04m`. */
-export function took(ms) {
+function took(ms) {
     const total = Math.max(0, Math.round(ms / 1000));
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor((total % 3600) / 60);
@@ -136,7 +136,7 @@ export function nextSince(data, full) {
 }
 
 /** What state the run is in, for the status line: a word and its tone. */
-export function runState(model) {
+function runState(model) {
     const { run, meta } = model;
     const result = meta?.result;
 
