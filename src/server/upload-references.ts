@@ -1,6 +1,14 @@
 /** The server issues upload descriptors. Only a placed input's references can pass on to a fork. */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import {
+    constants,
+    copyFileSync,
+    linkSync,
+    lstatSync,
+    realpathSync,
+    rmSync,
+    unlinkSync,
+} from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -135,10 +143,11 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
 
                 try {
                     authorize();
-                    // Only link complete bytes after their receipt is durable. Never fall back to an overwriting rename or a partial copy.
-                    linkSync(stage, target);
 
-                    if (!ours(target)) {
+                    // Only place complete bytes after their receipt is durable. Never overwrite a file.
+                    if (!linked(stage, target)) {
+                        await copyUpload(stage, target, file.size, sha256);
+                    } else if (!ours(target)) {
                         throw notIssued();
                     }
                 } catch (error) {
@@ -155,17 +164,6 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
                             delete issued.files[name];
                         }
                     }, BACKGROUND_CONTEXT);
-
-                    if (
-                        ["EXDEV", "ENOTSUP", "EOPNOTSUPP"].includes(
-                            (error as NodeJS.ErrnoException).code ?? "",
-                        )
-                    ) {
-                        throw new HttpError(
-                            500,
-                            "The upload store must support hard links on the same filesystem as the data folder.",
-                        );
-                    }
 
                     throw error;
                 }
@@ -188,6 +186,44 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
         await handle.close();
 
         throw error;
+    }
+}
+
+/** Android app data and some mounts refuse hard links. Those uploads fall back to a copy. */
+function linked(stage: string, target: string): boolean {
+    try {
+        linkSync(stage, target);
+
+        return true;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+
+        if (["EPERM", "EACCES", "EXDEV", "ENOTSUP", "EOPNOTSUPP"].includes(code)) {
+            return false;
+        }
+
+        throw error;
+    }
+}
+
+/** The copy never replaces a file, and its bytes must match the receipt before it counts. */
+async function copyUpload(stage: string, target: string, size: number, sha256: string) {
+    try {
+        copyFileSync(stage, target, constants.COPYFILE_EXCL);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+            try {
+                unlinkSync(target);
+            } catch {
+                // The copy never created the file.
+            }
+        }
+
+        throw error;
+    }
+
+    if ((await fileDigest(target, target, size)) !== sha256) {
+        throw notIssued();
     }
 }
 

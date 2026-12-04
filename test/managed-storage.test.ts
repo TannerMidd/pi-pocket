@@ -169,6 +169,41 @@ test("unavailable birth times do not count as persistent identity or a detected 
     }
 });
 
+test("a birth time that follows the change time keeps live pins without a persistent proof", (t) => {
+    const data = fixture(t);
+    const original = fs.lstatSync;
+    let clock = 1n;
+    let android = true;
+    const mock = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof original>) => {
+        const stat = original(...args);
+
+        if (stat && "birthtimeNs" in stat) {
+            // Android reports the change time as the birth time, and a new child moves it.
+            stat.ctimeNs = android ? (stat.birthtimeNs = clock++) : stat.birthtimeNs + 1n;
+        }
+
+        return stat;
+    });
+
+    syncBuiltinESMExports();
+    t.after(() => {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+    });
+
+    mkdirSync(data);
+    const storage = new ManagedStorage(data);
+
+    assert.equal(storage.uploadFolder(12, true), join(data, "uploads", "12"));
+    assert.equal(storage.uploadFolder(13, true), join(data, "uploads", "13"));
+    assert.equal(storage.uploadFolder(12), join(data, "uploads", "12"));
+    assert.equal(storage.capture("uploads", "12").state, "unknown");
+
+    android = false;
+    assert.equal(storage.uploadFolder(12), join(data, "uploads", "12"));
+    assert.equal(storage.capture("uploads", "12").state, "verified");
+});
+
 test("legacy and malformed proofs cannot even confirm absence", (t) => {
     const data = fixture(t);
 
