@@ -154,11 +154,22 @@ function htmlText(html) {
     }
 }
 
-// Technical words as a person says them. A path is its file name ("app dot T S") or its last folder ("hush folder"), a
-// URL its domain ("a link to github dot com"), a commit hash "commit" and its first 4 characters, a flag its name and
-// "flag", and an identifier in code its words. Code spans get every rule; prose only the ones that cannot misfire.
+// Technical words as a person says them. A path is its file name ("app dot T S") or "the hush folder", a URL "a link to"
+// its domain, a commit hash "commit" and its first 4 characters, a flag its name and "flag", and an identifier in code
+// its words. Code spans get every rule; prose only the ones that cannot misfire. `plainText` (for screen readers, which
+// say text their own way) uses none of them.
 
-/** Extensions a bare file name in prose can end with; inside a path or a code span, any short word counts. */
+/** Whether the walk says technical words aloud (`speechText`) or keeps them as written (`plainText`). */
+let phonetic = true;
+
+/** The words before a word that its rules look at ("commit", "the"): a short tail, so each word costs the same. */
+const TAIL = 48;
+const tail = (text) => (text.length > TAIL ? text.slice(-TAIL) : text);
+
+/** The longest word the rules look at: longer ones are read as they are, which keeps each rule linear. */
+const MAX_WORD = 300;
+
+/** Extensions a file name ends with, for a path to be a file's. */
 const FILE_EXTENSIONS = new Set(
     (
         "ts tsx mts cts js jsx mjs cjs json jsonl md mdx css scss html htm py sh bash zsh fish rs go c h cpp hpp " +
@@ -193,20 +204,85 @@ const EXTENSION_WORDS = {
     env: "env",
 };
 
+/** Dot files said as files (`.env` is "dot env"); another dot name (`.pi-pocket`, `.config`) is a folder. */
+const DOTFILES = new Set(
+    (
+        "env gitignore gitattributes gitmodules npmrc nvmrc prettierrc prettierignore eslintrc eslintignore " +
+        "editorconfig dockerignore bashrc zshrc profile"
+    ).split(" "),
+);
+
+/** Names that end in `.js` and are not files (`Node.js`); `App.js` is a file. */
+const JS_NAMES = new Set(
+    "Node Next Nuxt Vue React Three Chart Express Deno Ember Angular Svelte Solid Backbone D3 P5".split(
+        " ",
+    ),
+);
+
+/**
+ * Words of an identifier said their own way: acronyms in capitals, or spelled when a voice would read them as a word
+ * ("ID" as "id"). An all-capital word not here is said as a word in a `SCREAMING_CASE` name (`PI_POCKET_DATA` is "pi
+ * pocket data", not "pay pocket data").
+ */
+const ACRONYMS = {
+    api: "API",
+    url: "URL",
+    uri: "URI",
+    http: "HTTP",
+    https: "HTTPS",
+    json: "JSON",
+    html: "HTML",
+    css: "CSS",
+    sql: "SQL",
+    ssh: "SSH",
+    cli: "CLI",
+    tts: "TTS",
+    stt: "STT",
+    cpu: "CPU",
+    gpu: "GPU",
+    tls: "TLS",
+    pid: "PID",
+    uuid: "UUID",
+    xml: "XML",
+    id: "I D",
+    ui: "U I",
+    ip: "I P",
+    pr: "P R",
+    os: "O S",
+    db: "D B",
+    ai: "A I",
+    js: "J S",
+    ts: "T S",
+    npm: "N P M",
+    readme: "read me",
+    changelog: "change log",
+    todo: "to do",
+};
+
 /** Command words said letter by letter in code spans; the first three also in prose. */
 const LETTERED = new Set("npm npx pnpm gh ci cd ls rm mv cp pwd ssh tsc jq rg nvm".split(" "));
 const LETTERED_IN_PROSE = new Set(["npm", "npx", "pnpm"]);
 
 const spell = (word) => word.toUpperCase().split("").join(" ");
 
-/** An identifier as words: `assistantSpeak` and `pip_rules` and `speech-paths` are "assistant speak", "pip rules", …. */
+/** An identifier as words: `assistantSpeak`, `pip_rules`, and `speech-paths` are "assistant speak", "pip rules", …. */
 function identifierWords(id) {
+    const screaming = !/[a-z]/.test(id);
+
     return id
         .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
         .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
         .split(/[\s_.-]+/)
         .filter((word) => word !== "")
-        .map((word) => (/^[A-Z][a-z]/.test(word) ? word.toLowerCase() : word))
+        .map((word) => {
+            const lower = word.toLowerCase();
+
+            if (ACRONYMS[lower] !== undefined) {
+                return ACRONYMS[lower];
+            }
+
+            return screaming || /^[A-Z][a-z]/.test(word) ? lower : word;
+        })
         .join(" ");
 }
 
@@ -222,10 +298,18 @@ function extensionWords(ext) {
  */
 function fileWords(name, known) {
     if (/^\.[A-Za-z][\w-]*$/.test(name)) {
-        return `dot ${identifierWords(name.slice(1))}`;
+        return DOTFILES.has(name.slice(1).toLowerCase())
+            ? `dot ${identifierWords(name)}`
+            : undefined;
     }
 
-    const match = /^(\.?[\w@+-][\w.@+-]*?)(\.d)?\.([A-Za-z][A-Za-z0-9]{0,7})$/.exec(name);
+    const env = /^\.env\.([A-Za-z]\w*)$/.exec(name);
+
+    if (env !== null) {
+        return `dot env dot ${identifierWords(env[1])}`;
+    }
+
+    const match = /^(\.?[\w@+-][\w.@+ -]*?)(\.d)?\.([A-Za-z][A-Za-z0-9]{0,7})$/.exec(name);
 
     if (match === null || (known && !FILE_EXTENSIONS.has(match[3].toLowerCase()))) {
         return undefined;
@@ -234,27 +318,57 @@ function fileWords(name, known) {
     const [, stem, declaration, ext] = match;
     const lead = stem.startsWith(".") ? "dot " : "";
 
-    // `Node.js` and `Three.js` are names, not files.
-    if (known && ext === "js" && /^[A-Z][a-z]+$/.test(stem)) {
+    if (known && ext === "js" && JS_NAMES.has(stem)) {
         return `${stem} J S`;
     }
 
     return `${lead}${identifierWords(stem)} dot ${declaration ? "D " : ""}${extensionWords(ext)}`;
 }
 
+/** A path's start that makes it surely one: `~/`, `./`, `../`, `C:\` or `C:/`, or a root `/` or `\`. */
+const PATH_START = /^(?:~[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\]|[/\\])/;
+
+/** The names of a path, without `~`, `.`, `..`, and a drive. */
+const pathNames = (path) =>
+    path.split(/[/\\]+/).filter((part) => part !== "" && !/^(?:~|\.\.?|[A-Za-z]:)$/.test(part));
+
 /**
- * A path as its file name, or its last folder and "folder" when it is surely a folder (a trailing slash, a `~/`, `./`,
- * or `/` start, or 2 slashes), with "the" unless `before` ends with one; else the last name alone. Undefined when it
- * has no name.
+ * Whether a word with a slash is a path, by its form: a start from PATH_START (a root `/` with 2 names, so the slash
+ * command `/compact` is not one), a trailing slash, or a file name with a known extension. In code, 2 slashes also
+ * make a path, unless its last name is a version (`origin/release/0.32.0`).
  */
-function pathWords(path, before) {
-    const parts = path
-        .split(/[/\\]+/)
-        .filter((part) => part !== "" && !/^(?:~|\.\.?|[A-Za-z]:)$/.test(part));
-    const last = parts.at(-1);
+function isPath(word, code) {
+    if (!/^(?:[A-Za-z]:)?[\w.@~+ /\\-]+$/.test(word)) {
+        return false;
+    }
+
+    const names = pathNames(word);
+    const last = names.at(-1);
 
     if (last === undefined) {
-        return undefined;
+        return false;
+    }
+
+    if (/[/\\]$/.test(word) || fileWords(last, true) !== undefined) {
+        return true;
+    }
+
+    if (PATH_START.test(word)) {
+        return /^[/\\]/.test(word) ? names.length >= 2 : true;
+    }
+
+    return code && names.length >= 3 && !/^v?\d+(?:\.\d+)*$/.test(last);
+}
+
+/**
+ * A path as its file name, or "the" and its last folder and "folder" when it is surely a folder (a trailing slash, a
+ * start from PATH_START, or 2 slashes), without "the" when `before` ends with a word like it; else the last name alone.
+ */
+function pathWords(path, before) {
+    const last = pathNames(path).at(-1);
+
+    if (last === undefined) {
+        return path;
     }
 
     const trailing = /[/\\]$/.test(path);
@@ -264,54 +378,119 @@ function pathWords(path, before) {
         return file;
     }
 
-    const sure = trailing || /^(?:~|\.\.?|[A-Za-z]:)?[/\\]/.test(path) || /[/\\].*[/\\]/.test(path);
+    const sure = trailing || PATH_START.test(path) || /[/\\].*[/\\]/.test(path);
     const name = last.startsWith(".") ? `dot ${identifierWords(last)}` : identifierWords(last);
 
     if (!sure) {
         return name;
     }
 
-    return /\b(?:the|a|an|this|that|your|my|its|their|our)\s*$/i.test(before)
+    return /\b(?:the|a|an|this|that|your|my|its|their|our)\s*$/i.test(tail(before))
         ? `${name} folder`
         : `the ${name} folder`;
 }
 
-/** A URL as what it points at: "a link to github dot com", with a GitHub pull request or issue number. */
-function urlWords(url) {
-    const match = /^(?:[a-z][a-z+.-]*:\/\/)?(?:[^@/\s]*@)?([^/:?#\s]+)(?::\d+)?([^?#\s]*)/i.exec(
-        url,
-    );
+/** Words with a slash that are not a path, read with "slash": `fix/speech-paths` is "fix slash speech paths". */
+function slashWords(word) {
+    if (/^and\/or$/i.test(word)) {
+        return "and or";
+    }
+
+    return word
+        .split(/([/\\])/)
+        .map((part) => {
+            if (part === "/" || part === "\\") {
+                return " slash ";
+            }
+
+            return /^[A-Za-z_][\w-]*$/.test(part) ? identifierWords(part) : part;
+        })
+        .join("")
+        .trim();
+}
+
+/** Hosts that are this machine. */
+const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1?\]?)$/;
+
+/**
+ * A URL as what it points at: "a link to github dot com", a GitHub pull request or issue by its number, "a local link"
+ * for this machine, and a `file:` URL as its path.
+ */
+function urlWords(url, before) {
+    const file = /^file:\/\/(?:localhost)?(\/\S*)$/i.exec(url);
+
+    if (file !== null) {
+        return pathWords(file[1], before);
+    }
+
+    const rest = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+    const match = /^(?:[^@/\s]*@)?(\[[0-9a-f:.]*\]|[^/:?#\s]*)(?::\d+)?([^?#\s]*)/i.exec(rest);
     const host = (match?.[1] ?? "").toLowerCase().replace(/^www\./, "");
 
-    if (host === "" || host === "localhost" || /^127\.|^\[?::1\]?$|^0\.0\.0\.0$/.test(host)) {
+    if (host === "") {
+        return "a link";
+    }
+
+    if (LOCAL_HOST.test(host)) {
         return "a local link";
     }
 
-    const domain = host.split(".").join(" dot ");
     const github = /^\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)/.exec(match?.[2] ?? "");
 
     if (host === "github.com" && github !== null) {
         return `a link to ${github[1] === "pull" ? "pull request" : "issue"} ${github[2]} on github dot com`;
     }
 
-    return `a link to ${domain}`;
+    return `a link to ${host.split(".").join(" dot ")}`;
 }
 
 const URL_START = /^(?:https?:\/\/|www\.)\S/i;
+const SCHEME_URL = /^[a-z][a-z0-9+.-]*:\/\/\S/i;
 const HASH = /^(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}$/;
+const DOMAIN = /^(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|co|gg|me)$/i;
+
+/** A host and a port (`example.com:8080`, `localhost:3000`) as "example dot com port 8080", or undefined. */
+function hostPortWords(word) {
+    const match = /^([^:\s]+):(\d{2,5})$/.exec(word);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const host = match[1].toLowerCase();
+
+    if (LOCAL_HOST.test(host)) {
+        return `localhost port ${match[2]}`;
+    }
+
+    return DOMAIN.test(host) ? `${host.split(".").join(" dot ")} port ${match[2]}` : undefined;
+}
 
 /** A commit hash as "commit" and its first 4 characters, without a second "commit" when the words before say it. */
 function hashWords(hash, before) {
     const short = spell(hash.slice(0, 4));
 
-    return /\b(?:commits?|hash|sha|revision)\s*$/i.test(before) ? short : `commit ${short}`;
+    return /\b(?:commits?|hash|sha|revision)\W*$/i.test(tail(before)) ? short : `commit ${short}`;
 }
 
-const flagWords = (flag) => `${identifierWords(flag.replace(/^--/, "").replace(/=.*$/, ""))} flag`;
+/** A flag as its name and "flag" (`--no-audit` is "no audit flag"), or with its value (`--port=3000`). */
+function flagWords(flag) {
+    const [name, ...value] = flag.replace(/^--?/, "").split("=");
+    const said = value.join("=");
 
-/** A file and a line number (`app.ts:42`, `app.ts:42:7`) as the file and "line 42", with `say` for the file. */
+    if (said === "") {
+        return `${identifierWords(name)} flag`;
+    }
+
+    return `${identifierWords(name)} equals ${/^[A-Za-z_][\w-]*$/.test(said) ? identifierWords(said) : said}`;
+}
+
+/**
+ * A file and a line (`app.ts:42`, `app.ts:42:7`) or lines (`app.ts:42-60`) as the file and "line 42" or "lines 42 to
+ * 60", with `say` for the file, which must say it differently. A URL or a host and a port is checked before it.
+ */
 function withLine(word, before, say) {
-    const match = /^(.*\.[A-Za-z]\w*):(\d+)(?::\d+)?$/.exec(word);
+    const match = /^(.*\.[A-Za-z]\w*):(\d+)(?:[-–](\d+)|:\d+)?$/.exec(word);
 
     if (match === null) {
         return undefined;
@@ -319,19 +498,25 @@ function withLine(word, before, say) {
 
     const file = say(match[1], before);
 
-    return file === match[1] || file === undefined ? undefined : `${file} line ${match[2]}`;
+    if (file === undefined || file === match[1]) {
+        return undefined;
+    }
+
+    return match[3] === undefined
+        ? `${file} line ${match[2]}`
+        : `${file} lines ${match[2]} to ${match[3]}`;
 }
 
 /** One word of prose, said differently only when it surely is a technical word. */
 function proseWord(word, before) {
-    const lined = withLine(word, before, proseWord);
-
-    if (lined !== undefined) {
-        return lined;
+    if (URL_START.test(word) || /^file:\/\//i.test(word)) {
+        return urlWords(word, before);
     }
 
-    if (URL_START.test(word)) {
-        return urlWords(word);
+    const said = hostPortWords(word) ?? withLine(word, before, proseWord);
+
+    if (said !== undefined) {
+        return said;
     }
 
     if (HASH.test(word)) {
@@ -343,27 +528,19 @@ function proseWord(word, before) {
     }
 
     if (/[/\\]/.test(word)) {
-        const rooted = /^(?:~[/\\]|\.\.?[/\\]|[A-Za-z]:\\|\/[\w.@-]+\/)/.test(word);
-        const last = word.split(/[/\\]/).at(-1);
-        const named = /^[\w.@~-]+(?:[/\\][\w.@+-]+)+$/.test(word) && fileWords(last, true);
-
-        return rooted || named || /^[\w.-]+(?:\/[\w.-]+)+\/$/.test(word)
-            ? (pathWords(word, before) ?? word)
-            : word;
+        return isPath(word, false) ? pathWords(word, before) : word;
     }
 
-    if (/^[\w.-]*\w\.[A-Za-z]\w*$|^\.[A-Za-z][\w-]*$/.test(word) && !/^\.\w+$/.test(word)) {
+    if (/^\.?[\w.-]*\w\.[A-Za-z]\w*$|^\.[A-Za-z][\w-]*$/.test(word)) {
         const file = fileWords(word, true);
 
         if (file !== undefined) {
             return file;
         }
 
-        if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|app|co|gg|me)$/i.test(word)) {
+        if (DOMAIN.test(word)) {
             return word.toLowerCase().split(".").join(" dot ");
         }
-    } else if (/^\.[a-z][\w-]*$/.test(word) && /^\.(?:env|gitignore|npmrc|nvmrc)/.test(word)) {
-        return fileWords(word, true) ?? word;
     }
 
     if (LETTERED_IN_PROSE.has(word)) {
@@ -377,45 +554,123 @@ function proseWord(word, before) {
     return word;
 }
 
-/** The longest word the rules look at: longer ones are read as they are, which keeps each rule linear. */
-const MAX_WORD = 300;
+/** A word with its Markdown escapes (`\_`, `\.`) taken out, as the lexer would have. */
+const unescaped = (word) => word.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 
-/** Prose with its technical words said as words; punctuation around a word, as in `(app.ts),`, stays. */
-function proseText(text) {
-    return text.replace(/\S+/g, (token, at, all) => {
+/** Punctuation that ends a sentence or a clause after a word, kept as it is. */
+const TRAILING = `.,;:!?)]"'’”…`;
+
+/** A word's core without its punctuation: `(app.ts),` is `app.ts` between "(" and "),". */
+function around(token) {
+    const lead = /^[("'‘“[]*/.exec(token)[0].length;
+    let end = token.length;
+
+    while (end > lead && TRAILING.includes(token[end - 1])) {
+        end--;
+    }
+
+    return [lead, end];
+}
+
+/**
+ * Prose with its technical words said as words; punctuation around a word stays. A path with spaces
+ * (`C:\Program Files\My App\notes.txt`) is one word when the words after its start, at most 6, begin with a capital
+ * and the last of them ends it with a file name. `prior` is what came before this prose.
+ */
+function proseText(text, prior) {
+    const words = [];
+
+    for (const match of text.matchAll(/\S+/g)) {
+        words.push({ at: match.index, text: match[0] });
+    }
+
+    const out = [];
+    // The tail of what is said so far, kept short as it grows, so each word looks back at the same cost.
+    let recent = tail(prior);
+
+    const say = (piece) => {
+        out.push(piece);
+        recent = tail(recent + piece);
+    };
+
+    let from = 0;
+
+    for (let i = 0; i < words.length; i++) {
+        let token = words[i].text;
+        let next = i;
+
+        if (PATH_START.test(token) && /[/\\]/.test(token)) {
+            for (let j = i + 1; j < Math.min(words.length, i + 7); j++) {
+                // A folder name after a space starts with a capital (`Program Files`, `My App`).
+                if (!/^[A-Z]/.test(words[j].text) || /[.,;:!?]$/.test(words[j - 1].text)) {
+                    break;
+                }
+
+                const joined = text.slice(words[i].at, words[j].at + words[j].text.length);
+
+                if (joined.length > MAX_WORD) {
+                    break;
+                }
+
+                const [lead, end] = around(joined);
+
+                if (
+                    /[/\\]/.test(words[j].text) &&
+                    fileWords(pathNames(joined.slice(lead, end)).at(-1) ?? "", true)
+                ) {
+                    token = joined;
+                    next = j;
+                    break;
+                }
+            }
+        }
+
+        say(text.slice(from, words[i].at));
+        from = words[next].at + words[next].text.length;
+        i = next;
+
+        const before = recent;
+
         if (token.length > MAX_WORD) {
-            return token;
+            say(unescaped(token));
+            continue;
         }
 
-        const lead = /^[("'‘“[]*/.exec(token)[0].length;
-        let end = token.length;
-
-        while (end > lead && `.,;:!?)]"'’”…`.includes(token[end - 1])) {
-            end--;
-        }
-
+        const [lead, end] = around(token);
         const core = token.slice(lead, end);
+        let said = core === "" ? core : proseWord(core, before);
 
-        return core === ""
-            ? token
-            : `${token.slice(0, lead)}${proseWord(core, all.slice(0, at))}${token.slice(end)}`;
-    });
+        if (said === core && unescaped(core) !== core) {
+            said = proseWord(unescaped(core), before);
+        }
+
+        say(`${unescaped(token.slice(0, lead))}${said}${unescaped(token.slice(end))}`);
+    }
+
+    say(text.slice(from));
+
+    return out.join("");
 }
 
 /** One word of a code span as words, or undefined when no rule knows it. */
 function codeWord(word, before) {
-    const lined = withLine(word, before, codeWord);
-
-    if (lined !== undefined) {
-        return lined;
+    if (URL_START.test(word) || SCHEME_URL.test(word)) {
+        return urlWords(word, before);
     }
 
-    if (URL_START.test(word) || /^[a-z][a-z+.-]*:\/\/\S/i.test(word)) {
-        return urlWords(word);
+    const said = hostPortWords(word) ?? withLine(word, before, codeWord);
+
+    if (said !== undefined) {
+        return said;
     }
 
     if (HASH.test(word)) {
         return hashWords(word, before);
+    }
+
+    // The `--` that ends a command's own options says nothing.
+    if (word === "--") {
+        return "";
     }
 
     const tag = /^<\/?([A-Za-z][\w-]*)[^<>]*>$/.exec(word);
@@ -424,12 +679,26 @@ function codeWord(word, before) {
         return tag[1];
     }
 
-    if (/^--?[A-Za-z][\w-]*(?:=\S*)?$/.test(word)) {
-        return /^-[A-Za-z]$/.test(word) ? `dash ${word[1]}` : flagWords(word);
+    if (/^-[A-Za-z]{1,3}$/.test(word)) {
+        return `dash ${spell(word.slice(1))}`;
     }
 
-    if (/[/\\]/.test(word) && /^[\w.@~:+/\\-]+$/.test(word)) {
-        return pathWords(word, before);
+    if (/^--?[A-Za-z][\w-]*(?:=\S*)?$/.test(word)) {
+        return flagWords(word);
+    }
+
+    const scoped = /^@[\w.-]+\/([\w.-]+)$/.exec(word);
+
+    if (scoped !== null) {
+        return identifierWords(scoped[1]);
+    }
+
+    if (/[/\\]/.test(word)) {
+        if (isPath(word, true)) {
+            return pathWords(word, before);
+        }
+
+        return /^[\w.@+/\\-]+$/.test(word) ? slashWords(word) : undefined;
     }
 
     const glob = /^\*\.([A-Za-z]\w{0,7})$/.exec(word);
@@ -438,14 +707,14 @@ function codeWord(word, before) {
         return `${extensionWords(glob[1])} files`;
     }
 
-    const call = /^([A-Za-z_$][\w$.]*)\(\)$/.exec(word);
+    const call = /^\$?([A-Za-z_][\w$.]*)\(\)$/.exec(word);
     const name = call?.[1] ?? word.replace(/^\$(?=[A-Za-z_])/, "");
 
     if (LETTERED.has(name)) {
         return spell(name);
     }
 
-    if (/^[\w.-]*\w\.[A-Za-z]\w*$|^\.[A-Za-z][\w-]*$/.test(name)) {
+    if (/^\.?[\w.-]*\w\.[A-Za-z]\w*$|^\.[A-Za-z][\w-]*$/.test(name)) {
         return (
             fileWords(name, true) ??
             name
@@ -463,10 +732,22 @@ function codeWord(word, before) {
     return call === null ? undefined : identifierWords(name);
 }
 
-/** Symbols that make a code span code to skip, not words to read. */
+/** Symbols that make a code span code to skip, not words to read; a flag's `=` (`--port=3000`) is not one. */
 const CODE_SYMBOLS = /[=(){};|[\]<>`]|&&/;
 
-/** A code span as words: a technical word by its rules, a short command word by word, longer code as "(code)". */
+/** Whether a whole code span is one path with spaces: `~/My Folder/report.pdf`, `C:\Program Files\notes.txt`. */
+function spacedPath(text) {
+    const separators = text.match(/[/\\]/g)?.length ?? 0;
+
+    return (
+        PATH_START.test(text) &&
+        separators >= 2 &&
+        !/\s(?:[/\\~-]|\.\.?[/\\])/.test(text) &&
+        isPath(text, false)
+    );
+}
+
+/** A code span as words: a technical word by its rules, a short command word by word, longer code as "some code". */
 function codeText(raw, before) {
     const text = raw.replace(/\s+/g, " ").trim();
 
@@ -474,24 +755,36 @@ function codeText(raw, before) {
         return "";
     }
 
-    if (!text.includes(" ") && text.length <= MAX_WORD) {
-        const said = codeWord(text, before);
+    if (text.length <= MAX_WORD) {
+        if (!text.includes(" ")) {
+            const said = codeWord(text, before);
 
-        if (said !== undefined) {
-            return said;
+            if (said !== undefined) {
+                return said;
+            }
+        } else if (spacedPath(text)) {
+            return pathWords(text, before);
         }
     }
 
-    if (text.length > 40 || CODE_SYMBOLS.test(text)) {
-        return "(code)";
+    if (
+        text.length > 40 ||
+        CODE_SYMBOLS.test(text.replace(/(^| )(--?[A-Za-z][\w-]*)=/g, "$1$2 "))
+    ) {
+        return "some code";
     }
+
+    let context = tail(before);
 
     return text
         .split(" ")
-        .map(
-            (word, at, words) =>
-                codeWord(word, `${before} ${words.slice(0, at).join(" ")}`) ?? word,
-        )
+        .map((word) => {
+            const said = codeWord(word, context) ?? word;
+
+            context = tail(`${context} ${said}`);
+
+            return said;
+        })
         .join(" ");
 }
 
@@ -499,11 +792,31 @@ function codeText(raw, before) {
 const bareLink = (token) =>
     token.text === token.href || URL_START.test(token.text ?? "") || token.text === token.raw;
 
-/** Inline tokens as words. */
-function inline(tokens) {
-    let out = "";
+/** Inline tokens as words; `prior` is what came before them, for the rules that look back. */
+function inline(tokens, prior = "") {
+    const out = [];
+    // The tail of what is said so far, kept short as it grows, so each token looks back at the same cost.
+    let recent = tail(prior);
+
+    const say = (piece) => {
+        out.push(piece);
+        recent = tail(recent + piece);
+    };
+
+    const context = () => recent;
+    // Prose and Markdown escapes as one run, so a path with `\.` or `\_` in it stays one word.
+    const run = [];
     // Inside an inline `<script>` or `<style>` element: its tags are tokens of their own, and what is between is not said.
     let skipping;
+
+    const flush = () => {
+        if (run.length > 0) {
+            const prose = run.join("");
+
+            run.length = 0;
+            say(phonetic ? proseText(prose, context()) : prose);
+        }
+    };
 
     for (const token of tokens ?? []) {
         if (skipping !== undefined) {
@@ -522,44 +835,58 @@ function inline(tokens) {
             continue;
         }
 
+        if (token.type === "escape") {
+            run.push(phonetic ? (token.raw ?? "") : (token.text ?? ""));
+            continue;
+        }
+
+        if (token.type === "text" && !Array.isArray(token.tokens)) {
+            run.push(decodeEntities((token.text ?? "").replace(/\n/g, " ")));
+            continue;
+        }
+
+        flush();
+
         switch (token.type) {
             case "checkbox":
                 break;
             case "br":
-                out += "\n";
+                say("\n");
                 break;
             case "html":
-                out += htmlText(withoutScripts(token.text ?? ""));
+                say(decodeEntities(htmlText(withoutScripts(token.text ?? ""))));
                 break;
             case "image":
-                out += token.text ?? "";
+                say(decodeEntities(token.text ?? ""));
                 break;
-            case "codespan":
-                out += codeText(decodeEntities(token.text ?? ""), out);
+
+            case "codespan": {
+                const code = decodeEntities(token.text ?? "");
+
+                say(phonetic ? codeText(code, context()) : code.replace(/\n/g, " "));
                 break;
-            case "escape":
-                out += token.text ?? "";
-                break;
+            }
+
             case "link":
-                out +=
-                    /^mailto:/i.test(token.href ?? "") || !bareLink(token)
-                        ? inline(token.tokens)
-                        : urlWords(token.href ?? "");
-                break;
-            case "text":
-                out += Array.isArray(token.tokens)
-                    ? inline(token.tokens)
-                    : proseText((token.text ?? "").replace(/\n/g, " "));
+                say(
+                    phonetic && !/^mailto:/i.test(token.href ?? "") && bareLink(token)
+                        ? urlWords(token.href ?? "", context())
+                        : inline(token.tokens, context()),
+                );
                 break;
             default:
                 // A line break inside a paragraph is a space; `<br>` above is the one that ends a line.
-                out += Array.isArray(token.tokens)
-                    ? inline(token.tokens)
-                    : (token.text ?? "").replace(/\n/g, " ");
+                say(
+                    Array.isArray(token.tokens)
+                        ? inline(token.tokens, context())
+                        : decodeEntities((token.text ?? "").replace(/\n/g, " ")),
+                );
         }
     }
 
-    return out;
+    flush();
+
+    return out.join("");
 }
 
 /** Block tokens as paragraphs of words; a list item or a table row is a line of its own. */
@@ -574,10 +901,10 @@ function blocks(tokens) {
             case "checkbox":
                 break;
             case "code":
-                out.push("(code)");
+                out.push(phonetic ? "a code block" : "(code)");
                 break;
             case "html":
-                out.push(htmlText(withoutScripts(token.text ?? "")));
+                out.push(decodeEntities(htmlText(withoutScripts(token.text ?? ""))));
                 break;
             case "blockquote":
                 out.push(...blocks(token.tokens));
@@ -600,29 +927,37 @@ function blocks(tokens) {
             }
 
             default:
-                out.push(Array.isArray(token.tokens) ? inline(token.tokens) : (token.text ?? ""));
+                out.push(
+                    Array.isArray(token.tokens)
+                        ? inline(token.tokens)
+                        : decodeEntities(token.text ?? ""),
+                );
         }
     }
 
     return out;
 }
 
-/** A line drawn with table or box characters only: `|---|:--:|`, `+----+`, `────`. */
-const RULE_LINE = /^[\s|:+=\-_*~─-╿]{3,}$/;
+/** A line drawn with table characters only: `|---|:--:|`, `+----+`. Box drawing goes in `unadorned` first. */
+const RULE_LINE = /^[\s|:+=\-_*~]{3,}$/;
 
-/** Emoji and drawing symbols go; arrows are "to"; ©, ®, and ™ stay. */
+/** Emoji and drawing symbols go; arrows are "to" and "from"; ©, ®, and ™ stay. */
 function unadorned(text) {
     return text
         .replace(/\s*[→⇒⟶➜➡]\s*/g, " to ")
+        .replace(/\s*[←⇐⟵⬅]\s*/g, " from ")
         .replace(/(?![©®™])[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}─-▟■-◿•‣⁃∙·✓✔✗✘]/gu, " ")
         .replace(/[\u200d\ufe0e\ufe0f\u20e3\u{1F3FB}-\u{1F3FF}]/gu, "");
 }
 
-/**
- * PiP's Markdown as plain text to speak: code blocks become "(code)", links and images their words, formatting and HTML
- * go, entities are decoded, and the result is capped at `maxChars` (about 2,000 characters).
- */
-export function speechText(markdown, maxChars = 2000) {
+/** A word that a rule adds and the answer also says: "the no audit flag flag" is "the no audit flag". */
+const twice = (text) =>
+    text
+        .replace(/\bflag\s+(?=(?:flag|option|switch)s?\b)/gi, "")
+        .replace(/\bfolder\s+(?=(?:folder|directory)s?\b)/gi, "");
+
+/** Markdown as lines of text, technical words said aloud when `phonetic`, capped at `maxChars`. */
+function textOf(markdown, maxChars, said) {
     const source = String(markdown ?? "")
         .replace(/\r\n?/g, "\n")
         .replace(/<\/?session-output>/g, "\n");
@@ -631,16 +966,26 @@ export function speechText(markdown, maxChars = 2000) {
         return "";
     }
 
-    const paragraphs = blocks(new Lexer({ gfm: true }).lex(source))
+    phonetic = said;
+
+    let paragraphs;
+
+    try {
+        paragraphs = blocks(new Lexer({ gfm: true }).lex(source));
+    } finally {
+        phonetic = true;
+    }
+
+    let plain = paragraphs
         .map((paragraph) =>
-            unadorned(decodeEntities(paragraph))
+            (said ? twice(unadorned(paragraph)) : paragraph)
                 .split("\n")
                 .map((line) => line.replace(/\s+/g, " ").trim())
-                .filter((line) => line !== "" && !RULE_LINE.test(line))
+                .filter((line) => line !== "" && !(said && RULE_LINE.test(line)))
                 .join("\n"),
         )
-        .filter((paragraph) => paragraph !== "");
-    let plain = paragraphs.join("\n\n");
+        .filter((paragraph) => paragraph !== "")
+        .join("\n\n");
 
     if (plain.length > maxChars) {
         const limit = Math.max(1, maxChars - 1);
@@ -651,4 +996,21 @@ export function speechText(markdown, maxChars = 2000) {
     }
 
     return plain;
+}
+
+/**
+ * PiP's Markdown as plain text to speak: code blocks become "a code block" and code spans with symbols "some code",
+ * links and images their words, technical words (paths, URLs, commit hashes, flags, identifiers) are said as a person
+ * would, emoji and table rules go, entities are decoded, and the result is capped at `maxChars` (about 2,000).
+ */
+export function speechText(markdown, maxChars = 2000) {
+    return textOf(markdown, maxChars, true);
+}
+
+/**
+ * PiP's Markdown as plain text for a screen reader, which says text its own way: as `speechText`, but code blocks
+ * become "(code)" and every other word stays as written.
+ */
+export function plainText(markdown, maxChars = 2000) {
+    return textOf(markdown, maxChars, false);
 }

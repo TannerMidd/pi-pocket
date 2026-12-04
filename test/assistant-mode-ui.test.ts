@@ -586,7 +586,7 @@ test(
         assert.equal(srListening.srStatus, "Listening", "discrete Listening state announced");
 
         await inPage(`
-        window.fakeDictation.current.emit([["check my builds", true]]);
+        window.fakeDictation.current.emit([["check my builds in src/server/app.ts", true]]);
         window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", altKey: true, bubbles: true }));
         return "null";
     `);
@@ -619,6 +619,8 @@ test(
         assert.equal(check.pipPanel, false, "PiP panel stays closed");
         assert.equal(check.answerLive, null, "streaming answer card must not be aria-live");
         assert.match(check.srAnswer, /PiP reply to: check my builds/);
+        // A screen reader says paths its own way: the live region keeps them as written (`plainText`).
+        assert.match(check.srAnswer, /in src\/server\/app\.ts/);
 
         // Follow-up via Alt+Shift+Space in the same overlay: must show ONLY the second answer.
         await inPage(`
@@ -1682,7 +1684,7 @@ test(
         assert.equal(speech.outputLevelAfter, 0.68, "onlevel updates output level while speaking");
         assert.equal(speech.hasOutputLevelAfter, true, "hasOutputLevel tracks live speech level");
         assert.ok(speech.calls[0]!.text.includes("Here is status with a link"));
-        assert.ok(speech.calls[0]!.text.includes("(code)"));
+        assert.ok(speech.calls[0]!.text.includes("a code block"));
         assert.ok(!speech.calls[0]!.text.includes("console.log"));
         assert.ok(!speech.calls[0]!.text.includes("https://example.com/x"));
 

@@ -664,7 +664,7 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
     // Strip ASCII control characters (except whitespace) and stray fenced code blocks if called directly.
     let text = String(input ?? "")
         .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
-        .replace(/```[\s\S]*?```/g, "(code)")
+        .replace(/```[\s\S]*?```/g, "a code block")
         .replace(/`([^`\n]+)`/g, "$1")
         .replace(/\r\n?/g, "\n")
         .replace(/[’‘]/g, "'")

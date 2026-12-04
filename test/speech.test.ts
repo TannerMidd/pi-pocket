@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+    plainText,
     setSpeeches,
     speechAvailable,
     speechProvider,
@@ -65,7 +66,7 @@ test("speechText reads Markdown as words: code blocks, links, images, lists, tab
         [
             "Status update",
             "Everything looks good in the dashboard and app dot J S.",
-            "(code)",
+            "a code block",
             "Check build status for errors\nSee chart details\nDone not item",
             "Quoted words",
             "Name, State\nCI, green",
@@ -110,7 +111,7 @@ test("speechText decodes entities, drops HTML and session fences, and keeps esca
     assert.equal(speechText("before <style>p { color: red }</style> after"), "before after");
     assert.equal(speechText("\\*not emphasis\\* and a < b > c"), "*not emphasis* and a < b > c");
     assert.equal(speechText("Inline `code` stays"), "Inline code stays");
-    assert.equal(speechText("```\nunclosed fence\nmore"), "(code)");
+    assert.equal(speechText("```\nunclosed fence\nmore"), "a code block");
 });
 
 test("speechText says what follows a script or style tag that is only mentioned", () => {
@@ -126,7 +127,7 @@ test("speechText says what follows a script or style tag that is only mentioned"
         speechText("The <scripture> passage is short. Another sentence."),
         "The passage is short. Another sentence.",
     );
-    assert.equal(speechText("```html\n<script>\n```\nDone."), "(code)\n\nDone.");
+    assert.equal(speechText("```html\n<script>\n```\nDone."), "a code block\n\nDone.");
     assert.equal(
         speechText("an open <script>hidden\n\nNext paragraph."),
         "an open\n\nNext paragraph.",
@@ -161,6 +162,13 @@ test("speechText reads unfinished links and HTML in linear time", () => {
         `${"a.".repeat(25_000)}ts:1`,
         `\`${"a/".repeat(25_000)}\``,
         `${"a/".repeat(25_000)}b.ts ${"-".repeat(50_000)}`,
+        // Many short technical words: each looks back at a short tail, not at all the words before it.
+        "`a/b/` ".repeat(20_000),
+        "a/b/ ".repeat(20_000),
+        "555c51d9 ".repeat(40_000),
+        "**commit** 555c51d9 ".repeat(10_000),
+        "C:\\A B ".repeat(20_000),
+        "a\\_b ".repeat(20_000),
     ];
 
     for (const text of hard) {
@@ -199,7 +207,7 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
         "Edit files in your `src/server/extensions/`.",
         "Edit files in your extensions folder.",
     ],
-    ["short path in code", "It is in `src/server`.", "It is in server."],
+    ["one slash is not a path", "It is in `src/server`.", "It is in src slash server."],
     ["double extension", "Types are in `web/speech.d.ts`.", "Types are in speech dot D T S."],
     ["inner dots", "Run `test/speech.test.ts`.", "Run speech test dot T S."],
     ["dotfile", "Copy `.env` and `.prettierrc.json`.", "Copy dot env and dot prettierrc dot JSON."],
@@ -236,18 +244,18 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
     ["snake_case in code", "Set `pip_rules` here.", "Set pip rules here."],
     ["snake_case in prose", "The pip_rules table is empty.", "The pip rules table is empty."],
     ["kebab-case", "Branch is `speech-paths`.", "Branch is speech paths."],
-    ["acronyms", "Use `XMLHttpRequest`.", "Use XML http request."],
+    ["acronyms", "Use `XMLHttpRequest`.", "Use XML HTTP request."],
     ["dotted name", "Register `pocket.speech` there.", "Register pocket dot speech there."],
     ["call", "Then `normalizeSpeechText()` runs.", "Then normalize speech text runs."],
-    ["environment variable", "Set `$PI_POCKET_DATA` first.", "Set PI POCKET DATA first."],
+    ["environment variable", "Set `$PI_POCKET_DATA` first.", "Set pi pocket data first."],
     ["HTML tag", "Wrap it in `<details>`.", "Wrap it in details."],
     ["glob", "It checks `*.ts` only.", "It checks T S files only."],
     ["short command", "Run `npm test` now.", "Run N P M test now."],
     ["command with a flag", "Never run `npm ci --no-audit`.", "Never run N P M C I no audit flag."],
-    ["short flag", "Use `git commit -m`.", "Use git commit dash m."],
+    ["short flag", "Use `git commit -m`.", "Use git commit dash M."],
     ["flag in prose", "Pass --no-audit to npm.", "Pass no audit flag to N P M."],
-    ["code with symbols", "Write `const x = foo(1);` there.", "Write (code) there."],
-    ["long code", `Run \`${"word ".repeat(10).trim()}\` once.`, "Run (code) once."],
+    ["code with symbols", "Write `const x = foo(1);` there.", "Write some code there."],
+    ["long code", `Run \`${"word ".repeat(10).trim()}\` once.`, "Run some code once."],
     ["emoji", "✅ Tests pass 🎉", "Tests pass"],
     ["arrow", "Old → new", "Old to new"],
     ["box drawing", "Done\n\n────────\n\nNext", "Done\n\nNext"],
@@ -258,6 +266,111 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
         "Use and/or at 12:30, e.g. 1/2 or /compact.",
         "Use and/or at 12:30, e.g. 1/2 or /compact.",
     ],
+    ["slash command in code", "Run `/compact` to shorten it.", "Run slash compact to shorten it."],
+    ["ratio in code", "Use `1/2` of it.", "Use 1 slash 2 of it."],
+    ["and/or in code", "Pick `and/or` here.", "Pick and or here."],
+    ["branch", "Branch `fix/speech-paths` is ready.", "Branch fix slash speech paths is ready."],
+    [
+        "branch with a version",
+        "It is from `origin/release/0.32.0`.",
+        "It is from origin slash release slash 0.32.0.",
+    ],
+    ["MIME type", "Send `application/json` back.", "Send application slash JSON back."],
+    ["protocol", "It uses `HTTP/1.1`.", "It uses HTTP slash 1.1."],
+    ["line range in code", "See `src/server/app.ts:42-60`.", "See app dot T S lines 42 to 60."],
+    [
+        "line range in prose",
+        "See src/server/app.ts:42-60 now.",
+        "See app dot T S lines 42 to 60 now.",
+    ],
+    ["URL with a port", "Fetch `https://example.com:8080`.", "Fetch a link to example dot com."],
+    [
+        "host and port in prose",
+        "Connect to example.com:8080 now.",
+        "Connect to example dot com port 8080 now.",
+    ],
+    ["localhost and port", "Open `localhost:3000` now.", "Open localhost port 3000 now."],
+    ["IPv6 URL", "It serves http://[::1]:3000/app.", "It serves a local link."],
+    ["file URL", "Open `file:///tmp/a.txt`.", "Open a dot text."],
+    [
+        "GitHub issue",
+        "See https://github.com/x/y/issues/12.",
+        "See a link to issue 12 on github dot com.",
+    ],
+    ["mail link", "Mail [me](mailto:a@b.co).", "Mail me."],
+    ["code path with spaces", "Open `~/My Folder/report.pdf` now.", "Open report dot P D F now."],
+    [
+        "long code path with spaces",
+        "Open `/Users/tanner/Library/Application Support/app/config.json` now.",
+        "Open config dot JSON now.",
+    ],
+    [
+        "Windows path with spaces",
+        "Open C:\\Program Files\\My App\\notes.txt now.",
+        "Open notes dot text now.",
+    ],
+    [
+        "Unix path with spaces",
+        "Open /Users/me/My Documents/notes.txt now.",
+        "Open notes dot text now.",
+    ],
+    [
+        "no merge across lowercase",
+        "Saved to /tmp/x and docs/a.md.",
+        "Saved to the x folder and a dot M D.",
+    ],
+    ["Windows forward slashes", "Open C:/Users/me/notes.txt now.", "Open notes dot text now."],
+    ["UNC path", "Open \\\\server\\share\\notes.txt now.", "Open notes dot text now."],
+    ["escape in a path", "Open C:\\Users\\me\\.env now.", "Open dot env now."],
+    [
+        "underscore escape in a path",
+        "Open C:\\Users\\me\\_notes.txt now.",
+        "Open notes dot text now.",
+    ],
+    [
+        "home dot folder",
+        "Models live in `~/.pi-pocket`.",
+        "Models live in the dot pi pocket folder.",
+    ],
+    ["rooted dot folder", "Look in `/home/tanner/.config`.", "Look in the dot config folder."],
+    ["prose dot words", "Check .foo-bar and .environment.", "Check .foo-bar and .environment."],
+    [
+        "prose dotfiles",
+        "Copy .env and .env.local first.",
+        "Copy dot env and dot env dot local first.",
+    ],
+    [
+        "flag value",
+        "Start with --port=3000 and --model=opus.",
+        "Start with port equals 3000 and model equals opus.",
+    ],
+    ["combined short flags", "Run `rm -rf build`.", "Run R M dash R F build."],
+    ["flag then flag", "Pass the --no-audit flag.", "Pass the no audit flag."],
+    ["code flag then flag", "Pass the `--no-audit` flag.", "Pass the no audit flag."],
+    ["options end", "Run `npm start -- --port=3000`.", "Run N P M start port equals 3000."],
+    ["folder then folder", "Open the `~/.pi-pocket/` folder.", "Open the dot pi pocket folder."],
+    ["bold commit", "See **commit** 555c51d9.", "See commit 5 5 5 C."],
+    ["bold article", "Saved in **your** /tmp/data.", "Saved in your data folder."],
+    ["bold code hash", "See commit **`73fcd8f6e2a1`**.", "See commit 7 3 F C."],
+    ["App.js is a file", "Edit App.js now.", "Edit app dot J S now."],
+    ["dollar call", "Call `$fn()` now.", "Call fn now."],
+    ["left arrow", "New ← old", "New from old"],
+    ["entities around a path", "He changed &quot;src/app.ts&quot;.", 'He changed "app dot T S".'],
+    [
+        "screaming case",
+        "Set `MAX_TEXT_CHARS` and `DATABASE_URL`.",
+        "Set max text chars and database URL.",
+    ],
+    ["two-letter acronym", "Read `userId` first.", "Read user I D first."],
+    ["readme", "Read `README.md`.", "Read read me dot M D."],
+    ["not hashes", "12345678 and deadbeef stay.", "12345678 and deadbeef stay."],
+    [
+        "punctuation around paths",
+        'See (app.ts), "docs/features.md", and app.ts: done.',
+        'See (app dot T S), "features dot M D", and app dot T S: done.',
+    ],
+    ["pipe rule line", "Done\n\n|---|:--:|\n\nNext", "Done\n\nNext"],
+    ["code block", "Here:\n\n```js\nx();\n```", "Here:\n\na code block"],
     [
         "versions left for the server",
         "Version v0.32.0 needs 1.5 GB and #463.",
@@ -270,3 +383,16 @@ for (const [rule, markdown, spoken] of TECHNICAL) {
         assert.equal(speechText(markdown), spoken);
     });
 }
+
+test("plainText keeps technical words as written, for a screen reader", () => {
+    assert.equal(
+        plainText("Edit `src/server/app.ts` at 555c51d9 with `--port=3000` ✅\n\n```js\nx();\n```"),
+        "Edit src/server/app.ts at 555c51d9 with --port=3000 ✅\n\n(code)",
+    );
+    assert.equal(
+        plainText("See [the guide](https://x.dev) and **bold** &amp; more."),
+        "See the guide and bold & more.",
+    );
+    assert.equal(plainText("Open C:\\Users\\me\\.env now."), "Open C:\\Users\\me.env now.");
+    assert.equal(plainText("word ".repeat(10), 12), "word word…");
+});
