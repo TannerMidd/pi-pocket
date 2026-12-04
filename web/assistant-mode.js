@@ -92,6 +92,15 @@ function LiveWords({ settled, interim, turnId }) {
     </h2>`;
 }
 
+/** Space or Enter with no modifier, which presses the focused mic button. */
+const pressesMic = (event) =>
+    (event.key === " " || event.key === "Enter") &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.metaKey &&
+    !event.getModifierState?.("AltGraph");
+
 function HintContent({ visualState }) {
     if (visualState === "listening") {
         return "Release to send";
@@ -361,12 +370,9 @@ function AssistantOverlay({ snap, leaving }) {
         }
     };
 
+    // Space or Enter alone presses the mic: with a modifier, the keys are a shortcut's, such as Ctrl+Shift+Space.
     const onHoldKeyDown = (event) => {
-        if (
-            (event.key === " " || event.key === "Enter") &&
-            !event.altKey &&
-            !event.getModifierState?.("AltGraph")
-        ) {
+        if (pressesMic(event)) {
             event.preventDefault();
 
             if (!holdDisabled && !event.repeat) {
@@ -375,12 +381,9 @@ function AssistantOverlay({ snap, leaving }) {
         }
     };
 
+    // Any Space or Enter keyup ends the mic's own hold; `releaseHold` leaves a hold of the shortcut alone.
     const onHoldKeyUp = (event) => {
-        if (
-            (event.key === " " || event.key === "Enter") &&
-            !event.altKey &&
-            !event.getModifierState?.("AltGraph")
-        ) {
+        if (event.key === " " || event.key === "Enter") {
             event.preventDefault();
             releaseHold("pointer");
         }

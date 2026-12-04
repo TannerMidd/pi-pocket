@@ -5,15 +5,14 @@ import { prefs } from "./theme.js";
 
 const nav = () => globalThis.navigator;
 
+/** The platform's name, read when asked so that a test can stub it. */
+const platform = () => nav()?.userAgentData?.platform || nav()?.platform || "";
+
 /** Whether this is an Apple device, where Option is Alt and Cmd is Meta. */
-export const onApple = () => /Mac|iPhone|iPad/.test(nav()?.platform ?? "");
+export const onApple = () => /mac|iphone|ipad|ios/i.test(platform());
 
-/** Whether this is Windows, read when asked so that a test can stub the platform. */
-export function onWindows() {
-    const platform = nav()?.userAgentData?.platform || nav()?.platform || "";
-
-    return /^win/i.test(platform);
-}
+/** Whether this is Windows. */
+export const onWindows = () => /^win/i.test(platform());
 
 /**
  * The default. Windows opens the window menu on Alt+Space (and Alt+Shift+Space), before the page sees it, so Windows
@@ -98,7 +97,8 @@ const MODIFIER_KEYS = {
 
 /** Whether the keyup of `event` lets go of the shortcut: its main key, or one of its modifiers. */
 export function releasesShortcut(event, shortcut = assistantShortcut(), apple = onApple()) {
-    const modifier = MODIFIER_KEYS[event.key];
+    // AltGr is Alt only on Apple keyboards, where Firefox reports Option as it.
+    const modifier = event.key === "AltGraph" && !apple ? undefined : MODIFIER_KEYS[event.key];
 
     return (
         event.code === shortcut.code ||
@@ -153,19 +153,26 @@ export function keyName(code) {
 }
 
 /** The shortcut as key names, modifiers first: ["Ctrl", "Shift", "Space"]. */
-export function shortcutKeys(shortcut = assistantShortcut(), apple = onApple()) {
+export function shortcutKeys(
+    shortcut = assistantShortcut(),
+    apple = onApple(),
+    windows = onWindows(),
+) {
     return [
         shortcut.ctrl && "Ctrl",
         shortcut.alt && (apple ? "Option" : "Alt"),
         shortcut.shift && "Shift",
-        shortcut.meta && (apple ? "Cmd" : onWindows() ? "Win" : "Meta"),
+        shortcut.meta && (apple ? "Cmd" : windows ? "Win" : "Meta"),
         keyName(shortcut.code),
     ].filter(Boolean);
 }
 
 /** The shortcut as text: "Ctrl+Shift+Space". */
-export const shortcutText = (shortcut = assistantShortcut(), apple = onApple()) =>
-    shortcutKeys(shortcut, apple).join("+");
+export const shortcutText = (
+    shortcut = assistantShortcut(),
+    apple = onApple(),
+    windows = onWindows(),
+) => shortcutKeys(shortcut, apple, windows).join("+");
 
 /** The shortcut as the Shortcuts sheet writes keys: chips with "or" between chords. */
 export function shortcutChords(shortcut = assistantShortcut(), apple = onApple()) {
@@ -181,7 +188,7 @@ export function shortcutChords(shortcut = assistantShortcut(), apple = onApple()
 const LETTER = /^Key[A-Z]$/;
 const DIGIT = /^Digit[0-9]$/;
 const TYPES =
-    /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|Space|Enter|Backquote|Minus|Equal|Bracket(?:Left|Right)|Backslash|Semicolon|Quote|Comma|Period|Slash|IntlBackslash)$/;
+    /^(?:Key[A-Z]|Digit[0-9]|Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal|Comma)|Space|Enter|Backquote|Minus|Equal|Bracket(?:Left|Right)|Backslash|Semicolon|Quote|Comma|Period|Slash|IntlBackslash)$/;
 
 /** Ctrl (Cmd on Apple) with a letter: what the browser, text editing, or the app does with it. */
 const MOD_LETTERS = {
@@ -202,8 +209,8 @@ const MOD_LETTERS = {
     KeyY: "redoes",
 };
 
-/** Alt (Option) with a key: the app's own shortcuts, and the browser's. */
-const ALT_KEYS = {
+/** Alt (Option) with a key: the app's own shortcuts (`app.js`), on every platform. */
+const APP_ALT_KEYS = {
     KeyA: "opens PiP",
     KeyV: "starts dictation",
     KeyN: "starts a new session",
@@ -211,14 +218,31 @@ const ALT_KEYS = {
     KeyE: "opens the Files tile",
     KeyP: "shows peek tiles",
     KeyT: "shows thinking",
-    KeyD: "goes to the address bar",
-    KeyF: "opens the browser menu",
     ArrowUp: "goes to the previous session",
     ArrowDown: "goes to the next session",
+};
+
+/** Alt with a key, on Windows and Linux: the browser's. */
+const BROWSER_ALT_KEYS = {
+    KeyD: "goes to the address bar",
+    KeyF: "opens the browser menu",
     ArrowLeft: "goes back",
     ArrowRight: "goes forward",
     Home: "opens the home page",
     F4: "closes the window",
+};
+
+/** Option with a key, on macOS: text editing, and the dead keys that start an accented letter. */
+const OPTION_KEYS = {
+    ArrowLeft: "moves by word",
+    ArrowRight: "moves by word",
+    Backspace: "deletes a word",
+    Delete: "deletes a word",
+    KeyE: "types an accent",
+    KeyI: "types an accent",
+    KeyN: "types an accent",
+    KeyU: "types an accent",
+    Backquote: "types an accent",
 };
 
 /**
@@ -226,7 +250,7 @@ const ALT_KEYS = {
  * the shortcuts that matter most, not every one of every browser.
  */
 export function refusal(combo, apple = onApple(), windows = onWindows()) {
-    const label = shortcutText(combo, apple);
+    const label = shortcutText(combo, apple, windows);
     const mod = apple ? combo.meta && !combo.ctrl : combo.ctrl && !combo.meta;
     const only = (name) =>
         ["ctrl", "alt", "shift", "meta"].every((each) => Boolean(combo[each]) === (each === name));
@@ -240,16 +264,38 @@ export function refusal(combo, apple = onApple(), windows = onWindows()) {
         return `${label} moves focus or switches tabs and windows.`;
     }
 
+    // A lock key toggles: some systems send no keyup until it is pressed again, so it cannot be held.
+    if (/^(?:CapsLock|NumLock|ScrollLock)$/.test(code)) {
+        return `${keyName(code)} toggles, so it cannot be held.`;
+    }
+
     if (windows && combo.meta) {
         return "Windows keeps the shortcuts with the Windows key.";
+    }
+
+    // Browsers on macOS send no keyup for a key let go while Cmd is down, so a hold would not end.
+    if (apple && combo.meta) {
+        return "macOS does not report the key coming up while Cmd is held.";
     }
 
     if (windows && code === "Space" && combo.alt && !combo.ctrl && !combo.meta) {
         return `Windows opens the window menu on ${label}.`;
     }
 
-    if (apple && code === "Space" && (only("meta") || only("ctrl"))) {
-        return `macOS uses ${label} for Spotlight or input sources.`;
+    if (code === "Space" && only("ctrl")) {
+        return `Input methods switch on ${label}.`;
+    }
+
+    if (only("ctrl") && code === "KeyR") {
+        return `${label} searches what you sent before.`;
+    }
+
+    if (!apple && only("shift") && code === "F10") {
+        return `${label} opens the context menu.`;
+    }
+
+    if (!apple && only("ctrl") && code === "F4") {
+        return `${label} closes the tab.`;
     }
 
     if (combo.alt && !combo.ctrl && !combo.meta) {
@@ -257,8 +303,10 @@ export function refusal(combo, apple = onApple(), windows = onWindows()) {
             return `${label} jumps to a session.`;
         }
 
-        if (ALT_KEYS[code]) {
-            return `${label} ${ALT_KEYS[code]}.`;
+        const does = APP_ALT_KEYS[code] ?? (apple ? OPTION_KEYS[code] : BROWSER_ALT_KEYS[code]);
+
+        if (does) {
+            return `${label} ${does}.`;
         }
     }
 
@@ -272,7 +320,9 @@ export function refusal(combo, apple = onApple(), windows = onWindows()) {
         }
 
         if (
-            /^(?:Enter|Backspace|Delete|Arrow.+|Home|End|Page(?:Up|Down)|Minus|Equal)$/.test(code)
+            /^(?:Enter|Backspace|Delete|Insert|Arrow.+|Home|End|Page(?:Up|Down)|Minus|Equal)$/.test(
+                code,
+            )
         ) {
             return `${label} edits text, sends, or zooms.`;
         }
@@ -280,9 +330,10 @@ export function refusal(combo, apple = onApple(), windows = onWindows()) {
 
     if (
         only("shift") &&
-        (TYPES.test(code) || /^(?:Arrow.+|Home|End|Page(?:Up|Down))$/.test(code))
+        (TYPES.test(code) ||
+            /^(?:Arrow.+|Home|End|Page(?:Up|Down)|Backspace|Delete|Insert)$/.test(code))
     ) {
-        return `${label} types or selects text.`;
+        return `${label} types, edits, or selects text.`;
     }
 
     if (/^F(?:5|11|12)$/.test(code) && !combo.alt) {
@@ -323,8 +374,10 @@ export function recordKey(event, apple = onApple(), windows = onWindows()) {
     if (plain) {
         return {
             reason: apple
-                ? "Hold Ctrl, Option, Shift, or Cmd with the key."
-                : "Hold Ctrl, Alt, Shift, or Meta with the key.",
+                ? "Hold Ctrl, Option, or Shift with the key."
+                : windows
+                  ? "Hold Ctrl, Alt, or Shift with the key."
+                  : "Hold Ctrl, Alt, Shift, or Meta with the key.",
         };
     }
 

@@ -679,16 +679,36 @@ const SHORTCUT_HELP =
 /** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
 function ShortcutSetting({ disabled }) {
     const [recording, setRecording] = useState(false);
-    const [reason, setReason] = useState("");
+    // What the live line under the help says, and whether it is a refusal. `seq` makes the same words new again, so a
+    // screen reader says a second refusal too.
+    const [status, setStatus] = useState({ text: "", refused: false, seq: 0 });
     const chosen = prefs().assistantShortcut != null;
+    const say = (text, refused = false) =>
+        setStatus((last) => ({ text, refused, seq: last.seq + 1 }));
 
-    const stop = () => {
-        setRecording(false);
-        setReason("");
+    const stop = (text = "Shortcut unchanged.") => {
+        if (recording) {
+            setRecording(false);
+            say(text);
+        }
     };
 
     const onKeyDown = (event) => {
-        if (!recording || event.isComposing) {
+        if (event.isComposing) {
+            return;
+        }
+
+        // Esc held down: its repeats after the first cancelled must not close App settings too.
+        if (!recording) {
+            if (event.key === "Escape" && event.repeat) {
+                event.preventDefault();
+            }
+
+            return;
+        }
+
+        // Tab and Shift+Tab move on, as everywhere: leaving the field cancels.
+        if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
             return;
         }
 
@@ -707,27 +727,35 @@ function ShortcutSetting({ disabled }) {
         }
 
         if (result.reason) {
-            setReason(result.reason);
+            say(result.reason, true);
 
             return;
         }
 
         setPrefs({ assistantShortcut: result.shortcut });
-        stop();
+        setRecording(false);
+        say(`Shortcut set to ${shortcutText(result.shortcut)}.`);
     };
 
     return html`<div class="setting-row shortcut-setting">
         <div class="setting-text">
             <span>Shortcut</span>
             <span>${SHORTCUT_HELP}</span>
-            ${reason && html`<span class="shortcut-refused" role="alert">${reason}</span>`}
+            <span
+                class=${`shortcut-status${status.refused ? " refused" : ""}`}
+                role="status"
+                aria-live="polite"
+            >
+                ${status.text}${status.seq % 2 === 0 ? "" : "\u00a0"}
+            </span>
         </div>
         <div class="shortcut-actions">
             <button
                 type="button"
                 class=${`button small shortcut-field${recording ? " recording" : ""}`}
-                aria-label=${recording ? "Press keys, Esc cancels" : `Shortcut: ${shortcutText()}`}
+                aria-label=${recording ? "Shortcut: press the new keys" : `Shortcut: ${shortcutText()}`}
                 aria-pressed=${recording}
+                data-recording=${recording}
                 disabled=${disabled}
                 onClick=${(event) => {
                     if (recording) {
@@ -739,19 +767,22 @@ function ShortcutSetting({ disabled }) {
                     // Safari leaves a clicked button unfocused, and the keys go to what has focus.
                     event.currentTarget.focus();
                     setRecording(true);
+                    say("Press the new keys. Esc cancels.");
                 }}
                 onKeyDown=${onKeyDown}
-                onBlur=${stop}
+                onBlur=${() => stop()}
             >
                 ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
             </button>
             <button
                 type="button"
                 class="button small ghost"
+                aria-label="Reset shortcut"
                 disabled=${disabled || !chosen}
                 onClick=${() => {
                     setPrefs({ assistantShortcut: null });
-                    stop();
+                    setRecording(false);
+                    say(`Shortcut reset to ${shortcutText()}.`);
                 }}
             >
                 Reset

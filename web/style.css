@@ -14202,16 +14202,33 @@ textarea.notes {
     color: var(--muted);
 }
 
-/* App settings → Assistant mode → Shortcut: the keys, a field that records new ones, and Reset. */
+/* App settings → Assistant mode → Shortcut: the keys, a field that records new ones, and Reset. The help takes the
+   whole width and the buttons go under it: App settings is 320px wide beside the app on a desktop. */
+.setting-row.shortcut-setting {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.shortcut-setting .setting-text {
+    flex-basis: 100%;
+}
+
 .shortcut-actions {
     display: flex;
-    flex: none;
+    flex-wrap: wrap;
     gap: 6px;
+    max-width: 100%;
 }
 
 .shortcut-field {
     min-width: 7.5rem;
     gap: 3px;
+}
+
+/* The keys are the field's value, not a hint beside a label: full strength, as kbd is elsewhere. */
+.button.shortcut-field kbd {
+    opacity: 1;
+    border-color: var(--hair-2);
 }
 
 .shortcut-field.recording {
@@ -14220,15 +14237,8 @@ textarea.notes {
     color: var(--text);
 }
 
-.setting-row .setting-text .shortcut-refused {
+.setting-row .setting-text .shortcut-status.refused {
     color: var(--err);
-}
-
-@media (max-width: 480px) {
-    .shortcut-setting {
-        flex-wrap: wrap;
-        gap: 8px;
-    }
 }
 
 /* Appearance → Layout: a slot's items, each with arrows to move it and a switch to show it. */

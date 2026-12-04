@@ -6,6 +6,7 @@ import {
     assistantShortcut,
     matchesShortcut,
     modifiersHeld,
+    onApple,
     releasesShortcut,
     shortcutText,
 } from "./assistant-shortcut.js";
@@ -21,7 +22,6 @@ import { dictationErrorText, moduleDictationAvailable, startModuleDictation } fr
 const MAX_HOLD_MS = 60_000;
 /** The most characters of PiP's answer said aloud. */
 const SPEECH_CHARS = 2000;
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 
 const listeners = new Set();
 const levelListeners = new Set();
@@ -1044,12 +1044,15 @@ if (typeof document !== "undefined") {
 
 // ─── Global keyboard hooks (called by app.js) ────────────────────────────────
 
+/** The `event.code` of the shortcut's main key while it is down after a press the shortcut took, else null. */
+let pressedCode = null;
+
 /**
  * True when a keydown event presses Assistant mode's hold-to-talk shortcut (`assistant-shortcut.js`): the person's
  * own, or the platform's default. On Apple, Option counts as Alt also when Firefox reports it as `AltGraph`; elsewhere
  * AltGr never does.
  */
-export function isAssistantShortcut(event, apple = APPLE, shortcut = assistantShortcut()) {
+export function isAssistantShortcut(event, apple = onApple(), shortcut = assistantShortcut()) {
     return matchesShortcut(event, shortcut, apple);
 }
 
@@ -1059,14 +1062,23 @@ export function isAssistantShortcut(event, apple = APPLE, shortcut = assistantSh
  */
 export function handleAssistantKeyDown(event) {
     const shortcut = assistantShortcut();
+    const apple = onApple();
 
-    if (state.holdSource === "key" && !modifiersHeld(event, shortcut, APPLE)) {
+    if (state.holdSource === "key" && !modifiersHeld(event, shortcut, apple)) {
         releaseHold("key");
-
-        return false;
     }
 
-    if (!isAssistantShortcut(event, APPLE, shortcut)) {
+    // The shortcut's key, still down: its repeats stay the shortcut's, also after a modifier came up first, so they never
+    // reach what has focus (the overlay's buttons, a field).
+    if (event.repeat && event.code === pressedCode) {
+        event.preventDefault();
+
+        return true;
+    }
+
+    pressedCode = null;
+
+    if (!isAssistantShortcut(event, apple, shortcut)) {
         if (
             event.code === shortcut.code &&
             (event.altKey || event.ctrlKey || event.metaKey || event.getModifierState?.("AltGraph"))
@@ -1102,6 +1114,7 @@ export function handleAssistantKeyDown(event) {
     }
 
     event.preventDefault();
+    pressedCode = event.code;
 
     if (!event.repeat) {
         startHold("key");
@@ -1110,15 +1123,29 @@ export function handleAssistantKeyDown(event) {
     return true;
 }
 
-/** Finish a keyboard hold when the shortcut's main key or one of its modifiers comes up. */
+/**
+ * Finish a keyboard hold when the shortcut's main key or one of its modifiers comes up. True when the keyup is the
+ * shortcut's own key, which then must not reach what has focus.
+ */
 export function handleAssistantKeyUp(event) {
-    if (state.holdSource === "key" && releasesShortcut(event, assistantShortcut(), APPLE)) {
+    if (state.holdSource === "key" && releasesShortcut(event, assistantShortcut(), onApple())) {
         releaseHold("key");
     }
+
+    if (pressedCode !== null && event.code === pressedCode) {
+        pressedCode = null;
+        event.preventDefault();
+
+        return true;
+    }
+
+    return false;
 }
 
 /** Release any active hold if the browser window loses focus while held. */
 export function handleAssistantBlur() {
+    pressedCode = null;
+
     if (state.phase === "listening") {
         releaseHold();
     }

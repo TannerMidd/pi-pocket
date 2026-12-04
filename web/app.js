@@ -743,6 +743,43 @@ function step(by) {
     navigate(next);
 }
 
+/** Whether the keys go to App settings' Shortcut field, which records them instead. */
+const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"]') != null;
+
+// Assistant mode's shortcut, before any field, button, or list sees the keys (capture): a combination it allows, such
+// as Alt+Enter or Ctrl+Alt+J, must not send a message or move a selection. Its own keys never go further.
+addEventListener(
+    "keydown",
+    (event) => {
+        if (event.isComposing || recordingKeys(event)) {
+            return;
+        }
+
+        if (!store.state.me) {
+            if (isAssistantShortcut(event)) {
+                console.debug("Assistant shortcut ignored: not signed in");
+            }
+
+            return;
+        }
+
+        if (handleAssistantKeyDown(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
+addEventListener(
+    "keyup",
+    (event) => {
+        if (!recordingKeys(event) && handleAssistantKeyUp(event)) {
+            event.stopPropagation();
+        }
+    },
+    true,
+);
+
 addEventListener("keydown", (event) => {
     if (event.isComposing) {
         return;
@@ -757,13 +794,6 @@ addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
 
     if (event.defaultPrevented || !store.state.me) {
-        if (isAssistantShortcut(event)) {
-            console.debug(
-                "Assistant shortcut ignored:",
-                !store.state.me ? "not signed in" : "defaultPrevented",
-            );
-        }
-
         return;
     }
 
@@ -775,13 +805,7 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Assistant mode: hold its shortcut (`assistant-shortcut.js`) everywhere, including text fields.
-    // Also releases a keyboard hold if a later key event arrives without its modifiers (lost keyup).
-    if (handleAssistantKeyDown(event)) {
-        return;
-    }
-
-    // While Assistant mode is open, ignore the app's other global shortcuts (Esc and its shortcut ran above).
+    // While Assistant mode is open, ignore the app's other global shortcuts (Esc ran above, its shortcut in capture).
     if (isAssistantOpen()) {
         return;
     }
@@ -1003,8 +1027,6 @@ function stopOnSecondEscape() {
 const altUp = () => delete document.documentElement.dataset.alt;
 
 addEventListener("keyup", (event) => {
-    handleAssistantKeyUp(event);
-
     if (event.key === "Alt") {
         altUp();
     }
