@@ -3,7 +3,7 @@
  * (with syntax-highlighted code blocks), foldable thinking rows, compact expandable tool calls with spinner and
  * duration, quiet timestamps, notices, errors, and web link-outs.
  */
-import { Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
     formatDuration,
     formatTime,
@@ -13,7 +13,8 @@ import {
     truncate,
     wrapIndented,
 } from "./format.ts";
-import { filterOsc8Links, safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { renderMarkdown } from "./markdown.ts";
+import { safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { CallState, Row } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -161,7 +162,7 @@ export function splitStreamingMarkdown(text: string): { prefix: string; tail: st
     };
 }
 
-/** Render an assistant Markdown row, reusing cached stable prefixes while streaming (finding 20). */
+/** Render an assistant Markdown row, reusing cached stable prefixes while streaming (finding 20 + Part B). */
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,
@@ -189,9 +190,7 @@ export function renderAssistantRow(
             ) {
                 prefixLines = cached.lines;
             } else {
-                const prefixMd = new Markdown(prefix, 2, 0, t.markdown);
-
-                prefixLines = prefixMd.render(contentWidth).map(filterOsc8Links);
+                prefixLines = renderMarkdown(prefix, contentWidth, t, 2);
                 options.streamingMarkdownCache.set(row.key, {
                     prefixText: prefix,
                     width: contentWidth,
@@ -202,42 +201,24 @@ export function renderAssistantRow(
             options.streamingMarkdownCache.delete(row.key);
         }
 
-        let tailMd = options.markdownCache.get(row.key);
-
-        if (tailMd === undefined) {
-            tailMd = new Markdown(tail, 2, 0, t.markdown);
-            options.markdownCache.set(row.key, tailMd);
-        } else {
-            tailMd.setText(tail);
-        }
-
-        const tailLines = tail === "" ? [] : tailMd.render(contentWidth).map(filterOsc8Links);
+        const tailLines = tail === "" ? [] : renderMarkdown(tail, contentWidth, t, 2);
 
         rendered = [];
 
-        for (const line of prefixLines) {
-            rendered.push(line);
+        for (let i = 0; i < prefixLines.length; i++) {
+            rendered.push(prefixLines[i]!);
         }
 
         if (prefixLines.length > 0 && tailLines.length > 0) {
             rendered.push("");
         }
 
-        for (const line of tailLines) {
-            rendered.push(line);
+        for (let i = 0; i < tailLines.length; i++) {
+            rendered.push(tailLines[i]!);
         }
     } else {
         options.streamingMarkdownCache?.delete(row.key);
-        let markdown = options.markdownCache.get(row.key);
-
-        if (markdown === undefined) {
-            markdown = new Markdown(safeText, 2, 0, t.markdown);
-            options.markdownCache.set(row.key, markdown);
-        } else {
-            markdown.setText(safeText);
-        }
-
-        rendered = markdown.render(contentWidth).map(filterOsc8Links);
+        rendered = renderMarkdown(safeText, contentWidth, t, 2);
     }
 
     if (!row.live && row.at !== undefined && contentWidth >= 54 && rendered.length > 0) {
@@ -251,8 +232,8 @@ export function renderAssistantRow(
 
     const out = [""];
 
-    for (const line of rendered) {
-        out.push(line);
+    for (let i = 0; i < rendered.length; i++) {
+        out.push(rendered[i]!);
     }
 
     return withSelection(out, options.selected, t);

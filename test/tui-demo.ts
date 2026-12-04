@@ -498,8 +498,9 @@ const route: FauxResponseStep = async (request) => {
             const resultsSoFar = countToolResultsSinceLastUser(req);
 
             if (resultsSoFar <= 2) {
-                const oldText = demo.editToggled ? 'sameSite: "lax"' : 'sameSite: "strict"';
-                const newText = demo.editToggled ? 'sameSite: "strict"' : 'sameSite: "lax"';
+                // Include trailing comma so the edit uniquely matches `sessionCookie()` (not the union type above).
+                const oldText = demo.editToggled ? 'sameSite: "lax",' : 'sameSite: "strict",';
+                const newText = demo.editToggled ? 'sameSite: "strict",' : 'sameSite: "lax",';
 
                 demo.editToggled = !demo.editToggled;
 

@@ -52,6 +52,50 @@ export function detectColorMode(env: NodeJS.ProcessEnv = process.env): ColorMode
 
 let highlighterReady = false;
 
+/**
+ * Adapt `pi-coding-agent`'s dark syntax-highlight truecolor SGR escapes so highlighted code stays crisp (>= 3.0:1
+ * contrast) on BOTH dark (#1a1b26) and light (#f5f5f7) terminal backgrounds without forcing a dark block canvas:
+ * - bright neutral grays (identifiers/punctuation) reset to the terminal's default foreground (`\x1b[39m`)
+ * - overly bright chromatic tokens scale down into mid-luminance dual-contrast range
+ */
+export function adaptHighlightForLightAndDark(line: string): string {
+    return line.replace(
+        /\x1b\[38;2;(\d+);(\d+);(\d+)m/g,
+        (_match, rStr: string, gStr: string, bStr: string) => {
+            const r = Number(rStr);
+            const g = Number(gStr);
+            const b = Number(bStr);
+            const max = Math.max(r, g, b);
+            const min = Math.min(r, g, b);
+
+            const toLin = (c: number) => {
+                const n = c / 255;
+
+                return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+            };
+
+            const lum = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+
+            // Bright neutral gray (e.g. #dee0e1): use terminal's native default foreground on both dark & light.
+            if (max - min < 26 && lum > 0.32) {
+                return "\x1b[39m";
+            }
+
+            // Chromatic color too light for white backgrounds: gently darken to dual-contrast mid-luminance.
+            if (lum > 0.22) {
+                const factor = Math.sqrt(0.2 / lum);
+                const nr = Math.max(0, Math.min(255, Math.round(r * factor)));
+                const ng = Math.max(0, Math.min(255, Math.round(g * factor)));
+                const nb = Math.max(0, Math.min(255, Math.round(b * factor)));
+
+                return `\x1b[38;2;${nr};${ng};${nb}m`;
+            }
+
+            return `\x1b[38;2;${r};${g};${b}m`;
+        },
+    );
+}
+
 function highlightCodeSafe(code: string, lang: string | undefined, mode: ColorMode): string[] {
     if (mode === "none" || lang === undefined || lang.trim() === "") {
         return code.split("\n");
@@ -63,7 +107,7 @@ function highlightCodeSafe(code: string, lang: string | undefined, mode: ColorMo
             highlighterReady = true;
         }
 
-        return piHighlightCode(code, lang);
+        return piHighlightCode(code, lang).map(adaptHighlightForLightAndDark);
     } catch {
         return code.split("\n");
     }

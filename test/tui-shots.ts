@@ -6,6 +6,7 @@
  *   node test/tui-shots.ts [output-dir]     (default: /tmp/tui-shots)
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -201,8 +202,17 @@ function stripAnsi(text: string): string {
         .replace(/\x1b\[[0-9:;?]*[ -/]*[@-~]/g, "");
 }
 
+/** Unique run ID and private tmux socket (finding 46: never touch the default tmux server or user sessions). */
+const RUN_ID = `${process.pid}-${randomBytes(4).toString("hex")}`;
+const TMUX_SOCKET = `pt-shots-${RUN_ID}`;
+
+/** Build isolated tmux argv using a private socket `-L` so user tmux servers and configs are untouched. */
+export function buildIsolatedTmuxArgs(socket: string, args: readonly string[]): string[] {
+    return ["-L", socket, "-f", "/dev/null", ...args];
+}
+
 function tmux(...args: string[]): string {
-    return execFileSync("tmux", args, {
+    return execFileSync("tmux", buildIsolatedTmuxArgs(TMUX_SOCKET, args), {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -210,7 +220,7 @@ function tmux(...args: string[]): string {
 
 function tmuxQuiet(...args: string[]): void {
     try {
-        execFileSync("tmux", args, { stdio: "ignore" });
+        execFileSync("tmux", buildIsolatedTmuxArgs(TMUX_SOCKET, args), { stdio: "ignore" });
     } catch {
         // Ignore teardown failures if session already closed.
     }
@@ -616,7 +626,7 @@ async function startSizeAndCapturePicker(
     manifest: DemoManifest,
     xdgDir: string,
 ): Promise<SizeRunHandle> {
-    const tmuxSession = `pt-shots-${size.id}`;
+    const tmuxSession = `pt-shots-${RUN_ID}-${size.id}`;
     const shots = new Map<string, CapturedShot>();
 
     const record = (scenario: string, cap: { ansi: string; plain: string }) => {
@@ -629,8 +639,6 @@ async function startSizeAndCapturePicker(
             plain: cap.plain,
         });
     };
-
-    tmuxQuiet("kill-session", "-t", tmuxSession);
 
     const bin = join(REPO_ROOT, "bin", "pocket-tui.js");
 
@@ -712,7 +720,7 @@ async function runSizeSessionScenarios(
     };
 
     // 4. Thinking folded + expanded (open "Checkout v2 architecture")
-    sendLiteral(tmuxSession, "Checkout v2");
+    sendLiteral(tmuxSession, "/Checkout v2");
     await settlePane(
         tmuxSession,
         (p) => p.includes("Checkout v2") && p.includes("Filter:"),
@@ -1338,7 +1346,7 @@ async function main(): Promise<void> {
 
         const pickerHandles = await Promise.all(
             SIZES.map((sz) => {
-                activeTmux.push(`pt-shots-${sz.id}`);
+                activeTmux.push(`pt-shots-${RUN_ID}-${sz.id}`);
 
                 return startSizeAndCapturePicker(sz, manifest, xdgDir);
             }),
@@ -1453,6 +1461,9 @@ async function main(): Promise<void> {
         for (const name of activeTmux) {
             tmuxQuiet("kill-session", "-t", name);
         }
+
+        // Stop only our private tmux server on `TMUX_SOCKET` so no stray socket/server remains.
+        tmuxQuiet("kill-server");
 
         if (demoChild !== undefined && demoChild.exitCode === null) {
             demoChild.kill("SIGTERM");
