@@ -29,7 +29,7 @@ const TOOL_NAMES = {
 const isLive = (run) => run?.status === "running" || run?.status === "starting";
 
 /** Seconds, as agy writes them: `0.4s`, `18s`, `4m12s`. */
-export function secs(value) {
+function secs(value) {
     if (typeof value !== "number" || !Number.isFinite(value)) {
         return "";
     }
@@ -44,7 +44,7 @@ export function secs(value) {
 }
 
 /** A token count, short: `540`, `48.2k`, `1.2M`. */
-export function tokens(value) {
+function tokens(value) {
     const count = Number(value) || 0;
 
     if (count >= 1_000_000) {
@@ -59,7 +59,7 @@ export function tokens(value) {
 }
 
 /** How long, in words: `3m 12s`, `1h 04m`. */
-export function took(ms) {
+function took(ms) {
     const total = Math.max(0, Math.round(ms / 1000));
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor((total % 3600) / 60);

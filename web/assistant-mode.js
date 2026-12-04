@@ -32,7 +32,6 @@ import { html, Icon, Markdown, usePresence } from "./ui.js";
 
 export {
     assistantEnabled,
-    cancelHold,
     closeAssistant,
     handleAssistantBlur,
     handleAssistantKeyDown,
@@ -40,10 +39,6 @@ export {
     isAssistantOpen,
     isAssistantShortcut,
     openAssistant,
-    releaseHold,
-    retrySend,
-    startHold,
-    stopSpeaking,
 };
 
 const touch = matchMedia("(pointer: coarse)").matches;
