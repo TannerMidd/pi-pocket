@@ -1414,7 +1414,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             if (!installed()) {
                 throw web.error(
                     409,
-                    "Pippen voice is not set up. The owner sets it up in Menu → Extensions → Pippen voice.",
+                    "Pippen voice is not set up. The owner sets it up in Menu → Pocket Models.",
                 );
             }
 
@@ -1441,7 +1441,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             if (!installed()) {
                 throw web.error(
                     409,
-                    "Pippen voice is not set up. The owner sets it up in Menu → Extensions → Pippen voice.",
+                    "Pippen voice is not set up. The owner sets it up in Menu → Pocket Models.",
                 );
             }
 

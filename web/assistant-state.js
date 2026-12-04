@@ -338,7 +338,7 @@ export const isAssistantOpen = () => state.phase !== "closed";
 export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
 
 const NO_HUSH =
-    "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+    "Local dictation needed. Assistant mode listens with Hush, set up in Pocket Models.";
 
 /** Close Assistant mode cleanly at any step. Cancels listening without sending; stops speech; PiP keeps working. */
 export function closeAssistant() {

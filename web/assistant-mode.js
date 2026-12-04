@@ -26,7 +26,7 @@ import {
 import { useBack } from "./back.js";
 import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
-import { navigate, openSheet } from "./store.js";
+import { navigate, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { html, Icon, Markdown, usePresence } from "./ui.js";
 
@@ -64,8 +64,11 @@ const VISUAL_LABELS = {
     error: "Could not send",
 };
 
-const NO_HUSH_MESSAGE =
-    "Assistant mode listens with Hush, the local dictation. Turn it on in Menu → Extensions.";
+/** What the overlay says without Hush: the owner sets it up in Pocket Models; anyone else asks the owner to. */
+const noHushMessage = () =>
+    store.state.me?.role === "owner"
+        ? "Assistant mode listens with Hush, the local dictation. Set it up in Pocket Models: one button turns it on and downloads its model."
+        : "Assistant mode listens with Hush, the local dictation. Ask the owner to set up dictation in Pocket Models.";
 
 function splitWords(text) {
     const trimmed = String(text ?? "").trim();
@@ -515,7 +518,7 @@ function AssistantOverlay({ snap, leaving }) {
                     ${
                         phase === "no-hush"
                             ? html`<div class="assistant-notice">
-                                  <p class="assistant-notice-text">${NO_HUSH_MESSAGE}</p>
+                                  <p class="assistant-notice-text">${noHushMessage()}</p>
                                   <div class="assistant-notice-actions">
                                       <button
                                           type="button"
@@ -523,15 +526,14 @@ function AssistantOverlay({ snap, leaving }) {
                                           class="button primary"
                                           onClick=${() => {
                                               closeAssistant();
-                                              openSheet({
-                                                  type: "extension-detail",
-                                                  file: "hush.ts",
-                                                  tab: "installed",
-                                                  origin: "extensions",
-                                              });
+                                              openSheet({ type: "models", focus: "assistant" });
                                           }}
                                       >
-                                          Open Extensions
+                                          ${
+                                              store.state.me?.role === "owner"
+                                                  ? "Set up dictation"
+                                                  : "Open Pocket Models"
+                                          }
                                       </button>
                                   </div>
                               </div>`

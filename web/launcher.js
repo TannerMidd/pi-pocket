@@ -61,6 +61,7 @@ import {
     varsStyle,
 } from "./theme.js";
 import { trustAvailable } from "./trust.js";
+import { moduleDictationAvailable } from "./voice.js";
 import {
     APPLE,
     BOTTOM_SHEETS,
@@ -479,6 +480,21 @@ function actionItems() {
             icon: "mic",
             keys: shortcutKeys().join(" "),
             run: () => openAssistant(),
+        },
+        pipAvailable() &&
+            !moduleDictationAvailable() && {
+                label: "Set up Assistant",
+                detail: "dictation and spoken replies, in Pocket Models",
+                keywords: "assistant voice hush pippen setup dictation",
+                icon: "mic",
+                run: () => openSheet({ type: "models", focus: "assistant" }),
+            },
+        {
+            label: "Pocket Models",
+            detail: "local models on this server",
+            keywords: "hush pippen voice pulse nano lancet guard download setup assistant",
+            icon: "download",
+            run: () => openSheet({ type: "models" }),
         },
         {
             label: "Running now",
