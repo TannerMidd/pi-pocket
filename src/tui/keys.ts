@@ -23,7 +23,8 @@ export type ScreenActionId =
     | "openQueue"
     | "cycleSendMode"
     | "openAttach"
-    | "stopShell";
+    | "stopShell"
+    | "retryFailed";
 
 export type KeyOverrides = Partial<Record<ScreenActionId, readonly string[]>>;
 
@@ -233,6 +234,15 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         key: "Alt+X / /stop-shell",
         short: "stop shell",
         description: "Stop a running ! or !! shell command (separate from stopping Pi)",
+    },
+    {
+        context: "session",
+        action: "retryFailed",
+        match: ["alt+r"],
+        key: "Alt+R / /retry",
+        short: "retry",
+        description:
+            "Retry a failed send, shell, or extension command unchanged (/retry drop clears)",
     },
     {
         context: "session",

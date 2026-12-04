@@ -273,6 +273,7 @@ export class FakePocketClient implements PocketTransport {
     readonly tab = "test-tab-id";
     readonly calls: RecordedCall[] = [];
     readonly streams: ActiveStream[] = [];
+    reloadToken?: () => boolean;
     readonly #handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
     readonly #deferredQueues = new Map<string, Deferred[]>();
     #nextSubmissionId = 1;

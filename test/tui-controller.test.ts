@@ -82,6 +82,8 @@ function makeLiveState(overrides: Partial<LiveState> = {}): LiveState {
         sessionsLoaded: true,
         session: 7,
         view: makeView(),
+        viewPersonId: "u1",
+        authGeneration: 0,
         presence: [
             { id: "u1", name: "Owner", role: "owner", tabs: 1, typing: "pi" },
             { id: "u2", name: "Maya", role: "guest", tabs: 1, typing: "pi" },

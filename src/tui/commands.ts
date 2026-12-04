@@ -84,6 +84,12 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
             source: "builtin",
         },
         {
+            name: "retry",
+            args: "[drop]",
+            description: "Retry a failed send/shell/command unchanged (or /retry drop)",
+            source: "builtin",
+        },
+        {
             name: "view",
             description: "Open full detail view for selected/latest entry",
             source: "builtin",

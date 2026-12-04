@@ -90,6 +90,10 @@ export interface LiveState {
     /** The session asked for, and its view once it came. */
     session: number | undefined;
     view: SessionView | undefined;
+    /** The authenticated person ID (`me.id`) that `view` belongs to (finding 37). */
+    viewPersonId: string | undefined;
+    /** Incremented on every identity loss, credential reload, or switch to another person (finding 37). */
+    authGeneration: number;
     /** Live presence (who is here and typing) for the open session. */
     presence: PresencePerson[];
     /** Running `!`/`!!` shell tasks tracked per session (finding 26). */
@@ -170,6 +174,8 @@ export class Live {
             sessionsLoaded: false,
             session: undefined,
             view: undefined,
+            viewPersonId: undefined,
+            authGeneration: 0,
             presence: [],
             runningShells: [],
             seenAt: new Map(),
@@ -276,6 +282,50 @@ export class Live {
         this.state.seenAt.set(session, this.serverNow());
     }
 
+    /**
+     * True only when this stream is authenticated for a known person and holds a loaded `view` matching both
+     * that person and `sessionId` (findings 37 & 38).
+     */
+    isSessionAuthenticated(sessionId: number | undefined): boolean {
+        const state = this.state;
+
+        return (
+            !state.signIn &&
+            state.me !== undefined &&
+            state.me.id !== "" &&
+            sessionId !== undefined &&
+            state.session === sessionId &&
+            state.view !== undefined &&
+            state.view.id === sessionId &&
+            state.viewPersonId === state.me.id
+        );
+    }
+
+    /** Clear all person-scoped state immediately when identity is lost, reloaded, or changes (findings 18 & 37). */
+    #clearAuthenticatedState(options: { clearModels?: boolean; signIn?: boolean } = {}): void {
+        this.state.me = undefined;
+        this.state.users = [];
+        this.state.folderFavorites = [];
+        this.state.sessions = [];
+        this.state.sessionsLoaded = false;
+        this.state.view = undefined;
+        this.state.viewPersonId = undefined;
+        this.state.presence = [];
+        this.state.runningShells = [];
+        this.state.seenAt.clear();
+        this.state.missing = undefined;
+
+        if (options.clearModels === true) {
+            this.state.models = [];
+        }
+
+        if (options.signIn !== undefined) {
+            this.state.signIn = options.signIn;
+        }
+
+        this.state.authGeneration++;
+    }
+
     /** Show `session` (undefined: only the list): a new connection that names it. */
     open(session: number | undefined): void {
         this.state.session = session;
@@ -288,12 +338,13 @@ export class Live {
 
         if (this.state.view?.id !== session) {
             this.state.view = undefined;
+            this.state.viewPersonId = undefined;
         }
 
         this.#connect();
     }
 
-    /** Explicitly reconnect on demand (and optionally reload saved credentials after a 401; finding 18). */
+    /** Explicitly reconnect on demand (and optionally reload saved credentials after a 401; findings 18 & 37). */
     reconnect(options: { reloadCredentials?: boolean } = {}): void {
         if (this.#stopped) {
             return;
@@ -301,9 +352,12 @@ export class Live {
 
         if (options.reloadCredentials === true) {
             this.client.reloadToken?.();
+            // Finding 37: reloading credentials may switch to a different person; drop all prior identity state now.
+            this.#clearAuthenticatedState({ clearModels: true, signIn: false });
+        } else {
+            this.state.signIn = false;
         }
 
-        this.state.signIn = false;
         this.state.error = undefined;
         this.#retries = 0;
         this.#connect();
@@ -440,13 +494,9 @@ export class Live {
             this.state.error = this.#stalledReason ?? (error as Error).message;
 
             if (error instanceof ApiError && error.status === 401) {
-                // Finding 18: clear sensitive stale views/approvals on auth failure and stop automatic retries.
-                this.state.signIn = true;
-                this.state.view = undefined;
-                this.state.presence = [];
-                this.state.sessions = [];
-                this.state.sessionsLoaded = false;
-                this.state.missing = undefined;
+                // Findings 18 & 37: clear identity and all sensitive stale views/approvals on auth failure
+                // and stop automatic retries.
+                this.#clearAuthenticatedState({ clearModels: true, signIn: true });
             }
         }
 
@@ -496,14 +546,32 @@ export class Live {
 
             case "hello": {
                 const hello = data as {
-                    user: LiveState["me"];
+                    user?: LiveState["me"];
                     users?: { id: string; name: string; role: string }[];
                     models?: ModelSummary[];
                     server?: ServerInfo;
                     folderFavorites?: string[];
                 };
+                const prevId = state.me?.id ?? "";
+                const nextUser =
+                    hello.user !== undefined &&
+                    typeof hello.user.id === "string" &&
+                    hello.user.id !== ""
+                        ? hello.user
+                        : undefined;
+                const nextId = nextUser?.id ?? "";
 
-                state.me = hello.user;
+                // Finding 37: clear all prior identity-scoped views/sessions/drafts on missing identity or person change.
+                if (nextId === "" || (prevId !== "" && prevId !== nextId)) {
+                    this.#clearAuthenticatedState({ clearModels: nextId === "" });
+                }
+
+                state.me = nextUser;
+
+                if (state.view !== undefined && state.viewPersonId !== nextId) {
+                    state.view = undefined;
+                    state.viewPersonId = undefined;
+                }
 
                 if (Array.isArray(hello.users)) {
                     state.users = hello.users;
@@ -576,7 +644,11 @@ export class Live {
             case "view": {
                 const view = data as ViewEvent;
 
-                if (view.conversation.id !== state.session) {
+                if (
+                    view.conversation.id !== state.session ||
+                    state.me === undefined ||
+                    state.me.id === ""
+                ) {
                     return;
                 }
 
@@ -592,6 +664,7 @@ export class Live {
                 const wasReconnecting = state.reconnectAttempt > 0;
 
                 state.view = next;
+                state.viewPersonId = state.me.id;
                 this.#reconcileShells(next, wasReconnecting || view.full);
                 this.#markReady();
                 this.markSeen(next.id);
@@ -604,6 +677,7 @@ export class Live {
                 if (missing.conversationId === state.session) {
                     state.missing = missing.message ?? "That session is not there.";
                     state.view = undefined;
+                    state.viewPersonId = undefined;
                     this.#markReady();
                 }
 

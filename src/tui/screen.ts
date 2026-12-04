@@ -3,7 +3,15 @@
  * together the header, transcript, waiting card, status strip, composer, context-aware footer, session picker,
  * overlays, spinner animation, key router, session controller, actions, and Rex outputs.
  */
-import { ProcessTerminal, type Terminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
+import {
+    isKeyRelease,
+    isKeyRepeat,
+    matchesKey,
+    ProcessTerminal,
+    type Terminal,
+    TuiAltScreen,
+    VStack,
+} from "@earendil-works/pi-tui";
 import { ScreenActions } from "./actions.ts";
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import { PocketAutocompleteProvider } from "./commands.ts";
@@ -96,6 +104,8 @@ export class Screen {
     #previousSession: number | undefined;
     #cardFor: string | undefined;
     #lastPersonId = "";
+    #lastAuthGeneration = 0;
+    #hadAuthenticatedPerson = false;
     #pendingAnchor: { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
     #spinnerTick = 0;
     #spinnerTimer: TimerHandle | undefined;
@@ -669,6 +679,17 @@ export class Screen {
                       },
                   ]
                 : []),
+            ...(this.#composer.pendingRetries().length > 0
+                ? [
+                      {
+                          id: "retry-failed",
+                          key: "r",
+                          label: `Retry failed send (${this.#composer.pendingRetries().length})`,
+                          hint: "Alt+R",
+                          onRun: () => void this.#actions.retryFailed(false),
+                      },
+                  ]
+                : []),
             {
                 id: "queue",
                 key: "u",
@@ -788,6 +809,29 @@ export class Screen {
     }
 
     #key(data: string): { consume?: boolean } | undefined {
+        // Findings 37 & 38: refuse plain Enter before an authenticated view matches both person and session,
+        // without clearing the editor or locking it.
+        if (
+            !isKeyRelease(data) &&
+            !isKeyRepeat(data) &&
+            this.#mode === "session" &&
+            !this.overlays.open &&
+            this.#currentFocus() === "composer" &&
+            !this.#composer.isShowingAutocomplete() &&
+            matchesKey(data, "enter") &&
+            !this.#composer.isSending() &&
+            !this.#live.isSessionAuthenticated(this.#live.state.session)
+        ) {
+            this.tui.flash(
+                this.#live.state.signIn
+                    ? "Sign in again before sending (press r after logging in)."
+                    : "Waiting for authenticated session view…",
+            );
+            this.tui.requestRender();
+
+            return { consume: true };
+        }
+
         return routeScreenKey(data, {
             mode: this.#mode,
             overlayOpen: this.overlays.open,
@@ -900,6 +944,7 @@ export class Screen {
             },
             stopRun: () => void this.#actions.stopRun(),
             stopShell: () => void this.#actions.stopShell(),
+            retryFailed: () => void this.#actions.retryFailed(),
         });
     }
 
@@ -937,6 +982,31 @@ export class Screen {
         }
     }
 
+    /**
+     * Immediately clear all person-scoped drafts, overlays, approvals, transcript rows, and caches whenever
+     * authentication is lost, credentials reload, or `hello` identifies a different person (findings 18 & 37).
+     */
+    #resetSensitiveSurfacesForIdentityChange(): void {
+        this.overlays.closeAll();
+        this.#composer.clearAllSlots();
+        this.#composer.setSubmitAllowed(false);
+        this.#card.clearSecrets();
+        this.#card.showAll([]);
+        this.#cardFor = undefined;
+        this.#transcript.resetSessionState();
+        this.#transcript.setParts([], []);
+        this.#sessions.resetIdentityState();
+        this.#pendingAnchor = undefined;
+
+        if (this.#mode === "picker") {
+            this.#picker.sessions = [];
+            this.#picker.loaded = false;
+            this.tui.setFocus(this.#picker);
+        } else {
+            this.tui.setFocus(this.#composer.editor);
+        }
+    }
+
     /** Draw what `Live` has now, and tell the terminal. */
     #changed(): void {
         const state = this.#live.state;
@@ -947,17 +1017,40 @@ export class Screen {
         this.#lastChangedOrder = view?.order;
 
         const personId = state.me?.id ?? "";
+        const authChanged = state.authGeneration !== this.#lastAuthGeneration;
+        const identityChanged =
+            authChanged || (this.#lastPersonId !== "" && personId !== this.#lastPersonId);
 
-        if (personId !== "" && this.#lastPersonId === "" && state.session !== undefined) {
-            this.#composer.rekeySession(
-                this.#draftKey(state.session, ""),
-                this.#draftKey(state.session, personId),
-            );
-        }
-
-        if (personId !== "") {
+        if (identityChanged) {
+            this.#lastAuthGeneration = state.authGeneration;
             this.#lastPersonId = personId;
+
+            if (personId !== "") {
+                this.#hadAuthenticatedPerson = true;
+            }
+
+            this.#resetSensitiveSurfacesForIdentityChange();
+        } else if (personId !== "" && this.#lastPersonId === "") {
+            // Only rekey pre-hello typing on the very first startup identity; never carry unauthenticated typing
+            // across a post-401/reauth identity transition (findings 37 & 38).
+            if (!this.#hadAuthenticatedPerson && state.session !== undefined) {
+                this.#composer.rekeySession(
+                    this.#draftKey(state.session, ""),
+                    this.#draftKey(state.session, personId),
+                );
+            } else {
+                this.#composer.clearAllSlots();
+            }
+
+            this.#lastPersonId = personId;
+            this.#hadAuthenticatedPerson = true;
         }
+
+        if (state.session !== undefined) {
+            this.#composer.selectSession(this.#draftKey(state.session, personId));
+        }
+
+        this.#composer.setSubmitAllowed(this.#live.isSessionAuthenticated(state.session));
 
         this.#header.update(this.#mode, state);
         this.#refreshStatusStrip();

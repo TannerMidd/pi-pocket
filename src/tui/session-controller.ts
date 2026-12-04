@@ -220,6 +220,17 @@ export class SessionController {
         this.#clock = clock;
     }
 
+    /** Clear all person/session-scoped caches and scroll memory on identity loss or change (finding 37). */
+    resetIdentityState(): void {
+        this.#scrollPositions.clear();
+        this.#pendingScrollRestore = undefined;
+        this.#promptsCache = undefined;
+        this.#filesCache = undefined;
+        this.#loadingEarlierSession = undefined;
+        this.#typingActive = false;
+        this.#lastTypingSent = 0;
+    }
+
     /** Save the active session's scroll position and entry reading anchor before switching away. */
     saveScrollPosition(): void {
         const current = this.#live.state.session;

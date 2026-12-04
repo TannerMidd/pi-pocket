@@ -90,15 +90,16 @@ export type PocketTransport = Pick<
 };
 
 /**
- * Validate that a send/command response carries the expected server receipt key (finding 14, matching `web/actions.js`).
- * Missing receipts throw `ApiError(0, ...)` (outcome unknown) so retries preserve the same `requestId`.
+ * Validate that a send/command response carries a valid numeric server receipt key (finding 14, matching `web/actions.js`).
+ * Missing, null, or non-numeric receipts throw `ApiError(0, ...)` (outcome unknown) so retries preserve `requestId`.
  */
 function requireReceipt<T>(answer: unknown, key: string): T {
-    if (
-        answer === null ||
-        typeof answer !== "object" ||
-        (answer as Record<string, unknown>)[key] === undefined
-    ) {
+    const value =
+        answer !== null && typeof answer === "object"
+            ? (answer as Record<string, unknown>)[key]
+            : undefined;
+
+    if (typeof value !== "number" || !Number.isFinite(value)) {
         throw new ApiError(0, "The answer could not be read. Send it again: it goes once.");
     }
 
@@ -151,6 +152,7 @@ export class PocketClient {
     /** Call `/api/<path>`: a GET without `body`, a POST with one. Throws `ApiError` with the server's message. */
     async api<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
         let response: Response;
+        let text: string;
 
         try {
             response = await fetch(`${this.base}/api/${path}`, {
@@ -161,6 +163,7 @@ export class PocketClient {
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                 ...(signal === undefined ? {} : { signal }),
             });
+            text = await response.text();
         } catch (error) {
             if ((error as Error).name === "AbortError") {
                 throw error;
@@ -169,7 +172,6 @@ export class PocketClient {
             throw new ApiError(0, `Cannot reach ${this.base}.`);
         }
 
-        const text = await response.text();
         let data: unknown = {};
         let parseFailed = false;
 
@@ -494,6 +496,7 @@ export class PocketClient {
         signal?: AbortSignal,
     ): Promise<UploadedAttachment> {
         let response: Response;
+        let text: string;
 
         try {
             response = await fetch(
@@ -505,6 +508,7 @@ export class PocketClient {
                     ...(signal === undefined ? {} : { signal }),
                 },
             );
+            text = await response.text();
         } catch (error) {
             if ((error as Error).name === "AbortError") {
                 throw error;
@@ -513,7 +517,6 @@ export class PocketClient {
             throw new ApiError(0, `Cannot reach ${this.base}.`);
         }
 
-        const text = await response.text();
         let data: unknown = {};
         let parseFailed = false;
 

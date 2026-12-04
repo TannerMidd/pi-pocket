@@ -105,6 +105,7 @@ export interface KeyRouteContext {
     clearTranscriptSelection(): void;
     stopRun(): void;
     stopShell?(): void;
+    retryFailed?(): void;
 }
 
 function runAction(action: ScreenActionId, ctx: KeyRouteContext): void {
@@ -178,6 +179,10 @@ function runAction(action: ScreenActionId, ctx: KeyRouteContext): void {
 
         case "stopShell":
             ctx.stopShell?.();
+            break;
+
+        case "retryFailed":
+            ctx.retryFailed?.();
             break;
     }
 }

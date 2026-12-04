@@ -130,7 +130,52 @@ export interface RunningShellBadge {
     context: boolean;
 }
 
+/**
+ * Immutable failed operation preserved across retries (findings 14 & 39): never merged with unrelated typing,
+ * always retaining its original operation kind, request ID, send mode, and attachments.
+ */
+export type FailedOperation =
+    | {
+          readonly kind: "submit";
+          readonly sessionId: number;
+          readonly text: string;
+          readonly mode?: SendMode;
+          readonly attachments: readonly UploadedAttachment[];
+          readonly requestId: string;
+          readonly uncertain: boolean;
+          readonly error: string;
+      }
+    | {
+          readonly kind: "shell";
+          readonly sessionId: number;
+          readonly rawInput: string;
+          readonly command: string;
+          readonly context: boolean;
+          readonly requestId: string;
+          readonly uncertain: boolean;
+          readonly error: string;
+      }
+    | {
+          readonly kind: "extension";
+          readonly sessionId: number;
+          readonly rawInput: string;
+          readonly commandName: string;
+          readonly commandId: string;
+          readonly args: string;
+          readonly requestId: string;
+          readonly uncertain: boolean;
+          readonly error: string;
+      };
+
+/** Stable per-session composer slot object that survives key rekeying (findings 38 & 44). */
+export interface DraftSlotHandle {
+    readonly editor: Editor;
+    readonly disposed: boolean;
+}
+
 interface SessionDraftSlot {
+    key: string;
+    disposed: boolean;
     editor: Editor;
     attachments: UploadedAttachment[];
     pendingUploads: PendingUpload[];
@@ -139,6 +184,8 @@ interface SessionDraftSlot {
     revision: number;
     seededHistory: boolean;
     pendingRequest: { fingerprint: string; requestId: string } | undefined;
+    pendingRetries: FailedOperation[];
+    editorRetry: { op: FailedOperation; revision: number } | undefined;
 }
 
 /** Stable `Component & Focusable` facade forwarding to whichever session's `Editor` is currently active. */
@@ -206,7 +253,9 @@ export class Composer {
     readonly #slots = new Map<string, SessionDraftSlot>();
     #autocompleteProvider: AutocompleteProvider | undefined;
     #activeKey = DEFAULT_DRAFT_KEY;
+    #activeSlot: SessionDraftSlot;
     #busy = false;
+    #submitAllowed = false;
     #runningShells: RunningShellBadge[] = [];
     #suppressRevision = false;
 
@@ -216,7 +265,12 @@ export class Composer {
         this.#onSubmit = onSubmit;
         const initial = this.#getOrCreateSlot(DEFAULT_DRAFT_KEY);
 
+        this.#activeSlot = initial;
         this.editor = new EditorSlot(initial.editor);
+    }
+
+    #syncSubmitLock(slot: SessionDraftSlot): void {
+        slot.editor.disableSubmit = slot.sending || !this.#submitAllowed;
     }
 
     #getOrCreateSlot(key: string): SessionDraftSlot {
@@ -236,6 +290,8 @@ export class Composer {
         }
 
         slot = {
+            key,
+            disposed: false,
             editor,
             attachments: [],
             pendingUploads: [],
@@ -244,18 +300,33 @@ export class Composer {
             revision: 0,
             seededHistory: false,
             pendingRequest: undefined,
+            pendingRetries: [],
+            editorRetry: undefined,
         };
+
+        this.#syncSubmitLock(slot);
 
         const capturedSlot = slot;
 
         editor.onSubmit = (text) => this.#onSubmit(text);
 
         editor.onChange = (text) => {
-            if (!this.#suppressRevision) {
-                capturedSlot.revision++;
+            if (capturedSlot.disposed) {
+                return;
             }
 
-            if (key === this.#activeKey) {
+            if (!this.#suppressRevision) {
+                capturedSlot.revision++;
+
+                // Editor.submitValue() emits onChange("") synchronously right before onSubmit(text);
+                // keep editorRetry across that empty transition, and clear it on any non-empty user edit.
+                if (text !== "") {
+                    capturedSlot.editorRetry = undefined;
+                }
+            }
+
+            // Finding 44: compare stable slot identity rather than the creation key, so typing indicators survive rekey.
+            if (capturedSlot === this.#activeSlot) {
                 this.editor.onChange?.(text);
             }
         };
@@ -266,29 +337,94 @@ export class Composer {
     }
 
     get #active(): SessionDraftSlot {
-        return this.#getOrCreateSlot(this.#activeKey);
+        return this.#activeSlot;
     }
 
     get activeKey(): string {
         return this.#activeKey;
     }
 
+    /** Stable handle for the currently active or named session slot (survives `rekeySession`; finding 38). */
+    slotFor(key: string = this.#activeKey): DraftSlotHandle {
+        return this.#getOrCreateSlot(key);
+    }
+
+    /** False once an identity change cleared and retired `slot` (finding 37). */
+    isSlotAlive(slot: DraftSlotHandle): boolean {
+        return !(slot as SessionDraftSlot).disposed;
+    }
+
+    /** Enable or disable editor submission based on authenticated view readiness (findings 37 & 38). */
+    setSubmitAllowed(allowed: boolean): void {
+        if (this.#submitAllowed === allowed) {
+            return;
+        }
+
+        this.#submitAllowed = allowed;
+
+        for (const slot of this.#slots.values()) {
+            this.#syncSubmitLock(slot);
+        }
+    }
+
     /** Switch composer state (editor, undo stack, ↑ history, chips, and send lock) to `key`. */
     selectSession(key: string): void {
-        if (this.#activeKey === key) {
+        if (this.#activeKey === key && !this.#activeSlot.disposed) {
+            this.#syncSubmitLock(this.#activeSlot);
+
             return;
         }
 
         this.#activeKey = key;
         const slot = this.#getOrCreateSlot(key);
 
+        this.#activeSlot = slot;
+        this.#syncSubmitLock(slot);
         this.editor.switchTo(slot.editor);
         this.#refreshChips();
     }
 
     /**
-     * If a session opened before `hello` provided the person's id, re-key its temporary slot so edits aren't lost
-     * when the person id arrives.
+     * Immediately clear all draft slots, attachments, pending uploads, and retries on identity loss or change
+     * (finding 37). Retired slots stay marked `disposed` so in-flight responses can never resurrect prior-user drafts.
+     */
+    clearAllSlots(): void {
+        for (const slot of this.#slots.values()) {
+            slot.disposed = true;
+
+            for (const upload of slot.pendingUploads) {
+                upload.abort();
+            }
+
+            slot.pendingUploads = [];
+            slot.attachments = [];
+            slot.pendingRetries = [];
+            slot.editorRetry = undefined;
+            slot.pendingRequest = undefined;
+            slot.sending = false;
+            this.#suppressRevision = true;
+
+            try {
+                slot.editor.setText("");
+            } finally {
+                this.#suppressRevision = false;
+            }
+        }
+
+        this.#slots.clear();
+        this.#activeKey = DEFAULT_DRAFT_KEY;
+        const fresh = this.#getOrCreateSlot(DEFAULT_DRAFT_KEY);
+
+        this.#activeSlot = fresh;
+        this.#runningShells = [];
+        this.queue.items = [];
+        this.editor.switchTo(fresh.editor);
+        this.#refreshChips();
+    }
+
+    /**
+     * If a session opened before the first `hello` provided the person's id, re-key its temporary slot in place so
+     * edits, typing indicators, and any in-flight operations keep the exact same slot object (findings 38 & 44).
      */
     rekeySession(oldKey: string, newKey: string): void {
         if (oldKey === newKey) {
@@ -306,10 +442,12 @@ export class Composer {
         }
 
         this.#slots.delete(oldKey);
+        existingOld.key = newKey;
         this.#slots.set(newKey, existingOld);
 
-        if (this.#activeKey === oldKey) {
+        if (this.#activeKey === oldKey || this.#activeSlot === existingOld) {
             this.#activeKey = newKey;
+            this.#activeSlot = existingOld;
         }
     }
 
@@ -450,14 +588,259 @@ export class Composer {
 
     /** Lock or unlock submission for a specific session (finding 7: rejects Enter before Editor clears text). */
     setSending(key: string, sending: boolean): void {
-        const slot = this.#getOrCreateSlot(key);
+        this.setSlotSending(this.#getOrCreateSlot(key), sending);
+    }
+
+    /** Lock or unlock submission on a stable slot handle (finding 38: survives rekey without stranding the lock). */
+    setSlotSending(handle: DraftSlotHandle, sending: boolean): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return;
+        }
 
         slot.sending = sending;
-        slot.editor.disableSubmit = sending;
+        this.#syncSubmitLock(slot);
 
-        if (key === this.#activeKey) {
+        if (slot === this.#activeSlot) {
             this.#refreshChips();
         }
+    }
+
+    isSlotSending(handle: DraftSlotHandle): boolean {
+        return (handle as SessionDraftSlot).sending;
+    }
+
+    slotAttachments(handle: DraftSlotHandle): readonly UploadedAttachment[] {
+        return (handle as SessionDraftSlot).attachments;
+    }
+
+    slotSendMode(handle: DraftSlotHandle): SendMode {
+        return (handle as SessionDraftSlot).sendMode;
+    }
+
+    setSlotSendMode(handle: DraftSlotHandle, mode: SendMode): SendMode {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return mode;
+        }
+
+        slot.sendMode = mode;
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return mode;
+    }
+
+    slotHasPendingUploads(handle: DraftSlotHandle): boolean {
+        return (handle as SessionDraftSlot).pendingUploads.length > 0;
+    }
+
+    addToSlotHistory(handle: DraftSlotHandle, text: string): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (!slot.disposed) {
+            slot.editor.addToHistory(text);
+        }
+    }
+
+    setSlotText(handle: DraftSlotHandle, text: string): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return;
+        }
+
+        this.#suppressRevision = true;
+
+        try {
+            slot.editor.setText(text);
+        } finally {
+            this.#suppressRevision = false;
+        }
+    }
+
+    clearSlotAttachments(handle: DraftSlotHandle): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed || slot.attachments.length === 0) {
+            return;
+        }
+
+        slot.attachments = [];
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+    }
+
+    /**
+     * Record a failed send/shell/extension operation on `handle` (findings 14 & 39).
+     * - If the editor is currently empty (and, for `submit`, has no newly added attachments) and no queued retry
+     *   exists, places the text back into the editor and binds an immutable `editorRetry` when `op.uncertain` is true
+     *   so pressing Enter unchanged replays the exact operation, mode, attachments, and `requestId`.
+     * - Otherwise keeps `op` strictly as a separate immutable retry item in `pendingRetries`, NEVER merging a failed
+     *   shell/extension command or submission into the person's new typing.
+     */
+    recordFailedOperation(
+        handle: DraftSlotHandle,
+        op: FailedOperation,
+        options: { restoreToEditorIfEmpty?: boolean } = {},
+    ): "editor" | "queued" {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return "queued";
+        }
+
+        const editorEmpty = slot.editor.getText().trim() === "";
+        const noNewAttachments = op.kind !== "submit" || slot.attachments.length === 0;
+        const canRestoreToEditor =
+            (options.restoreToEditorIfEmpty ?? true) &&
+            editorEmpty &&
+            noNewAttachments &&
+            slot.pendingRetries.length === 0;
+
+        if (canRestoreToEditor) {
+            const text = op.kind === "submit" ? op.text : op.rawInput;
+
+            this.#suppressRevision = true;
+
+            try {
+                slot.editor.setText(text);
+            } finally {
+                this.#suppressRevision = false;
+            }
+
+            if (op.kind === "submit") {
+                slot.attachments = [...op.attachments];
+            }
+
+            slot.editorRetry = op.uncertain ? { op, revision: slot.revision } : undefined;
+
+            if (slot === this.#activeSlot) {
+                this.#refreshChips();
+            }
+
+            return "editor";
+        }
+
+        slot.pendingRetries = [...slot.pendingRetries, op];
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return "queued";
+    }
+
+    /**
+     * Return and clear the immutable failed operation mirrored in `handle`'s editor when `submittedText` and
+     * `attachments` still match it verbatim (finding 14: preserves exact mode, attachments, and `requestId` even
+     * if Pi's busy/idle state changed before the retry).
+     */
+    takeMatchingEditorRetry(
+        handle: DraftSlotHandle,
+        submittedText: string,
+        attachments: readonly UploadedAttachment[],
+    ): FailedOperation | undefined {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed || slot.editorRetry === undefined) {
+            return undefined;
+        }
+
+        const op = slot.editorRetry.op;
+
+        slot.editorRetry = undefined;
+
+        const expectedText = op.kind === "submit" ? op.text : op.rawInput;
+
+        if (submittedText !== expectedText) {
+            return undefined;
+        }
+
+        if (op.kind === "submit") {
+            if (attachments.length !== op.attachments.length) {
+                return undefined;
+            }
+
+            for (let i = 0; i < attachments.length; i++) {
+                const a = attachments[i]!;
+                const b = op.attachments[i]!;
+
+                if ((a.id || a.path) !== (b.id || b.path)) {
+                    return undefined;
+                }
+            }
+        }
+
+        return op;
+    }
+
+    clearEditorRetry(handle: DraftSlotHandle): void {
+        (handle as SessionDraftSlot).editorRetry = undefined;
+    }
+
+    /** Pending separate failed operations queued for retry on `handle` (defaults to active slot). */
+    pendingRetries(handle: DraftSlotHandle = this.#activeSlot): readonly FailedOperation[] {
+        return (handle as SessionDraftSlot).pendingRetries;
+    }
+
+    /** Remove and return the oldest separate failed operation on `handle`. */
+    takePendingRetry(handle: DraftSlotHandle = this.#activeSlot): FailedOperation | undefined {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed || slot.pendingRetries.length === 0) {
+            return undefined;
+        }
+
+        const [first, ...rest] = slot.pendingRetries;
+
+        slot.pendingRetries = rest;
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return first;
+    }
+
+    /** Put a failed retry back at the front of `handle`'s retry queue without touching the editor. */
+    restorePendingRetry(handle: DraftSlotHandle, op: FailedOperation): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return;
+        }
+
+        slot.pendingRetries = [op, ...slot.pendingRetries];
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+    }
+
+    /** Discard all queued separate failed operations on `handle`. */
+    dropPendingRetries(handle: DraftSlotHandle = this.#activeSlot): number {
+        const slot = handle as SessionDraftSlot;
+        const count = slot.pendingRetries.length;
+
+        if (count === 0 && slot.editorRetry === undefined) {
+            return 0;
+        }
+
+        slot.pendingRetries = [];
+        slot.editorRetry = undefined;
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return count;
     }
 
     get attachments(): readonly UploadedAttachment[] {
@@ -474,6 +857,7 @@ export class Composer {
 
         slot.attachments = [...slot.attachments, attachment];
         slot.revision++;
+        slot.editorRetry = undefined;
 
         if (key === this.#activeKey) {
             this.#refreshChips();
@@ -487,6 +871,7 @@ export class Composer {
         const slot = this.#getOrCreateSlot(key);
 
         slot.attachments = [...attachments];
+        slot.editorRetry = undefined;
 
         if (key === this.#activeKey) {
             this.#refreshChips();
@@ -504,6 +889,7 @@ export class Composer {
 
         slot.attachments = slot.attachments.slice(0, -1);
         slot.revision++;
+        slot.editorRetry = undefined;
         this.#refreshChips();
 
         return removed;
@@ -517,6 +903,7 @@ export class Composer {
         }
 
         slot.attachments = [];
+        slot.editorRetry = undefined;
 
         if (key === this.#activeKey) {
             this.#refreshChips();
@@ -593,6 +980,36 @@ export class Composer {
                 contPrefix: "  ",
                 text: `${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`,
             });
+        }
+
+        if (slot.pendingRetries.length > 0) {
+            for (const op of slot.pendingRetries) {
+                const rawLabel =
+                    op.kind === "shell" || op.kind === "extension"
+                        ? op.rawInput
+                        : op.text !== ""
+                          ? op.text
+                          : `(${op.attachments.length} attachment${op.attachments.length === 1 ? "" : "s"})`;
+                const preview = sanitizeLine(rawLabel.replace(/\s+/g, " "));
+                const kindTag =
+                    op.kind === "shell"
+                        ? "failed shell"
+                        : op.kind === "extension"
+                          ? "failed cmd"
+                          : "failed send";
+                const attSuffix =
+                    op.kind === "submit" && op.attachments.length > 0
+                        ? ` [+${op.attachments.length} file${op.attachments.length === 1 ? "" : "s"}]`
+                        : "";
+
+                items.push({
+                    firstPrefix: "  ",
+                    contPrefix: "    ",
+                    text: `${theme.danger(`⚠ ${kindTag}:`)} ${theme.bold(preview)}${theme.faint(`${attSuffix} (Alt+R or /retry · /retry drop)`)}`,
+                    narrowText: `${theme.danger("⚠ retry:")} ${preview} ${theme.faint("(/retry)")}`,
+                    narrowThreshold: 52,
+                });
+            }
         }
 
         if (slot.pendingUploads.length > 0) {
