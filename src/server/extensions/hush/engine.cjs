@@ -7,9 +7,10 @@
  * straight from the model folder; older un-optimized bundles cache their optimized graphs and tokenizer table in the
  * cache folder once per machine.
  *
- * Requests: `{ id, op: "open", stream }`, `{ id, op: "audio", stream, pcm }` (16 kHz mono signed 16-bit PCM, base64),
- * `{ id, op: "close", stream }`. Answers: `{ id, final: string[], partial: string }`, or `{ id, error }`. The first
- * line out is `{ ready: true }` once the model is loaded, or `{ fatal }`.
+ * Requests: `{ id, op: "open", stream, bias }` (`bias: false` decodes without the term bias of `terms.json`),
+ * `{ id, op: "audio", stream, pcm }` (16 kHz mono signed 16-bit PCM, base64), `{ id, op: "close", stream }`.
+ * Answers: `{ id, final: string[], partial: string }`, or `{ id, error }`. The first line out is `{ ready: true }` once
+ * the model is loaded, or `{ fatal }`.
  *
  * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
  *
@@ -58,6 +59,22 @@ const MAX_DECODE_TOKENS = 256;
 const MIN_DECODE_TOKENS = 12;
 const DECODE_TOKENS_PER_SECOND = 9;
 
+/**
+ * Term biasing: a shallow-fusion bonus to the logits of in-house terms (`terms.json`) in greedy decoding. A term's
+ * first token gets `start` (only the rare first tokens the list names), a token that continues a started term gets
+ * `continue`, and a bonus counts only for a token within `window` of the best logit, or `confusableWindow` for a
+ * token that only terms that are also everyday words reach ("neon", "pip"). A start that the next step cannot
+ * continue (no token of the term within `lookahead` of that step's best logit, or `confusableWindow`) is dropped: one
+ * extra decoder step, which the next step reuses when the start stays.
+ */
+const TERM_BIAS = Object.freeze({
+    start: 1.5,
+    continue: 2.5,
+    window: 5,
+    lookahead: 2,
+    confusableWindow: 1.5,
+});
+
 /** The level of the graph optimization each model gets once, before it is cached: it emits only portable CPU ops. */
 const CACHE_OPTIMIZATION = "extended";
 /** The form of the tokenizer's cached table: a change of it makes the table again. */
@@ -74,6 +91,8 @@ let vadSession;
 let encoderSession;
 let decoderSession;
 let tokenizer;
+/** The term bias of `terms.json`, from `loadTermBias`: a dictation opened with `bias: false` goes without. */
+let termBias;
 let numLayers = 8;
 let numHeads = 8;
 let headDim = 52;
@@ -305,6 +324,172 @@ function hasRepetitionLoop(tokens) {
     return 0;
 }
 
+/**
+ * Build the term trie from `[{ ids, confusable? }]` and the term-start ids. A node is `plain` when a term that is not
+ * an everyday word (`confusable` false) runs through it: a token only confusable terms reach gets its bonus only
+ * within `confusableWindow` of the best logit, so an everyday word such as "neon" or "pip" keeps its own case.
+ */
+function createBias(terms, startIds, options = {}) {
+    const root = new Map();
+    let depth = 0;
+
+    for (const term of terms) {
+        let children = root;
+
+        depth = Math.max(depth, term.ids.length);
+
+        for (const id of term.ids) {
+            let node = children.get(id);
+
+            if (node === undefined) {
+                node = { next: new Map(), plain: false };
+                children.set(id, node);
+            }
+
+            node.plain ||= term.confusable !== true;
+            children = node.next;
+        }
+    }
+
+    return {
+        ...TERM_BIAS,
+        ...options,
+        root,
+        depth,
+        starts: startIds.filter((id) => root.has(id)),
+        everyday: everydayRules(options.everyday),
+    };
+}
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The rules for terms that are also everyday words, from `[{ text, word, before }]`: the term written as `text` and
+ * followed by one of the words in `before` is the everyday word ("PiP install" is "pip install").
+ */
+function everydayRules(list) {
+    const rules = [];
+
+    for (const rule of Array.isArray(list) ? list : []) {
+        const before = Array.isArray(rule?.before)
+            ? rule.before.filter(
+                  (word) => typeof word === "string" && /^[\p{L}\p{N}]+$/u.test(word),
+              )
+            : [];
+
+        if (
+            typeof rule?.text === "string" &&
+            rule.text !== "" &&
+            typeof rule.word === "string" &&
+            rule.word !== "" &&
+            before.length > 0
+        ) {
+            rules.push({
+                pattern: new RegExp(
+                    `(?<![\\p{L}\\p{N}_])${escapeRegExp(rule.text)}(?= (?:${before.join("|")})(?![\\p{L}\\p{N}_]))`,
+                    "gu",
+                ),
+                word: rule.word,
+            });
+        }
+    }
+
+    return rules;
+}
+
+/** `text` with each term in its everyday use written as the everyday word, with a capital where a sentence starts. */
+function everyday(bias, text) {
+    let out = text;
+
+    for (const { pattern, word } of bias.everyday) {
+        out = out.replace(pattern, (_, at, whole) =>
+            /^\s*$|[.?!]\s+$/.test(whole.slice(0, at))
+                ? word[0].toUpperCase() + word.slice(1)
+                : word,
+        );
+    }
+
+    return out;
+}
+
+/**
+ * The token biasing picks after `tokens`, given this step's logits and their best: `{ id, ahead }`, where `ahead`
+ * holds the trie nodes that continue a new start, by token (for the lookahead), and is empty for a continuation, the
+ * best itself, or a start that begins no longer term. A start that is a whole term but also begins a longer one
+ * ("GitHub", "GitHub's") must pass the lookahead too: without it, "git diff" became "GitHub diff" in Hush Bench.
+ */
+function biasPick(bias, logits, bestId, bestVal, tokens) {
+    const { root } = bias;
+    const n = tokens.length;
+    let id = bestId;
+    let val = bestVal;
+    let start = false;
+
+    /** Take `candidate` when its logit is within its window of the best and its bonus lifts it above the pick. */
+    const consider = (candidate, node, value, isStart) => {
+        const logit = logits[candidate];
+
+        if (
+            logit >= bestVal - (node.plain ? bias.window : bias.confusableWindow) &&
+            logit + value > val
+        ) {
+            val = logit + value;
+            id = candidate;
+            start = isStart;
+        }
+    };
+
+    for (const candidate of bias.starts) {
+        consider(candidate, root.get(candidate), bias.start, true);
+    }
+
+    // Each suffix of the tokens that is a path of the trie: the tokens that continue it.
+    for (let from = Math.max(0, n - bias.depth); from < n; from++) {
+        let children = root;
+
+        for (let at = from; at < n && children !== undefined; at++) {
+            children = children.get(tokens[at])?.next;
+        }
+
+        for (const [candidate, node] of children ?? NO_NODES) {
+            consider(candidate, node, bias.continue, false);
+        }
+    }
+
+    return { id, ahead: id !== bestId && start ? root.get(id).next : NO_NODES };
+}
+
+const NO_NODES = new Map();
+
+/** Whether the step after a start can continue its term: a node of `ahead` close enough to that step's best logit. */
+function continues(bias, logits, ahead) {
+    let best = -Infinity;
+
+    for (let i = 0; i < logits.length; i++) {
+        if (logits[i] > best) {
+            best = logits[i];
+        }
+    }
+
+    for (const [id, node] of ahead) {
+        if (
+            logits[id] >=
+            best - Math.min(bias.lookahead, node.plain ? Infinity : bias.confusableWindow)
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/** Dispose each tensor of a decoder step's output. */
+function disposeStep(out) {
+    for (const tensor of Object.values(out)) {
+        dispose(tensor);
+    }
+}
+
 /** Infer decoder KV dimensions from the merged decoder's input metadata so Tiny and Base both work cleanly. */
 function readDecoderShape(session) {
     const inputs = session.inputNames ?? [];
@@ -349,7 +534,8 @@ function readDecoderShape(session) {
     noHiddenTensor = new ort.Tensor("float32", new Float32Array(0), [1, 0, numHeads * headDim]);
 }
 
-async function recognise(samples) {
+/** Recognise one phrase; `bias` (from `createBias`) boosts the terms it holds, and none decodes greedily. */
+async function recognise(samples, bias) {
     if (samples.length < RATE / 10) {
         return "";
     }
@@ -397,21 +583,34 @@ async function recognise(samples) {
 
         const tokens = [];
         let nextId = BOS_TOKEN_ID;
+        /** The decoder's output for `nextId`, when the lookahead of a term's start ran it already. */
+        let ahead;
+
+        /** One decoder step: `id` after the decoder's keys and values in `from` (each `present.*` output). */
+        const run = async (id, from) => {
+            const inputIds = new ort.Tensor("int64", BigInt64Array.from([BigInt(id)]), [1, 1]);
+            const feeds = { input_ids: inputIds, ...past };
+
+            if (from !== undefined) {
+                for (let i = 0; i < numLayers; i++) {
+                    feeds[`past_key_values.${i}.decoder.key`] = from[`present.${i}.decoder.key`];
+                    feeds[`past_key_values.${i}.decoder.value`] =
+                        from[`present.${i}.decoder.value`];
+                }
+            }
+
+            try {
+                return await decoderSession.run(feeds);
+            } finally {
+                dispose(inputIds);
+            }
+        };
 
         try {
             for (let step = 0; step < maxTokens; step++) {
-                const inputIds = new ort.Tensor(
-                    "int64",
-                    BigInt64Array.from([BigInt(nextId)]),
-                    [1, 1],
-                );
-                let out;
+                const out = ahead ?? (await run(nextId));
 
-                try {
-                    out = await decoderSession.run({ input_ids: inputIds, ...past });
-                } finally {
-                    dispose(inputIds);
-                }
+                ahead = undefined;
 
                 const logits = out.logits.data;
                 let bestId = 0;
@@ -421,6 +620,32 @@ async function recognise(samples) {
                     if (logits[i] > bestVal) {
                         bestVal = logits[i];
                         bestId = i;
+                    }
+                }
+
+                if (bias) {
+                    const pick = biasPick(bias, logits, bestId, bestVal, tokens);
+
+                    if (pick.ahead.size === 0) {
+                        bestId = pick.id;
+                    } else {
+                        let next;
+
+                        try {
+                            next = await run(pick.id, out);
+                        } catch (error) {
+                            // This step's output is in neither `past` nor `ahead` yet.
+                            disposeStep(out);
+
+                            throw error;
+                        }
+
+                        if (continues(bias, next.logits.data, pick.ahead)) {
+                            ahead = next;
+                            bestId = pick.id;
+                        } else {
+                            disposeStep(next);
+                        }
                     }
                 }
 
@@ -462,6 +687,10 @@ async function recognise(samples) {
                 }
             }
         } finally {
+            if (ahead !== undefined) {
+                disposeStep(ahead);
+            }
+
             for (const tensor of Object.values(past)) {
                 if (tensor !== emptyKv) {
                     dispose(tensor);
@@ -475,7 +704,9 @@ async function recognise(samples) {
             return "";
         }
 
-        return tokenizer.decode(tokens).trim();
+        const text = tokenizer.decode(tokens).trim();
+
+        return bias ? everyday(bias, text) : text;
     }
 
     let hidden = encOut.last_hidden_state;
@@ -489,28 +720,67 @@ async function recognise(samples) {
 
     const tokens = [];
     let nextId = BOS_TOKEN_ID;
+    /** The decoder's output for `nextId`, when the lookahead of a term's start ran it already. */
+    let ahead;
+
+    /** The step after the first, for `id` after the keys and values in `from` (the outputs of step `step`). */
+    const runAhead = async (id, from, step) => {
+        const inputIds = new ort.Tensor("int64", BigInt64Array.from([BigInt(id)]), [1, 1]);
+        const feeds = {
+            input_ids: inputIds,
+            encoder_hidden_states: noHiddenTensor,
+            use_cache_branch: trueTensor,
+            ...past,
+        };
+
+        for (let i = 0; i < numLayers; i++) {
+            feeds[`past_key_values.${i}.decoder.key`] = from[`present.${i}.decoder.key`];
+            feeds[`past_key_values.${i}.decoder.value`] = from[`present.${i}.decoder.value`];
+
+            if (step === 0) {
+                feeds[`past_key_values.${i}.encoder.key`] = from[`present.${i}.encoder.key`];
+                feeds[`past_key_values.${i}.encoder.value`] = from[`present.${i}.encoder.value`];
+            }
+        }
+
+        try {
+            return await decoderSession.run(feeds, laterStepFetches);
+        } finally {
+            dispose(inputIds);
+        }
+    };
 
     try {
         for (let step = 0; step < maxTokens; step++) {
-            const inputIds = new ort.Tensor("int64", BigInt64Array.from([BigInt(nextId)]), [1, 1]);
-            let out;
+            let out = ahead;
 
-            try {
-                // The first step computes the encoder's keys and values from `hidden`; the later steps reuse them, so
-                // they get an empty `hidden` and fetch only the logits and the decoder's own keys and values.
-                const feeds = {
-                    input_ids: inputIds,
-                    encoder_hidden_states: step === 0 ? hidden : noHiddenTensor,
-                    use_cache_branch: step === 0 ? falseTensor : trueTensor,
-                    ...past,
-                };
+            ahead = undefined;
 
-                out =
-                    step === 0
-                        ? await decoderSession.run(feeds)
-                        : await decoderSession.run(feeds, laterStepFetches);
-            } finally {
-                dispose(inputIds);
+            if (out === undefined) {
+                const inputIds = new ort.Tensor(
+                    "int64",
+                    BigInt64Array.from([BigInt(nextId)]),
+                    [1, 1],
+                );
+
+                try {
+                    // The first step computes the encoder's keys and values from `hidden`; the later steps reuse
+                    // them, so they get an empty `hidden` and fetch only the logits and the decoder's own keys and
+                    // values.
+                    const feeds = {
+                        input_ids: inputIds,
+                        encoder_hidden_states: step === 0 ? hidden : noHiddenTensor,
+                        use_cache_branch: step === 0 ? falseTensor : trueTensor,
+                        ...past,
+                    };
+
+                    out =
+                        step === 0
+                            ? await decoderSession.run(feeds)
+                            : await decoderSession.run(feeds, laterStepFetches);
+                } finally {
+                    dispose(inputIds);
+                }
             }
 
             if (step === 0) {
@@ -526,6 +796,32 @@ async function recognise(samples) {
                 if (logits[i] > bestVal) {
                     bestVal = logits[i];
                     bestId = i;
+                }
+            }
+
+            if (bias) {
+                const pick = biasPick(bias, logits, bestId, bestVal, tokens);
+
+                if (pick.ahead.size === 0) {
+                    bestId = pick.id;
+                } else {
+                    let next;
+
+                    try {
+                        next = await runAhead(pick.id, out, step);
+                    } catch (error) {
+                        // This step's output is in neither `past` nor `ahead` yet.
+                        disposeStep(out);
+
+                        throw error;
+                    }
+
+                    if (continues(bias, next.logits.data, pick.ahead)) {
+                        ahead = next;
+                        bestId = pick.id;
+                    } else {
+                        disposeStep(next);
+                    }
                 }
             }
 
@@ -578,6 +874,10 @@ async function recognise(samples) {
     } finally {
         dispose(hidden);
 
+        if (ahead !== undefined) {
+            disposeStep(ahead);
+        }
+
         for (const tensor of Object.values(past)) {
             if (tensor !== emptyKv) {
                 dispose(tensor);
@@ -591,7 +891,9 @@ async function recognise(samples) {
         return "";
     }
 
-    return tokenizer.decode(tokens).trim();
+    const text = tokenizer.decode(tokens).trim();
+
+    return bias ? everyday(bias, text) : text;
 }
 
 /** Voice activity detector running Silero VAD v4 directly on `onnxruntime-node`, 512 samples (32 ms) per frame. */
@@ -748,8 +1050,15 @@ class SileroVad {
     }
 }
 
-/** One dictation: the voice detector, and the audio of the phrase still coming, from sample `offset` of the stream. */
+/**
+ * One dictation: the voice detector, the audio of the phrase still coming, from sample `offset` of the stream, and the
+ * term bias it decodes with (none decodes greedily).
+ */
 class Listening {
+    constructor(bias) {
+        this.bias = bias;
+    }
+
     vad = new SileroVad();
     phrase = new Float32Array(0);
     offset = 0;
@@ -777,7 +1086,7 @@ class Listening {
             this.speaking &&
             this.sinceRecognised >= Math.max(PARTIAL_EVERY, this.phrase.length / 6)
         ) {
-            this.partial = await recognise(this.phrase);
+            this.partial = await recognise(this.phrase, this.bias);
             this.sinceRecognised = 0;
         }
 
@@ -798,7 +1107,7 @@ class Listening {
 
             this.vad.pop();
 
-            const text = await recognise(segment.samples);
+            const text = await recognise(segment.samples, this.bias);
 
             if (text !== "") {
                 final.push(text);
@@ -1039,6 +1348,40 @@ function loadTokenizer(manifest) {
     return createTokenizer(table);
 }
 
+/**
+ * The term bias of `terms.json` for this model's tokenizer: each term whose token ids it decodes to the term's text (a
+ * model with another vocabulary decodes them to other text, so its terms are left out). None when no term is left, or
+ * the file cannot be read: dictation then decodes greedily.
+ */
+function loadTermBias(path, decoder) {
+    try {
+        const raw = JSON.parse(readFileSync(path, "utf8"));
+
+        if (raw?.version !== 1 || !Array.isArray(raw.terms) || !Array.isArray(raw.startIds)) {
+            return undefined;
+        }
+
+        const terms = raw.terms.filter(
+            (term) =>
+                typeof term?.text === "string" &&
+                Array.isArray(term.ids) &&
+                term.ids.length > 0 &&
+                term.ids.every((id) => Number.isInteger(id) && id >= 0) &&
+                decoder.decode(term.ids) === term.text,
+        );
+
+        return terms.length > 0
+            ? createBias(
+                  terms,
+                  raw.startIds.filter((id) => Number.isInteger(id)),
+                  { everyday: raw.everyday },
+              )
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function readManifest() {
     try {
         return JSON.parse(readFileSync(join(model, "manifest.json"), "utf8"));
@@ -1113,6 +1456,7 @@ async function init() {
         );
         readDecoderShape(decoderSession);
         tokenizer = loadTokenizer(manifest);
+        termBias = loadTermBias(join(__dirname, "terms.json"), tokenizer);
         falseTensor = new ort.Tensor("bool", [false], [1]);
         trueTensor = new ort.Tensor("bool", [true], [1]);
     } catch (error) {
@@ -1134,7 +1478,10 @@ async function init() {
             id = request.id;
 
             if (request.op === "open") {
-                streams.set(request.stream, new Listening());
+                streams.set(
+                    request.stream,
+                    new Listening(request.bias === false ? undefined : termBias),
+                );
                 send({ id, final: [], partial: "" });
             } else if (request.op === "audio") {
                 const listening = streams.get(request.stream);
@@ -1170,4 +1517,14 @@ if (require.main === module) {
     void init();
 }
 
-module.exports = { cleanUpTokenization, createTokenizer, tokenizerTable, vocabTable };
+module.exports = {
+    biasPick,
+    everyday,
+    cleanUpTokenization,
+    continues,
+    createBias,
+    createTokenizer,
+    loadTermBias,
+    tokenizerTable,
+    vocabTable,
+};

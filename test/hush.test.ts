@@ -440,6 +440,29 @@ test("the engine skips caching pre-optimized slim models, and caches un-optimize
     assert.deepEqual(await dictate(blocked), ["zyzzyva"]);
 });
 
+test("in-house terms are boosted by default, and the owner's setting turns that off from the next dictation", async () => {
+    // A fresh engine on a model whose vocabulary holds the term "Neon", with "Neon" close behind "zyzzyva".
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    fakeEngine(hush, { terms: true });
+    process.env.HUSH_FAKE_TERM = "near";
+
+    try {
+        const heard = async () =>
+            (await call("Gale", "listen", "POST", { pcm: pcm(1, true), end: true })).data.final;
+
+        assert.deepEqual(await heard(), ["Neon"]);
+        await app.setExtensionSettings(owner(app), "hush", { termBias: false });
+        assert.deepEqual(await heard(), ["zyzzyva"]);
+        await app.setExtensionSettings(owner(app), "hush", { termBias: true });
+        assert.deepEqual(await heard(), ["Neon"]);
+    } finally {
+        delete process.env.HUSH_FAKE_TERM;
+        await app.setExtensionSettings(owner(app), "hush", { termBias: true });
+        await call("owner", "setup", "DELETE");
+        fakeEngine(hush);
+    }
+});
+
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
     const req = createRequire(import.meta.url);
     const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {

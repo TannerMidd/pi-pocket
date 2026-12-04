@@ -660,7 +660,12 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         return ready;
     }
 
-    async function ask(request: { op: string; stream: string; pcm?: string }): Promise<Heard> {
+    async function ask(request: {
+        op: string;
+        stream: string;
+        pcm?: string;
+        bias?: boolean;
+    }): Promise<Heard> {
         await start();
 
         const child = engine;
@@ -720,6 +725,17 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         streams.clear();
         quit();
     });
+
+    web.settings([
+        {
+            name: "termBias",
+            label: "Recognise in-house terms",
+            description:
+                "Boosts a short list of names such as Pi Pocket, PiP, Pippen, Neon, agy, and Greptile while Hush decodes, so they come out spelled right. A change counts from the next dictation.",
+            type: "boolean",
+            default: true,
+        },
+    ]);
 
     // People who can type in a message box use the mic: the owner, and guests who can steer.
     web.client("hush", { access: "steer" });
@@ -784,7 +800,11 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
                 id = randomUUID();
 
-                const opened = ask({ op: "open", stream: id });
+                const opened = ask({
+                    op: "open",
+                    stream: id,
+                    bias: web.setting("termBias") !== false,
+                });
 
                 streams.set(id, {
                     user: user.id,
