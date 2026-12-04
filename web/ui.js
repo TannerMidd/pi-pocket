@@ -737,7 +737,7 @@ const FILE_TYPES = new Set(
  * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
  * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
  * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
- * no space unless the path starts with `~/`, `./`, or `../`.
+ * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names.
  */
 function looksLikePath(text, linked = false) {
     if (text.length > 300) {
@@ -749,7 +749,14 @@ function looksLikePath(text, linked = false) {
     if (spaced && !linked) {
         const first = /^(?:~|\.{1,2})\//.test(text) ? "" : text.replace(/^\//, "").split("/")[0];
 
-        if (first.includes(" ") || /(?:^| )--?\w/.test(text)) {
+        // A path ends with its file's extension or a folder's `/`, and a name with an extension ends its path: so
+        // `./run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, and `/etc/hosts (read-only)` stay code.
+        if (
+            first.includes(" ") ||
+            /(?:^| )--?\w/.test(text) ||
+            /\.[A-Za-z0-9]+[,;]? /.test(text) ||
+            !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
+        ) {
             return false;
         }
     }
@@ -762,7 +769,7 @@ function looksLikePath(text, linked = false) {
     if (
         new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
         text !== "/" &&
-        (!spaced || text.replace(/\/$/, "").split("/").length > 2)
+        (!spaced || !text.startsWith("/") || text.replace(/\/$/, "").split("/").length > 2)
     ) {
         return true;
     }

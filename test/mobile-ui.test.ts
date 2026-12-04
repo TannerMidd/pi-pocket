@@ -803,6 +803,8 @@ test("paths with spaces in their names open the viewer", real, async () => {
             "Also [the notes](<Q2 review/Site visit.md>).",
             "Commands stay code: `npm run build`, `/compact keep the plan`.",
             "With paths too: `node --check web/app.js`, `git diff src/app.ts`, `/model openai/gpt-5`.",
+            "And `./scripts/run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, `/etc/hosts (read-only)`.",
+            "At home: `~/Site visit.md`.",
         ].join("\n\n"),
     );
     await fresh();
@@ -833,10 +835,16 @@ test("paths with spaces in their names open the viewer", real, async () => {
     assert.equal(found.code["npm run build"], null, "a command stays code");
     assert.equal(found.code["/compact keep the plan"], null, "a slash command stays code");
 
+    assert.equal(found.code["~/Site visit.md"], "~/Site visit.md");
+
     for (const command of [
         "node --check web/app.js",
         "git diff src/app.ts",
         "/model openai/gpt-5",
+        "./scripts/run.sh prod",
+        "/usr/bin/env node",
+        "src/a.ts and src/b.ts",
+        "/etc/hosts (read-only)",
     ]) {
         assert.equal(found.code[command], null, `${command} stays code`);
     }
