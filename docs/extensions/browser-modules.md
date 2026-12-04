@@ -146,11 +146,35 @@ These came in 0.20.0, and are experimental. Check that they are there (`typeof p
 - **`sessionChips({ id, chips(session) })`** puts chips under the titles of rows: `chips` gives `[{ label, title, run }]` for a session. A chip with `run` is a button. A row with chips is taller, and the space beside them opens the session.
 - **`sessionSearch({ id, words(session) })`** gives words that the session list's search and the launcher match, after the title and the folder. A row that only a word matches shows the word.
 - **`sessionFilter({ id, title, icon or iconPath, badge, match, … })`** adds a button in the search field, which does one thing, as a rail button does. The first 3 show. While `match` is a function, the button is lit, and the list shows only the sessions that every filter that is on keeps. `update({ match: null })` turns it off. Its `started(id)` runs when a person starts a session with New in the list's head while it is on.
-- **`sessionAction({ id, label, run(ids) or sheet, access })`** adds an action on sessions: in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar while sessions are selected. `run` gets the session ids; a sheet gets them as the prop `sessions`. Only people who can steer see it, unless `access` is `"view"`. Rows draw no hover buttons, so `icon` and `iconPath` show nothing on rows.
+- **`sessionAction({ id, label, run(ids) or sheet, access })`** adds an action on sessions: in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar while sessions are selected. `run` gets the session ids; a sheet gets them as the prop `sessions`. Only people who can steer see it, unless `access` is `"view"`. With `row: true` (since 0.32.0, experimental), it also shows as a small button with its `icon` or `iconPath` at the right end of each row, while a mouse is over the row or the keyboard's focus is in it; its `run` gets that row's id, `[id]`. Without `row`, `icon` and `iconPath` show nothing on rows.
 
 `chips`, `words`, and `match` get a [`SessionInfo`](reference/pocket.md#sessioninfo), `{ id, title, cwd, archived, updatedAt }`. They must answer at once, not with a promise: one that returns a promise stops its module in that browser, as a throw does, and a filter that failed hides no session. The list can reuse their results: unchanged rows can skip `chips`, and unchanged session data and list settings can skip `words` and `match`. Keep them fast, read the module's own state in them, and do not call `pocket` in them. When that state changes, give `update` a new function: the same function draws nothing again ([Redraws](#redraws)). One that throws stops its module in that browser.
 
 On the server, `request.sessions()` in a route gives the sessions that the person can see ([Routes](routes.md#the-request)). Check ids against it before you change data about them.
+
+### Buttons on rows
+
+A row draws none of the app's own buttons on hover since 0.31.0. A module can put its own there: `sessionAction` with `row: true`. This came in 0.32.0, and is experimental. An older app ignores `row`, and shows the action only in the menus.
+
+- The button is a 26 px square with the action's icon, in the place of the row's right side, left of a family's count. The title ends before it. Its tooltip and its accessible name are the `label`.
+- It shows while a mouse is over the row, and while the keyboard's focus is in the row: Tab from the row goes to it, and Enter or Space runs it. It does not show while Ctrl/⌘ drags a selection, or on a row in Priority's Needs you, which has Review or Dismiss there.
+- A touch screen has no hover, and a button that is not seen would take taps. There the row draws no button: a long press opens the row's sheet, which has the action.
+- A row shows at most 2 such buttons, the first in the server's order of modules. The others stay in the menus.
+- The app calls nothing of the module while it draws a row. A `run` that throws or rejects says so in a notice, and a slow one holds nothing.
+
+A button that opens the session and starts dictation in its message box:
+
+```javascript
+pocket.sessionAction({
+    id: "dictate",
+    label: "Open and dictate",
+    icon: "mic",
+    row: true,
+    run: ([id]) => pocket.openConversation(id, { dictate: true }),
+});
+```
+
+From the selection bar, `run` gets all the selected ids: this one opens the first. `dictate` is in [`openConversation`](reference/pocket.md#openconversation).
 
 ## Slots and layout
 

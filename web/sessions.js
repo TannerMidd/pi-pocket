@@ -1002,6 +1002,11 @@ function familyButton(id, kids, trouble, { expanded = false, onToggle = null } =
 }
 
 /** A row's inline style: where it rises in, its indent under a lead, and how wide its count is (for what sits beside it). */
+/** No extension buttons on a row: the same array each time, so a memoized row does not draw again for it. */
+const NO_ACTIONS = Object.freeze([]);
+/** The most extension buttons a row shows (`pocket.sessionAction` with `row`): the rest stay in its menu. */
+const ROW_ACTIONS_MAX = 2;
+
 function rowStyle(arrival, depth, kids, trouble, chevron = false) {
     const style = [
         arrival === null ? "" : `--i:${arrival}`,
@@ -1115,6 +1120,7 @@ function SessionRow({
     onReview,
     onAnswer,
     onDismiss,
+    rowActions,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
     const [arrival] = useState(() => {
@@ -1165,14 +1171,17 @@ function SessionRow({
     const tip = [title, ...(why ? [why] : []), ...(folders ? where.reverse() : where)].join(" · ");
 
     const inlineFold = Boolean(onToggleFamily && kids > 0);
+    // Extensions' buttons on the row (`pocket.sessionAction` with `row`), not where Review or Dismiss is.
+    const acts = slot === "needs" ? NO_ACTIONS : rowActions;
+    const style = rowStyle(arrival, depth, kids, trouble, inlineFold);
 
     return html`<div
-        class=${`session-row ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""}`}
+        class=${`session-row ${acts.length > 0 ? "with-acts" : ""} ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""}`}
         data-part="session-row"
         data-state=${ROW_STATES[mark.shape.split(" ")[0]]}
         data-id=${session.id}
         data-linked-depth=${depth > 0 ? depth : undefined}
-        style=${rowStyle(arrival, depth, kids, trouble, inlineFold)}
+        style=${acts.length > 0 ? [style, `--acts:${acts.length}`].filter(Boolean).join(";") : style}
     >
         <${SessionBranches} branches=${branches} />
         <button
@@ -1346,6 +1355,25 @@ function SessionRow({
                             >
                                 ${chip.label}
                             </span>`,
+                )}
+            </span>`
+        }
+        ${
+            acts.length > 0 &&
+            html`<span class="session-actions" data-part="session-actions">
+                ${acts.map(
+                    (action) =>
+                        html`<button
+                            key=${action.key}
+                            type="button"
+                            class="session-act"
+                            data-part="session-action"
+                            title=${action.title}
+                            aria-label=${action.title}
+                            onClick=${() => action.run([session.id])}
+                        >
+                            <${Icon} path=${action.iconPath} size=${14} />
+                        </button>`,
                 )}
             </span>`
         }
@@ -2577,6 +2605,12 @@ function AllSessions({ compact = false, explorer = null }) {
     const steers = canSteer();
     // Made again only when extensions or this person's steering change.
     const extActions = useMemo(sessionActions, [extensionsRev, steers]);
+    // The ones that also show as buttons on rows, the first few in the server's order of modules.
+    const rowActions = useMemo(() => {
+        const shown = extActions.filter((action) => action.row).slice(0, ROW_ACTIONS_MAX);
+
+        return shown.length > 0 ? shown : NO_ACTIONS;
+    }, [extActions]);
     // Rows' handlers that stay the same from draw to draw, so a row draws again only when what it shows changes. They
     // call this draw's `pick` and `select`, which see this draw's selection.
     const handlers = useRef(null);
@@ -2622,6 +2656,7 @@ function AllSessions({ compact = false, explorer = null }) {
         moved,
         steers,
         expandedFamilies,
+        rowActions,
         ...ROW_KEYS.map((key) => store.state[key]),
     ];
     // The list's rows are not drawn while a search hides them, past the draw that hides them.
@@ -2756,6 +2791,7 @@ function AllSessions({ compact = false, explorer = null }) {
             onReview=${onReview}
             onAnswer=${onAnswer}
             onDismiss=${onDismiss}
+            rowActions=${rowActions}
         />`;
 
         drawnRows.current[view].rows.set(session.id, { place, row });

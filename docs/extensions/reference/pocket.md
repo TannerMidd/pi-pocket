@@ -275,7 +275,10 @@ The id of the session that this tab shows, a number as in its address (`/s/12`),
 ### `openConversation`
 
 ```ts
-openConversation(id: number | string, options?: { artifact?: string; version?: number }): void;
+openConversation(
+    id: number | string,
+    options?: { artifact?: string; version?: number; dictate?: boolean },
+): void;
 ```
 
 Since 0.16.0 · Stable
@@ -283,6 +286,8 @@ Since 0.16.0 · Stable
 Open a positive integer conversation id through normal app navigation. This closes the extension page and keeps normal Back behavior. Sheets close when changing conversations; call `pocket.closeSheet()` first to close your own sheet even when that conversation is already open. The server still checks access; an id grants no access. Invalid ids throw. Use a bound start's `session` or a human list item's `conversationId`, not a private app URL.
 
 `options.artifact` (since 0.29.0 · experimental) opens the app's artifact viewer on that artifact of the conversation, after the conversation opens. `options.version` is a positive integer; without it the viewer shows the latest version. It returns nothing. The server still checks access when the conversation loads, so a missing artifact or no access fails quietly, as in the Artifacts sheet. A `artifact` that is not a string, or a `version` that is not a positive integer, is ignored. Older apps ignore `options` and only open the conversation.
+
+`options.dictate` (since 0.32.0 · experimental): `true` starts dictation in the session's message box once it shows, as the mic does, with the module's recognizer (`pocket.dictation`) or the browser's. It never sends. When this browser cannot dictate, or the box does not show within 10 seconds (a viewer has none), a notice says so. Use it only for a person's own action, such as a row button's `run` ([`SessionActionSpec`](#sessionactionspec)): the mic must never start by itself. Older apps ignore it and only open the conversation.
 
 ```js
 // A page lists artifacts that agents made in other sessions: a tap opens one in the viewer.
@@ -555,7 +560,7 @@ sessionAction(spec: SessionActionSpec): Added<SessionActionSpec>;
 
 Since 0.20.0 · Experimental
 
-Adds an action on sessions. It shows in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar under the list while sessions are selected (Ctrl/⌘+click, or Select). Its `run` gets the ids of the sessions, or its sheet gets them as the prop `sessions`. See [`SessionActionSpec`](#sessionactionspec).
+Adds an action on sessions. It shows in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar under the list while sessions are selected (Ctrl/⌘+click, or Select). Its `run` gets the ids of the sessions, or its sheet gets them as the prop `sessions`. With `row: true` (since 0.32.0), it is also a button on each row, which shows on hover or keyboard focus. See [`SessionActionSpec`](#sessionactionspec).
 
 ### `sessionFilter`
 
@@ -1111,6 +1116,7 @@ type SessionActionSpec = (
     access?: "steer" | "view";
     icon?: string;
     iconPath?: string;
+    row?: boolean;
 };
 ```
 
@@ -1118,7 +1124,9 @@ Since 0.20.0 · Experimental
 
 An action on sessions: its `label` (past 24 characters, cut with "…"), and `run` or `sheet`. By default (`access: "steer"`), only people who can steer see it. Give `access: "view"` for an action that changes nothing, which viewers may use too.
 
-Rows draw no buttons on hover: the action is in the menu of a right-click (or Shift+F10, or the Menu key, on a focused row), in the sheet of a long press, and in the bar. `icon` and `iconPath` no longer draw a button on rows. `run` gets the ids of the sessions. The sheet gets them as the prop `sessions`. From the bar, they are the selected sessions that the list shows, and the selection then ends. From a row's sheet, it is that session. When `run` throws or rejects, a notice says so.
+The action is in the menu of a right-click (or Shift+F10, or the Menu key, on a focused row), in the sheet of a long press, and in the bar. The app's own rows draw no buttons on hover since 0.31.0.
+
+`row` (since 0.32.0 · experimental): `true` also draws the action as a 26 px button at the right end of each row, with its `icon` or `iconPath` (the app's square of four without one), and the `label` as its tooltip and accessible name. It shows while a mouse is over the row or the keyboard's focus is in it (Tab from the row reaches it), not on a touch screen, where the long press's sheet has it, and not on a row in Needs you. A row shows the first 2 such actions, in the server's order of modules. Its `run` gets `[id]`, the row's session; a sheet gets it as `sessions`. The row calls nothing of the module as it draws. Without `row`, `icon` and `iconPath` draw nothing on rows. [Buttons on rows](../browser-modules.md#buttons-on-rows) has an example. `run` gets the ids of the sessions. The sheet gets them as the prop `sessions`. From the bar, they are the selected sessions that the list shows, and the selection then ends. From a row's sheet, it is that session. When `run` throws or rejects, a notice says so.
 
 ### `SessionFilterSpec`
 
