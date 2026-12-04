@@ -25,17 +25,13 @@ import {
     createJsonLineEngine,
     DEFAULT_IDLE_MS,
     downloadModelBundle,
-    fetchKeepingHttps,
     hasOnnxRuntime,
     INSTALL_TIMEOUT_MS,
     installOnnxRuntime,
     type ModelManifest,
     readInstalledVersion,
     readModelManifest,
-    swapIn,
 } from "./local-models/local-model.ts";
-
-export { fetchKeepingHttps, swapIn };
 
 export const DEFAULT_MODELS_URL =
     "https://github.com/TannerMidd/pippen-voice/releases/download/v0.1.0";

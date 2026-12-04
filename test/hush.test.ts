@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
-import { fetchKeepingHttps, swapIn } from "../src/server/extensions/hush.ts";
+import { fetchKeepingHttps, swapIn } from "../src/server/extensions/local-models/local-model.ts";
 import { fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
