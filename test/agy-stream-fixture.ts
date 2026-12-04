@@ -1,6 +1,7 @@
 // A small invented `agy --output-format stream-json` run for the run viewer's tests and screenshots: Neon adds a rate
 // limiter to an invented project. No real paths, ids, or secrets. Its events have the shapes agy prints (init,
-// step_update, result), in the order it prints them.
+// step_update, result), in the order it prints them, and its plans the statuses agy's `update_steps` uses (`done`,
+// `in_progress`, `pending`, `skipped`).
 
 export const FIXTURE_CONVERSATION = "0f0e0d0c-0b0a-4908-8706-050403020100";
 
@@ -115,7 +116,7 @@ export function agyRunLines(
         }),
         step({ step_index: 0, state: "DONE", step_type: "user_input" }),
         ...said(1, ["I will read the upload route ", "and the middleware first."], 4.1, 212),
-        ...plan(2, ["completed", "in_progress", "pending", "pending"]),
+        ...plan(2, ["done", "in_progress", "pending", "pending"]),
         ...tool(
             3,
             "read_file",
@@ -203,7 +204,7 @@ export function agyRunLines(
                 seconds: 21.4,
             },
         ),
-        ...plan(10, ["completed", "completed", "completed", "completed"]),
+        ...plan(10, ["done", "done", "skipped", "done"]),
         ...said(11, [final.slice(0, 60), final.slice(60)], 3.2, 188),
         JSON.stringify({
             event: "result",

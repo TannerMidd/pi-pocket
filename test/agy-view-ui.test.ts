@@ -207,6 +207,21 @@ test(
             /WAIT add a limiter/,
         );
         assert.match(await tui<string>("tui.textContent"), /Thought for 4\.1s · 212 tok/);
+        assert.match(
+            await tui<string>(`tui.querySelector('[data-step="s2"] .agt-ar').textContent`),
+            /^1\/4 done$/,
+            "agy's own `done` counts",
+        );
+        assert.equal(
+            await tui<boolean>(`tui.querySelector(".agt-screen .agt-banner") === null`),
+            true,
+            "the run's name stays above the steps, not in what scrolls",
+        );
+        assert.equal(
+            await tui<boolean>(`document.activeElement === tui.querySelector(".agt-screen")`),
+            true,
+            "the screen takes the focus, so keys work at once",
+        );
         assert.match(await tui<string>("tui.textContent"), /target content not found in the file/);
 
         // A running tool and the newest plan are open; a done tool is folded, and opens and folds again.
@@ -227,6 +242,25 @@ test(
         await see(
             `return JSON.stringify(document.querySelector('[data-step="s3"] .agt-body') === null)`,
             "the read folded",
+        );
+
+        // Keys: `e` from a block's own line opens every block, and a key with Ctrl is the browser's.
+        await tui(`tui.querySelector('[data-step="s3"] > .agt-hdr').focus()`);
+        await page.press("e");
+        await see(
+            `return JSON.stringify([...document.querySelectorAll('.agt-hdr')].every((node) => node.getAttribute("aria-expanded") === "true"))`,
+            "every block open from the key",
+        );
+        await page.press("e");
+        await see(
+            `return JSON.stringify(document.querySelector('[data-step="s4"] .agt-body') === null)`,
+            "blocks folded from the key",
+        );
+        assert.equal(
+            await tui<boolean>(
+                `(() => { const event = new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true, cancelable: true }); tui.querySelector(".agt-screen").dispatchEvent(event); return event.defaultPrevented; })()`,
+            ),
+            false,
         );
 
         // Expand all, and back.
@@ -252,8 +286,23 @@ test(
         );
         await key("steer");
         await see(
-            `return JSON.stringify(document.querySelector('[data-part="agy-steer-sent"]')?.textContent.includes("Also cap the size.") === true)`,
+            `return JSON.stringify(document.querySelector('[data-part="agy-steer"][data-delivered="false"]')?.textContent.includes("Also cap the size.") === true)`,
             "the steer queued",
+        );
+
+        // Closed and opened again, the viewer still shows it: the server keeps it with the run.
+        await inPage(`(await import("/store.js")).closeSheet(); return "null"`);
+        await inPage(
+            `(await import("/store.js")).openSheet({ type: "background", task: ${JSON.stringify(running.id)} }); return "null"`,
+        );
+        await see(
+            `return JSON.stringify(document.querySelector('[data-part="open-agy-run"]') !== null)`,
+            "the way to the viewer again",
+        );
+        await inPage(`document.querySelector('[data-part="open-agy-run"]').click(); return "null"`);
+        await see(
+            `return JSON.stringify(document.querySelector('[data-part="agy-steer"]')?.textContent.includes("Also cap the size.") === true)`,
+            "the steer after a reopen",
         );
 
         // Raw: the log as agy printed it, one tap away, and back to the steps.
@@ -278,18 +327,32 @@ test(
 
         assert.ok(done, "the whole run ended");
         await page.setViewport(VIEWPORTS.desktop);
+
         await page.navigate(`${base}/s/${session}`);
         await see(
             `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
             "the session",
         );
 
+        const openReport = `return JSON.stringify([...document.querySelectorAll('[data-part~="acard-open"]')].some((node) => node.textContent.includes("Open report")))`;
+
         // The message when the run ended: Open report.
+        await see(openReport, "Open report on the ended run's card", 30_000);
+
+        // The session shows before the antigravity module loads: Open report comes when it does.
+        await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
+        await page.navigate(`${base}/s/${session}`);
         await see(
-            `return JSON.stringify([...document.querySelectorAll('[data-part~="acard-open"]')].some((node) => node.textContent.includes("Open report")))`,
-            "Open report on the ended run's card",
-            30_000,
+            `return JSON.stringify([...document.querySelectorAll('[data-part~="acard"]')].some((node) => node.textContent.includes("Task ${done.id}")))`,
+            "the ended run's card",
         );
+        assert.equal(
+            await inPage<boolean>(openReport),
+            false,
+            "no Open report while the module is off",
+        );
+        await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
+        await see(openReport, "Open report once the module loads");
         await inPage(
             `[...document.querySelectorAll('[data-part~="acard-open"]')].find((node) => node.textContent.includes("Open report")).click(); return "null"`,
         );

@@ -100,7 +100,38 @@ export function mergeRun(before, data) {
         meta: data.meta,
         run: data.run,
         steer: data.steer,
+        steers: data.steers ?? before?.steers ?? [],
     };
+}
+
+/**
+ * A plan item's status as the viewer draws it: agy's `update_steps` says `done`, `in_progress`, `pending`, `skipped`, or
+ * `failed`. `completed` and `complete` count as `done`, and `cancelled` as `skipped`.
+ */
+export function planStatus(status) {
+    const said = String(status ?? "").toLowerCase();
+
+    if (said === "done" || said === "completed" || said === "complete") {
+        return "done";
+    }
+
+    if (said === "cancelled" || said === "canceled") {
+        return "skipped";
+    }
+
+    if (said === "error") {
+        return "failed";
+    }
+
+    return said === "" ? "pending" : said;
+}
+
+/**
+ * The revision the next look asks from. While the server reads a long log in parts (`more`), the folded view asks for
+ * its last steps again (0), so the steps after the first part come folded too, not all at once.
+ */
+export function nextSince(data, full) {
+    return data.more && !full ? 0 : data.rev;
 }
 
 /** What state the run is in, for the status line: a word and its tone. */
@@ -136,12 +167,12 @@ export function createRunView(pocket) {
 
     const Mark = ({ state }) =>
         state === "ACTIVE"
-            ? html`<span class="agt-mk agt-y agt-spin" aria-label="running"></span>`
+            ? html`<span class="agt-mk agt-y agt-spin" role="img" aria-label="running"></span>`
             : state === "ERROR"
-              ? html`<span class="agt-mk agt-r" aria-label="error">✗</span>`
+              ? html`<span class="agt-mk agt-r" role="img" aria-label="error">✗</span>`
               : state === "STOPPED"
-                ? html`<span class="agt-mk agt-y" aria-label="stopped">■</span>`
-                : html`<span class="agt-mk agt-g" aria-label="done">✓</span>`;
+                ? html`<span class="agt-mk agt-y" role="img" aria-label="stopped">■</span>`
+                : html`<span class="agt-mk agt-g" role="img" aria-label="done">✓</span>`;
 
     /** A whole-line button that opens and closes a block, and the block's indented body. */
     function Block({ step, open, onToggle, name, detail, right, children, after }) {
@@ -315,12 +346,19 @@ export function createRunView(pocket) {
 
     function PlanStep({ step, open, onToggle }) {
         const plan = step.plan ?? [];
-        const done = plan.filter((item) => item.status === "completed").length;
+        const done = plan.filter((item) => planStatus(item.status) === "done").length;
         const glyph = {
-            completed: html`<span class="agt-g">✓</span>`,
+            done: html`<span class="agt-g">✓</span>`,
             in_progress: html`<span class="agt-y">◼</span>`,
+            skipped: html`<span class="agt-dim">⊘</span>`,
+            failed: html`<span class="agt-r">✗</span>`,
         };
-        const tone = { completed: "agt-dim", in_progress: "agt-br" };
+        const tone = {
+            done: "agt-dim",
+            in_progress: "agt-br",
+            skipped: "agt-dim agt-strike",
+            failed: "agt-r",
+        };
 
         return html`<${Block}
             step=${step}
@@ -330,16 +368,17 @@ export function createRunView(pocket) {
             detail=${`${done}/${plan.length} done`}
             right="plan"
         >
-            ${plan.map(
-                (item) =>
-                    html`<p class="agt-ln agt-plan" data-status=${item.status}>
-                        ${[
-                            glyph[item.status] ?? html`<span class="agt-dim">◻</span>`,
-                            " ",
-                            html`<span class=${tone[item.status] ?? ""}>${item.title}</span>`,
-                        ]}
-                    </p>`,
-            )}
+            ${plan.map((item) => {
+                const status = planStatus(item.status);
+
+                return html`<p class="agt-ln agt-plan" data-status=${status}>
+                    ${[
+                        glyph[status] ?? html`<span class="agt-dim">◻</span>`,
+                        " ",
+                        html`<span class=${tone[status] ?? ""}>${item.title}</span>`,
+                    ]}
+                </p>`;
+            })}
         <//>`;
     }
 
@@ -406,7 +445,12 @@ export function createRunView(pocket) {
                 <div class=${`agt-txt ${long && !open ? "agt-clip" : ""}`}>${text}</div>
                 ${
                     long &&
-                    html`<button class="agt-more" type="button" onClick=${() => setOpen(!open)}>
+                    html`<button
+                        class="agt-more"
+                        type="button"
+                        aria-expanded=${open ? "true" : "false"}
+                        onClick=${() => setOpen(!open)}
+                    >
                         ${open ? "[- collapse]" : "[+ the whole task] tap to expand"}
                     </button>`
                 }
@@ -585,6 +629,27 @@ export function createRunView(pocket) {
         </div>`;
     }
 
+    /** A steering message of the run, from the owner here or from Pi: queued, or delivered to it. */
+    function SteerLine({ steer }) {
+        const who = steer.from === "owner" ? "you" : "Pi";
+        const where = steer.delivered ? "delivered" : "queued for the next model call";
+
+        return html`<div
+            class="agt-user"
+            data-part="agy-steer"
+            data-delivered=${steer.delivered ? "true" : "false"}
+        >
+            <span class="agt-pr">></span>
+            <div class="agt-txt">
+                ${[
+                    html`<span class="agt-b">${`[steer · ${who} · ${where}]`}</span>`,
+                    " ",
+                    steer.message,
+                ]}
+            </div>
+        </div>`;
+    }
+
     /** The default for whether a block shows its body: a running tool, and the newest plan. */
     function defaultOpen(step, newest) {
         if (step.state === "ACTIVE" && step.kind === "tool") {
@@ -608,12 +673,14 @@ export function createRunView(pocket) {
         const [diffs, setDiffs] = useState({});
         const [steerText, setSteerText] = useState("");
         const [sending, setSending] = useState(false);
-        const [sent, setSent] = useState([]);
+        // Steering messages sent from here that the next look has not brought back yet.
+        const [pending, setPending] = useState([]);
         const [arming, setArming] = useState(false);
         const screen = useRef(null);
         const input = useRef(null);
         const firstSeen = useRef(new Map());
         const placed = useRef(false);
+        const focused = useRef(false);
         const base = `runs/${encodeURIComponent(String(session))}/${encodeURIComponent(id)}`;
 
         // The run's steps: what changed since the last look, once a second while it works, and once more as it ends.
@@ -644,7 +711,7 @@ export function createRunView(pocket) {
                     }
 
                     gen = data.gen;
-                    rev = data.rev;
+                    rev = nextSince(data, full);
 
                     const seenAt = data.run.lastOutputAt ?? Date.now();
 
@@ -674,7 +741,11 @@ export function createRunView(pocket) {
                 } catch (failure) {
                     if (alive) {
                         setError(failure?.message ?? String(failure));
-                        timer = setTimeout(look, EVERY_MS * 3);
+
+                        // A run that is not there, or not for this person, does not come back by looking again.
+                        if (![401, 403, 404].includes(failure?.status)) {
+                            timer = setTimeout(look, EVERY_MS * 3);
+                        }
                     }
                 }
             };
@@ -764,6 +835,23 @@ export function createRunView(pocket) {
                 setUnseen(0);
             }
         }, [model, follow, raw, rawText]);
+
+        // Keys work at once: the screen takes the focus from the sheet when the run first shows.
+        useEffect(() => {
+            const node = screen.current;
+
+            if (node === null || model === null || focused.current) {
+                return;
+            }
+
+            focused.current = true;
+
+            const active = document.activeElement;
+
+            if (active === null || active === document.body || active.matches?.(".sheet")) {
+                node.focus({ preventScroll: true });
+            }
+        }, [model]);
 
         const newest = useMemo(() => {
             const steps = model?.order ?? [];
@@ -871,7 +959,10 @@ export function createRunView(pocket) {
             try {
                 await pocket.api(`${base}/steer`, { message });
                 setSteerText("");
-                setSent((was) => [...was, message]);
+                setPending((was) => [
+                    ...was,
+                    { key: `here-${Date.now()}`, from: "owner", message, delivered: false },
+                ]);
                 pocket.notify("info", "Queued: the run gets it before its next model call.");
             } catch (failure) {
                 pocket.notify("error", failure?.message ?? String(failure));
@@ -881,7 +972,17 @@ export function createRunView(pocket) {
         };
 
         const onKey = (event) => {
-            if (event.target !== event.currentTarget) {
+            const target = event.target;
+
+            if (
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.isComposing ||
+                target?.closest?.(
+                    'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+                )
+            ) {
                 return;
             }
 
@@ -930,7 +1031,7 @@ export function createRunView(pocket) {
                         onDiff=${loadDiff}
                     />`;
                 case "user":
-                    return step === model.order.find((each) => each.kind === "user")
+                    return step.opening
                         ? null
                         : html`<p class="agt-ln agt-b" key=${step.key} data-step=${step.key}>
                               › input delivered: a steering message, or the next turn
@@ -950,23 +1051,38 @@ export function createRunView(pocket) {
 
         const hasResult = meta.result !== undefined;
         const success = meta.result?.status === "SUCCESS" && !meta.result?.finishedReason;
+        const steers = model.steers ?? [];
+        const delivered = steers.filter((steer) => steer.delivered);
+        const queued = [
+            ...steers.filter((steer) => !steer.delivered),
+            ...pending.filter(
+                (mine) =>
+                    !steers.some(
+                        (steer) => steer.from === "owner" && steer.message === mine.message,
+                    ),
+            ),
+        ];
 
-        return html`<div class="agt" data-part="agy-tui" data-state=${state.word}>
+        return html`<div
+            class="agt"
+            data-part="agy-tui"
+            data-state=${state.word}
+            onKeyDown=${onKey}
+        >
+            <div class="agt-banner" data-part="agy-banner">
+                <span class="agt-logo" aria-hidden="true">◆</span>
+                <span class="agt-br agt-meta">agy · ${id}${folder ? ` · ${folder}/` : ""}</span>
+                <span class="agt-dim agt-meta">
+                    ${[meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI"}
+                </span>
+            </div>
             <div
                 class="agt-screen"
                 ref=${screen}
                 onScroll=${onScroll}
-                onKeyDown=${onKey}
                 tabindex="0"
                 aria-label=${`Antigravity run ${id}`}
             >
-                <div class="agt-banner">
-                    <span class="agt-logo" aria-hidden="true">◆</span>
-                    <span class="agt-br">agy · ${id}${folder ? ` · ${folder}/` : ""}</span>
-                    <span class="agt-dim agt-meta">
-                        ${[meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI"}
-                    </span>
-                </div>
                 ${
                     raw
                         ? html`<div class="agt-raw" data-part="agy-raw">
@@ -987,6 +1103,9 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                           </div>`
                         : html`
                               ${model.brief && html`<${Brief} text=${model.brief} />`}
+                              ${delivered.map(
+                                  (steer) => html`<${SteerLine} key=${steer.key} steer=${steer} />`,
+                              )}
                               ${
                                   model.gone > 0 &&
                                   html`<p class="agt-gone" data-part="agy-gone">
@@ -1011,24 +1130,8 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                                   </button>`
                               }
                               ${model.order.map(drawStep)}
-                              ${sent.map(
-                                  (message, at) =>
-                                      html`<div
-                                          class="agt-user"
-                                          key=${`sent-${at}`}
-                                          data-part="agy-steer-sent"
-                                      >
-                                          <span class="agt-pr">></span>
-                                          <div class="agt-txt">
-                                              ${[
-                                                  html`<span class="agt-b">
-                                                      ${"[steer · you · queued for the next model call]"}
-                                                  </span>`,
-                                                  " ",
-                                                  message,
-                                              ]}
-                                          </div>
-                                      </div>`,
+                              ${queued.map(
+                                  (steer) => html`<${SteerLine} key=${steer.key} steer=${steer} />`,
                               )}
                               ${
                                   waiting &&
@@ -1070,7 +1173,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                                   ref=${input}
                                   type="text"
                                   aria-label="Steer this run"
-                                  placeholder="steer: an update before the next model call"
+                                  placeholder="steer: send an update"
                                   value=${steerText}
                                   disabled=${sending}
                                   maxlength="4000"
@@ -1092,7 +1195,9 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                 }
                 <div class="agt-sline" data-part="agy-status">
                     <span class="agt-sl">
-                        <span class=${`agt-state ${state.tone}`}>● ${state.word}</span>
+                        <span class=${`agt-state ${state.tone}`} role="status">
+                            <span aria-hidden="true">●</span>${" "}${state.word}
+                        </span>
                         <span>${elapsed}</span>
                         <span>step ${meta.steps}</span>
                         <span>${tokens(meta.usage?.total)} tok</span>

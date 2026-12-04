@@ -675,7 +675,10 @@ function ToolStep({
             ? details.answers
             : null;
     // An Antigravity run this call started or named: its run viewer, for the owner while the module is on.
-    const agyRun = status === "done" && agyViewer() ? agyRunOfCall(call, resultText) : undefined;
+    const agyRun =
+        status === "done" && !result?.isError && agyViewer()
+            ? agyRunOfCall(call, resultText)
+            : undefined;
     const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
 
     return html`<div
@@ -1255,6 +1258,11 @@ export function callDeps(block, results, slots, approvals) {
 
     if (block.name === "subagent") {
         deps.push(agentsKey(view));
+    }
+
+    // The link to an Antigravity run's viewer shows once the antigravity module has loaded.
+    if (block.name === "antigravity") {
+        deps.push(agyViewer());
     }
 
     // With `LESSON_CARDS.newestOnly`, a later call that names the same lesson takes its card away.

@@ -95,9 +95,16 @@
 }
 
 /* The run viewer: a virtual agy TUI, in the app's own colors (light themes too). */
-.sheet:has(> .sheet-body > .agt),
-.sheet:has(.agt) {
+/* The viewer fills the sheet: the sheet's own safe-area padding comes off its height, not the toolbar. */
+.sheet:has(> .sheet-body > .agt) {
+    height: 92dvh;
     max-height: 92dvh;
+}
+
+@media (min-width: 700px) {
+    .sheet:has(> .sheet-body > .agt) {
+        height: min(92dvh, 1024px);
+    }
 }
 
 .sheet-body:has(> .agt) {
@@ -112,9 +119,9 @@
 
     position: relative;
     display: flex;
+    flex: 1;
     flex-direction: column;
-    height: calc(92dvh - 64px);
-    min-height: 320px;
+    min-height: 0;
     background: var(--code-bg);
     color: var(--body);
     font-family: var(--mono);
@@ -126,8 +133,6 @@
     .agt {
         --agt-size: 13px;
         --agt-pad: 16px;
-
-        height: min(calc(92dvh - 64px), 960px);
     }
 }
 
@@ -196,12 +201,14 @@
     color: var(--brand);
 }
 
+/* The run's name stays at the top while the steps scroll under it. */
 .agt-banner {
+    flex: none;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 0 10px;
     padding: 6px 10px;
-    margin-bottom: 12px;
+    margin: 10px var(--agt-pad) 0;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-card);
 }
@@ -378,10 +385,6 @@
     color: var(--o-cyan);
 }
 
-.agt-dl.m {
-    color: var(--muted);
-}
-
 .agt-note {
     margin-top: 4px;
     white-space: normal;
@@ -405,6 +408,10 @@
     color: var(--text);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+.agt-strike {
+    text-decoration: line-through;
 }
 
 .agt-thought {
@@ -539,10 +546,6 @@
     grid-template-columns: auto minmax(0, 1fr);
     gap: 0 8px;
     overflow-wrap: anywhere;
-}
-
-.agt-notes {
-    margin-top: 8px;
 }
 
 .agt-raw .agt-out {
@@ -685,9 +688,20 @@
     font-size: 10.5px;
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 699px) {
     .agt-key kbd {
         display: none;
+    }
+}
+
+/* A phone: the keys fit in a row, and wrap on a narrower one rather than run off its edge. */
+@media (max-width: 699px) {
+    .agt-keys {
+        flex-wrap: wrap;
+    }
+
+    .agt-key {
+        padding: 0 9px;
     }
 }
 

@@ -384,7 +384,10 @@ export class BackgroundTasks {
     readonly #controls = new Map<string, Promise<void>>();
     readonly #launching = new Set<string>();
     /** Extensions' short end reports for their tasks, by key prefix (`summarizeEnd`). */
-    readonly #endSummaries = new Map<string, (tail: string, id: string) => string | undefined>();
+    readonly #endSummaries = new Map<
+        string,
+        (tail: string, id: string, item: BackgroundTask) => string | undefined
+    >();
     /** The durable task behind each background command; the background extension installs it. */
     readonly task: Task<WatchInput, WatchState, null, object>;
 
@@ -1227,11 +1230,11 @@ export class BackgroundTasks {
     /**
      * Report how tasks whose key starts with `prefix` end with `summarize`, from the end of their output, in place of
      * the raw tail in Pi's message (an extension's parsed summary of its own tasks). It returns undefined to keep the
-     * raw tail. Returns how to stop.
+     * raw tail. It gets the task too, as it ended. Returns how to stop.
      */
     summarizeEnd(
         prefix: string,
-        summarize: (tail: string, id: string) => string | undefined,
+        summarize: (tail: string, id: string, item: BackgroundTask) => string | undefined,
     ): () => void {
         this.#endSummaries.set(prefix, summarize);
 
@@ -1253,6 +1256,7 @@ export class BackgroundTasks {
             const summary = this.#endSummaries.get(prefix)!(
                 this.#tail(conversationId, item, SUMMARY_TAIL_CHARS).text,
                 item.id,
+                item,
             );
 
             return summary === undefined || summary.trim() === "" ? undefined : summary.trim();
@@ -2165,10 +2169,15 @@ export class BackgroundTasks {
         const live = item.status === "running" || item.status === "starting";
         const settled = this.#settled(conversationId, item, this.#end(conversationId, item));
         const start = Math.min(Math.max(0, Math.floor(from) || 0), settled);
+        // What a sweep removed is passed over at once: the read starts at the oldest segment still kept.
+        const kept = this.#segments(conversationId, item).find(
+            (segment) => segment.start + segment.size > start,
+        );
+        const first = kept === undefined ? start : Math.max(start, kept.start);
         let size = Math.max(4096, Math.floor(bytes) || 0);
 
         for (;;) {
-            const to = Math.min(settled, start + size);
+            const to = Math.min(settled, first + size);
             const { bytes: read, began } = this.#span(conversationId, item, start, to);
 
             if (began >= to) {

@@ -35,6 +35,8 @@ export type AgyStep = {
     text?: string;
     /** The step's text held an agy-report block, taken out of `text`. */
     hasReport?: boolean;
+    /** The run's own task: the first step of a log whose start is all there. The brief shows it. */
+    opening?: boolean;
     /** Thinking tokens of a model call; agy never sends what it thought. */
     thinking?: number;
     usage?: StepUsage;
@@ -75,8 +77,6 @@ export type AgyRunMeta = {
     report?: Record<string, unknown>;
     /** Why the agy-report block could not be read, when there was one. */
     reportError?: string;
-    /** The final response's words after the report block. */
-    reportNotes?: string;
     /** This run's tokens: the sum of its model calls. */
     usage: StepUsage;
     /** Model calls and tool calls so far. */
@@ -94,7 +94,8 @@ const MAX_PROMPT = 1_200;
 const MAX_NOTICES = 40;
 const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REPORT_FENCE = /```agy-report[^\n]*\n([\s\S]*?)(?:\n```|$)/;
+/** An agy-report block's opening line: a fence of 3 or more backticks or tildes at a line's start. */
+const REPORT_OPEN = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})agy-report[^\n`]*(?:\n|$)/g;
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
     value !== null && typeof value === "object" && !Array.isArray(value)
@@ -257,47 +258,103 @@ export function toolOutput(output: string): { said: string; exit?: number } {
     return { said: said.slice(exited[0].length), exit: Number(exited[1]) };
 }
 
-/** The agy-report block of a response, parsed, and the words after it. */
+/** A fenced agy-report block in a text: where it starts and ends, and what is inside. */
+type ReportBlock = { start: number; end: number; body: string; closed: boolean };
+
+/**
+ * The agy-report blocks of a text, in order: each opens at a line's start, and closes at a line of the same fence, as
+ * long or longer, or runs to the text's end (a block still streaming). A mention inside a line is not one.
+ */
+export function reportBlocks(said: string): ReportBlock[] {
+    const blocks: ReportBlock[] = [];
+    const open = new RegExp(REPORT_OPEN.source, "g");
+    let found: RegExpExecArray | null;
+
+    while ((found = open.exec(said)) !== null) {
+        const fence = found[1]!;
+        const start = found.index + (said[found.index] === "\n" ? 1 : 0);
+        const from = found.index + found[0].length;
+        const close = new RegExp(
+            `(?:^|\\n)[ \\t]{0,3}${fence[0]}{${fence.length},}[ \\t]*(?=\\n|$)`,
+            "g",
+        );
+
+        close.lastIndex = from === 0 ? 0 : from - 1;
+
+        let shut = close.exec(said);
+
+        // The close must come after the opening line's own line break.
+        while (shut !== null && shut.index + (said[shut.index] === "\n" ? 1 : 0) < from) {
+            shut = close.exec(said);
+        }
+
+        if (shut === null) {
+            blocks.push({ start, end: said.length, body: said.slice(from), closed: false });
+            break;
+        }
+
+        const bodyEnd = shut.index;
+
+        blocks.push({
+            start,
+            end: shut.index + shut[0].length,
+            body: said.slice(from, Math.max(from, bodyEnd)),
+            closed: true,
+        });
+        open.lastIndex = shut.index + shut[0].length;
+    }
+
+    return blocks;
+}
+
+/** The agy-report block of a response, parsed, and the words after it: the last block that reads, else the last. */
 export function reportOf(response: string): {
     report?: Record<string, unknown>;
     error?: string;
     notes?: string;
 } {
-    const found = REPORT_FENCE.exec(response);
+    const blocks = reportBlocks(response);
 
-    if (found === null) {
+    if (blocks.length === 0) {
         return {};
     }
 
-    const notes = response.slice(found.index + found[0].length).trim();
+    let error = "";
 
-    try {
-        const report = record(JSON.parse(found[1]!));
+    for (const block of [...blocks].reverse()) {
+        const notes = response.slice(block.end).trim();
+        const extra = notes ? { notes } : {};
 
-        return report === undefined
-            ? { error: "The agy-report block is not a JSON object.", ...(notes ? { notes } : {}) }
-            : { report, ...(notes ? { notes } : {}) };
-    } catch (error) {
-        return {
-            error: `The agy-report block is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-            ...(notes ? { notes } : {}),
-        };
+        try {
+            const report = record(JSON.parse(block.body));
+
+            if (report !== undefined) {
+                return { report, ...extra };
+            }
+
+            error ||= "The agy-report block is not a JSON object.";
+        } catch (failure) {
+            error ||= `The agy-report block is not valid JSON: ${failure instanceof Error ? failure.message : String(failure)}`;
+        }
     }
+
+    const notes = response.slice(blocks.at(-1)!.end).trim();
+
+    return { error, ...(notes ? { notes } : {}) };
 }
 
-/** Neon's words without an agy-report block, whole or still streaming. */
+/** Neon's words without its agy-report block (the last one), whole or still streaming. */
 function withoutReport(said: string): { text: string; hasReport: boolean } {
-    const at = said.indexOf("```agy-report");
+    const block = reportBlocks(said).at(-1);
 
-    if (at < 0) {
+    if (block === undefined) {
         return { text: said, hasReport: false };
     }
 
-    const after = said.indexOf("\n```", at + 13);
-    const rest = after < 0 ? "" : said.slice(after + 4);
-
     return {
-        text: [said.slice(0, at).trim(), rest.trim()].filter((part) => part !== "").join("\n\n"),
+        text: [said.slice(0, block.start).trim(), said.slice(block.end).trim()]
+            .filter((part) => part !== "")
+            .join("\n\n"),
         hasReport: true,
     };
 }
@@ -309,11 +366,16 @@ export type StepParser = {
     since(since: number): { rev: number; steps: AgyStep[]; meta: AgyRunMeta };
     /** Every step, in order. */
     all(): AgyStep[];
+    /** The log's start is gone (a sweep): no step that comes now is the run's own task. */
+    lost(): void;
     readonly rev: number;
 };
 
-/** A parser for one run's log: give it every line in order, from the start or from where the log still is. */
-export function createStepParser(): StepParser {
+/**
+ * A parser for one run's log: give it every line in order, from the start or from where the log still is. `cwd` is the
+ * run's folder until agy's `init` line says it (a log whose start a sweep removed has none).
+ */
+export function createStepParser(options: { cwd?: string } = {}): StepParser {
     const steps: AgyStep[] = [];
     const byKey = new Map<string, AgyStep>();
     const texts = new Map<string, string>();
@@ -323,6 +385,8 @@ export function createStepParser(): StepParser {
     };
     let rev = 0;
     let notices = 0;
+    /** A step of the stream came already, or the log's start is gone: no later step is the run's own task. */
+    let begun = false;
 
     const touch = (step: AgyStep) => {
         step.rev = ++rev;
@@ -400,8 +464,14 @@ export function createStepParser(): StepParser {
             kind = "system";
         }
 
+        const fresh = !byKey.has(key);
         const step = stepFor(key, kind, index);
 
+        if (fresh && !begun && kind === "user") {
+            step.opening = true;
+        }
+
+        begun = true;
         step.state = state;
 
         if (seconds !== undefined) {
@@ -422,6 +492,11 @@ export function createStepParser(): StepParser {
                     step.hasReport = true;
                 }
             }
+
+            // A model call that ended gets no more words: its raw text is not needed.
+            if (state !== "ACTIVE") {
+                texts.delete(key);
+            }
         }
 
         if (usage !== undefined) {
@@ -437,7 +512,7 @@ export function createStepParser(): StepParser {
             const args = argsOf(info.parameters);
 
             if (args !== undefined) {
-                const { detail, path } = detailOf(step.name!, args, meta.cwd);
+                const { detail, path } = detailOf(step.name!, args, meta.cwd ?? options.cwd);
 
                 step.args = args;
                 step.detail = detail;
@@ -550,11 +625,10 @@ export function createStepParser(): StepParser {
         meta.result = said;
 
         const response = typeof result.response === "string" ? result.response : "";
-        const { report, error: reportError, notes } = reportOf(response);
+        const { report, error: reportError } = reportOf(response);
 
         delete meta.report;
         delete meta.reportError;
-        delete meta.reportNotes;
 
         if (report !== undefined) {
             meta.report = report;
@@ -562,10 +636,6 @@ export function createStepParser(): StepParser {
 
         if (reportError !== undefined) {
             meta.reportError = reportError;
-        }
-
-        if (notes !== undefined) {
-            meta.reportNotes = notes;
         }
 
         // A step agy left active when the run ended is not running any more.
@@ -657,6 +727,9 @@ export function createStepParser(): StepParser {
             };
         },
         all: () => steps,
+        lost() {
+            begun = true;
+        },
         get rev() {
             return rev;
         },
