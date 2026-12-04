@@ -17,7 +17,7 @@ import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createHandler } from "../src/server/http.ts";
 import {
@@ -743,6 +743,63 @@ test("POST speak streams PCM16LE chunks progressively, stops on abort, and preem
     assert.equal(((await removed.json()) as { state: string }).state, "missing");
     assert.ok(!existsSync(pippenDir));
 });
+
+test(
+    "killing a stalled Pippen voice engine mid-write survives EPIPE and recovers on the next speak",
+    { skip: process.platform === "win32" },
+    async () => {
+        fakeEngine(pippenDir);
+        setFakeConfig(pippenDir, { stepMs: 20, frames: 20 });
+
+        const warm = await api("owner", "prepare", { body: {} });
+
+        assert.equal(warm.status, 200);
+
+        const pids = execFileSync(
+            "pgrep",
+            ["-P", String(process.pid), "-f", "pippen-voice/engine.cjs"],
+            { encoding: "utf8" },
+        )
+            .trim()
+            .split("\n")
+            .map(Number)
+            .filter((pid) => Number.isInteger(pid) && pid > 0);
+
+        assert.ok(pids.length >= 1, "expected a running Pippen voice engine child process");
+
+        const pid = pids[0]!;
+
+        // Kill the engine, then immediately write a speak request before exit settles to exercise stdin EPIPE handling.
+        process.kill(pid, "SIGSTOP");
+
+        const doomed = api("owner", "speak", { body: { text: "Hello ".repeat(100) } });
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        process.kill(pid, "SIGKILL");
+
+        try {
+            const response = await doomed;
+
+            await response.arrayBuffer();
+        } catch {
+            // Expected: the stream errors cleanly when the child dies.
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        // Next synthesis spawns a fresh engine and completes.
+        setFakeConfig(pippenDir, { stepMs: 5, frames: 6 });
+
+        const recovered = await api("owner", "speak", { body: { text: "Recovered." } });
+
+        assert.equal(recovered.status, 200);
+        assert.equal((await recovered.arrayBuffer()).byteLength, 6 * 1920 * 2);
+
+        const removed = await api("owner", "setup", { method: "DELETE" });
+
+        assert.equal(removed.status, 200);
+    },
+);
 
 // ─── Optional real-model test (runs when model is present in default location or PIPPEN_VOICE_TEST_MODELS) ───
 

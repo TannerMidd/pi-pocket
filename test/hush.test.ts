@@ -17,7 +17,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
@@ -780,3 +780,47 @@ test("a download follows a plain HTTP mirror's redirects with the real fetch", a
         await new Promise((resolve) => server.close(resolve));
     }
 });
+
+test(
+    "killing a stalled Hush engine mid-write fails the request cleanly without EPIPE crash and recovers on the next dictation",
+    { skip: process.platform === "win32" },
+    async () => {
+        fakeEngine(hush);
+
+        const first = await call("Gale", "listen", "POST", { pcm: pcm(0.25, true) });
+
+        assert.equal(first.status, 200, JSON.stringify(first.data));
+
+        const stream = first.data.stream as string;
+        const pids = execFileSync("pgrep", ["-P", String(process.pid), "-f", "hush/engine.cjs"], {
+            encoding: "utf8",
+        })
+            .trim()
+            .split("\n")
+            .map(Number)
+            .filter((pid) => Number.isInteger(pid) && pid > 0);
+
+        assert.ok(pids.length >= 1, "expected a running Hush engine child process");
+
+        const pid = pids[0]!;
+
+        // Stall the engine, queue a 4-second write larger than the pipe buffer, then kill it to trigger EPIPE on stdin.
+        process.kill(pid, "SIGSTOP");
+
+        const failed = call("Gale", "listen", "POST", { stream, pcm: pcm(4, true) });
+
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        process.kill(pid, "SIGKILL");
+
+        const result = await failed;
+
+        assert.equal(result.status, 503);
+        assert.match(String(result.data.error), /The speech engine failed:/);
+
+        // Next dictation spawns a fresh engine and succeeds.
+        const recovered = await call("Gale", "listen", "POST", { pcm: pcm(1, true), end: true });
+
+        assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
+        assert.deepEqual(recovered.data.final, ["zyzzyva"]);
+    },
+);

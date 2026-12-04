@@ -7,33 +7,37 @@
  * (about 38 MB) from the TannerMidd/pippen-voice release, each file checked against a pinned manifest of SHA-256 sums.
  * Audio stays in memory, and after setup it uses no network.
  */
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
     copyFileSync,
-    createWriteStream,
     existsSync,
     linkSync,
     lstatSync,
     mkdirSync,
     readdirSync,
-    readFileSync,
     readlinkSync,
     renameSync,
     rmSync,
     symlinkSync,
 } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { ONNX_RUNTIME_NODE_VERSION, onnxPlatformUnsupportedReason } from "../onnx-runtime.ts";
 import {
-    installStagedNpmPackages,
-    ONNX_RUNTIME_NODE_VERSION,
-    onnxPlatformUnsupportedReason,
-} from "../onnx-runtime.ts";
+    buildModelStatus,
+    createJsonLineEngine,
+    DEFAULT_IDLE_MS,
+    downloadModelBundle,
+    fetchKeepingHttps,
+    hasOnnxRuntime,
+    INSTALL_TIMEOUT_MS,
+    installOnnxRuntime,
+    type ModelManifest,
+    readInstalledVersion,
+    readModelManifest,
+    swapIn,
+} from "./local-models/local-model.ts";
+
+export { fetchKeepingHttps, swapIn };
 
 /** The release that hosts `manifest.json` and the files it lists: PI_POCKET_PIPPEN_VOICE_URL names a mirror. */
 export const DEFAULT_MODELS_URL =
@@ -61,19 +65,13 @@ export const MODEL_FILES = [
 
 /** About what the files weigh, for the sheet before the manifest is read. */
 const MODEL_MB = 38;
-const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_FILE_BYTES = 256 * 1024 ** 2;
-const INSTALL_TIMEOUT_MS = 10 * 60_000;
-/** Default idle timeout before unloading the engine child process to reclaim memory. */
-const DEFAULT_IDLE_MS = 3 * 60_000;
 
 /** Maximum accepted character length for a synthesis request. */
 export const MAX_TEXT_CHARS = 2000;
 const DEFAULT_SAMPLE_RATE = 24_000;
 /** Maximum queued synthesis requests from other users while one synthesis runs. */
 const MAX_QUEUED = 4;
-/** Redirects one download may follow. */
-const MAX_REDIRECTS = 5;
 
 function configuredIdleMs(): number {
     const raw = process.env.PIPPEN_VOICE_IDLE_MS;
@@ -89,72 +87,7 @@ function configuredIdleMs(): number {
     return DEFAULT_IDLE_MS;
 }
 
-/**
- * The engine's environment. On Linux, glibc's allocator gets two arenas, not one for each thread, and gives large
- * blocks and free memory at the top of the heap back to the OS past 1 MB: the engine's idle and peak memory are lower,
- * and its output is the same. Other systems ignore these variables, so they get none.
- */
-function engineEnv(): NodeJS.ProcessEnv {
-    if (process.platform !== "linux") {
-        return process.env;
-    }
-
-    return {
-        ...process.env,
-        MALLOC_ARENA_MAX: "2",
-        MALLOC_MMAP_THRESHOLD_: "1048576",
-        MALLOC_TRIM_THRESHOLD_: "1048576",
-    };
-}
-
-type State = "missing" | "installing" | "ready" | "failed" | "unavailable";
-
-export type Manifest = {
-    schemaVersion?: unknown;
-    version: string;
-    sampleRate?: number;
-    files: Record<string, { bytes: number; sha256: string }>;
-};
-
-const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-
-/**
- * Fetch `url` and follow its redirects by hand: no hop may leave HTTPS once on it, nor go to anything but HTTP(S),
- * so an HTTPS release cannot pass through plain HTTP on its way to the file.
- */
-export async function fetchKeepingHttps(
-    url: string,
-    signal: AbortSignal,
-    fetchImpl: typeof fetch = fetch,
-): Promise<Response> {
-    let current = new URL(url);
-
-    for (let hop = 0; ; hop += 1) {
-        const response = await fetchImpl(current, { signal, redirect: "manual" });
-        const location = response.headers.get("location");
-
-        if (response.status < 300 || response.status >= 400 || location === null) {
-            return response;
-        }
-
-        await response.body?.cancel();
-
-        if (hop >= MAX_REDIRECTS) {
-            throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
-        }
-
-        const next = new URL(location, current);
-
-        if (
-            (next.protocol !== "https:" && next.protocol !== "http:") ||
-            (current.protocol === "https:" && next.protocol !== "https:")
-        ) {
-            throw new Error(`${url}: the download was redirected off HTTPS`);
-        }
-
-        current = next;
-    }
-}
+export type Manifest = ModelManifest;
 
 /** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 export async function readManifest(
@@ -166,110 +99,14 @@ export async function readManifest(
         defaultUrl?: string;
     } = {},
 ): Promise<Manifest> {
-    const fetchImpl = options.fetchImpl ?? fetch;
-    const pin = options.pin ?? PINNED_MANIFEST;
-    const defaultUrl = options.defaultUrl ?? DEFAULT_MODELS_URL;
-    const response = await fetchKeepingHttps(`${base}/manifest.json`, signal, fetchImpl);
-
-    if (!response.ok) {
-        throw new Error(`manifest.json: the download answered ${response.status}`);
-    }
-
-    const raw = Buffer.from(await response.arrayBuffer());
-
-    if (raw.length === 0 || raw.length > MAX_MANIFEST_BYTES) {
-        throw new Error("manifest.json is empty or too large");
-    }
-
-    if (base === defaultUrl && (raw.length !== pin.bytes || sha256(raw) !== pin.sha256)) {
-        throw new Error("manifest.json does not match its pinned checksum");
-    }
-
-    const manifest = JSON.parse(raw.toString("utf8")) as Manifest;
-
-    if (
-        manifest.schemaVersion !== 1 ||
-        typeof manifest.files !== "object" ||
-        manifest.files === null
-    ) {
-        throw new Error("manifest.json has a schema Pippen voice does not know");
-    }
-
-    for (const name of MODEL_FILES) {
-        const entry = manifest.files[name];
-
-        if (
-            typeof entry !== "object" ||
-            entry === null ||
-            !Number.isSafeInteger(entry.bytes) ||
-            entry.bytes <= 0 ||
-            entry.bytes > MAX_FILE_BYTES ||
-            !/^[0-9a-f]{64}$/.test(String(entry.sha256))
-        ) {
-            throw new Error(`manifest.json has no valid entry for ${name}`);
-        }
-    }
-
-    return manifest;
-}
-
-/** Download one file into `folder`, and check its size and SHA-256 as it comes. `got` hears each piece's size. */
-async function downloadFile(
-    base: string,
-    name: string,
-    expected: { bytes: number; sha256: string },
-    folder: string,
-    signal: AbortSignal,
-    got: (bytes: number) => void,
-): Promise<void> {
-    const response = await fetchKeepingHttps(`${base}/${name}`, signal);
-
-    if (!response.ok || response.body === null) {
-        throw new Error(`${name}: the download answered ${response.status}`);
-    }
-
-    const hash = createHash("sha256");
-    let size = 0;
-    const counted = Readable.fromWeb(response.body as never).on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        hash.update(chunk);
-        got(chunk.length);
-
-        if (size > expected.bytes) {
-            counted.destroy(new Error(`${name} is larger than it should be`));
-        }
+    return readModelManifest(base, signal, {
+        feature: "Pippen voice",
+        files: MODEL_FILES,
+        maxFileBytes: MAX_FILE_BYTES,
+        pin: options.pin ?? PINNED_MANIFEST,
+        defaultUrl: options.defaultUrl ?? DEFAULT_MODELS_URL,
+        fetchImpl: options.fetchImpl,
     });
-
-    await pipeline(counted, createWriteStream(join(folder, name), { mode: 0o600 }), {
-        signal,
-    });
-
-    if (size !== expected.bytes || hash.digest("hex") !== expected.sha256) {
-        throw new Error(`${name} does not match its checksum`);
-    }
-}
-
-/** Check whether `dir` has a working `onnxruntime-node` install (and is not a symbolic link). */
-function hasRuntime(dir: string): boolean {
-    const pkg = join(dir, "package.json");
-
-    if (!existsSync(pkg)) {
-        return false;
-    }
-
-    try {
-        if (lstatSync(dir).isSymbolicLink()) {
-            return false;
-        }
-
-        const req = createRequire(pkg);
-
-        req.resolve("onnxruntime-node");
-
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 /**
@@ -299,54 +136,6 @@ export function linkTree(from: string, to: string): void {
 
                 copyFileSync(source, target);
             }
-        }
-    }
-}
-
-/**
- * Fill a folder beside `target`, then put it in the place of `target` at once: a setup cut off leaves nothing half done.
- * The old `target` waits aside until the new one is in place, and comes back if the swap fails.
- */
-export async function swapIn(
-    target: string,
-    fill: (folder: string) => Promise<void>,
-): Promise<void> {
-    const suffix = `${process.pid}-${Date.now()}`;
-    const staging = `${target}.staging-${suffix}`;
-    const retired = `${target}.replaced-${suffix}`;
-    let aside = false;
-
-    mkdirSync(staging, { recursive: true, mode: 0o700 });
-
-    try {
-        await fill(staging);
-
-        if (existsSync(target)) {
-            if (lstatSync(target).isSymbolicLink()) {
-                throw new Error(`${target} is a symbolic link; refusing to replace it`);
-            }
-
-            renameSync(target, retired);
-            aside = true;
-        }
-
-        renameSync(staging, target);
-    } catch (error) {
-        if (aside && !existsSync(target)) {
-            try {
-                renameSync(retired, target);
-                aside = false;
-            } catch {
-                // The old folder stays where it is, beside the target.
-            }
-        }
-
-        throw error;
-    } finally {
-        rmSync(staging, { recursive: true, force: true });
-
-        if (aside && existsSync(target)) {
-            rmSync(retired, { recursive: true, force: true });
         }
     }
 }
@@ -922,15 +711,19 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
     // Hush and Pulse Nano delete their runtime when they are removed, so Pippen voice never loads from theirs: it
     // links a shared runtime into its own folder, and always loads from there.
     const activeRuntime = (): string | undefined =>
-        hasRuntime(ownRuntime) ? ownRuntime : undefined;
+        hasOnnxRuntime(ownRuntime) ? ownRuntime : undefined;
     const sharedRuntime = (): string | undefined =>
-        hasRuntime(hushRuntime) ? hushRuntime : hasRuntime(pulseRuntime) ? pulseRuntime : undefined;
+        hasOnnxRuntime(hushRuntime)
+            ? hushRuntime
+            : hasOnnxRuntime(pulseRuntime)
+              ? pulseRuntime
+              : undefined;
     const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
     const installed = () => activeRuntime() !== undefined && modelInstalled();
 
     /** Link a shared runtime into Pippen voice's own folder when its own is missing. Says whether one is there now. */
     const adoptSharedRuntime = (): boolean => {
-        if (hasRuntime(ownRuntime)) {
+        if (hasOnnxRuntime(ownRuntime)) {
             return true;
         }
 
@@ -954,7 +747,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         try {
             linkTree(shared, staging);
 
-            if (!hasRuntime(staging)) {
+            if (!hasOnnxRuntime(staging)) {
                 throw new Error("onnxruntime-node could not be resolved after linking");
             }
 
@@ -964,7 +757,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             rmSync(staging, { recursive: true, force: true });
         }
 
-        return hasRuntime(ownRuntime);
+        return hasOnnxRuntime(ownRuntime);
     };
 
     // An install that loaded from a shared runtime heals here: with no runtime at all, the status asks to set up again.
@@ -976,78 +769,24 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         }
     }
 
-    const installedVersion = (): string | undefined => {
-        const manifestPath = join(model, "manifest.json");
-
-        if (!existsSync(manifestPath)) {
-            return undefined;
-        }
-
-        try {
-            const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: unknown };
-
-            return typeof parsed.version === "string" && parsed.version.trim() !== ""
-                ? parsed.version.trim()
-                : undefined;
-        } catch {
-            return undefined;
-        }
-    };
-
     const isUpdateAvailable = (): boolean =>
-        modelInstalled() && installedVersion() !== PINNED_MANIFEST.version;
+        modelInstalled() && readInstalledVersion(model) !== PINNED_MANIFEST.version;
 
-    const status = (): {
-        state: State;
-        detail: string;
-        model: string;
-        sizeMb: number;
-        version?: string;
-        latestVersion: string;
-        updateAvailable?: boolean;
-        updateError?: string;
-    } => {
-        const readyNow = installed();
-        const version = readyNow ? installedVersion() : undefined;
-        const updateAvailable = readyNow && version !== PINNED_MANIFEST.version;
-        const state: State =
-            unsupported !== undefined
-                ? "unavailable"
-                : installing !== undefined
-                  ? "installing"
-                  : readyNow
-                    ? "ready"
-                    : failure !== undefined
-                      ? "failed"
-                      : "missing";
-        const detail = {
-            unavailable: unsupported ?? "The local ONNX runtime has no build for this platform.",
-            installing: step,
-            ready: updateAvailable
-                ? version !== undefined
-                    ? `Set up (v${version}). Update to v${PINNED_MANIFEST.version} available.`
-                    : `Set up. Update to v${PINNED_MANIFEST.version} available.`
-                : version !== undefined
-                  ? `Set up (v${version}). Spoken replies run on this server.`
-                  : "Set up. Spoken replies run on this server.",
-            failed: `Setup failed: ${failure}`,
-            missing:
-                activeRuntime() !== undefined || sharedRuntime() !== undefined
-                    ? `Set up downloads the Pippen voice model (about ${MODEL_MB} MB) and reuses the local ONNX runtime.`
-                    : `Set up installs onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION} and downloads the Pippen voice model (about ${MODEL_MB} MB).`,
-        }[state];
-
-        return {
-            state,
-            detail,
+    const status = () =>
+        buildModelStatus({
+            unsupportedReason: unsupported,
+            installing: installing !== undefined,
+            step,
+            ready: installed(),
+            version: readInstalledVersion(model),
+            latestVersion: PINNED_MANIFEST.version,
+            failure,
             model: "pocket-tts-18m-fp16",
             sizeMb: MODEL_MB,
-            ...(version === undefined ? {} : { version }),
-            latestVersion: PINNED_MANIFEST.version,
-            ...(updateAvailable ? { updateAvailable: true } : {}),
-            ...(state === "ready" && failure !== undefined ? { updateError: failure } : {}),
-        };
-    };
+            modelLabel: "Pippen voice model",
+            readySentence: "Spoken replies run on this server.",
+            hasReusableRuntime: activeRuntime() !== undefined || sharedRuntime() !== undefined,
+        });
 
     const changed = () => web.send("status", status());
 
@@ -1065,19 +804,11 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             if (!adoptSharedRuntime()) {
                 step = `Installing onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION}…`;
                 changed();
-                await installStagedNpmPackages({
+                await installOnnxRuntime({
                     target: ownRuntime,
+                    feature: "Pippen voice",
                     packageName: "pocket-pippen-voice-runtime",
-                    packages: [`onnxruntime-node@${ONNX_RUNTIME_NODE_VERSION}`],
                     signal,
-                    failure: "Installing Pippen voice ONNX runtime",
-                    parentIsLink: "the Pippen voice models folder is a symbolic link",
-                    targetIsLink: "the Pippen voice runtime folder is a symbolic link",
-                    verify: (folder) => {
-                        if (!hasRuntime(folder)) {
-                            throw new Error("onnxruntime-node could not be resolved after install");
-                        }
-                    },
                 });
             }
 
@@ -1086,48 +817,19 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
                 changed();
 
                 const manifest = await readManifest(base, signal);
-                const total = MODEL_FILES.reduce(
-                    (sum, name) => sum + manifest.files[name]!.bytes,
-                    0,
-                );
 
-                await swapIn(model, async (folder) => {
-                    let done = 0;
-                    let told = 0;
-
-                    const tell = () => {
-                        step = `Downloading the model: ${Math.round(done / 1e6)} of ${Math.round(total / 1e6)} MB…`;
+                await downloadModelBundle({
+                    base,
+                    files: MODEL_FILES,
+                    manifest,
+                    target: model,
+                    signal,
+                    onProgress: (nextStep) => {
+                        step = nextStep;
                         changed();
-                    };
-
-                    tell();
-
-                    for (const name of MODEL_FILES) {
-                        await downloadFile(
-                            base,
-                            name,
-                            manifest.files[name]!,
-                            folder,
-                            signal,
-                            (bytes) => {
-                                done += bytes;
-
-                                // A word to the tabs once a second is enough.
-                                if (Date.now() - told > 1000) {
-                                    told = Date.now();
-                                    tell();
-                                }
-                            },
-                        );
-                    }
-
-                    await writeFile(
-                        join(folder, "manifest.json"),
-                        `${JSON.stringify(manifest, null, 2)}\n`,
-                        { mode: 0o600 },
-                    );
+                    },
                 });
-                quit();
+                engine.quit();
             }
         })()
             .catch((error: unknown) => {
@@ -1141,10 +843,6 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         return installing;
     }
 
-    // ─── The engine ──────────────────────────────────────────────────────────
-
-    let engine: ChildProcessWithoutNullStreams | undefined;
-    let ready: Promise<{ sampleRate: number }> | undefined;
     let nextId = 0;
     let activeJob: SynthJob | undefined;
     const queue: SynthJob[] = [];
@@ -1167,42 +865,83 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
     function rest(): void {
         clearTimeout(idle);
         idle =
-            activeJob === undefined && queue.length === 0 && engine !== undefined
-                ? setTimeout(quit, configuredIdleMs())
+            activeJob === undefined && queue.length === 0 && engine.isRunning()
+                ? setTimeout(() => engine.quit(), configuredIdleMs())
                 : undefined;
     }
 
-    function quit(): void {
-        clearTimeout(idle);
-        idle = undefined;
-        engine?.kill();
-        engine = undefined;
-        ready = undefined;
+    const engine = createJsonLineEngine<{ sampleRate: number }>({
+        engineLabel: "The voice engine",
+        offMessage: "Pippen voice is off.",
+        missingRuntimeMessage: "Pippen voice's ONNX runtime is not installed.",
+        stopSignal: stop.signal,
+        scriptPath: join(import.meta.dirname, "pippen-voice", "engine.cjs"),
+        runtimeDir: activeRuntime,
+        args: [model],
+        onReady: (message) => ({
+            sampleRate:
+                typeof message.sampleRate === "number" && message.sampleRate > 0
+                    ? message.sampleRate
+                    : DEFAULT_SAMPLE_RATE,
+        }),
+        onMessage: (raw) => {
+            const message = raw as {
+                id?: number;
+                chunk?: string;
+                done?: boolean;
+                cancelled?: boolean;
+                error?: string;
+            };
 
-        const stopped = new Error("The voice engine stopped.");
+            if (
+                message.id === undefined ||
+                activeJob === undefined ||
+                activeJob.id !== message.id
+            ) {
+                return;
+            }
 
-        if (activeJob !== undefined) {
             const job = activeJob;
 
-            activeJob = undefined;
-            finishJob(job, () => (job.cancelled ? job.onDone() : job.onError(stopped)));
-        }
+            if (typeof message.chunk === "string") {
+                if (!job.cancelled && !job.finished) {
+                    job.onChunk(Buffer.from(message.chunk, "base64"));
+                }
+            } else if (message.done || message.cancelled) {
+                activeJob = undefined;
+                finishJob(job, job.onDone);
+                pumpQueue();
+            } else if (message.error !== undefined) {
+                activeJob = undefined;
+                finishJob(job, () =>
+                    job.cancelled ? job.onDone() : job.onError(new Error(message.error)),
+                );
+                pumpQueue();
+            }
+        },
+        onQuit: () => {
+            clearTimeout(idle);
+            idle = undefined;
 
-        while (queue.length > 0) {
-            const job = queue.shift()!;
+            const stopped = new Error("The voice engine stopped.");
 
-            finishJob(job, () => (job.cancelled ? job.onDone() : job.onError(stopped)));
-        }
-    }
+            if (activeJob !== undefined) {
+                const job = activeJob;
+
+                activeJob = undefined;
+                finishJob(job, () => (job.cancelled ? job.onDone() : job.onError(stopped)));
+            }
+
+            while (queue.length > 0) {
+                const job = queue.shift()!;
+
+                finishJob(job, () => (job.cancelled ? job.onDone() : job.onError(stopped)));
+            }
+        },
+    });
 
     function pumpQueue(): void {
-        if (activeJob !== undefined) {
-            return;
-        }
-
-        const child = engine;
-
-        if (child === undefined || stop.signal.aborted) {
+        if (activeJob !== undefined || !engine.isRunning() || stop.signal.aborted) {
             return;
         }
 
@@ -1218,7 +957,15 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             idle = undefined;
             activeJob = next;
             next.started = true;
-            child.stdin.write(`${JSON.stringify({ id: next.id, op: "speak", text: next.text })}\n`);
+
+            if (!engine.send({ id: next.id, op: "speak", text: next.text })) {
+                activeJob = undefined;
+                finishJob(next, () =>
+                    next.cancelled
+                        ? next.onDone()
+                        : next.onError(new Error("The voice engine stopped.")),
+                );
+            }
 
             return;
         }
@@ -1236,10 +983,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         if (job.started) {
             // Close the caller's stream immediately while the child stops at its next ONNX step.
             finishJob(job, job.onDone);
-
-            if (engine !== undefined && engine.stdin.writable) {
-                engine.stdin.write(`${JSON.stringify({ op: "cancel", id: job.id })}\n`);
-            }
+            engine.send({ op: "cancel", id: job.id });
         } else {
             const index = queue.indexOf(job);
 
@@ -1268,115 +1012,9 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         cancelQueuedForUser(userId);
     }
 
-    function start(): Promise<{ sampleRate: number }> {
-        if (ready !== undefined) {
-            return ready;
-        }
-
-        if (stop.signal.aborted) {
-            return Promise.reject(new Error("Pippen voice is off."));
-        }
-
-        const runtimeDir = activeRuntime();
-
-        if (runtimeDir === undefined) {
-            return Promise.reject(new Error("Pippen voice's ONNX runtime is not installed."));
-        }
-
-        const child = spawn(
-            process.execPath,
-            [join(import.meta.dirname, "pippen-voice", "engine.cjs"), runtimeDir, model],
-            { env: engineEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
-        );
-        let buffer = "";
-        let said = "";
-
-        engine = child;
-        ready = new Promise<{ sampleRate: number }>((resolve, reject) => {
-            child.stdout.on("data", (chunk: Buffer) => {
-                buffer += chunk.toString("utf8");
-
-                let end: number;
-
-                while ((end = buffer.indexOf("\n")) !== -1) {
-                    const line = buffer.slice(0, end);
-
-                    buffer = buffer.slice(end + 1);
-
-                    let message: {
-                        id?: number;
-                        chunk?: string;
-                        done?: boolean;
-                        cancelled?: boolean;
-                        error?: string;
-                        ready?: boolean;
-                        sampleRate?: number;
-                        fatal?: string;
-                    };
-
-                    // Only the engine's own answers are JSON: native library output is ignored.
-                    try {
-                        message = JSON.parse(line) as typeof message;
-                    } catch {
-                        continue;
-                    }
-
-                    if (message.ready) {
-                        resolve({
-                            sampleRate:
-                                typeof message.sampleRate === "number" && message.sampleRate > 0
-                                    ? message.sampleRate
-                                    : DEFAULT_SAMPLE_RATE,
-                        });
-                    } else if (message.fatal !== undefined) {
-                        reject(new Error(message.fatal));
-                    } else if (
-                        message.id !== undefined &&
-                        activeJob !== undefined &&
-                        activeJob.id === message.id
-                    ) {
-                        const job = activeJob;
-
-                        if (typeof message.chunk === "string") {
-                            if (!job.cancelled && !job.finished) {
-                                job.onChunk(Buffer.from(message.chunk, "base64"));
-                            }
-                        } else if (message.done || message.cancelled) {
-                            activeJob = undefined;
-                            finishJob(job, job.onDone);
-                            pumpQueue();
-                        } else if (message.error !== undefined) {
-                            activeJob = undefined;
-                            finishJob(job, () =>
-                                job.cancelled
-                                    ? job.onDone()
-                                    : job.onError(new Error(message.error)),
-                            );
-                            pumpQueue();
-                        }
-                    }
-                }
-            });
-            child.stderr.on("data", (chunk: Buffer) => {
-                said = (said + chunk.toString("utf8")).slice(-500);
-            });
-            child.once("error", reject);
-            child.once("exit", (code) => {
-                reject(new Error(`The voice engine exited (${code ?? "signal"}): ${said.trim()}`));
-
-                if (engine === child) {
-                    quit();
-                }
-            });
-        });
-        ready.catch(() => {});
-
-        return ready;
-    }
-
     web.onDispose(() => {
         stop.abort();
-        quit();
+        engine.quit();
     });
 
     // People who can steer can hear spoken replies; only the owner runs Setup/Remove.
@@ -1399,7 +1037,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             throw web.error(409, "Setup is under way.");
         }
 
-        quit();
+        engine.quit();
         rmSync(home, { recursive: true, force: true });
         failure = undefined;
         changed();
@@ -1419,7 +1057,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             }
 
             try {
-                const { sampleRate } = await start();
+                const { sampleRate } = await engine.start();
 
                 rest();
 
@@ -1466,7 +1104,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             let sampleRate = DEFAULT_SAMPLE_RATE;
 
             try {
-                sampleRate = (await start()).sampleRate;
+                sampleRate = (await engine.start()).sampleRate;
             } catch (error) {
                 throw web.error(
                     503,
