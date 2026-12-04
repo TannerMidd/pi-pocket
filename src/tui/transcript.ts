@@ -3,7 +3,13 @@
  * the concatenated frame array when nothing changed (O(1) frames with thousands of entries), supports entry selection,
  * expand/fold of tool calls and thinking blocks, and keyboard navigation when focused.
  */
-import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
+import {
+    type Component,
+    type Focusable,
+    type Markdown,
+    matchesKey,
+    ScrollView,
+} from "@earendil-works/pi-tui";
 import { renderRow } from "./entries.ts";
 import type { Row } from "./state.ts";
 import { theme } from "./theme.ts";
@@ -11,6 +17,26 @@ import { theme } from "./theme.ts";
 export interface RowBounds {
     start: number;
     end: number;
+}
+
+/** ScrollView subclass that triggers earlier-entry paging when scrolled upward. */
+export class PagingScrollView extends ScrollView {
+    onScrollUp?: () => void;
+
+    override scrollBy(lines: number): number {
+        const result = super.scrollBy(lines);
+
+        if (lines < 0) {
+            this.onScrollUp?.();
+        }
+
+        return result;
+    }
+
+    override scrollToStart(): void {
+        super.scrollToStart();
+        this.onScrollUp?.();
+    }
 }
 
 /** Whether a row can be opened/folded. */

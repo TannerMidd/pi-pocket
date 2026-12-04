@@ -1,0 +1,412 @@
+/**
+ * Modal overlay launchers and session/queue/attachment mutation handlers for pocket-tui:
+ * Help, New session, Rename, Archive confirm, Model picker, Queue manager, Attach local file, Subagents, and
+ * Background tasks overlays.
+ */
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { BackgroundOverlay } from "./background-overlay.ts";
+import type { Composer } from "./composer.ts";
+import { shortModelName } from "./format.ts";
+import type { Live, ModelSummary, SessionSummary } from "./live.ts";
+import { ModelPickerOverlay } from "./model-picker.ts";
+import { NewSessionOverlay } from "./new-session.ts";
+import { ConfirmOverlay, HelpOverlay, InputOverlay, type OverlayManager } from "./overlays.ts";
+import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
+import { resolveLocalAttachPath } from "./session-controller.ts";
+import type { SubagentSummary } from "./state.ts";
+import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
+
+export interface OverlayHost {
+    readonly live: Live;
+    readonly overlays: OverlayManager;
+    readonly composer: Composer;
+    focusComposer(): void;
+    openSession(id: number): void;
+    flash(message: string): void;
+    requestRender(): void;
+}
+
+/** Opens modal overlays and performs their backing server mutations. */
+export class OverlayLaunchers {
+    readonly #host: OverlayHost;
+
+    constructor(host: OverlayHost) {
+        this.#host = host;
+    }
+
+    openHelp(): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const help = new HelpOverlay(() => this.#host.overlays.closeTop());
+
+        this.#host.overlays.show(help, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    openNewSession(): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const state = this.#host.live.state;
+        const initialCwd = state.view?.agent?.cwd ?? state.view?.cwd ?? state.server?.defaultCwd;
+        const recent = [...new Set(state.sessions.map((session) => session.cwd))].slice(0, 8);
+        const overlay = new NewSessionOverlay({
+            client: this.#host.live.client,
+            favorites: state.folderFavorites,
+            recent,
+            ...(initialCwd === undefined ? {} : { initialCwd }),
+            onCreate: (cwd, worktree) => {
+                this.#host.overlays.closeTop();
+                void this.createSession(cwd, worktree);
+            },
+            onCancel: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    async createSession(cwd: string, worktree: boolean): Promise<void> {
+        try {
+            const created = await this.#host.live.client.createSession({
+                cwd,
+                ...(worktree ? { worktree: true } : {}),
+            });
+
+            this.#host.openSession(created.id);
+        } catch (error) {
+            this.#host.flash(`Could not create session: ${(error as Error).message}`);
+        }
+    }
+
+    openRenameSession(session: SessionSummary): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const overlay = new InputOverlay({
+            title: `Rename #${session.id}`,
+            initialValue: session.title ?? "",
+            placeholder: "Session title",
+            onSubmit: (value) => {
+                this.#host.overlays.closeTop();
+                const title = value.trim();
+
+                if (title !== "") {
+                    void this.renameSession(session.id, title);
+                }
+            },
+            onCancel: () => this.#host.overlays.closeTop(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "76%", minWidth: 34 });
+    }
+
+    async renameSession(id: number, title: string): Promise<void> {
+        try {
+            await this.#host.live.client.updateSession(id, { title });
+            this.#host.flash(`Renamed #${id}.`);
+        } catch (error) {
+            this.#host.flash(`Could not rename: ${(error as Error).message}`);
+        }
+    }
+
+    openArchiveConfirm(session: SessionSummary): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const archive = session.archived !== true;
+        const name = session.title ?? `Session #${session.id}`;
+        const overlay = new ConfirmOverlay(
+            archive ? "Archive session?" : "Restore session?",
+            `${archive ? "Archive" : "Unarchive"} #${session.id} "${name}"?`,
+            (confirmed) => {
+                this.#host.overlays.closeTop();
+
+                if (confirmed) {
+                    void this.#setArchived(session.id, archive);
+                }
+            },
+        );
+
+        this.#host.overlays.show(overlay, { width: "72%", minWidth: 34 });
+    }
+
+    async #setArchived(id: number, archived: boolean): Promise<void> {
+        try {
+            await this.#host.live.client.updateSession(id, { archived });
+            this.#host.flash(archived ? `Archived #${id}.` : `Restored #${id}.`);
+        } catch (error) {
+            this.#host.flash(`Could not update session: ${(error as Error).message}`);
+        }
+    }
+
+    openModelPicker(initialQuery?: string): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const state = this.#host.live.state;
+        const session = state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const overlay = new ModelPickerOverlay({
+            models: state.models,
+            currentModel: state.view?.agent?.model ?? null,
+            currentThinking: state.view?.agent?.thinkingLevel ?? "off",
+            ...(initialQuery === undefined ? {} : { initialQuery }),
+            onSelect: (model, thinkingLevel) => {
+                this.#host.overlays.closeTop();
+                void this.applyModel(session, model, thinkingLevel);
+            },
+            onCancel: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    async applyModel(session: number, model: ModelSummary, thinkingLevel: string): Promise<void> {
+        try {
+            await this.#host.live.client.configure(session, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel,
+            });
+            this.#host.flash(
+                `Model: ${shortModelName(model.name)}${thinkingLevel !== "off" ? ` (${thinkingLevel})` : ""}`,
+            );
+        } catch (error) {
+            this.#host.flash(`Could not switch model: ${(error as Error).message}`);
+        }
+    }
+
+    openQueueOverlay(): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const session = this.#host.live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const getEntries = (): QueueEntry[] => {
+            const view = this.#host.live.state.view;
+
+            if (view === undefined) {
+                return [];
+            }
+
+            return [
+                ...view.inbox.map((item): QueueEntry => ({ kind: "queued", item })),
+                ...view.held.map((item): QueueEntry => ({ kind: "held", item })),
+            ];
+        };
+
+        const overlay = new QueueOverlay(getEntries, {
+            onEditQueued: (item) => {
+                this.#host.overlays.closeTop();
+                void this.#editQueued(session, item.id);
+            },
+            onWithdrawQueued: (item) => {
+                void this.#queueAction(
+                    () => this.#host.live.client.withdrawQueued(session, item.id),
+                    "Withdrawn from queue.",
+                );
+            },
+            onMoveQueued: (item, nextMode) => {
+                void this.#queueAction(
+                    () => this.#host.live.client.moveQueued(session, item.id, nextMode),
+                    `Moved to ${nextMode === "steer" ? "steer" : "follow-up"}.`,
+                );
+            },
+            onEditHeld: (item) => {
+                this.#host.overlays.closeTop();
+                void this.#editHeld(session, item.key);
+            },
+            onDropHeld: (item) => {
+                void this.#queueAction(
+                    () => this.#host.live.client.heldAction(session, "drop", item.key),
+                    "Dropped held message.",
+                );
+            },
+            onSendAllHeld: () => {
+                this.#host.overlays.closeTop();
+                void this.#sendAllHeld(session);
+            },
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "75%" });
+    }
+
+    async #queueAction(work: () => Promise<unknown>, okMessage: string): Promise<void> {
+        try {
+            await work();
+            this.#host.flash(okMessage);
+        } catch (error) {
+            this.#host.flash((error as Error).message);
+        }
+
+        this.#host.requestRender();
+    }
+
+    async #editQueued(session: number, submissionId: number): Promise<void> {
+        try {
+            const edited = await this.#host.live.client.editQueued(session, submissionId);
+
+            this.#host.composer.setText(edited.text);
+
+            if (edited.attachments !== undefined && edited.attachments.length > 0) {
+                this.#host.composer.setAttachments(edited.attachments);
+            }
+
+            this.#host.focusComposer();
+            this.#host.flash("Moved queued message into composer.");
+        } catch (error) {
+            this.#host.flash((error as Error).message);
+        }
+
+        this.#host.requestRender();
+    }
+
+    async #editHeld(session: number, key: string): Promise<void> {
+        try {
+            const edited = await this.#host.live.client.heldAction(session, "edit", key);
+
+            if (edited.text !== undefined) {
+                this.#host.composer.setText(edited.text);
+            }
+
+            if (edited.attachments !== undefined && edited.attachments.length > 0) {
+                this.#host.composer.setAttachments(edited.attachments);
+            }
+
+            this.#host.focusComposer();
+            this.#host.flash("Moved held message into composer.");
+        } catch (error) {
+            this.#host.flash((error as Error).message);
+        }
+
+        this.#host.requestRender();
+    }
+
+    async #sendAllHeld(session: number): Promise<void> {
+        try {
+            const res = await this.#host.live.client.heldAction(session, "send");
+
+            this.#host.flash(`Sent ${res.sent ?? 0} held message(s).`);
+        } catch (error) {
+            this.#host.flash((error as Error).message);
+        }
+
+        this.#host.requestRender();
+    }
+
+    openAttachPrompt(): void {
+        if (this.#host.overlays.open || this.#host.live.state.session === undefined) {
+            return;
+        }
+
+        const overlay = new InputOverlay({
+            title: "Attach local file",
+            placeholder: "path to file (relative or absolute)",
+            onSubmit: (value) => {
+                this.#host.overlays.closeTop();
+                const path = value.trim();
+
+                if (path !== "") {
+                    void this.attachLocalFile(path);
+                }
+            },
+            onCancel: () => this.#host.overlays.closeTop(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "80%", minWidth: 34 });
+    }
+
+    async attachLocalFile(rawPath: string): Promise<void> {
+        const session = this.#host.live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const cwd =
+            this.#host.live.state.view?.agent?.cwd ??
+            this.#host.live.state.view?.cwd ??
+            process.cwd();
+        const fullPath = resolveLocalAttachPath(rawPath, cwd);
+
+        try {
+            const bytes = readFileSync(fullPath);
+            const uploaded = await this.#host.live.client.uploadFile(
+                session,
+                basename(fullPath),
+                bytes,
+            );
+
+            this.#host.composer.addAttachment(uploaded);
+            this.#host.flash(`Attached ${uploaded.name}.`);
+        } catch (error) {
+            this.#host.flash(`Could not attach file: ${(error as Error).message}`);
+        }
+
+        this.#host.requestRender();
+    }
+
+    openSubagentsOverlay(): void {
+        if (this.#host.overlays.open || this.#host.live.state.view === undefined) {
+            return;
+        }
+
+        const overlay = new SubagentsOverlay({
+            getSubagents: () => this.#host.live.state.view?.subagents ?? [],
+            onOpen: (agent) => this.#openSubagentTranscript(agent),
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+        });
+
+        this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+    }
+
+    #openSubagentTranscript(agent: SubagentSummary): void {
+        const viewer = new SubagentTranscriptOverlay({
+            client: this.#host.live.client,
+            agent,
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+        });
+
+        this.#host.overlays.show(viewer, { width: "92%", minWidth: 36, maxHeight: "88%" }, () =>
+            viewer.dispose(),
+        );
+    }
+
+    openBackgroundOverlay(): void {
+        const session = this.#host.live.state.session;
+
+        if (this.#host.overlays.open || session === undefined) {
+            return;
+        }
+
+        const overlay = new BackgroundOverlay({
+            client: this.#host.live.client,
+            session,
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+            onFlash: (msg) => this.#host.flash(msg),
+        });
+
+        this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
+    }
+}

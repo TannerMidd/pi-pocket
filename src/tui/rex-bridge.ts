@@ -1,0 +1,161 @@
+/**
+ * Rex and terminal protocol outputs for pocket-tui: OSC 7501 program status, OSC 7502 resume command, OSC 2 terminal
+ * title, OSC 52 + native clipboard copy, desktop URL opening, plus pure helpers that derive status-strip and people
+ * summaries from live state.
+ */
+import { getNativeClipboard } from "@earendil-works/pi-tui";
+import { spawn } from "node:child_process";
+import type { LiveState } from "./live.ts";
+import type { ResumeCommand, StatusReport } from "./rex.ts";
+import { StatusTracker } from "./status-tracker.ts";
+import type { StatusStripOptions } from "./status-bar.ts";
+import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
+
+export type ScreenMode = "picker" | "session";
+
+/** Derive the OSC 2 terminal window/tab title for the current mode and live state. */
+export function windowTitle(mode: ScreenMode, state: LiveState): string {
+    if (mode === "picker") {
+        return "π Pi Pocket";
+    }
+
+    if (state.view !== undefined) {
+        return `π ${state.view.title}`;
+    }
+
+    return `π Session #${state.session ?? ""}`;
+}
+
+/** Derive status-strip counts and typing text from live state. */
+export function deriveStatusStripOptions(state: LiveState, tick: number): StatusStripOptions {
+    const summary = state.sessions.find((session) => session.id === state.session);
+    const backgroundCount = summary?.background ?? 0;
+    const subagentCount = (state.view?.subagents ?? []).filter(
+        (agent) => agent.busy || agent.waiting === true || agent.reporting === true,
+    ).length;
+    const othersTyping = state.presence
+        .filter((person) => person.id !== state.me?.id && person.typing !== undefined)
+        .map((person) => person.name);
+    const typingText =
+        othersTyping.length === 0 ? undefined : `${othersTyping.slice(0, 2).join(", ")} typing…`;
+    const peopleCount =
+        state.presence.length > 0 ? state.presence.length : (state.view?.viewers.length ?? 0);
+
+    return {
+        tick,
+        backgroundCount,
+        subagentCount,
+        peopleCount,
+        ...(typingText === undefined ? {} : { typingText }),
+    };
+}
+
+/** Format a compact flash summary of everyone currently present in the open session. */
+export function formatPeopleSummary(state: LiveState): string {
+    const people = state.presence;
+
+    if (people.length === 0) {
+        const viewers = state.view?.viewers ?? [];
+
+        return viewers.length === 0 ? "Only you here." : `Here: ${viewers.join(", ")}`;
+    }
+
+    const described = people.map((person) => {
+        const tag =
+            person.typing !== undefined ? " (typing)" : person.away === true ? " (away)" : "";
+
+        return `${person.name}${tag}`;
+    });
+
+    return `Here (${people.length}): ${described.join(", ")}`;
+}
+
+export interface RexBridgeOptions {
+    status: StatusOutput;
+    resume: ResumeOutput;
+    title?: TitleOutput;
+    resumeCommand: (session: number | undefined) => ResumeCommand;
+}
+
+/** Coordinates OSC 7501 status, OSC 7502 resume, and OSC 2 terminal title outputs. */
+export class RexBridge {
+    readonly #tracker = new StatusTracker();
+    readonly #options: RexBridgeOptions;
+
+    constructor(options: RexBridgeOptions) {
+        this.#options = options;
+    }
+
+    get ended(): boolean {
+        return this.#tracker.ended;
+    }
+
+    /** Mark a finished run as seen by the person and immediately refresh terminal status. */
+    markSeen(mode: ScreenMode, state: LiveState): void {
+        if (this.#tracker.ended) {
+            this.#tracker.seen();
+            this.report(mode, state);
+        }
+    }
+
+    /** Report the current session or picker resume command (OSC 7502). */
+    reportResume(session: number | undefined): void {
+        this.#options.resume.report(this.#options.resumeCommand(session));
+    }
+
+    /** Push current OSC 7501 status and OSC 2 title to the terminal. */
+    report(mode: ScreenMode, state: LiveState): void {
+        // A session on its way: its status comes with its view.
+        if (state.session !== undefined && state.view === undefined && !state.signIn) {
+            return;
+        }
+
+        const status: StatusReport = this.#tracker.status(state.view, state.signIn);
+
+        this.#options.status.set(status);
+        this.#options.title?.set(windowTitle(mode, state));
+    }
+
+    /** Re-emit status and resume after returning from a suspended terminal (SIGCONT). */
+    resumed(): void {
+        this.#options.status.again();
+        this.#options.resume.again();
+    }
+}
+
+/** Copy text using OSC 52 (works over SSH / Rex / tmux) and native clipboard when available. */
+export function copyToClipboard(text: string): void {
+    try {
+        const encoded = Buffer.from(text, "utf8").toString("base64");
+
+        process.stdout.write(`\x1b]52;c;${encoded}\x1b\\`);
+    } catch {
+        // Ignore stdout write errors.
+    }
+
+    try {
+        void getNativeClipboard()
+            ?.setText?.(text)
+            ?.catch(() => {});
+    } catch {
+        // Native clipboard is optional (headless / remote sessions).
+    }
+}
+
+/** Open `url` in the desktop's browser, if it has one: a terminal on a server has none, and nothing happens. */
+export function openUrl(url: string): void {
+    const command =
+        process.platform === "darwin"
+            ? "open"
+            : process.platform === "win32"
+              ? "explorer"
+              : "xdg-open";
+
+    try {
+        spawn(command, [url], { detached: true, stdio: "ignore" })
+            .on("error", () => {})
+            .unref();
+    } catch {
+        // No browser here.
+    }
+}
