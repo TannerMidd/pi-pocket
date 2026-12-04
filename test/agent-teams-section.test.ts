@@ -58,6 +58,19 @@ test("a session leads by default: it answers first and hands long work to linked
 
     assert.match(text, /^You lead,/m);
     assert.match(text, /Answer first/);
+    assert.match(text, /hand real work \(beyond a few quick tool calls\) to a linked session,/);
+});
+
+test("linked sessions are the default for handed-off work, subagents only for reviews and small tasks", async () => {
+    const text = await sectionFor({});
+
+    assert.match(text, /When you hand work off, use team start by default/);
+    assert.match(
+        text,
+        /Use a subagent only for a review, a second opinion, or a small single task/,
+    );
+    assert.match(text, /If unsure, start a linked session\./);
+    assert.match(text, /As a worker .*you cannot start sessions: use a subagent/);
 });
 
 test("with Lead turned off, the section has no lead part", async () => {
@@ -83,5 +96,5 @@ test("with Lead turned off, the section has no lead part", async () => {
     );
 
     assert.doesNotMatch(text, /You lead/);
-    assert.match(text, /Use the team tool/);
+    assert.match(text, /When you hand work off, use team start/);
 });
