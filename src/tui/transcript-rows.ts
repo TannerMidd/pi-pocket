@@ -48,8 +48,16 @@ export type Row =
           at?: number;
           link?: string;
       }
-    | { kind: "note"; key: string; text: string; output?: string; at?: number }
-    | { kind: "error"; key: string; text: string; at?: number };
+    | {
+          kind: "note";
+          key: string;
+          entryId?: number;
+          text: string;
+          output?: string;
+          truncated?: number;
+          at?: number;
+      }
+    | { kind: "error"; key: string; entryId?: number; text: string; at?: number };
 
 /**
  * Tools whose result is something to look at that a terminal cannot show: their line links to the session in the web
@@ -161,6 +169,73 @@ function openCallState(
     return busy ? "pending" : "stopped";
 }
 
+interface OpenCallRef {
+    rowIndex: number;
+    entryId: number;
+    key: string;
+    at?: number;
+    block: Extract<ClientBlock, { type: "toolCall" }>;
+}
+
+interface CommittedProjection {
+    order: number[];
+    base: string;
+    link: string;
+    rows: Row[];
+    results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
+    openCalls: OpenCallRef[];
+}
+
+const committedCache = new WeakMap<Map<number, ClientEntry>, CommittedProjection>();
+
+function buildCallRow(
+    key: string,
+    block: Extract<ClientBlock, { type: "toolCall" }>,
+    context: {
+        entryId?: number;
+        at?: number;
+        results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
+        slots: Map<string, ClientToolSlot>;
+        waiting: Map<string, Approval>;
+        busy: boolean;
+        link: string;
+    },
+): Extract<Row, { kind: "call" }> {
+    const result = context.results.get(block.id);
+    const slot = context.slots.get(block.id);
+    const state: CallState =
+        result === undefined
+            ? openCallState(block.id, context.slots, context.waiting, context.busy)
+            : result.isError
+              ? "failed"
+              : "done";
+    const images = (result?.images ?? 0) > 0;
+    const durationMs =
+        result?.at !== undefined && context.at !== undefined && result.at >= context.at
+            ? result.at - context.at
+            : undefined;
+    const resultText = result !== undefined ? result.text : slot?.output;
+
+    return {
+        kind: "call",
+        key: `${key}:c:${block.id}`,
+        callId: block.id,
+        ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
+        ...(result === undefined ? {} : { resultEntryId: result.id }),
+        name: block.name,
+        summary: callSummary(block.name, block.args),
+        state,
+        args: block.args,
+        ...(block.clipped === undefined ? {} : { argsClipped: block.clipped }),
+        ...(resultText === undefined ? {} : { result: resultText }),
+        ...(result?.clipped === undefined ? {} : { resultClipped: result.clipped }),
+        ...(block.partial === true || result?.partial === true ? { partial: true } : {}),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(context.at === undefined ? {} : { at: context.at }),
+        ...(WEB_ONLY_TOOLS.has(block.name) || images ? { link: context.link } : {}),
+    };
+}
+
 /** The rows of `blocks`, an answer of Pi's, given the results that came for its calls. */
 function blockRows(
     key: string,
@@ -175,6 +250,8 @@ function blockRows(
         busy: boolean;
         link: string;
     },
+    openCalls?: OpenCallRef[],
+    baseRowOffset = 0,
 ): Row[] {
     const rows: Row[] = [];
     let text = "";
@@ -226,39 +303,21 @@ function blockRows(
             continue;
         }
 
-        const result = context.results.get(block.id);
-        const slot = context.slots.get(block.id);
-        const state: CallState =
-            result === undefined
-                ? openCallState(block.id, context.slots, context.waiting, context.busy)
-                : result.isError
-                  ? "failed"
-                  : "done";
-        const images = (result?.images ?? 0) > 0;
-        const durationMs =
-            result?.at !== undefined && context.at !== undefined && result.at >= context.at
-                ? result.at - context.at
-                : undefined;
-        const resultText = result !== undefined ? result.text : slot?.output;
+        if (
+            openCalls !== undefined &&
+            context.entryId !== undefined &&
+            !context.results.has(block.id)
+        ) {
+            openCalls.push({
+                rowIndex: baseRowOffset + rows.length,
+                entryId: context.entryId,
+                key,
+                ...(context.at === undefined ? {} : { at: context.at }),
+                block,
+            });
+        }
 
-        rows.push({
-            kind: "call",
-            key: `${key}:c:${block.id}`,
-            callId: block.id,
-            ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
-            ...(result === undefined ? {} : { resultEntryId: result.id }),
-            name: block.name,
-            summary: callSummary(block.name, block.args),
-            state,
-            args: block.args,
-            ...(block.clipped === undefined ? {} : { argsClipped: block.clipped }),
-            ...(resultText === undefined ? {} : { result: resultText }),
-            ...(result?.clipped === undefined ? {} : { resultClipped: result.clipped }),
-            ...(block.partial === true || result?.partial === true ? { partial: true } : {}),
-            ...(durationMs === undefined ? {} : { durationMs }),
-            ...(context.at === undefined ? {} : { at: context.at }),
-            ...(WEB_ONLY_TOOLS.has(block.name) || images ? { link: context.link } : {}),
-        });
+        rows.push(buildCallRow(key, block, context));
     }
 
     flush();
@@ -266,8 +325,18 @@ function blockRows(
     return rows;
 }
 
-/** The transcript of `view` as rows, oldest first, with the message Pi is writing now last. `base`: the web app's address. */
-export function transcript(view: SessionView, base: string): Row[] {
+function getCommittedProjection(
+    view: SessionView,
+    base: string,
+    slots: Map<string, ClientToolSlot>,
+    waiting: Map<string, Approval>,
+): CommittedProjection {
+    const cached = committedCache.get(view.entries);
+
+    if (cached !== undefined && cached.order === view.order && cached.base === base) {
+        return cached;
+    }
+
     const results = new Map<string, Extract<ClientEntry, { kind: "toolResult" }>>();
 
     for (const entry of view.entries.values()) {
@@ -276,18 +345,16 @@ export function transcript(view: SessionView, base: string): Row[] {
         }
     }
 
+    const link = sessionLink(base, view.id);
     const baseContext = {
         results,
-        slots: new Map((view.live.tools ?? []).map((slot) => [slot.callId, slot])),
-        waiting: new Map(
-            view.approvals.flatMap((each) =>
-                each.callId === undefined ? [] : [[each.callId, each] as const],
-            ),
-        ),
+        slots,
+        waiting,
         busy: view.live.busy,
-        link: sessionLink(base, view.id),
+        link,
     };
     const rows: Row[] = [];
+    const openCalls: OpenCallRef[] = [];
     const startIndex = loadedFrom(view);
 
     if (startIndex > 0) {
@@ -312,7 +379,7 @@ export function transcript(view: SessionView, base: string): Row[] {
             case "user": {
                 const extra = [
                     entry.images > 0
-                        ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${baseContext.link})`
+                        ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${link})`
                         : "",
                     (entry.files ?? []).length > 0 ? `files: ${entry.files!.join(", ")}` : "",
                 ]
@@ -333,40 +400,69 @@ export function transcript(view: SessionView, base: string): Row[] {
 
             case "assistant":
                 rows.push(
-                    ...blockRows(key, entry.blocks, false, {
-                        ...baseContext,
-                        entryId: entry.id,
-                        ...(entry.at === undefined ? {} : { at: entry.at }),
-                    }),
+                    ...blockRows(
+                        key,
+                        entry.blocks,
+                        false,
+                        {
+                            ...baseContext,
+                            entryId: entry.id,
+                            ...(entry.at === undefined ? {} : { at: entry.at }),
+                        },
+                        openCalls,
+                        rows.length,
+                    ),
                 );
 
                 if (entry.stopReason === "error" || entry.error !== undefined) {
                     rows.push({
                         kind: "error",
                         key: `${key}:e`,
+                        entryId: entry.id,
                         text: entry.error ?? "The model request failed.",
                         ...(entry.at === undefined ? {} : { at: entry.at }),
                     });
                 } else if (entry.stopReason === "aborted") {
-                    rows.push({ kind: "note", key: `${key}:a`, text: "Stopped." });
+                    rows.push({
+                        kind: "note",
+                        key: `${key}:a`,
+                        entryId: entry.id,
+                        text: "Stopped.",
+                    });
                 }
 
                 break;
 
             case "compaction":
-                rows.push({ kind: "note", key, text: "The context was compacted." });
+                rows.push({
+                    kind: "note",
+                    key,
+                    entryId: entry.id,
+                    text: "The context was compacted.",
+                    ...(entry.summary.trim() === "" ? {} : { output: entry.summary }),
+                });
                 break;
 
             case "reset":
-                rows.push({ kind: "note", key, text: "A new context started." });
+                rows.push({
+                    kind: "note",
+                    key,
+                    entryId: entry.id,
+                    text: "A new context started.",
+                    ...(entry.text === undefined || entry.text.trim() === ""
+                        ? {}
+                        : { output: entry.text }),
+                });
                 break;
 
             case "shell":
                 rows.push({
                     kind: "note",
                     key,
+                    entryId: entry.id,
                     text: `$ ${entry.command}${entry.code === undefined ? ` (${entry.status})` : entry.code === 0 ? "" : ` (exit ${entry.code})`}`,
                     ...(entry.output === "" ? {} : { output: entry.output }),
+                    ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
                 });
                 break;
 
@@ -374,21 +470,33 @@ export function transcript(view: SessionView, base: string): Row[] {
                 rows.push({
                     kind: "note",
                     key,
+                    entryId: entry.id,
                     text: `/${entry.command}`,
                     ...(entry.output === "" ? {} : { output: entry.output }),
+                    ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
                 });
                 break;
 
             case "note":
-                rows.push({ kind: "note", key, text: `${entry.name}: ${entry.text}` });
+                rows.push({
+                    kind: "note",
+                    key,
+                    entryId: entry.id,
+                    text: `${entry.name}: ${entry.text}`,
+                });
                 break;
 
             case "turnNote":
-                rows.push({ kind: "note", key, text: entry.text });
+                rows.push({ kind: "note", key, entryId: entry.id, text: entry.text });
                 break;
 
             case "fromPi":
-                rows.push({ kind: "note", key, text: `From Pi: ${entry.title}` });
+                rows.push({
+                    kind: "note",
+                    key,
+                    entryId: entry.id,
+                    text: `From Pi: ${entry.title}`,
+                });
                 break;
 
             default:
@@ -396,25 +504,103 @@ export function transcript(view: SessionView, base: string): Row[] {
         }
     }
 
+    const projection: CommittedProjection = {
+        order: view.order,
+        base,
+        link,
+        rows,
+        results,
+        openCalls,
+    };
+
+    committedCache.set(view.entries, projection);
+
+    return projection;
+}
+
+/**
+ * Project `view` into its stable committed prefix (`committed`) and live streaming tail (`live`).
+ * Finding 20: when `view.entries` and `view.order` keep their identity on live-only SSE events, `committed` keeps
+ * its exact array and row object identities in O(1) unless an open tool call's live state/output changed.
+ */
+export function transcriptParts(
+    view: SessionView,
+    base: string,
+): { committed: readonly Row[]; live: readonly Row[] } {
+    const slots = new Map((view.live.tools ?? []).map((slot) => [slot.callId, slot]));
+    const waiting = new Map(
+        view.approvals.flatMap((each) =>
+            each.callId === undefined ? [] : [[each.callId, each] as const],
+        ),
+    );
+    const cached = getCommittedProjection(view, base, slots, waiting);
+    let committed: readonly Row[] = cached.rows;
+
+    // Only inspect committed tool calls that don't yet have a toolResult (typically 0–3 calls).
+    if (cached.openCalls.length > 0) {
+        let updated: Row[] | undefined;
+
+        for (const open of cached.openCalls) {
+            const prev = cached.rows[open.rowIndex] as Extract<Row, { kind: "call" }>;
+            const nextState = openCallState(open.block.id, slots, waiting, view.live.busy);
+            const nextResult = slots.get(open.block.id)?.output;
+
+            if (prev.state !== nextState || prev.result !== nextResult) {
+                if (updated === undefined) {
+                    updated = [...cached.rows];
+                }
+
+                updated[open.rowIndex] = buildCallRow(open.key, open.block, {
+                    entryId: open.entryId,
+                    ...(open.at === undefined ? {} : { at: open.at }),
+                    results: cached.results,
+                    slots,
+                    waiting,
+                    busy: view.live.busy,
+                    link: cached.link,
+                });
+            }
+        }
+
+        if (updated !== undefined) {
+            committed = updated;
+        }
+    }
+
+    const live: Row[] = [];
+    const baseContext = {
+        results: cached.results,
+        slots,
+        waiting,
+        busy: view.live.busy,
+        link: cached.link,
+    };
     const message = view.live.generation?.message;
 
     if (message !== undefined) {
-        rows.push(...blockRows("live", message.blocks, true, baseContext));
+        live.push(...blockRows("live", message.blocks, true, baseContext));
     }
 
     const retry = view.live.generation?.retry;
 
     if (retry !== undefined) {
-        rows.push({ kind: "error", key: "live:retry", text: `Retrying: ${retry.error}` });
+        live.push({ kind: "error", key: "live:retry", text: `Retrying: ${retry.error}` });
     }
 
     if (view.live.limit !== undefined) {
-        rows.push({
+        live.push({
             kind: "note",
             key: "live:limit",
             text: `Waiting for ${view.live.limit.provider}'s limit: ${view.live.limit.reason}`,
         });
     }
 
-    return rows;
+    return { committed, live };
+}
+
+/** The transcript of `view` as rows, oldest first, with the message Pi is writing now last. `base`: the web app's address. */
+export function transcript(view: SessionView, base: string): Row[] {
+    const { committed, live } = transcriptParts(view, base);
+
+    return live.length === 0 ? [...committed] : [...committed, ...live];
 }

@@ -238,6 +238,14 @@ test("finding 6: !! and / commands still run with attachments present, retain ch
             writeFileSync(dummyFile, "dummy attachment bytes", "utf8");
             h.type(`/attach ${dummyFile}`);
             h.feed("\r");
+            const preview = await h.flush();
+
+            assert.match(
+                preview.text,
+                /Will upload:/,
+                "AttachOverlay should preview resolved path",
+            );
+            h.feed("\r");
             const withChip = await h.flush();
 
             assert.match(withChip.text, /notes\.txt/, "attachment chip should be visible");
@@ -982,6 +990,637 @@ test("finding 19: opening picker unsubscribes session, updates Rex resume/idle, 
             !(h.titleWrites.at(-1) ?? "").includes("Active Work"),
             "missing session must clear previous session's OSC 2 title",
         );
+    } finally {
+        h.stop();
+    }
+});
+
+test("finding 21: attachments resolve against local launch folder, preview path, enforce regular-file/size cap, block send while pending, and support cancel", async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { readLocalFileBounded } = await import("../src/tui/session-controller.ts");
+
+    const localDir = mkdtempSync(join(tmpdir(), "pt-f21-local-"));
+    const subDir = join(localDir, "subdir");
+
+    mkdirSync(subDir);
+    const localFile = join(localDir, "report.txt");
+
+    writeFileSync(localFile, "local-content-bytes", "utf8");
+
+    const h = createScreenHarness({ cols: 80, rows: 24, localCwd: localDir });
+
+    try {
+        // Non-regular file (directory) is rejected asynchronously.
+        await assert.rejects(
+            () => readLocalFileBounded(subDir),
+            /regular files/i,
+            "directory must be rejected as non-regular file",
+        );
+
+        // Byte cap is enforced.
+        await assert.rejects(
+            () => readLocalFileBounded(localFile, { maxBytes: 4 }),
+            /too large|limit/i,
+            "file over maxBytes must be rejected",
+        );
+
+        h.start(1);
+        h.emitHello();
+        // Server workspace is intentionally different from localDir.
+        h.emitView(makeViewEvent(1, { title: "Remote Session", cwd: "/remote/server/workspace" }));
+        await h.flush();
+
+        // Defer upload so we can test pending-send blocking and Ctrl+K cancellation.
+        const deferredUpload = h.client.defer<{
+            id: string;
+            name: string;
+            mime: string;
+            size: number;
+            path: string;
+        }>("uploadFile");
+
+        h.type("/attach report.txt");
+        h.feed("\r");
+        const preview = await h.flush();
+
+        assert.match(preview.text, /Local folder:/, "must label local launch folder");
+        assert.match(preview.text, /Server folder:/, "must distinguish remote server folder");
+        assert.ok(
+            preview.text.includes(localFile),
+            `must preview resolved local path ${localFile} before upload`,
+        );
+
+        // Confirm upload with Enter.
+        h.feed("\r");
+        const uploading = await h.flush();
+
+        assert.match(uploading.text, /report\.txt/, "pending upload chip should show");
+
+        // Trying to send a normal message while upload is pending must be blocked!
+        h.type("Please read the attached report");
+        h.feed("\r");
+        const blocked = await h.flush();
+
+        assert.equal(
+            h.client.calls.filter((c) => c.method === "submit").length,
+            0,
+            "must NOT send composed message while attachment upload is pending",
+        );
+        assert.match(blocked.text, /still in progress/i);
+
+        // Clear composer text, press Ctrl+K to cancel the pending upload.
+        h.feed("\x03"); // Ctrl+C clears composer text
+        await h.flush();
+        h.feed("\x0b"); // Ctrl+K cancels pending upload
+        await h.flush();
+
+        const uploadCall = h.client.calls.find((c) => c.method === "uploadFile");
+
+        assert.ok(uploadCall !== undefined, "uploadFile should have been called");
+        assert.equal(uploadCall.args[1], "report.txt");
+        assert.equal(
+            Buffer.from(uploadCall.args[2] as Uint8Array).toString("utf8"),
+            "local-content-bytes",
+            "must upload bytes from local launch folder, not server workspace",
+        );
+        const signal = uploadCall.args[4] as AbortSignal | undefined;
+
+        assert.equal(signal?.aborted, true, "Ctrl+K must abort the in-flight upload signal");
+        deferredUpload.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        await h.flush();
+    } finally {
+        h.stop();
+        rmSync(localDir, { recursive: true, force: true });
+    }
+});
+
+test("finding 22: overlays share viewport-windowed ScrollableList at 42x18 and confirm stopping named background task", async () => {
+    const h = createScreenHarness({ cols: 42, rows: 18 });
+
+    try {
+        const tasks = Array.from({ length: 18 }, (_, i) => ({
+            id: `bg-${i + 1}`,
+            taskId: i + 1,
+            command: `job-${i + 1} --run`,
+            cwd: "/home/owner/dev",
+            status: "running",
+            code: null,
+            startedAt: Date.now() - 10_000,
+            endedAt: null,
+        }));
+        const subagents = Array.from({ length: 14 }, (_, i) => ({
+            name: `sub-agent-${i + 1}`,
+            conversationId: 200 + i + 1,
+            busy: true,
+            asked: `Investigate task ${i + 1}`,
+        }));
+        const inbox = Array.from({ length: 14 }, (_, i) => ({
+            id: 300 + i + 1,
+            mode: "followUp",
+            text: `queued-item-${i + 1}`,
+        }));
+
+        h.client.on("backgroundTasks", async () => ({ tasks }));
+        h.start(1);
+        h.emitHello();
+        h.emitView(makeViewEvent(1, { title: "Overlays", inbox, subagents }));
+        await h.flush();
+
+        // 1. Background overlay at 42x18: navigate to task 15 (beyond first page) -> must be visible!
+        h.type("/bg");
+        h.feed("\r");
+        await h.flush();
+
+        for (let i = 0; i < 14; i++) {
+            h.feed("j");
+        }
+
+        const bgScrolled = await h.flush();
+
+        assert.match(
+            bgScrolled.text,
+            /job-15/,
+            "task 15 must be visible in windowed background list at 42x18",
+        );
+
+        // Press x -> must ask for confirmation naming job-15, NOT stop immediately!
+        h.feed("x");
+        const confirm = await h.flush();
+
+        assert.match(confirm.text, /job-15/, "stop confirmation must name the task");
+        assert.equal(
+            h.client.calls.filter((c) => c.method === "stopBackgroundTask").length,
+            0,
+            "pressing x must not stop task before confirmation",
+        );
+
+        // Confirm with y -> now stopBackgroundTask is called for task 15!
+        h.feed("y");
+        await h.flush();
+        const stopCalls = h.client.calls.filter((c) => c.method === "stopBackgroundTask");
+
+        assert.equal(stopCalls.length, 1);
+        assert.equal(stopCalls[0]!.args[1], 15);
+        h.feed("\x1b");
+        await h.flush();
+
+        // 2. Subagents overlay at 42x18: navigate past first page to sub-agent-12 -> visible!
+        h.type("/subagents");
+        h.feed("\r");
+        await h.flush();
+
+        for (let i = 0; i < 11; i++) {
+            h.feed("j");
+        }
+
+        const subScrolled = await h.flush();
+
+        assert.match(
+            subScrolled.text,
+            /sub-agent-12/,
+            "subagent 12 must be visible in windowed subagents list at 42x18",
+        );
+        h.feed("\x1b");
+        await h.flush();
+
+        // 3. Queue overlay at 42x18: navigate past first page to queued-item-13 -> visible!
+        h.type("/queue");
+        h.feed("\r");
+        await h.flush();
+
+        for (let i = 0; i < 12; i++) {
+            h.feed("j");
+        }
+
+        const queueScrolled = await h.flush();
+
+        assert.match(
+            queueScrolled.text,
+            /queued-item-13/,
+            "queued item 13 must be visible in windowed queue list at 42x18",
+        );
+    } finally {
+        h.stop();
+    }
+});
+
+test("finding 23: approvals show all pending cards, enforce user rights, validate non-empty ask, and subagents open child session", async () => {
+    const h = createScreenHarness({ cols: 80, rows: 24 });
+
+    try {
+        h.start(1);
+        // Guest user under approvalRule = "others"
+        h.emitHello({
+            user: { id: "u-guest", name: "Maya", role: "guest" },
+            users: [
+                { id: "u-owner", name: "Owner", role: "owner" },
+                { id: "u-guest", name: "Maya", role: "guest" },
+            ],
+            server: { approvalRule: "others" },
+        });
+        h.emitView(
+            makeViewEvent(1, {
+                title: "Multi Approval",
+                approvals: [
+                    // Card 1: owner-only -> guest cannot allow (only decline)
+                    {
+                        id: "apr-owner",
+                        tool: "bash",
+                        subject: "sudo reboot",
+                        reason: "Owner action",
+                        ownerOnly: true,
+                        requestedBy: "u-owner",
+                    },
+                    // Card 2: guest can allow (requested by owner, not ownerOnly)
+                    {
+                        id: "apr-ok",
+                        tool: "read",
+                        subject: "README.md",
+                        reason: "Check docs",
+                        requestedBy: "u-owner",
+                    },
+                ],
+                subagents: [
+                    {
+                        name: "db-worker",
+                        conversationId: 77,
+                        busy: false,
+                        waiting: true,
+                        approval: { tool: "bash", subject: "psql migrate" },
+                    },
+                ],
+            }),
+        );
+        const frame = await h.flush();
+
+        // Must show BOTH pending requests in the multi-card header and default to actionable card 2!
+        assert.match(frame.text, /2\/2 pending/, "must default to the actionable 2nd card");
+        assert.match(frame.text, /1:bash.*2:read/, "must list all pending approvals");
+
+        // Tab to waiting card, switch left to card 1 (owner-only), press y -> must NOT allow!
+        h.feed("\t");
+        await h.flush();
+        h.feed("[");
+        const ownerCard = await h.flush();
+
+        assert.match(ownerCard.text, /Only the owner can allow/i);
+        h.feed("y");
+        await h.flush();
+        assert.equal(
+            h.client.calls.filter((c) => c.method === "answer").length,
+            0,
+            "guest must not be able to allow ownerOnly card via y",
+        );
+
+        // Press n on card 1 -> guest CAN decline!
+        h.feed("n");
+        await h.flush();
+        const ans = h.client.calls.filter((c) => c.method === "answer");
+
+        assert.equal(ans.length, 1);
+        assert.deepEqual(ans[0]!.args.slice(0, 2), ["apr-owner", false]);
+
+        // Test ask form empty validation: emit an ask for Maya (keeping subagents present)
+        h.emitView(
+            makeViewEvent(1, {
+                title: "Ask Validation",
+                subagents: [
+                    {
+                        name: "db-worker",
+                        conversationId: 77,
+                        busy: false,
+                        waiting: true,
+                        approval: { tool: "bash", subject: "psql migrate" },
+                    },
+                ],
+                approvals: [
+                    {
+                        id: "ask-1",
+                        tool: "ask",
+                        subject: "Token",
+                        reason: "",
+                        requestedBy: "u-guest",
+                        form: {
+                            title: "Need value",
+                            submit: "Send",
+                            fields: [{ name: "val", label: "Enter host" }],
+                        },
+                    },
+                ],
+            }),
+        );
+        await h.flush();
+        h.feed("\t"); // focus ask card
+        await h.flush();
+        h.feed("\r"); // empty submit must be rejected!
+        const emptyAttempt = await h.flush();
+
+        assert.match(emptyAttempt.text, /cannot be empty/i);
+        assert.equal(
+            h.client.calls.filter((c) => c.method === "answer").length,
+            1,
+            "empty ask form must not submit",
+        );
+        h.feed("\x1b"); // leave card back to composer
+        await h.flush();
+
+        // Subagent approval: open /subagents -> shows waiting approval -> press `o` opens child session 77!
+        h.type("/subagents");
+        h.feed("\r");
+        const subFrame = await h.flush();
+
+        assert.match(subFrame.text, /needs approval: bash: psql migrate/);
+        h.feed("o");
+        await h.flush();
+        assert.equal(
+            h.live.state.session,
+            77,
+            "pressing o on waiting subagent must open its child session",
+        );
+    } finally {
+        h.stop();
+    }
+});
+
+test("finding 25: detail pager fetches full entry and copy fetches full entry or warns when cut", async () => {
+    const h = createScreenHarness({ cols: 80, rows: 24 });
+
+    try {
+        const longOutput = Array.from({ length: 40 }, (_, i) => `log-line-${i + 1}: ok`).join("\n");
+
+        h.client.on("api", async (path) => {
+            if (path === "c/1/entry/2") {
+                return {
+                    id: 2,
+                    kind: "toolResult",
+                    callId: "call-1",
+                    name: "bash",
+                    text: longOutput,
+                    isError: false,
+                };
+            }
+
+            if (path === "c/1/entry/3") {
+                throw new Error("server busy");
+            }
+
+            return {};
+        });
+
+        h.start(1);
+        h.emitHello();
+        h.emitView(
+            makeViewEvent(1, {
+                title: "Detail & Copy",
+                order: [1, 2, 3],
+                entries: [
+                    {
+                        id: 1,
+                        kind: "assistant",
+                        blocks: [
+                            {
+                                type: "toolCall",
+                                id: "call-1",
+                                name: "bash",
+                                args: { command: "npm test" },
+                            },
+                        ],
+                    },
+                    {
+                        id: 2,
+                        kind: "toolResult",
+                        callId: "call-1",
+                        name: "bash",
+                        text: "log-line-1: ok\nlog-line-2: ok",
+                        isError: false,
+                        clipped: longOutput.length,
+                        partial: true,
+                    },
+                    {
+                        id: 3,
+                        kind: "shell",
+                        command: "cat big.log",
+                        output: "partial shell preview",
+                        status: "done",
+                        code: 0,
+                        truncated: 9000,
+                        taskId: 5,
+                        context: true,
+                        by: "u1",
+                        name: "Owner",
+                    },
+                ],
+            }),
+        );
+        await h.flush();
+
+        // Tab to transcript, move up to the clipped bash tool call, press `v` -> opens DetailOverlay and fetches full!
+        h.feed("\t");
+        await h.flush();
+        h.feed("k"); // select call-1
+        await h.flush();
+        h.feed("v");
+        const detail = await h.flush();
+
+        assert.match(detail.text, /Detail: bash/);
+
+        assert.ok(
+            h.client.calls.some((c) => c.method === "api" && c.args[0] === "c/1/entry/2"),
+            "DetailOverlay must fetch full entry c/1/entry/2",
+        );
+        // Jump to bottom of DetailOverlay (`G`) -> line 40 (beyond 24-line inline cap!) must be visible!
+        h.feed("G");
+        const detailBottom = await h.flush();
+
+        assert.match(detailBottom.text, /log-line-40: ok/, "detail pager must show full 40th line");
+
+        // Press `c` in DetailOverlay -> copies full untruncated output!
+        h.feed("c");
+        await h.flush();
+        assert.ok(
+            h.copiedTexts.at(-1)?.includes("log-line-40: ok"),
+            "copy must include full fetched 40th line",
+        );
+
+        // Close DetailOverlay, select truncated shell entry (entry 3 whose fetch fails), press `c` -> warns cut!
+        h.feed("\x1b");
+        await h.flush();
+        h.feed("j");
+        await h.flush();
+        h.feed("c");
+        const warned = await h.flush();
+
+        assert.match(
+            warned.text,
+            /preview|could not fetch|cut/i,
+            "copy must warn when full fetch fails or output is cut",
+        );
+    } finally {
+        h.stop();
+    }
+});
+
+test("finding 26: running ! shell tasks are tracked, shown, stopped separately from Pi, and reconciled after reconnect", async () => {
+    const h = createScreenHarness({ cols: 80, rows: 24 });
+
+    try {
+        h.start(1);
+        h.emitHello();
+        h.emitView(makeViewEvent(1, { title: "Shell Stop", busy: false }));
+        await h.flush();
+
+        // Run `!sleep 30` -> receives taskId 1 and displays running shell indicator.
+        h.type("!sleep 30");
+        h.feed("\r");
+        const running = await h.flush();
+
+        assert.equal(h.live.runningShellsFor(1).length, 1);
+        assert.match(running.text, /1 shell|sleep 30/, "running shell must be displayed");
+
+        // Pressing Esc or /stop while Pi is idle must NOT call stop(1) or claim shell stopped!
+        h.type("/stop");
+        h.feed("\r");
+        const stopPiAttempt = await h.flush();
+
+        assert.equal(
+            h.client.calls.filter((c) => c.method === "stop").length,
+            0,
+            "/stop while Pi is idle must not pretend to stop the shell",
+        );
+        assert.match(stopPiAttempt.text, /stop-shell/i);
+
+        // Running `/stop-shell` calls `stopShell(1, taskId)`!
+        h.type("/stop-shell");
+        h.feed("\r");
+        await h.flush();
+        const shellStops = h.client.calls.filter((c) => c.method === "stopShell");
+
+        assert.equal(shellStops.length, 1);
+        assert.deepEqual(shellStops[0]!.args, [1, 1]);
+
+        // Reconnect view delivers committed shell entry with taskId 1 -> clears running shell & surfaces outcome!
+        h.emitView(
+            makeViewEvent(1, {
+                full: true,
+                title: "Shell Stop",
+                order: [10],
+                entries: [
+                    {
+                        id: 10,
+                        kind: "shell",
+                        command: "sleep 30",
+                        output: "",
+                        status: "stopped",
+                        taskId: 1,
+                        context: true,
+                        by: "u1",
+                        name: "Owner",
+                    },
+                ],
+            }),
+        );
+        const afterDone = await h.flush();
+
+        assert.equal(
+            h.live.runningShellsFor(1).length,
+            0,
+            "committed shell entry must clear tracked running shell",
+        );
+        assert.match(afterDone.text, /stopped/i);
+    } finally {
+        h.stop();
+    }
+});
+
+test("finding 27: phone-friendly printable picker menu, filter mode, modifier-free actions, and 40-col footer", async () => {
+    const h = createScreenHarness({ cols: 40, rows: 20 });
+
+    try {
+        // Start in empty picker at 40 cols.
+        h.start(undefined);
+        h.emitHello();
+        h.emitSessions([]);
+        const emptyPicker = await h.flush();
+
+        // Footer at 40 cols must ALWAYS include menu & help affordances!
+        const footerLine = emptyPicker.plainLines.at(-1) ?? "";
+
+        assert.match(footerLine, /m menu/, `40-col picker footer must show m menu: ${footerLine}`);
+        assert.match(footerLine, /\? help/, `40-col picker footer must show ? help: ${footerLine}`);
+
+        // In empty picker, pressing `m` opens action menu with `n New session` without Ctrl/Alt!
+        h.feed("m");
+        const menuFrame = await h.flush();
+
+        assert.match(menuFrame.text, /Session actions/);
+        assert.match(menuFrame.text, /New session/);
+
+        // Press `n` inside action menu -> opens New session overlay!
+        h.feed("n");
+        const newSess = await h.flush();
+
+        assert.match(newSess.text, /New session/);
+        h.feed("\x1b");
+        await h.flush();
+
+        // Populate picker with 2 sessions; test explicit `/` filter mode!
+        h.emitSessions([
+            {
+                id: 1,
+                title: "Alpha",
+                cwd: "/home/owner/dev/a",
+                createdAt: 1000,
+                updatedAt: 2000,
+            },
+            {
+                id: 2,
+                title: "Beta",
+                cwd: "/home/owner/dev/b",
+                createdAt: 1000,
+                updatedAt: 3000,
+            },
+        ]);
+        await h.flush();
+        h.feed("/");
+        h.type("Alpha");
+        const filtered = await h.flush();
+
+        assert.match(filtered.text, /#1.*Alpha/);
+        assert.ok(!filtered.text.includes("Beta"), "filter mode should hide non-matching sessions");
+
+        // Enter opens session 1!
+        h.feed("\r");
+        await h.flush();
+        assert.equal(h.live.state.session, 1);
+
+        // Emit view at 40 cols -> session footer must show `? help`!
+        h.emitView(
+            makeViewEvent(1, {
+                title: "Alpha",
+                order: [1],
+                entries: [{ id: 1, kind: "user", text: "Hello", images: 0 }],
+            }),
+        );
+        const sessFrame = await h.flush();
+        const sessFooter = sessFrame.plainLines.at(-1) ?? "";
+
+        assert.match(
+            sessFooter,
+            /\? help/,
+            `40-col session footer must show ? help: ${sessFooter}`,
+        );
+
+        // Tab to transcript, press `m` -> opens phone-friendly session action menu without Ctrl/Alt!
+        h.feed("\t");
+        await h.flush();
+        h.feed("m");
+        const sessMenu = await h.flush();
+
+        assert.match(sessMenu.text, /Session actions/);
+        assert.match(sessMenu.text, /Switch session/);
+        assert.match(sessMenu.text, /Attach local file/);
     } finally {
         h.stop();
     }

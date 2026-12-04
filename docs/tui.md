@@ -51,9 +51,9 @@ You can pass a plain server URL or a one-time invite link (`pocket-tui login htt
 ### Session picker
 
 - Shows every session you can see with live state indicators: `!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished (unseen), `◌` archived, `·` idle.
-- Groups by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`Tab` toggles).
-- Type anywhere to fuzzy-filter across session number, title, and folder (search also matches archived sessions).
-- Press `Ctrl+N` to create a new session, `Ctrl+R` (or `F2`) to rename, `Ctrl+X` to archive/unarchive (with confirmation), and `Ctrl+A` to toggle archived sessions.
+- Groups by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`g` or `Tab` toggles).
+- Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; search also matches archived sessions).
+- Press `m` (or `.`) to open the **action menu** with phone-friendly single-key shortcuts (`n` new session even when the list is empty, `r` rename, `x` archive/unarchive with confirmation, `a` toggle archived, `g` toggle grouping, `/` filter, `?` help, `q` quit). Desktop shortcuts (`Ctrl+N`, `Ctrl+R`/`F2`, `Ctrl+X`, `Ctrl+A`, `Tab`) also work directly.
 - Switching between sessions remembers your scroll position for each session during the run.
 
 ### New session overlay (`Ctrl+N`)
@@ -67,19 +67,19 @@ Lists the current session's folder, your server-synced favorite folders (`★`),
     - User messages have a colored left bar (`┃`), author label in multiplayer sessions, and quiet `HH:MM` timestamps.
     - Assistant responses render full Markdown (headings, lists, quotes, width-fitting tables, inline code, and syntax-highlighted fenced code blocks).
     - Thinking blocks start folded to one dim line (`▸ thought`) and expand on selection.
-    - Tool calls show icon/spinner, tool name, argument summary, state, and duration on one compact row. Expanding (`Enter` in transcript focus or `Alt+E`) shows arguments and output, fetching the full unclipped entry from the server on demand.
+    - Tool calls show icon/spinner, tool name, argument summary, state, and duration on one compact row. Expanding inline (`Enter` in transcript focus or `Alt+E`) shows a preview; press `v` (`Alt+V` or `/view`) for the scrollable **full-entry detail pager** which fetches untruncated arguments/output from the server on demand.
     - Web-only results (artifacts, designs, browser panel, `ui` cards, images) display a clickable OSC 8 link to the session in the web app. Bare URLs in messages and notices are also OSC 8 hyperlinks.
     - Long sessions connect on protocol 5 (newest entries first) and page earlier entries automatically as you scroll up (`PgUp` / `Ctrl+Home` / selecting near top) without losing your scroll anchor.
-- **Status strip:** priority-ordered single line showing animated spinner / run state, model & thinking level, context %, cost, queued count, active subagents, running background tasks, and who is here or typing.
-- **Waiting card:** appears automatically above the composer for tool approvals (`y` allow, `n` decline) and `ask` question cards (arrows, `Space` for multi-select, `Enter` to submit, free-text "Type my own answer", `Ctrl+D` to decline).
+- **Status strip:** priority-ordered single line showing animated spinner / run state, `↓ Latest · Ctrl+End` when scrolled up, running `!` shell count, model & thinking level, context %, cost, queued count, active subagents, running background tasks, and who is here or typing.
+- **Waiting card:** lists every pending tool approval and `ask` question card (`←`/`→` or `[`/`]` switches between multiple pending cards), marks who must act and disables ineligible actions, supports `y`/`n` for approvals and arrows/`Space`/`Enter`/`Ctrl+D` for `ask` forms (with masked input for `secret` fields and non-empty validation).
 - **Composer:**
     - Multi-line input: `Enter` sends; `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, or `\` + `Enter` inserts a newline (so multi-line works in Rex, `tmux`, and every terminal).
-    - While Pi works, `Ctrl+T` cycles delivery mode: `steer` (default), `queue` (`followUp`), or `interrupt`.
+    - While Pi works, `Ctrl+T` (or `/mode`) cycles delivery mode: `steer` (default), `queue` (`followUp`), or `interrupt`.
     - Press `Ctrl+Q` (or `/queue`) to open the **Queue overlay** to edit, withdraw, toggle steer/queue, or send held messages where the server permits.
-    - Type `/` for slash-command autocomplete (built-ins, server extension commands, prompt templates, and `/skill:…` skills with descriptions).
+    - Type `/` for slash-command autocomplete (built-ins, server extension commands, prompt templates, and `/skill:…` skills with descriptions), or `/menu` for the phone-friendly action menu.
     - Type `@` for fuzzy file-path completion relative to the session's folder (`GET /api/c/:id/files`).
-    - Prefix with `!command` to run a shell command whose output is shared with Pi, or `!!command` for output visible to people, not sent to Pi. Both work even when files are attached (attachments stay ready for your next message).
-    - Attach local files via `Alt+A` (or `/attach <path>`); attachments upload through the web app's upload route and appear as chips (`Ctrl+K` removes the last chip when the box is empty).
+    - Prefix with `!command` to run a shell command whose output is shared with Pi, or `!!command` for output visible to people, not sent to Pi. Running shell tasks appear above the composer and can be stopped independently of Pi with `/stop-shell` or `Alt+X`. Both work even when files are attached (attachments stay ready for your next message).
+    - Attach local files via `Alt+A` (or `/attach [path]`). Relative paths resolve against your **local launch folder** (never the remote server's workspace) and preview the exact resolved path before uploading asynchronously with a 50 MiB regular-file cap (`Ctrl+K` cancels a pending upload or removes the last chip when the box is empty).
     - Press `↑` in an empty composer to recall earlier messages (seeded from the current session's history).
 
 ### Model & thinking picker (`Ctrl+L` or `/model`)
@@ -88,8 +88,8 @@ Groups available models by provider with fuzzy search, toggles between Pi's scop
 
 ### Subagents (`Alt+S` / `/subagents`) and background tasks (`Alt+G` / `/bg`)
 
-- **Subagents overlay:** lists every subagent in the current session with its live state (`waits`, `working`, `limited`, `failed`, `stopped`, `done`), model, and prompt. Press `Enter` to open a live, scrollable, read-only transcript viewer for that subagent.
-- **Background tasks overlay:** lists background tasks (`GET /api/c/:id/background`) with status and duration; press `Enter` to toggle tail output, `x` to stop a running task, or `r` to refresh.
+- **Subagents overlay:** lists every subagent in the current session inside a scrollable viewport with its live state (`waits`, `working`, `limited`, `failed`, `stopped`, `done`), model, and waiting approval summary. Press `Enter` to open a live, scrollable transcript viewer, or press `o` to open the child subagent's session directly (e.g. to answer its approval).
+- **Background tasks overlay:** lists background tasks (`GET /api/c/:id/background`) inside a scrollable viewport with status and duration; press `Enter` to toggle tail output, `x` to stop a running task (with named confirmation), or `r` to refresh.
 
 ## Key reference
 
@@ -126,37 +126,50 @@ Press `?` (when the composer or picker filter is empty) or `F1` from anywhere to
 | `↑` (when empty)                                  | Recall earlier messages from history                         |
 | `Ctrl+D` (when empty)                             | Quit                                                         |
 
+### Phone & modifier-free use (defaults)
+
+Every essential workflow works without `Ctrl`, `Alt`, or `Fn` keys (useful on iPhone / Rex panes, macOS Mission Control, or custom `tmux` prefixes):
+
+- **Footer affordance:** `? help` and `m menu` are pinned so they stay visible even at 40 columns.
+- **Session picker:** `m` / `.` opens the action menu, `/` enters filter mode, `n` creates a new session, `j`/`k` move, `g` toggles grouping, `a` toggles archived, `r` renames, `x` archives.
+- **Session & transcript:** `/menu`, `/mode`, `/attach`, `/stop-shell`, `/view`, `/queue`, `/model`, `/resume`, `/subagents`, `/bg` all run from the composer; or press `Tab` to focus the transcript and use `j`/`k` select, `u`/`d` page, `g`/`G` top/end, `v` detail pager, `c` copy, `m` action menu, `q`/`Esc` back to composer.
+
 ### Transcript focused
 
-| Key                   | Action                                                               |
-| --------------------- | -------------------------------------------------------------------- |
-| `↑`/`↓` or `k`/`j`    | Select previous or next entry                                        |
-| `Enter`, `Space`, `e` | Expand or fold selected tool call, thinking block, or command output |
-| `c` or `y`            | Copy selected entry to clipboard (OSC 52 + native clipboard)         |
-| `Tab`, `Esc`, `i`     | Return focus to the composer                                         |
+| Key                    | Action                                                               |
+| ---------------------- | -------------------------------------------------------------------- |
+| `↑`/`↓` or `k`/`j`     | Select previous or next entry                                        |
+| `u`/`d`, `g`/`G`       | Page up/down or jump to top/end without `PgUp`/`Ctrl`                |
+| `Enter`, `Space`, `e`  | Expand or fold selected tool call, thinking block, or command output |
+| `v`                    | Open full-entry scrollable detail pager (fetches untruncated data)   |
+| `c` or `y`             | Fetch full entry and copy to clipboard (warns if still cut)          |
+| `m` or `.`             | Open phone-friendly session action menu                              |
+| `Tab`, `Esc`, `i`, `q` | Return focus to the composer                                         |
 
 ### Session picker
 
-| Key                    | Action                                                  |
-| ---------------------- | ------------------------------------------------------- |
-| Type                   | Fuzzy-filter sessions                                   |
-| `↑`/`↓`, `PgUp`/`PgDn` | Move selection                                          |
-| `Enter`                | Open selected session                                   |
-| `Tab` (`Ctrl+G`)       | Toggle Recent vs Folders grouping                       |
-| `Ctrl+N`               | Start a new session                                     |
-| `Ctrl+R` (`F2`)        | Rename selected session                                 |
-| `Ctrl+X`               | Archive or restore selected session (with confirmation) |
-| `Ctrl+A`               | Show or hide archived sessions                          |
-| `Esc`                  | Clear filter, or return to the open session             |
+| Key                             | Action                                                  |
+| ------------------------------- | ------------------------------------------------------- |
+| `/`                             | Enter filter mode (type to fuzzy-filter; `Esc` clears)  |
+| `m` or `.`                      | Open phone-friendly picker action menu                  |
+| `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn` | Move selection                                          |
+| `Enter`                         | Open selected session                                   |
+| `g` / `Tab` (`Ctrl+G`)          | Toggle Recent vs Folders grouping                       |
+| `n` / `Ctrl+N`                  | Start a new session                                     |
+| `r` / `Ctrl+R` (`F2`)           | Rename selected session                                 |
+| `x` / `Ctrl+X`                  | Archive or restore selected session (with confirmation) |
+| `a` / `Ctrl+A`                  | Show or hide archived sessions                          |
+| `Esc` / `q`                     | Exit filter, or return to the open session              |
 
 ### Waiting card (approvals & `ask`)
 
-| Key                       | Action                                           |
-| ------------------------- | ------------------------------------------------ |
-| `y` / `n`                 | Allow or decline a pending tool approval         |
-| `↑`/`↓`, `Space`, `Enter` | Navigate, multi-select, and submit `ask` answers |
-| `Ctrl+D`                  | Decline an `ask` card                            |
-| `Tab` / `Esc`             | Return focus to the composer                     |
+| Key                       | Action                                                     |
+| ------------------------- | ---------------------------------------------------------- |
+| `←`/`→` or `[`/`]`        | Switch between multiple pending approvals / questions      |
+| `y` / `n`                 | Allow or decline a pending tool approval (when eligible)   |
+| `↑`/`↓`, `Space`, `Enter` | Navigate, multi-select, and submit non-empty `ask` answers |
+| `Ctrl+D`                  | Decline an `ask` card                                      |
+| `Tab` / `Esc`             | Move to transcript or return focus to the composer         |
 
 ## Rex integration
 

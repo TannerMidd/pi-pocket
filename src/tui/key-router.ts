@@ -45,9 +45,10 @@ export function canTriggerQuestionHelp(
     pickerFilter: string,
     focus: FocusTarget,
     composerText: string,
+    pickerFilterActive = false,
 ): boolean {
     if (mode === "picker") {
-        return pickerFilter === "";
+        return !pickerFilterActive && pickerFilter === "";
     }
 
     return (focus === "composer" && composerText === "") || focus === "transcript";
@@ -58,8 +59,10 @@ export interface KeyRouteContext {
     overlayOpen: boolean;
     focus: FocusTarget;
     pickerFilter: string;
+    pickerFilterActive?: boolean;
     composerText: string;
     composerAttachments: number;
+    composerPendingUploads?: number;
     composerAutocompleteOpen: boolean;
     hasWaitingCard: boolean;
     hasTranscriptRows: boolean;
@@ -79,6 +82,7 @@ export interface KeyRouteContext {
     selectPrev(): void;
     selectNext(): void;
     toggleSelectedOrLatest(): void;
+    openDetail?(): void;
     openSubagents(): void;
     openBackground(): void;
     showPeople(): void;
@@ -86,6 +90,7 @@ export interface KeyRouteContext {
     openQueue(): void;
     cycleSendMode(): void;
     openAttach(): void;
+    cancelPendingUploads?(): number;
     removeLastAttachment(): boolean;
     applyFocus(next: {
         target: FocusTarget;
@@ -94,6 +99,7 @@ export interface KeyRouteContext {
     }): void;
     clearTranscriptSelection(): void;
     stopRun(): void;
+    stopShell?(): void;
 }
 
 /** Route screen-wide keys before the currently focused component handles input. */
@@ -155,7 +161,13 @@ export function routeScreenKey(
     if (
         ctx.signIn === true &&
         data === "r" &&
-        canTriggerQuestionHelp(ctx.mode, ctx.pickerFilter, ctx.focus, ctx.composerText)
+        canTriggerQuestionHelp(
+            ctx.mode,
+            ctx.pickerFilter,
+            ctx.focus,
+            ctx.composerText,
+            ctx.pickerFilterActive === true,
+        )
     ) {
         if (!repeat) {
             ctx.reconnect?.();
@@ -167,7 +179,13 @@ export function routeScreenKey(
     // `?` opens help when not actively typing into an editor or filter.
     if (
         data === "?" &&
-        canTriggerQuestionHelp(ctx.mode, ctx.pickerFilter, ctx.focus, ctx.composerText)
+        canTriggerQuestionHelp(
+            ctx.mode,
+            ctx.pickerFilter,
+            ctx.focus,
+            ctx.composerText,
+            ctx.pickerFilterActive === true,
+        )
     ) {
         if (!repeat) {
             ctx.openHelp();
@@ -229,6 +247,22 @@ export function routeScreenKey(
         return { consume: true };
     }
 
+    if (matchesKey(data, "alt+v")) {
+        if (!repeat) {
+            ctx.openDetail?.();
+        }
+
+        return { consume: true };
+    }
+
+    if (matchesKey(data, "alt+x")) {
+        if (!repeat) {
+            ctx.stopShell?.();
+        }
+
+        return { consume: true };
+    }
+
     if (matchesKey(data, "alt+s")) {
         if (!repeat) {
             ctx.openSubagents();
@@ -285,14 +319,14 @@ export function routeScreenKey(
         return { consume: true };
     }
 
-    if (
-        matchesKey(data, "ctrl+k") &&
-        ctx.composerText === "" &&
-        ctx.composerAttachments > 0 &&
-        !repeat &&
-        ctx.removeLastAttachment()
-    ) {
-        return { consume: true };
+    if (matchesKey(data, "ctrl+k") && ctx.composerText === "" && !repeat) {
+        if ((ctx.composerPendingUploads ?? 0) > 0 && (ctx.cancelPendingUploads?.() ?? 0) > 0) {
+            return { consume: true };
+        }
+
+        if (ctx.composerAttachments > 0 && ctx.removeLastAttachment()) {
+            return { consume: true };
+        }
     }
 
     // Tab cycles focus: composer -> waiting card (if any) -> transcript -> composer.

@@ -13,9 +13,11 @@ import { theme, type TuiTheme } from "./theme.ts";
 export interface StatusStripOptions {
     tick: number;
     backgroundCount?: number;
+    shellCount?: number;
     subagentCount?: number;
     typingText?: string;
     peopleCount?: number;
+    scrolledUp?: boolean;
     activeTheme?: TuiTheme;
 }
 
@@ -54,10 +56,13 @@ export function formatStatusStrip(
     if (state.connection === "closed") {
         segments.push(t.danger("● reconnecting…"));
     } else if (waiting !== undefined) {
+        const count = view.approvals.length;
+        const suffix = count > 1 ? ` (${count})` : "";
+
         segments.push(
             waiting.form === undefined
-                ? t.warning("! approval waiting")
-                : t.magenta("? question waiting"),
+                ? t.warning(`! approval waiting${suffix}`)
+                : t.magenta(`? question waiting${suffix}`),
         );
     } else if (view.live.limit !== undefined) {
         segments.push(t.warning(`◐ ${sanitizeLine(view.live.limit.provider)} limit`));
@@ -70,6 +75,14 @@ export function formatStatusStrip(
         segments.push(t.accent(`${spinnerFrame(options.tick)} ${verb}`));
     } else {
         segments.push(t.success("● ready"));
+    }
+
+    if (options.scrolledUp === true) {
+        segments.push(t.accent("↓ Latest · Ctrl+End"));
+    }
+
+    if ((options.shellCount ?? 0) > 0) {
+        segments.push(t.warning(`⚙ ${options.shellCount} shell`));
     }
 
     if (view.plan.on) {

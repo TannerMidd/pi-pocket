@@ -1,6 +1,7 @@
 /**
- * The card for a call that waits for a person: an approval (`y`/`n`), or an `ask` card (fields one at a time, with
- * single/multi-choice and optional free-text answer).
+ * The card for calls waiting on a person: lists all pending approvals/asks (finding 23), distinguishes allow/answer
+ * vs decline rights (matching `src/server/app.ts:3657-3688` and `web/transcript-approvals.js`), marks who must act,
+ * masks secret fields (finding 3), and enforces non-empty ask answers.
  */
 import {
     type Component,
@@ -16,6 +17,94 @@ import { truncate, wrapIndented } from "./format.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { Approval } from "./state.ts";
 import { theme } from "./theme.ts";
+
+export interface ApprovalUser {
+    id: string;
+    name: string;
+    role: string;
+}
+
+export interface ApprovalContext {
+    me?: ApprovalUser | undefined;
+    users?: readonly ApprovalUser[] | undefined;
+    approvalRule?: string | undefined;
+}
+
+export interface ApprovalRights {
+    canAllow: boolean;
+    canDecline: boolean;
+    /** Human-readable explanation when the current user cannot allow/answer (or cannot steer at all). */
+    notice?: string;
+}
+
+/**
+ * Determine whether `me` may allow/answer or decline `approval` (finding 23).
+ * Mirrors `PocketApp.cannotAllow` (`src/server/app.ts:3657-3688`) and `web/transcript-approvals.js`.
+ */
+export function approvalRights(approval: Approval, context: ApprovalContext = {}): ApprovalRights {
+    const me = context.me;
+
+    if (me === undefined) {
+        // Before `hello` arrives, preserve default controls so unit tests without context continue working.
+        return { canAllow: true, canDecline: true };
+    }
+
+    if (me.role === "viewer") {
+        return {
+            canAllow: false,
+            canDecline: false,
+            notice: "Viewer: waiting for someone who can steer to answer.",
+        };
+    }
+
+    const whoName = (id: string | undefined): string => {
+        if (id === undefined) {
+            return "the owner";
+        }
+
+        const found = context.users?.find((each) => each.id === id);
+
+        return found !== undefined ? sanitizeLine(found.name) : "the person who asked";
+    };
+
+    if (approval.form !== undefined) {
+        const ownerId = context.users?.find((each) => each.role === "owner")?.id;
+        const targetId = approval.requestedBy ?? ownerId;
+        const mine = targetId !== undefined ? targetId === me.id : me.role === "owner";
+
+        if (!mine) {
+            return {
+                canAllow: false,
+                canDecline: true,
+                notice: `Waiting for ${whoName(approval.requestedBy)} to answer (you can decline).`,
+            };
+        }
+
+        return { canAllow: true, canDecline: true };
+    }
+
+    if (approval.ownerOnly === true && me.role !== "owner") {
+        return {
+            canAllow: false,
+            canDecline: true,
+            notice: "Only the owner can allow this call (you can decline with n).",
+        };
+    }
+
+    if (
+        context.approvalRule === "others" &&
+        me.role !== "owner" &&
+        approval.requestedBy === me.id
+    ) {
+        return {
+            canAllow: false,
+            canDecline: true,
+            notice: "Someone else must allow your call (you can decline with n).",
+        };
+    }
+
+    return { canAllow: true, canDecline: true };
+}
 
 interface FieldInput extends Component {
     focused: boolean;
@@ -47,6 +136,12 @@ class MaskedInput implements FieldInput {
     handleInput(data: string): void {
         if (matchesKey(data, "enter")) {
             const secret = this.#value;
+
+            if (secret === "") {
+                this.onSubmit?.("");
+
+                return;
+            }
 
             this.clear();
             this.onSubmit?.(secret);
@@ -146,8 +241,8 @@ class MaskedInput implements FieldInput {
 type FieldAnswer = { picked: Set<number>; other: string };
 
 /**
- * The first call that waits for a person: an approval (y allows, n declines), or an ask's card, a field at a time
- * (arrows pick, Space marks one more where several can be, Enter goes on, Ctrl+D declines).
+ * Displays all pending calls waiting for a person, switching between them with `←`/`→` or `[`/`]`, honoring
+ * per-user allow/decline rights, and guiding ask forms one field at a time with required-value validation.
  */
 export class WaitingCard implements Component, Focusable {
     focused = false;
@@ -155,25 +250,57 @@ export class WaitingCard implements Component, Focusable {
     onAnswer: (approval: Approval, allow: boolean, values?: Record<string, string>) => void =
         () => {};
     onLeave: () => void = () => {};
+    onSelectChange?: () => void;
+    #approvals: readonly Approval[] = [];
+    #context: ApprovalContext = {};
+    #selectedId: string | undefined;
     #field = 0;
     #cursor = 0;
     #answers: FieldAnswer[] = [];
     #typing: FieldInput | undefined;
-    #pendingId: string | undefined;
+    #pendingIds = new Set<string>();
+    #validationError: string | undefined;
 
     /** Mark whether an answer submission is currently in flight for `approvalId` (prevents double submit). */
-    setPending(approvalId: string | undefined): void {
-        this.#pendingId = approvalId;
+    setPending(approvalId: string | undefined, active = true): void {
+        if (approvalId === undefined) {
+            this.#pendingIds.clear();
+
+            return;
+        }
+
+        if (active) {
+            this.#pendingIds.add(approvalId);
+        } else {
+            this.#pendingIds.delete(approvalId);
+        }
     }
 
     get isPending(): boolean {
-        return this.approval !== undefined && this.#pendingId === this.approval.id;
+        return this.approval !== undefined && this.#pendingIds.has(this.approval.id);
+    }
+
+    get approvals(): readonly Approval[] {
+        return this.#approvals;
+    }
+
+    get isAskCard(): boolean {
+        return this.approval?.form !== undefined;
+    }
+
+    get currentRights(): ApprovalRights {
+        if (this.approval === undefined) {
+            return { canAllow: false, canDecline: false };
+        }
+
+        return approvalRights(this.approval, this.#context);
     }
 
     /** Drop any buffered form answers (including secret values) immediately. */
     clearSecrets(): void {
         this.#typing?.clear();
         this.#typing = undefined;
+        this.#validationError = undefined;
 
         for (const answer of this.#answers) {
             answer.other = "";
@@ -181,8 +308,41 @@ export class WaitingCard implements Component, Focusable {
         }
     }
 
-    /** Show `approval`; a new one starts its card afresh. */
-    show(approval: Approval | undefined): void {
+    /** Show a single approval (compatibility wrapper around `showAll`). */
+    show(approval: Approval | undefined, context?: ApprovalContext): void {
+        this.showAll(approval === undefined ? [] : [approval], context ?? this.#context);
+    }
+
+    /** Show all pending approvals in `approvals`, defaulting to the first actionable one (finding 23). */
+    showAll(approvals: readonly Approval[], context: ApprovalContext = {}): void {
+        this.#approvals = approvals;
+        this.#context = context;
+
+        if (approvals.length === 0) {
+            this.#selectedId = undefined;
+            this.#activate(undefined);
+
+            return;
+        }
+
+        let target =
+            this.#selectedId === undefined
+                ? undefined
+                : approvals.find((each) => each.id === this.#selectedId);
+
+        if (target === undefined) {
+            // Prefer the first approval the current person can allow/answer, then any they can decline.
+            target =
+                approvals.find((each) => approvalRights(each, context).canAllow) ??
+                approvals.find((each) => approvalRights(each, context).canDecline) ??
+                approvals[0];
+        }
+
+        this.#selectedId = target?.id;
+        this.#activate(target);
+    }
+
+    #activate(approval: Approval | undefined): void {
         if (approval?.id === this.approval?.id) {
             this.approval = approval;
 
@@ -200,18 +360,38 @@ export class WaitingCard implements Component, Focusable {
         this.#startField();
     }
 
+    #cycleApproval(delta: number): void {
+        if (this.#approvals.length <= 1) {
+            return;
+        }
+
+        const currentIdx = this.#approvals.findIndex((each) => each.id === this.#selectedId);
+        const start = currentIdx < 0 ? 0 : currentIdx;
+        const next =
+            this.#approvals[(start + delta + this.#approvals.length) % this.#approvals.length]!;
+
+        this.#selectedId = next.id;
+        this.#activate(next);
+        this.onSelectChange?.();
+    }
+
     get #fields(): AskField[] {
         return this.approval?.form?.fields ?? [];
     }
 
-    /** A field with no answers to pick is typed. */
+    /** A field with no answers to pick is typed (when the user is allowed to answer). */
     #startField(): void {
         const field = this.#fields[this.#field];
 
         this.#cursor = 0;
         this.#typing = undefined;
+        this.#validationError = undefined;
 
-        if (field !== undefined && (field.choices ?? []).length === 0) {
+        if (
+            field !== undefined &&
+            (field.choices ?? []).length === 0 &&
+            this.currentRights.canAllow
+        ) {
             this.#typing = this.#newInput(field);
         }
     }
@@ -273,12 +453,23 @@ export class WaitingCard implements Component, Focusable {
     }
 
     #typed(value: string): void {
+        const field = this.#fields[this.#field];
         const answer = this.#answers[this.#field];
 
-        if (answer === undefined) {
+        if (answer === undefined || field === undefined) {
             return;
         }
 
+        // Finding 23: match web/transcript-approvals.js (`typed[field.name] !== ""`) — reject empty answers.
+        const isEmpty = field.secret === true ? value === "" : value.trim() === "";
+
+        if (isEmpty) {
+            this.#validationError = "Please enter an answer (cannot be empty).";
+
+            return;
+        }
+
+        this.#validationError = undefined;
         answer.other = value;
         answer.picked.clear();
         this.#next();
@@ -294,26 +485,35 @@ export class WaitingCard implements Component, Focusable {
 
         const approval = this.approval;
 
-        if (approval === undefined) {
+        if (approval === undefined || !this.currentRights.canAllow) {
             return;
         }
 
         const values: Record<string, string> = {};
 
-        this.#fields.forEach((field, at) => {
+        for (let at = 0; at < this.#fields.length; at++) {
+            const field = this.#fields[at]!;
             const answer = this.#answers[at]!;
             const choices = field.choices ?? [];
-
-            values[field.name] =
+            const val =
                 answer.other !== ""
                     ? answer.other
                     : [...answer.picked]
                           .sort((a, b) => a - b)
                           .map((index) => choices[index]?.label ?? "")
                           .join("\n");
-        });
 
-        this.#pendingId = approval.id;
+            if (val === "") {
+                this.#field = at;
+                this.#validationError = "Please enter an answer (cannot be empty).";
+
+                return;
+            }
+
+            values[field.name] = val;
+        }
+
+        this.#pendingIds.add(approval.id);
         this.clearSecrets();
         this.onAnswer(approval, true, values);
     }
@@ -332,6 +532,21 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
+        // Switch between multiple pending approvals when not typing into a text field.
+        if (this.#typing === undefined && this.#approvals.length > 1) {
+            if (matchesKey(data, "left") || data === "[") {
+                this.#cycleApproval(-1);
+
+                return;
+            }
+
+            if (matchesKey(data, "right") || data === "]") {
+                this.#cycleApproval(1);
+
+                return;
+            }
+        }
+
         if (this.isPending) {
             if (!repeat && matchesKey(data, "escape")) {
                 this.onLeave();
@@ -340,16 +555,18 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
+        const rights = this.currentRights;
+
         if (approval.form === undefined) {
             if (repeat) {
                 return;
             }
 
-            if (data === "y" || data === "Y") {
-                this.#pendingId = approval.id;
+            if ((data === "y" || data === "Y") && rights.canAllow) {
+                this.#pendingIds.add(approval.id);
                 this.onAnswer(approval, true);
-            } else if (data === "n" || data === "N") {
-                this.#pendingId = approval.id;
+            } else if ((data === "n" || data === "N") && rights.canDecline) {
+                this.#pendingIds.add(approval.id);
                 this.onAnswer(approval, false);
             } else if (matchesKey(data, "escape")) {
                 this.onLeave();
@@ -358,10 +575,22 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
-        if (!repeat && matchesKey(data, "ctrl+d")) {
-            this.#pendingId = approval.id;
+        if (!repeat && matchesKey(data, "ctrl+d") && rights.canDecline) {
+            this.#pendingIds.add(approval.id);
             this.clearSecrets();
             this.onAnswer(approval, false);
+
+            return;
+        }
+
+        // If user cannot answer this ask card (e.g. another person's ask), allow decline with `n` or Esc to leave.
+        if (!rights.canAllow) {
+            if (!repeat && (data === "n" || data === "N") && rights.canDecline) {
+                this.#pendingIds.add(approval.id);
+                this.onAnswer(approval, false);
+            } else if (matchesKey(data, "escape")) {
+                this.onLeave();
+            }
 
             return;
         }
@@ -387,9 +616,9 @@ export class WaitingCard implements Component, Focusable {
 
         if (matchesKey(data, "escape")) {
             this.onLeave();
-        } else if (matchesKey(data, "up")) {
+        } else if (matchesKey(data, "up") || data === "k") {
             this.#cursor = (this.#cursor + count - 1) % count;
-        } else if (matchesKey(data, "down")) {
+        } else if (matchesKey(data, "down") || data === "j") {
             this.#cursor = (this.#cursor + 1) % count;
         } else if (data === " " && field.multiple === true && this.#cursor < choices.length) {
             if (answer.picked.has(this.#cursor)) {
@@ -422,11 +651,11 @@ export class WaitingCard implements Component, Focusable {
             return [];
         }
 
+        const rights = this.currentRights;
         const isAsk = approval.form !== undefined;
         const barColor = this.focused ? (isAsk ? theme.magenta : theme.warning) : theme.faint;
         const bar = barColor("┃ ");
         const lines: string[] = [];
-
         const inner = Math.max(10, width - 4);
 
         const add = (text: string, firstPrefix = "", contPrefix = "") => {
@@ -434,6 +663,32 @@ export class WaitingCard implements Component, Focusable {
                 lines.push(`  ${bar}${line}`);
             }
         };
+
+        // Finding 23: show every pending approval in a compact index bar when multiple requests wait.
+        if (this.#approvals.length > 1) {
+            const currentIdx = Math.max(
+                0,
+                this.#approvals.findIndex((each) => each.id === approval.id),
+            );
+            const summary = this.#approvals
+                .map((each, idx) => {
+                    const label = sanitizeLine(each.form?.title ?? each.tool);
+                    const r = approvalRights(each, this.#context);
+                    const tag =
+                        !r.canAllow && !r.canDecline ? " (view)" : !r.canAllow ? " (deny)" : "";
+                    const item = `${idx + 1}:${label}${tag}`;
+
+                    return idx === currentIdx
+                        ? theme.accent(theme.bold(`[${item}]`))
+                        : theme.faint(item);
+                })
+                .join(" ");
+
+            add(
+                `${theme.warning(`${currentIdx + 1}/${this.#approvals.length} pending`)} ${theme.faint("(←/→ or [/] switch)")}`,
+            );
+            add(summary);
+        }
 
         if (approval.form === undefined) {
             add(
@@ -446,13 +701,25 @@ export class WaitingCard implements Component, Focusable {
                 add(theme.muted(sanitizeLine(approval.reason)));
             }
 
-            add(
-                this.isPending
-                    ? theme.warning("Submitting decision…")
-                    : this.focused
-                      ? `${theme.success(theme.bold("y"))} ${theme.muted("allow")} · ${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`
-                      : theme.muted("Tab to review & answer"),
-            );
+            if (rights.notice !== undefined) {
+                add(theme.muted(rights.notice));
+            }
+
+            if (this.isPending) {
+                add(theme.warning("Submitting decision…"));
+            } else if (!this.focused) {
+                add(theme.muted("Tab to review"));
+            } else if (rights.canAllow && rights.canDecline) {
+                add(
+                    `${theme.success(theme.bold("y"))} ${theme.muted("allow")} · ${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`,
+                );
+            } else if (rights.canDecline) {
+                add(
+                    `${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`,
+                );
+            } else {
+                add(theme.muted("Read-only · Esc composer"));
+            }
 
             return ["", ...lines];
         }
@@ -471,6 +738,24 @@ export class WaitingCard implements Component, Focusable {
             for (const para of sanitizeMultiline(form.text).split("\n")) {
                 add(para);
             }
+        }
+
+        if (!rights.canAllow) {
+            if (rights.notice !== undefined) {
+                add(theme.muted(rights.notice));
+            }
+
+            add(
+                this.isPending
+                    ? theme.warning("Submitting…")
+                    : !this.focused
+                      ? theme.muted("Tab to review")
+                      : rights.canDecline
+                        ? `${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`
+                        : theme.muted("Read-only · Esc composer"),
+            );
+
+            return ["", ...lines];
         }
 
         if (field !== undefined) {
@@ -510,6 +795,10 @@ export class WaitingCard implements Component, Focusable {
                 for (const line of this.#typing.render(Math.max(10, width - 4))) {
                     lines.push(`  ${bar}${line}`);
                 }
+            }
+
+            if (this.#validationError !== undefined) {
+                add(theme.danger(this.#validationError));
             }
         }
 

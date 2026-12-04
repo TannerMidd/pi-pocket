@@ -11,6 +11,7 @@ import { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import { type FocusTarget, routeScreenKey } from "./key-router.ts";
 import type { KeyContext } from "./keys.ts";
+import type { ActionMenuItem } from "./list-view.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
 import { OverlayManager } from "./overlays.ts";
@@ -25,7 +26,7 @@ import {
 } from "./rex-bridge.ts";
 import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
 import { SessionController, userHistoryMessages } from "./session-controller.ts";
-import { transcript } from "./state.ts";
+import { transcriptParts } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 import { theme } from "./theme.ts";
@@ -60,6 +61,8 @@ export interface ScreenOptions {
     openUrl?: (url: string) => void;
     /** Optional clipboard writer override (defaults to OSC 52 + native clipboard). */
     copyToClipboard?: (text: string) => void;
+    /** Local launch directory for resolving relative local file attachments (defaults to process.cwd()). */
+    localCwd?: string;
 }
 
 export class Screen {
@@ -90,6 +93,10 @@ export class Screen {
     #pendingAnchor: { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
     #spinnerTick = 0;
     #spinnerTimer: TimerHandle | undefined;
+    #lastChangedEntries: unknown;
+    #lastChangedOrder: unknown;
+    #lastChangedSession: number | undefined;
+    #coalesceScheduled = false;
     readonly #onResize = () => {
         this.#header.invalidate();
         this.#statusStrip.invalidate();
@@ -124,7 +131,9 @@ export class Screen {
                     urlOpener(valid);
                 }
             },
-            scrollToEndIndicator: () => theme.chip("↓ Latest · Ctrl+End", "accent"),
+            // Part B: omit floating overlay indicator so it never covers the last transcript line;
+            // the status strip shows `↓ Latest · Ctrl+End` cleanly when scrolled up instead.
+            scrollToEndIndicator: () => "",
         });
         this.overlays = new OverlayManager(this.tui);
         this.#scroll = new PagingScrollView(this.#transcript, {
@@ -163,9 +172,26 @@ export class Screen {
             },
             this.#clock,
         );
-        this.#scroll.onScrollUp = () => setImmediate(() => this.#sessions.maybeLoadEarlier());
+        this.#transcript.getViewport = () => ({
+            scrollTop: this.#scroll.scrollTop,
+            viewportHeight: Math.max(
+                10,
+                this.#scroll.viewportHeight > 0
+                    ? this.#scroll.viewportHeight
+                    : this.tui.terminal.rows - 8,
+            ),
+            followingEnd: this.#scroll.isFollowingEnd,
+        });
+
+        this.#transcript.onHeightChange = () => this.tui.requestRender();
+
+        this.#scroll.onScrollUp = () => {
+            this.#refreshStatusStrip();
+            setImmediate(() => this.#sessions.maybeLoadEarlier());
+        };
 
         this.#scroll.onAfterLayout = () => {
+            this.#refreshStatusStrip();
             const pending = this.#pendingAnchor;
 
             if (pending === undefined) {
@@ -197,6 +223,7 @@ export class Screen {
             live: this.#live,
             overlays: this.overlays,
             composer: this.#composer,
+            localCwd: options.localCwd ?? process.cwd(),
             draftKey: (id) => this.#draftKey(id),
             focusComposer: () => {
                 if (!this.overlays.open) {
@@ -205,6 +232,9 @@ export class Screen {
             },
             openSession: (id) => this.openSession(id),
             getTerminalRows: () => this.tui.terminal.rows,
+            getRowByKey: (key) => this.#transcript.rows.find((row) => row.key === key),
+            fetchFullIfNeeded: (row) => this.#sessions.fetchFullIfNeeded(row),
+            copyRow: (row) => void this.#actions.copyRow(row),
             flash: (msg) => this.tui.flash(sanitizeLine(msg)),
             requestRender: () => this.tui.requestRender(),
         });
@@ -214,8 +244,10 @@ export class Screen {
             sessions: this.#sessions,
             launchers: this.#launchers,
             draftKey: (id) => this.#draftKey(id),
-            setApprovalPending: (approvalId) => this.#card.setPending(approvalId),
+            setApprovalPending: (approvalId, active) => this.#card.setPending(approvalId, active),
             getTranscriptRows: () => this.#transcript.rows,
+            getSelectedRow: () => this.#transcript.selectedRow(),
+            openSessionActionMenu: () => this.#openSessionActionMenu(),
             clearTranscriptSelection: () => this.#transcript.clearSelection(),
             scrollToEnd: () => this.#scroll.scrollToEnd(),
             focusComposer: () => {
@@ -276,6 +308,7 @@ export class Screen {
         this.#picker.onNew = () => this.#launchers.openNewSession();
         this.#picker.onRename = (session) => this.#launchers.openRenameSession(session);
         this.#picker.onArchive = (session) => this.#launchers.openArchiveConfirm(session);
+        this.#picker.onMenu = () => this.#openPickerActionMenu();
         this.#picker.onChange = () => this.tui.requestRender();
 
         this.#transcript.onSelectChange = (bounds) => {
@@ -293,7 +326,26 @@ export class Screen {
             this.tui.requestRender();
         };
 
-        this.#transcript.onCopy = (row) => this.#actions.copyRow(row);
+        this.#transcript.onViewDetail = (row) => this.#launchers.openDetailOverlay(row);
+        this.#transcript.onCopy = (row) => void this.#actions.copyRow(row);
+        this.#transcript.onActionMenu = () => this.#openSessionActionMenu();
+
+        this.#transcript.onScrollLines = (delta) => {
+            this.#scroll.scrollBy(delta);
+            this.#refreshStatusStrip();
+            this.tui.requestRender();
+        };
+
+        this.#transcript.onScrollEdge = (edge) => {
+            if (edge === "start") {
+                this.#scroll.scrollToStart();
+            } else {
+                this.#scroll.scrollToEnd();
+            }
+
+            this.#refreshStatusStrip();
+            this.tui.requestRender();
+        };
 
         this.#transcript.onLeave = () => {
             this.#transcript.clearSelection();
@@ -305,6 +357,11 @@ export class Screen {
         this.#card.onAnswer = (approval, allow, values) =>
             void this.#actions.answer(approval, allow, values);
 
+        this.#card.onSelectChange = () => {
+            this.#updateFooter();
+            this.tui.requestRender();
+        };
+
         this.#card.onLeave = () => {
             this.tui.setFocus(this.#composer.editor);
             this.#updateFooter();
@@ -312,7 +369,7 @@ export class Screen {
         };
 
         this.tui.addInputListener((data) => this.#key(data));
-        this.#live.onChange = () => this.#changed();
+        this.#live.onChange = () => this.#onLiveChange();
         this.#live.onNotice = (text) => this.tui.flash(sanitizeLine(text));
     }
 
@@ -423,7 +480,241 @@ export class Screen {
 
         const focus = this.#currentFocus();
 
-        return focus === "card" ? "waiting" : focus === "transcript" ? "transcript" : "session";
+        if (focus === "card") {
+            return this.#card.isAskCard ? "waiting-ask" : "waiting";
+        }
+
+        return focus === "transcript" ? "transcript" : "session";
+    }
+
+    #isScrolledUp(): boolean {
+        if (this.#mode !== "session" || this.#scroll.isFollowingEnd) {
+            return false;
+        }
+
+        const vpHeight = Math.max(1, this.#scroll.viewportHeight);
+        const maxTop = Math.max(0, this.#transcript.lineCount - vpHeight);
+
+        return maxTop > 0 && this.#scroll.scrollTop < maxTop;
+    }
+
+    #refreshStatusStrip(): void {
+        this.#statusStrip.update(
+            this.#live.state,
+            deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp()),
+        );
+    }
+
+    #openPickerActionMenu(): void {
+        const current = this.#picker.selectedSession();
+        const items: ActionMenuItem[] = [
+            {
+                id: "new",
+                key: "n",
+                label: "New session",
+                hint: "Ctrl+N",
+                onRun: () => this.#launchers.openNewSession(),
+            },
+            ...(current === undefined
+                ? []
+                : [
+                      {
+                          id: "open",
+                          key: "o",
+                          label: `Open #${current.id}`,
+                          hint: "Enter",
+                          onRun: () => this.openSession(current.id),
+                      },
+                      {
+                          id: "rename",
+                          key: "r",
+                          label: `Rename #${current.id}`,
+                          hint: "Ctrl+R",
+                          onRun: () => this.#launchers.openRenameSession(current),
+                      },
+                      {
+                          id: "archive",
+                          key: "x",
+                          label: current.archived
+                              ? `Restore #${current.id}`
+                              : `Archive #${current.id}`,
+                          hint: "Ctrl+X",
+                          onRun: () => this.#launchers.openArchiveConfirm(current),
+                      },
+                  ]),
+            {
+                id: "filter",
+                key: "/",
+                label: "Filter sessions",
+                hint: "search",
+                onRun: () => this.#picker.startFilter(),
+            },
+            {
+                id: "group",
+                key: "g",
+                label: this.#picker.groupMode === "recent" ? "Group by folder" : "Group by recent",
+                hint: "Tab",
+                onRun: () => this.#picker.toggleGroupMode(),
+            },
+            {
+                id: "archived",
+                key: "a",
+                label: this.#picker.showArchived
+                    ? "Hide archived sessions"
+                    : "Show archived sessions",
+                hint: "Ctrl+A",
+                onRun: () => this.#picker.toggleArchived(),
+            },
+            {
+                id: "help",
+                key: "?",
+                label: "Keyboard shortcuts",
+                hint: "F1",
+                onRun: () => this.#launchers.openHelp(),
+            },
+            {
+                id: "quit",
+                key: "q",
+                label: "Quit pocket-tui",
+                hint: "Ctrl+C",
+                onRun: () => this.#options.quit(),
+            },
+        ];
+
+        this.#launchers.openActionMenu("Session actions", items);
+    }
+
+    #openSessionActionMenu(): void {
+        const view = this.#live.state.view;
+        const busy = view?.live.busy === true;
+        const shells = this.#live.runningShellsFor(this.#live.state.session);
+        const selected = this.#transcript.selectedRow();
+        const items: ActionMenuItem[] = [
+            {
+                id: "sessions",
+                key: "s",
+                label: "Switch session",
+                hint: "Ctrl+O",
+                onRun: () => this.#showPicker(),
+            },
+            {
+                id: "new",
+                key: "n",
+                label: "New session",
+                hint: "Ctrl+N",
+                onRun: () => this.#launchers.openNewSession(),
+            },
+            {
+                id: "model",
+                key: "l",
+                label: "Model & thinking",
+                hint: "Ctrl+L",
+                onRun: () => this.#launchers.openModelPicker(),
+            },
+            {
+                id: "attach",
+                key: "a",
+                label: "Attach local file",
+                hint: "Alt+A",
+                onRun: () => this.#launchers.openAttachPrompt(),
+            },
+            ...(busy
+                ? [
+                      {
+                          id: "mode",
+                          key: "t",
+                          label: `Cycle send mode (${this.#composer.sendMode === "followUp" ? "queue" : this.#composer.sendMode})`,
+                          hint: "Ctrl+T",
+                          onRun: () => {
+                              const mode = this.#composer.cycleSendMode();
+
+                              this.tui.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
+                              this.tui.requestRender();
+                          },
+                      },
+                      {
+                          id: "stop-pi",
+                          key: "p",
+                          label: "Stop Pi",
+                          hint: "Esc",
+                          onRun: () => void this.#actions.stopRun(),
+                      },
+                  ]
+                : []),
+            ...(shells.length > 0
+                ? [
+                      {
+                          id: "stop-shell",
+                          key: "x",
+                          label: `Stop shell ($ ${shells[shells.length - 1]!.command})`,
+                          hint: "Alt+X",
+                          onRun: () => void this.#actions.stopShell(),
+                      },
+                  ]
+                : []),
+            {
+                id: "queue",
+                key: "u",
+                label: "Queued & held messages",
+                hint: "Ctrl+Q",
+                onRun: () => this.#launchers.openQueueOverlay(),
+            },
+            {
+                id: "subagents",
+                key: "g",
+                label: "Subagents",
+                hint: "Alt+S",
+                onRun: () => this.#launchers.openSubagentsOverlay(),
+            },
+            {
+                id: "bg",
+                key: "b",
+                label: "Background tasks",
+                hint: "Alt+G",
+                onRun: () => this.#launchers.openBackgroundOverlay(),
+            },
+            ...(selected !== undefined
+                ? [
+                      {
+                          id: "view",
+                          key: "v",
+                          label: "View full detail",
+                          hint: "Alt+V",
+                          onRun: () => this.#launchers.openDetailOverlay(selected),
+                      },
+                      {
+                          id: "copy",
+                          key: "c",
+                          label: "Copy selected entry",
+                          hint: "c",
+                          onRun: () => void this.#actions.copyRow(selected),
+                      },
+                  ]
+                : []),
+            {
+                id: "people",
+                key: "w",
+                label: "Who is here",
+                hint: "Alt+P",
+                onRun: () => this.#actions.showPeopleFlash(),
+            },
+            {
+                id: "help",
+                key: "?",
+                label: "Keyboard shortcuts",
+                hint: "F1",
+                onRun: () => this.#launchers.openHelp(),
+            },
+            {
+                id: "quit",
+                key: "q",
+                label: "Quit pocket-tui",
+                hint: "Ctrl+C",
+                onRun: () => this.#options.quit(),
+            },
+        ];
+
+        this.#launchers.openActionMenu("Session actions", items);
     }
 
     #updateFooter(): void {
@@ -457,7 +748,11 @@ export class Screen {
                 this.#transcript.tick = this.#spinnerTick;
                 this.#statusStrip.update(
                     this.#live.state,
-                    deriveStatusStripOptions(this.#live.state, this.#spinnerTick),
+                    deriveStatusStripOptions(
+                        this.#live.state,
+                        this.#spinnerTick,
+                        this.#isScrolledUp(),
+                    ),
                 );
                 this.tui.requestRender();
             }, 100);
@@ -474,11 +769,13 @@ export class Screen {
             overlayOpen: this.overlays.open,
             focus: this.#currentFocus(),
             pickerFilter: this.#picker.filter,
+            pickerFilterActive: this.#picker.filterActive,
             composerText: this.#composer.getText(),
             composerAttachments: this.#composer.attachments.length,
+            composerPendingUploads: this.#composer.hasPendingUploads() ? 1 : 0,
             composerAutocompleteOpen: this.#composer.isShowingAutocomplete(),
             hasWaitingCard: this.#card.approval !== undefined,
-            hasTranscriptRows: this.#transcript.rows.length > 0,
+            hasTranscriptRows: this.#transcript.rowCount > 0,
             hasTranscriptSelection: this.#transcript.selectedIndex !== -1,
             busy: this.#live.state.view?.live.busy === true,
             signIn: this.#live.state.signIn,
@@ -500,6 +797,15 @@ export class Screen {
             selectPrev: () => this.#transcript.selectPrev(),
             selectNext: () => this.#transcript.selectNext(),
             toggleSelectedOrLatest: () => this.#transcript.toggleSelectedOrLatest(),
+            openDetail: () => {
+                const target =
+                    this.#transcript.selectedRow() ??
+                    this.#transcript.rowAt(this.#transcript.rowCount - 1);
+
+                if (target !== undefined) {
+                    this.#launchers.openDetailOverlay(target);
+                }
+            },
             openSubagents: () => this.#launchers.openSubagentsOverlay(),
             openBackground: () => this.#launchers.openBackgroundOverlay(),
             showPeople: () => this.#actions.showPeopleFlash(),
@@ -508,10 +814,22 @@ export class Screen {
             cycleSendMode: () => {
                 const mode = this.#composer.cycleSendMode();
 
-                this.tui.flash(`Send mode: ${mode}`);
+                this.tui.flash(`Send mode: ${mode === "followUp" ? "queue" : mode}`);
                 this.tui.requestRender();
             },
             openAttach: () => this.#launchers.openAttachPrompt(),
+            cancelPendingUploads: () => {
+                const cancelled = this.#composer.cancelPendingUploads();
+
+                if (cancelled > 0) {
+                    this.tui.flash(
+                        `Cancelled ${cancelled} pending upload${cancelled === 1 ? "" : "s"}.`,
+                    );
+                    this.tui.requestRender();
+                }
+
+                return cancelled;
+            },
             removeLastAttachment: () => {
                 const removed = this.#composer.removeLastAttachment();
 
@@ -532,9 +850,9 @@ export class Screen {
                 if (
                     next.selectLastRow &&
                     this.#transcript.selectedIndex === -1 &&
-                    this.#transcript.rows.length > 0
+                    this.#transcript.rowCount > 0
                 ) {
-                    this.#transcript.selectIndex(this.#transcript.rows.length - 1);
+                    this.#transcript.selectIndex(this.#transcript.rowCount - 1);
                 }
 
                 this.tui.setFocus(
@@ -552,13 +870,52 @@ export class Screen {
                 this.tui.requestRender();
             },
             stopRun: () => void this.#actions.stopRun(),
+            stopShell: () => void this.#actions.stopShell(),
         });
+    }
+
+    /**
+     * Coalesce rapid live-only streaming updates arriving in the same tick/chunk into one draw (finding 20),
+     * while applying session switches, committed entry changes, and approval transitions immediately.
+     */
+    #onLiveChange(): void {
+        const state = this.#live.state;
+        const view = state.view;
+        const isLiveOnly =
+            this.#mode === "session" &&
+            view !== undefined &&
+            view.id === this.#lastChangedSession &&
+            view.entries === this.#lastChangedEntries &&
+            view.order === this.#lastChangedOrder &&
+            view.approvals.length === 0 &&
+            this.#card.approval === undefined;
+
+        if (!isLiveOnly) {
+            this.#coalesceScheduled = false;
+            this.#changed();
+
+            return;
+        }
+
+        if (!this.#coalesceScheduled) {
+            this.#coalesceScheduled = true;
+            queueMicrotask(() => {
+                if (this.#coalesceScheduled) {
+                    this.#coalesceScheduled = false;
+                    this.#changed();
+                }
+            });
+        }
     }
 
     /** Draw what `Live` has now, and tell the terminal. */
     #changed(): void {
         const state = this.#live.state;
         const view = state.view;
+
+        this.#lastChangedSession = view?.id;
+        this.#lastChangedEntries = view?.entries;
+        this.#lastChangedOrder = view?.order;
 
         const personId = state.me?.id ?? "";
 
@@ -574,7 +931,7 @@ export class Screen {
         }
 
         this.#header.update(this.#mode, state);
-        this.#statusStrip.update(state, deriveStatusStripOptions(state, this.#spinnerTick));
+        this.#refreshStatusStrip();
         this.#updateFooter();
 
         if (this.#mode === "picker") {
@@ -593,9 +950,14 @@ export class Screen {
             this.#transcript.me = state.me?.name ?? "";
             this.#transcript.multiplayer = (view?.viewers.length ?? 0) > 1;
             this.#transcript.tick = this.#spinnerTick;
-            this.#transcript.setRows(
-                view === undefined ? [] : transcript(view, this.#live.client.base),
-            );
+
+            if (view === undefined) {
+                this.#transcript.setParts([], []);
+            } else {
+                const { committed, live } = transcriptParts(view, this.#live.client.base);
+
+                this.#transcript.setParts(committed, live);
+            }
 
             const restore =
                 view === undefined ? undefined : this.#sessions.takeScrollRestore(view.id);
@@ -617,27 +979,37 @@ export class Screen {
             }
 
             this.#composer.setBusy(view?.live.busy === true);
+            this.#composer.setRunningShells(this.#live.runningShellsFor(view?.id));
             this.#composer.setQueue(view?.inbox ?? [], view?.held ?? []);
 
             if (view !== undefined) {
-                this.#composer.selectSession(this.#draftKey(view.id));
-                this.#composer.seedHistory(
-                    this.#draftKey(view.id),
-                    userHistoryMessages(view, state.me?.name),
-                );
+                const draftKey = this.#draftKey(view.id);
+
+                this.#composer.selectSession(draftKey);
+
+                // Finding 20: never rescan 20,000 entries for history once this session's editor is already seeded.
+                if (!this.#composer.hasSeededHistory(draftKey)) {
+                    this.#composer.seedHistory(draftKey, userHistoryMessages(view, state.me?.name));
+                }
             }
 
-            const waiting = view?.approvals[0];
+            const approvals = view?.approvals ?? [];
 
-            this.#card.show(waiting);
+            this.#card.showAll(approvals, {
+                me: state.me,
+                users: state.users,
+                approvalRule: state.server?.approvalRule,
+            });
+            const waiting = this.#card.approval;
 
             // Finding 4: announce an arriving approval without stealing focus from composer, transcript, or overlays.
             if (waiting !== undefined && waiting.id !== this.#cardFor) {
                 this.#cardFor = waiting.id;
+                const countSuffix = approvals.length > 1 ? ` (${approvals.length} pending)` : "";
                 const notice =
                     waiting.form === undefined
-                        ? `Approval waiting: ${sanitizeLine(waiting.tool)} (Tab to review)`
-                        : `Question waiting: ${sanitizeLine(waiting.form.title)} (Tab to answer)`;
+                        ? `Approval waiting: ${sanitizeLine(waiting.tool)}${countSuffix} (Tab to review)`
+                        : `Question waiting: ${sanitizeLine(waiting.form.title)}${countSuffix} (Tab to answer)`;
 
                 this.tui.flash(notice);
             } else if (waiting === undefined) {
@@ -648,6 +1020,8 @@ export class Screen {
                     this.#updateFooter();
                 }
             }
+
+            this.#updateFooter();
         }
 
         this.#syncSpinner();

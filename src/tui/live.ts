@@ -45,6 +45,16 @@ export interface ServerInfo {
     extensions?: string[];
     extensionCommands?: ExtensionCommand[];
     now?: number;
+    approvalRule?: string;
+}
+
+/** One `!` or `!!` shell task started by this TUI that has not yet produced its committed shell entry (finding 26). */
+export interface RunningShell {
+    sessionId: number;
+    taskId: number;
+    command: string;
+    context: boolean;
+    startedAt: number;
 }
 
 /** A session as the session list gives it. */
@@ -70,6 +80,8 @@ export interface LiveState {
     connection: "connecting" | "open" | "closed";
     /** Who the server says this is. */
     me: { id: string; name: string; role: string } | undefined;
+    /** Known users on the server (from `hello.users`, used to label who must answer approvals). */
+    users: { id: string; name: string; role: string }[];
     models: ModelSummary[];
     server: ServerInfo | undefined;
     folderFavorites: string[];
@@ -80,6 +92,8 @@ export interface LiveState {
     view: SessionView | undefined;
     /** Live presence (who is here and typing) for the open session. */
     presence: PresencePerson[];
+    /** Running `!`/`!!` shell tasks tracked per session (finding 26). */
+    runningShells: RunningShell[];
     /** Per-session timestamps (server clock) of when this TUI last looked at each session. */
     seenAt: Map<number, number>;
     /** Server clock when this TUI first connected: runs ended before this are old news. */
@@ -116,6 +130,8 @@ export function isSessionUnread(
 
 const FIRST_DATA_MS = 15_000;
 const SILENT_MISSED_PINGS = 2.5;
+/** How long a pending `!` shell row waits before expiring (matches `PENDING_MS` in `web/transcript-entries.js`). */
+const SHELL_PENDING_MS = 11 * 60_000;
 
 export class Live {
     readonly client: PocketTransport;
@@ -146,6 +162,7 @@ export class Live {
         this.state = {
             connection: "connecting",
             me: undefined,
+            users: [],
             models: [],
             server: undefined,
             folderFavorites: [],
@@ -154,6 +171,7 @@ export class Live {
             session: undefined,
             view: undefined,
             presence: [],
+            runningShells: [],
             seenAt: new Map(),
             sinceServer: clock.now(),
             missing: undefined,
@@ -161,6 +179,91 @@ export class Live {
             error: undefined,
             reconnectAttempt: 0,
         };
+    }
+
+    /** Record a newly started `!` / `!!` shell command so the TUI can display and stop it (finding 26). */
+    trackRunningShell(shell: RunningShell): void {
+        if (
+            this.state.runningShells.some(
+                (each) => each.sessionId === shell.sessionId && each.taskId === shell.taskId,
+            )
+        ) {
+            return;
+        }
+
+        this.state.runningShells = [...this.state.runningShells, shell];
+        this.onChange();
+    }
+
+    /** Return running shell tasks for `sessionId` (excluding expired tasks). */
+    runningShellsFor(sessionId: number | undefined): RunningShell[] {
+        if (sessionId === undefined) {
+            return [];
+        }
+
+        const now = this.#clock.now();
+
+        return this.state.runningShells.filter(
+            (each) => each.sessionId === sessionId && now - each.startedAt < SHELL_PENDING_MS,
+        );
+    }
+
+    /** Reconcile tracked running shell tasks against committed shell entries in `view` (including after reconnect). */
+    #reconcileShells(view: SessionView, announceOutcome: boolean): void {
+        if (this.state.runningShells.length === 0) {
+            return;
+        }
+
+        const now = this.#clock.now();
+        const completedByTask = new Map<
+            number,
+            { command: string; status: string; code?: number }
+        >();
+
+        for (const entry of view.entries.values()) {
+            if (entry.kind === "shell" && entry.taskId !== undefined) {
+                completedByTask.set(entry.taskId, {
+                    command: entry.command,
+                    status: entry.status,
+                    ...(entry.code === undefined ? {} : { code: entry.code }),
+                });
+            }
+        }
+
+        const kept: RunningShell[] = [];
+
+        for (const shell of this.state.runningShells) {
+            if (shell.sessionId !== view.id) {
+                if (now - shell.startedAt < SHELL_PENDING_MS) {
+                    kept.push(shell);
+                }
+
+                continue;
+            }
+
+            const done = completedByTask.get(shell.taskId);
+
+            if (done !== undefined) {
+                if (announceOutcome || done.status === "stopped" || done.status === "interrupted") {
+                    const outcome =
+                        done.code !== undefined
+                            ? done.code === 0
+                                ? "done"
+                                : `exit ${done.code}`
+                            : done.status;
+
+                    this.onNotice(`Shell finished: $ ${done.command} (${outcome})`);
+                }
+
+                continue;
+            }
+
+            if (now - shell.startedAt < SHELL_PENDING_MS) {
+                kept.push(shell);
+            }
+        }
+
+        this.state.runningShells = kept;
     }
 
     /** Current time on the server's clock (ms). */
@@ -394,12 +497,17 @@ export class Live {
             case "hello": {
                 const hello = data as {
                     user: LiveState["me"];
+                    users?: { id: string; name: string; role: string }[];
                     models?: ModelSummary[];
                     server?: ServerInfo;
                     folderFavorites?: string[];
                 };
 
                 state.me = hello.user;
+
+                if (Array.isArray(hello.users)) {
+                    state.users = hello.users;
+                }
 
                 if (Array.isArray(hello.models)) {
                     state.models = hello.models;
@@ -481,7 +589,10 @@ export class Live {
                     return;
                 }
 
+                const wasReconnecting = state.reconnectAttempt > 0;
+
                 state.view = next;
+                this.#reconcileShells(next, wasReconnecting || view.full);
                 this.#markReady();
                 this.markSeen(next.id);
                 break;

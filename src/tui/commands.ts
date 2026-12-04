@@ -71,7 +71,23 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
             source: "builtin",
         },
         { name: "queue", description: "Edit or withdraw queued messages", source: "builtin" },
-        { name: "stop", description: "Stop the current run", source: "builtin" },
+        {
+            name: "mode",
+            args: "[steer|queue|interrupt]",
+            description: "Cycle or set send mode while Pi works",
+            source: "builtin",
+        },
+        { name: "stop", description: "Stop Pi's current run", source: "builtin" },
+        {
+            name: "stop-shell",
+            description: "Stop a running ! or !! shell command",
+            source: "builtin",
+        },
+        {
+            name: "view",
+            description: "Open full detail view for selected/latest entry",
+            source: "builtin",
+        },
         { name: "copy", description: "Copy Pi's last reply to clipboard", source: "builtin" },
         {
             name: "session",
@@ -82,6 +98,7 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
         { name: "subagents", description: "Inspect this session's subagents", source: "builtin" },
         { name: "bg", description: "Inspect running background tasks", source: "builtin" },
         { name: "people", description: "Show who is present in this session", source: "builtin" },
+        { name: "menu", description: "Open phone-friendly action menu", source: "builtin" },
         { name: "help", description: "Show keyboard shortcuts", source: "builtin" },
     ];
 

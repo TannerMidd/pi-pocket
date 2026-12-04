@@ -71,6 +71,7 @@ export type PocketTransport = Pick<
     | "moveQueued"
     | "heldAction"
     | "runShell"
+    | "stopShell"
     | "prompts"
     | "extensionCommand"
     | "files"
@@ -393,6 +394,11 @@ export class PocketClient {
         return requireReceipt<{ taskId: number }>(answer, "taskId");
     }
 
+    /** Stop a running `!` / `!!` shell task in `session` (finding 26: distinct from stopping Pi). */
+    stopShell(session: number, taskId: number): Promise<{ ok: boolean }> {
+        return this.api(`c/${session}/shell/${taskId}/stop`, {});
+    }
+
     /** Fetch prompt templates and skills for `session`. */
     prompts(
         session: number,
@@ -491,6 +497,7 @@ export class PocketClient {
         name: string,
         bytes: Uint8Array,
         mime = "application/octet-stream",
+        signal?: AbortSignal,
     ): Promise<UploadedAttachment> {
         let response: Response;
 
@@ -501,9 +508,14 @@ export class PocketClient {
                     method: "POST",
                     headers: this.#headers({ "content-type": mime }),
                     body: Buffer.from(bytes),
+                    ...(signal === undefined ? {} : { signal }),
                 },
             );
-        } catch {
+        } catch (error) {
+            if ((error as Error).name === "AbortError") {
+                throw error;
+            }
+
             throw new ApiError(0, `Cannot reach ${this.base}.`);
         }
 

@@ -37,9 +37,17 @@ export function windowTitle(mode: ScreenMode, state: LiveState): string {
 }
 
 /** Derive status-strip counts and typing text from live state. */
-export function deriveStatusStripOptions(state: LiveState, tick: number): StatusStripOptions {
+export function deriveStatusStripOptions(
+    state: LiveState,
+    tick: number,
+    scrolledUp = false,
+): StatusStripOptions {
     const summary = state.sessions.find((session) => session.id === state.session);
     const backgroundCount = summary?.background ?? 0;
+    const shellCount =
+        state.session === undefined
+            ? 0
+            : state.runningShells.filter((each) => each.sessionId === state.session).length;
     const subagentCount = (state.view?.subagents ?? []).filter(
         (agent) => agent.busy || agent.waiting === true || agent.reporting === true,
     ).length;
@@ -54,8 +62,10 @@ export function deriveStatusStripOptions(state: LiveState, tick: number): Status
     return {
         tick,
         backgroundCount,
+        shellCount,
         subagentCount,
         peopleCount,
+        scrolledUp,
         ...(typingText === undefined ? {} : { typingText }),
     };
 }

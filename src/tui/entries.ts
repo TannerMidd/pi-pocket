@@ -17,10 +17,17 @@ import { filterOsc8Links, safeHyperlink, sanitizeLine, sanitizeMultiline } from 
 import type { CallState, Row } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
+export interface StreamingMarkdownCache {
+    prefixText: string;
+    width: number;
+    lines: string[];
+}
+
 export interface EntryRenderOptions {
     me: string;
     multiplayer: boolean;
     markdownCache: Map<string, Markdown>;
+    streamingMarkdownCache?: Map<string, StreamingMarkdownCache>;
     selected: boolean;
     expanded: boolean;
     tick: number;
@@ -111,25 +118,127 @@ export function renderUserRow(
     return withSelection(lines, options.selected, t);
 }
 
-/** Render an assistant Markdown row, reusing a cached `Markdown` component per row key. */
+/**
+ * Split streaming Markdown into a stable completed prefix (all blocks before the last blank line outside any open
+ * fenced code block) and the growing live tail. Allows live streaming tokens to re-parse only the tail (finding 20).
+ */
+export function splitStreamingMarkdown(text: string): { prefix: string; tail: string } {
+    let inFence = false;
+    let fenceChar = "";
+    let fenceLen = 0;
+    let splitAt = -1;
+    let offset = 0;
+    const rawLines = text.split("\n");
+
+    for (let i = 0; i < rawLines.length; i++) {
+        const line = rawLines[i]!;
+        const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+
+        if (fence !== null) {
+            const marker = fence[1]!;
+
+            if (!inFence) {
+                inFence = true;
+                fenceChar = marker[0]!;
+                fenceLen = marker.length;
+            } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+                inFence = false;
+            }
+        } else if (!inFence && line.trim() === "" && i > 0 && i < rawLines.length - 1) {
+            splitAt = offset + line.length + 1;
+        }
+
+        offset += line.length + 1;
+    }
+
+    if (splitAt <= 0) {
+        return { prefix: "", tail: text };
+    }
+
+    return {
+        prefix: text.slice(0, splitAt - 1),
+        tail: text.slice(splitAt),
+    };
+}
+
+/** Render an assistant Markdown row, reusing cached stable prefixes while streaming (finding 20). */
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,
-    options: Pick<EntryRenderOptions, "markdownCache" | "selected" | "activeTheme">,
+    options: Pick<
+        EntryRenderOptions,
+        "markdownCache" | "streamingMarkdownCache" | "selected" | "activeTheme"
+    >,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const safeText = sanitizeMultiline(row.text);
-    let markdown = options.markdownCache.get(row.key);
-
-    if (markdown === undefined) {
-        markdown = new Markdown(safeText, 2, 0, t.markdown);
-        options.markdownCache.set(row.key, markdown);
-    } else {
-        markdown.setText(safeText);
-    }
-
     const contentWidth = Math.max(12, width - 1);
-    const rendered = markdown.render(contentWidth).map(filterOsc8Links);
+    let rendered: string[];
+
+    if (row.live && options.streamingMarkdownCache !== undefined) {
+        const { prefix, tail } = splitStreamingMarkdown(safeText);
+        let prefixLines: string[] = [];
+
+        if (prefix !== "") {
+            const cached = options.streamingMarkdownCache.get(row.key);
+
+            if (
+                cached !== undefined &&
+                cached.prefixText === prefix &&
+                cached.width === contentWidth
+            ) {
+                prefixLines = cached.lines;
+            } else {
+                const prefixMd = new Markdown(prefix, 2, 0, t.markdown);
+
+                prefixLines = prefixMd.render(contentWidth).map(filterOsc8Links);
+                options.streamingMarkdownCache.set(row.key, {
+                    prefixText: prefix,
+                    width: contentWidth,
+                    lines: prefixLines,
+                });
+            }
+        } else {
+            options.streamingMarkdownCache.delete(row.key);
+        }
+
+        let tailMd = options.markdownCache.get(row.key);
+
+        if (tailMd === undefined) {
+            tailMd = new Markdown(tail, 2, 0, t.markdown);
+            options.markdownCache.set(row.key, tailMd);
+        } else {
+            tailMd.setText(tail);
+        }
+
+        const tailLines = tail === "" ? [] : tailMd.render(contentWidth).map(filterOsc8Links);
+
+        rendered = [];
+
+        for (const line of prefixLines) {
+            rendered.push(line);
+        }
+
+        if (prefixLines.length > 0 && tailLines.length > 0) {
+            rendered.push("");
+        }
+
+        for (const line of tailLines) {
+            rendered.push(line);
+        }
+    } else {
+        options.streamingMarkdownCache?.delete(row.key);
+        let markdown = options.markdownCache.get(row.key);
+
+        if (markdown === undefined) {
+            markdown = new Markdown(safeText, 2, 0, t.markdown);
+            options.markdownCache.set(row.key, markdown);
+        } else {
+            markdown.setText(safeText);
+        }
+
+        rendered = markdown.render(contentWidth).map(filterOsc8Links);
+    }
 
     if (!row.live && row.at !== undefined && contentWidth >= 54 && rendered.length > 0) {
         const stamp = t.faint(formatTime(row.at));
@@ -140,7 +249,13 @@ export function renderAssistantRow(
         }
     }
 
-    return withSelection(["", ...rendered], options.selected, t);
+    const out = [""];
+
+    for (const line of rendered) {
+        out.push(line);
+    }
+
+    return withSelection(out, options.selected, t);
 }
 
 /** Render a thinking row: folded to one quiet dim line by default, expandable to show the thought. */

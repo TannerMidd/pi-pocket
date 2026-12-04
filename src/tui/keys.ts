@@ -1,10 +1,10 @@
 /**
- * Single key-binding table for pocket-tui. Both the footer hints and the help overlay read from this table so keys are
- * defined in one place and stay in sync.
+ * Single key-binding table for pocket-tui. Drives footer hints (always reserving help/menu affordances down to 40
+ * columns for finding 27), the help overlay, and configurable key remapping.
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-export type KeyContext = "global" | "picker" | "session" | "transcript" | "waiting";
+export type KeyContext = "global" | "picker" | "session" | "transcript" | "waiting" | "waiting-ask";
 
 export interface KeyBinding {
     /** Where the key applies. */
@@ -17,12 +17,14 @@ export interface KeyBinding {
     description: string;
     /** Priority in the compact footer (lower number = more important; omitted = not in footer). */
     footerOrder?: number;
+    /** Always reserve room for this affordance in narrow footers (e.g. `? help` / `m menu` at 40 cols). */
+    pinFooter?: boolean;
     /** Optional condition for when this binding is featured in the footer. */
     when?: "idle" | "busy";
 }
 
 export const KEY_BINDINGS: readonly KeyBinding[] = [
-    // Picker
+    // Picker (phone-friendly printable keys + desktop Ctrl chords)
     {
         context: "picker",
         key: "Enter",
@@ -32,61 +34,70 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "picker",
-        key: "Ctrl+N",
-        short: "new",
-        description: "Start a new session in a chosen folder",
+        key: "/",
+        short: "filter",
+        description: "Enter filter mode (type to fuzzy-filter; Esc clears)",
         footerOrder: 2,
     },
     {
         context: "picker",
-        key: "Tab",
-        short: "group",
-        description: "Toggle Recent vs Folders grouping",
+        key: "m",
+        short: "menu",
+        description: "Open picker action menu (also . — no Ctrl/Alt needed)",
         footerOrder: 3,
-    },
-    {
-        context: "picker",
-        key: "Ctrl+R",
-        short: "rename",
-        description: "Rename the selected session (or F2)",
-        footerOrder: 4,
-    },
-    {
-        context: "picker",
-        key: "Ctrl+X",
-        short: "archive",
-        description: "Archive or unarchive the selected session (with confirmation)",
-        footerOrder: 5,
-    },
-    {
-        context: "picker",
-        key: "Ctrl+A",
-        short: "archived",
-        description: "Show or hide archived sessions",
-    },
-    {
-        context: "picker",
-        key: "↑↓",
-        short: "move",
-        description: "Move selection in the session list",
-    },
-    {
-        context: "picker",
-        key: "Type",
-        short: "filter",
-        description: "Fuzzy-filter sessions by number, title, or folder",
-    },
-    {
-        context: "picker",
-        key: "Esc",
-        short: "back",
-        description: "Clear filter, or return to the open session",
+        pinFooter: true,
     },
     {
         context: "picker",
         key: "?",
         short: "help",
-        description: "Show keyboard shortcuts (when filter is empty, or F1)",
+        description: "Show keyboard shortcuts (or F1)",
+        footerOrder: 4,
+        pinFooter: true,
+    },
+    {
+        context: "picker",
+        key: "n / Ctrl+N",
+        short: "new",
+        description: "Start a new session in a chosen folder",
+        footerOrder: 5,
+    },
+    {
+        context: "picker",
+        key: "g / Tab",
+        short: "group",
+        description: "Toggle Recent vs Folders grouping",
+        footerOrder: 6,
+    },
+    {
+        context: "picker",
+        key: "r / Ctrl+R",
+        short: "rename",
+        description: "Rename the selected session (or F2)",
+    },
+    {
+        context: "picker",
+        key: "x / Ctrl+X",
+        short: "archive",
+        description: "Archive or unarchive the selected session (with confirmation)",
+    },
+    {
+        context: "picker",
+        key: "a / Ctrl+A",
+        short: "archived",
+        description: "Show or hide archived sessions",
+    },
+    {
+        context: "picker",
+        key: "↑↓ / jk",
+        short: "move",
+        description: "Move selection in the session list",
+    },
+    {
+        context: "picker",
+        key: "Esc / q",
+        short: "back",
+        description: "Exit filter, or return to the open session",
     },
 
     // Session (composer focused)
@@ -94,7 +105,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         context: "session",
         key: "Esc",
         short: "stop",
-        description: "Stop Pi while it works",
+        description: "Stop Pi while it works (dismisses popup first)",
         footerOrder: 1,
         when: "busy",
     },
@@ -115,17 +126,32 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
+        key: "/menu",
+        short: "menu",
+        description: "Open phone-friendly action menu (no Ctrl/Alt needed)",
+        footerOrder: 3,
+    },
+    {
+        context: "session",
+        key: "Ctrl+L",
+        short: "model",
+        description: "Open the model and thinking-level picker (or /model)",
+        footerOrder: 4,
+    },
+    {
+        context: "session",
         key: "Ctrl+O",
         short: "sessions",
-        description: "Open the session picker",
-        footerOrder: 4,
+        description: "Open the session picker (or /resume)",
+        footerOrder: 5,
     },
     {
         context: "session",
         key: "?",
         short: "help",
-        description: "Show keyboard shortcuts (when composer is empty, or F1)",
-        footerOrder: 5,
+        description: "Show keyboard shortcuts when composer is empty (or F1 / /help)",
+        footerOrder: 6,
+        pinFooter: true,
     },
     {
         context: "session",
@@ -141,40 +167,39 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
-        key: "Ctrl+L",
-        short: "model",
-        description: "Open the model and thinking-level picker (or /model)",
-        footerOrder: 3,
-    },
-    {
-        context: "session",
-        key: "Ctrl+Q",
+        key: "Ctrl+Q / /queue",
         short: "queue",
         description: "Edit, withdraw, or change mode of queued/held messages",
     },
     {
         context: "session",
-        key: "Ctrl+T",
+        key: "Ctrl+T / /mode",
         short: "mode",
         description: "While Pi works, cycle send mode: steer / queue / interrupt",
     },
     {
         context: "session",
-        key: "Alt+A / Ctrl+U",
+        key: "Alt+A / Ctrl+U / /attach",
         short: "attach",
-        description: "Attach a local file by path (Ctrl+K removes last chip when empty)",
+        description: "Attach a local file by path (Ctrl+K cancels upload or removes last chip)",
     },
     {
         context: "session",
-        key: "Alt+S / Alt+G",
+        key: "Alt+X / /stop-shell",
+        short: "stop shell",
+        description: "Stop a running ! or !! shell command (separate from stopping Pi)",
+    },
+    {
+        context: "session",
+        key: "Alt+S / Alt+G / Alt+P",
         short: "sub/bg",
-        description: "Open subagents list (Alt+S) or background tasks (Alt+G); Alt+P shows people",
+        description: "Subagents (/subagents), background tasks (/bg), people (/people)",
     },
     {
         context: "session",
         key: "/ · @ · ! / !!",
         short: "cmds",
-        description: "Slash commands, @ file mentions, ! shell (shared), !! shell (private)",
+        description: "Slash commands, @ file mentions, ! shell (shared), !! shell (not sent to Pi)",
     },
     {
         context: "session",
@@ -190,15 +215,15 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     },
     {
         context: "session",
-        key: "Alt+E / Ctrl+E",
-        short: "expand",
-        description: "Open or fold the selected (or latest) tool call or thought",
+        key: "Alt+E / Alt+V",
+        short: "expand/view",
+        description: "Expand inline (Alt+E / Ctrl+E) or open full detail pager (Alt+V / /view)",
     },
     {
         context: "session",
         key: "PgUp/PgDn",
         short: "scroll",
-        description: "Scroll the transcript",
+        description: "Scroll the transcript (Tab then u/d/g/G works without PgUp/Ctrl)",
     },
     {
         context: "session",
@@ -213,71 +238,111 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         description: "Quit when the message box is empty",
     },
 
-    // Transcript focused
+    // Transcript focused (all actions printable without Ctrl/Alt)
     {
         context: "transcript",
-        key: "↑↓/jk",
+        key: "jk",
         short: "select",
-        description: "Select the previous or next transcript entry",
+        description: "Select previous/next entry (↑↓ also works; u/d page; g/G top/end)",
         footerOrder: 1,
     },
     {
         context: "transcript",
-        key: "Enter",
-        short: "toggle",
-        description: "Open or fold a selected tool call or thought",
+        key: "v",
+        short: "detail",
+        description: "Open scrollable full-entry detail pager (fetches untruncated data)",
         footerOrder: 2,
     },
     {
         context: "transcript",
         key: "c",
         short: "copy",
-        description: "Copy the selected entry to the clipboard",
+        description: "Fetch full entry and copy to clipboard",
         footerOrder: 3,
     },
     {
         context: "transcript",
-        key: "Tab/Esc",
-        short: "composer",
-        description: "Return focus to the message composer",
+        key: "Enter",
+        short: "toggle",
+        description: "Expand/fold tool call or thought inline (or open detail)",
         footerOrder: 4,
+    },
+    {
+        context: "transcript",
+        key: "m",
+        short: "menu",
+        description: "Open session action menu (also .)",
+        footerOrder: 5,
+        pinFooter: true,
     },
     {
         context: "transcript",
         key: "?",
         short: "help",
         description: "Show keyboard shortcuts",
-        footerOrder: 5,
+        footerOrder: 6,
+        pinFooter: true,
+    },
+    {
+        context: "transcript",
+        key: "Tab/Esc/i",
+        short: "composer",
+        description: "Return focus to the message composer",
     },
 
-    // Waiting card (approvals / ask)
+    // Waiting card: tool approval
     {
         context: "waiting",
         key: "y/n",
         short: "allow/deny",
-        description: "Allow or decline a pending approval",
+        description: "Allow or decline a pending tool approval (←/→ or [/] switch cards)",
         footerOrder: 1,
     },
     {
         context: "waiting",
-        key: "↑↓/Space/Enter",
-        short: "answer",
-        description: "Choose and submit answers to Pi's questions",
+        key: "Tab/Esc",
+        short: "back",
+        description: "Move focus to transcript or return to composer",
         footerOrder: 2,
     },
     {
         context: "waiting",
+        key: "?",
+        short: "help",
+        description: "Show keyboard shortcuts (or F1)",
+        footerOrder: 3,
+        pinFooter: true,
+    },
+
+    // Waiting card: ask question form (Part B: never shows y/n allow/deny!)
+    {
+        context: "waiting-ask",
+        key: "↑↓/Space",
+        short: "pick",
+        description: "Choose options in Pi's question form (←/→ or [/] switch cards)",
+        footerOrder: 1,
+    },
+    {
+        context: "waiting-ask",
+        key: "Enter",
+        short: "send",
+        description: "Submit answer or move to next question",
+        footerOrder: 2,
+    },
+    {
+        context: "waiting-ask",
         key: "Ctrl+D",
         short: "decline",
         description: "Decline Pi's question card",
         footerOrder: 3,
     },
     {
-        context: "waiting",
-        key: "Tab/Esc",
-        short: "composer",
+        context: "waiting-ask",
+        key: "Esc",
+        short: "back",
         description: "Return focus to the message box",
         footerOrder: 4,
+        pinFooter: true,
     },
 
     // Global
@@ -285,7 +350,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         context: "global",
         key: "F1",
         short: "help",
-        description: "Open or close this help overlay from anywhere",
+        description: "Open or close keyboard shortcuts help",
     },
     {
         context: "global",
@@ -317,8 +382,9 @@ export function footerBindingList(
 }
 
 /**
- * Format footer hints for `context` to fit cleanly within `maxWidth`, dropping lower-priority hints instead of
- * mid-word truncation.
+ * Format footer hints for `context` to fit cleanly within `maxWidth`.
+ * Always reserves room for pinned affordances (`? help`, `m menu`, `Esc back`) first so narrow 40-col phone panes
+ * never drop help or menu hints (finding 27).
  */
 export function footerHints(
     context: Exclude<KeyContext, "global">,
@@ -339,27 +405,47 @@ export function footerHints(
     } = options;
     const list = footerBindingList(context, busy);
     const sepWidth = visibleWidth(sep);
-    let out = "";
-    let used = 0;
+    const formatPiece = (binding: KeyBinding) =>
+        `${styleKey(binding.key)} ${styleLabel(binding.short)}`;
+    const pinned = list.filter((b) => b.pinFooter === true);
+    const regular = list.filter((b) => b.pinFooter !== true);
 
-    for (const binding of list) {
-        const piece = `${styleKey(binding.key)} ${styleLabel(binding.short)}`;
-        const pieceWidth = visibleWidth(piece);
+    // Reserve budget for pinned help/menu items (taking as many pinned as fit).
+    const keptPinned: { binding: KeyBinding; piece: string; width: number }[] = [];
+    let pinnedWidth = 0;
 
-        if (used === 0) {
-            if (pieceWidth <= maxWidth) {
-                out = piece;
-                used = pieceWidth;
-            } else {
-                break;
-            }
-        } else if (used + sepWidth + pieceWidth <= maxWidth) {
-            out += sep + piece;
-            used += sepWidth + pieceWidth;
+    for (const binding of pinned) {
+        const piece = formatPiece(binding);
+        const width = visibleWidth(piece);
+        const needed = keptPinned.length === 0 ? width : pinnedWidth + sepWidth + width;
+
+        if (needed <= maxWidth) {
+            keptPinned.push({ binding, piece, width });
+            pinnedWidth = needed;
         }
     }
 
-    return out;
+    const keptRegular: { binding: KeyBinding; piece: string; width: number }[] = [];
+    let regularWidth = 0;
+    const availableForRegular =
+        keptPinned.length === 0 ? maxWidth : Math.max(0, maxWidth - pinnedWidth - sepWidth);
+
+    for (const binding of regular) {
+        const piece = formatPiece(binding);
+        const width = visibleWidth(piece);
+        const needed = keptRegular.length === 0 ? width : regularWidth + sepWidth + width;
+
+        if (needed <= availableForRegular) {
+            keptRegular.push({ binding, piece, width });
+            regularWidth = needed;
+        }
+    }
+
+    const ordered = [...keptRegular, ...keptPinned].sort(
+        (a, b) => (a.binding.footerOrder ?? 99) - (b.binding.footerOrder ?? 99),
+    );
+
+    return ordered.map((entry) => entry.piece).join(sep);
 }
 
 /** The bindings to show in the help overlay, optionally filtered by context. */

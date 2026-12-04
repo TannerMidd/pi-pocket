@@ -214,6 +214,8 @@ export class Picker implements Component, Focusable {
     // Finding 16: capture PgUp/PgDn/Home/End so the session list scrolls instead of the hidden transcript viewport.
     readonly capturesViewportInput = true;
     filter = "";
+    /** Explicit filter input mode (finding 27): `/` enters filter mode; otherwise printable keys run picker actions. */
+    filterActive = false;
     cursor = 0;
     groupMode: PickerGroupMode = "recent";
     showArchived = false;
@@ -231,14 +233,40 @@ export class Picker implements Component, Focusable {
     onNew: () => void = () => {};
     onRename: (session: SessionSummary) => void = () => {};
     onArchive: (session: SessionSummary) => void = () => {};
+    onMenu: () => void = () => {};
     onChange: () => void = () => {};
 
     /** Reset selection and filter when freshly opening the picker. */
     resetSelection(): void {
         this.filter = "";
+        this.filterActive = false;
         this.cursor = 0;
         this.#selectedId = undefined;
         this.#top = 0;
+    }
+
+    /** Enter filter mode programmatically (e.g. from the picker action menu). */
+    startFilter(): void {
+        this.filterActive = true;
+        this.onChange();
+    }
+
+    /** Toggle Recent / Folders grouping programmatically. */
+    toggleGroupMode(): void {
+        this.groupMode = this.groupMode === "recent" ? "folder" : "recent";
+        this.cursor = 0;
+        this.#selectedId = undefined;
+        this.#top = 0;
+        this.onChange();
+    }
+
+    /** Toggle archived sessions visibility programmatically. */
+    toggleArchived(): void {
+        this.showArchived = !this.showArchived;
+        this.cursor = 0;
+        this.#selectedId = undefined;
+        this.#top = 0;
+        this.onChange();
     }
 
     /**
@@ -348,17 +376,9 @@ export class Picker implements Component, Focusable {
                 this.onPick(current);
             }
         } else if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
-            this.groupMode = this.groupMode === "recent" ? "folder" : "recent";
-            this.cursor = 0;
-            this.#selectedId = undefined;
-            this.#top = 0;
-            this.onChange();
+            this.toggleGroupMode();
         } else if (matchesKey(data, "ctrl+a")) {
-            this.showArchived = !this.showArchived;
-            this.cursor = 0;
-            this.#selectedId = undefined;
-            this.#top = 0;
-            this.onChange();
+            this.toggleArchived();
         } else if (matchesKey(data, "ctrl+n")) {
             this.onNew();
         } else if (matchesKey(data, "ctrl+r") || matchesKey(data, "f2")) {
@@ -370,24 +390,61 @@ export class Picker implements Component, Focusable {
                 this.onArchive(current);
             }
         } else if (matchesKey(data, "escape")) {
-            if (this.filter !== "") {
+            if (this.filter !== "" || this.filterActive) {
                 this.filter = "";
+                this.filterActive = false;
                 this.cursor = 0;
                 this.#selectedId = undefined;
                 this.onChange();
             } else {
                 this.onBack();
             }
-        } else if (matchesKey(data, "backspace")) {
-            this.filter = this.filter.slice(0, -1);
-            this.cursor = 0;
-            this.#selectedId = undefined;
-            this.onChange();
-        } else if (data.length === 1 && data >= " " && data !== "\x7f") {
-            this.filter += data;
-            this.cursor = 0;
-            this.#selectedId = undefined;
-            this.onChange();
+        } else if (this.filterActive) {
+            if (matchesKey(data, "backspace")) {
+                if (this.filter === "") {
+                    this.filterActive = false;
+                } else {
+                    this.filter = this.filter.slice(0, -1);
+                    this.cursor = 0;
+                    this.#selectedId = undefined;
+                }
+
+                this.onChange();
+            } else if (data.length === 1 && data >= " " && data !== "\x7f") {
+                this.filter += data;
+                this.cursor = 0;
+                this.#selectedId = undefined;
+                this.onChange();
+            }
+        } else {
+            // Finding 27: phone-friendly printable keys in picker browse mode (no Ctrl/Alt required).
+            if (data === "/") {
+                this.startFilter();
+            } else if (data === "m" || data === ".") {
+                this.onMenu();
+            } else if (data === "j") {
+                this.#moveTo(this.cursor + 1, selectable);
+                this.onChange();
+            } else if (data === "k") {
+                this.#moveTo(this.cursor - 1, selectable);
+                this.onChange();
+            } else if (data === "n") {
+                this.onNew();
+            } else if (data === "g") {
+                this.toggleGroupMode();
+            } else if (data === "a") {
+                this.toggleArchived();
+            } else if (data === "r") {
+                if (current !== undefined) {
+                    this.onRename(current);
+                }
+            } else if (data === "x") {
+                if (current !== undefined) {
+                    this.onArchive(current);
+                }
+            } else if (data === "q") {
+                this.onBack();
+            }
         }
     }
 
@@ -408,7 +465,11 @@ export class Picker implements Component, Focusable {
             ? ` ${theme.faint("·")} ${theme.warning("archived")}`
             : "";
         const tabs = `${recentTab} ${theme.faint("/")} ${folderTab}${archivedTag}`;
-        const filterLine = `  ${theme.muted("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? theme.inverse(" ") : ""}`;
+        const filterLine = this.filterActive
+            ? `  ${theme.accent("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? theme.inverse(" ") : ""}`
+            : this.filter !== ""
+              ? `  ${theme.muted("Filter:")} ${sanitizeLine(this.filter)}`
+              : `  ${theme.muted("Filter:")} ${theme.faint("/ search · m menu")}`;
         const lines = ["", spread(filterLine, `${tabs} `, width), ""];
 
         if (!this.loaded) {
@@ -420,7 +481,7 @@ export class Picker implements Component, Focusable {
                 ...lines,
                 theme.muted(
                     this.filter === ""
-                        ? "  No sessions yet. Press Ctrl+N to start one."
+                        ? "  No sessions yet. Press n (or m menu) to start one."
                         : "  No session matches.",
                 ),
             ];
@@ -471,7 +532,11 @@ export class Picker implements Component, Focusable {
             const visual = sessionVisualState(session, unread);
             const mark = styledIcon(visual.state, visual.icon, theme);
             const title = sanitizeLine(session.title ?? "New session");
-            const idPart = width >= 54 ? `${theme.faint(`#${session.id}`.padEnd(5))} ` : "";
+            // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
+            const idPart =
+                width >= 54
+                    ? `${theme.faint(`#${session.id}`.padEnd(5))} `
+                    : `${theme.faint(`#${session.id}`)} `;
             const left = `${here ? theme.accent("›") : " "} ${mark} ${idPart}${here ? theme.bold(title) : title}`;
             const timePart = ago(session.updatedAt, now).padStart(3);
             const statePart =

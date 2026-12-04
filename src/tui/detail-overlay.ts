@@ -1,0 +1,292 @@
+/**
+ * Scrollable full-entry detail pager overlay (finding 25): fetches full untruncated entry data from the server on
+ * open, shows fetch progress and failures, displays full tool call arguments/results or long shell/note/message
+ * output without inline truncation caps, and supports full-content copy (`c`).
+ */
+import {
+    type Component,
+    type Focusable,
+    matchesKey,
+    wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { formatDuration } from "./format.ts";
+import { frameBox } from "./overlays.ts";
+import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { fullEntryIdsToFetch } from "./session-controller.ts";
+import type { Row } from "./state.ts";
+import { theme } from "./theme.ts";
+
+/** Build untruncated plain/styled detail lines for any transcript row (never uses spread on large arrays). */
+export function formatRowDetailLines(row: Row, inner: number): string[] {
+    const out: string[] = [];
+    const safeWidth = Math.max(12, inner);
+
+    const pushWrapped = (text: string, style: (s: string) => string = (s) => s) => {
+        const clean = sanitizeMultiline(text);
+        const rawLines = clean.split("\n");
+
+        for (let i = 0; i < rawLines.length; i++) {
+            const wrapped = wrapTextWithAnsi(rawLines[i]!, safeWidth);
+
+            if (wrapped.length === 0) {
+                out.push("");
+            } else {
+                for (let j = 0; j < wrapped.length; j++) {
+                    out.push(style(wrapped[j]!));
+                }
+            }
+        }
+    };
+
+    switch (row.kind) {
+        case "call": {
+            const dur =
+                row.durationMs !== undefined && row.durationMs > 0
+                    ? ` · ${formatDuration(row.durationMs)}`
+                    : "";
+
+            out.push(theme.bold(`${sanitizeLine(row.name)} (${row.state}${dur})`));
+
+            if (row.summary !== "") {
+                pushWrapped(row.summary, theme.muted);
+            }
+
+            const entries = Object.entries(row.args);
+
+            if (entries.length > 0) {
+                out.push("");
+                out.push(theme.accent(theme.bold("Arguments")));
+
+                for (const [key, value] of entries) {
+                    const safeKey = sanitizeLine(key);
+                    const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+                    const clipped = row.argsClipped?.[key];
+
+                    out.push(
+                        theme.cyan(safeKey) +
+                            (clipped !== undefined && clipped > raw.length
+                                ? theme.warning(` (clipped: ${clipped - raw.length} more chars)`)
+                                : ""),
+                    );
+                    pushWrapped(raw);
+                }
+            }
+
+            if (row.result !== undefined && row.result !== "") {
+                out.push("");
+                out.push(
+                    theme.accent(theme.bold(row.state === "running" ? "Live output" : "Result")) +
+                        (row.resultClipped !== undefined && row.resultClipped > row.result.length
+                            ? theme.warning(
+                                  ` (clipped: ${row.resultClipped - row.result.length} more chars)`,
+                              )
+                            : ""),
+                );
+                pushWrapped(row.result, row.state === "failed" ? theme.danger : (s) => s);
+            }
+
+            break;
+        }
+
+        case "thinking":
+            out.push(theme.accent(theme.bold("Thinking")));
+
+            if (row.redacted) {
+                out.push(theme.muted("(redacted)"));
+            } else {
+                pushWrapped(row.text || "(empty)", theme.muted);
+            }
+
+            break;
+
+        case "note":
+            pushWrapped(row.text, theme.bold);
+
+            if (row.truncated !== undefined && row.truncated > 0) {
+                out.push(theme.warning(`(${row.truncated} chars truncated on preview)`));
+            }
+
+            if (row.output !== undefined && row.output !== "") {
+                out.push("");
+                pushWrapped(row.output);
+            }
+
+            break;
+
+        case "error":
+            out.push(theme.danger(theme.bold("Error")));
+            pushWrapped(row.text, theme.danger);
+            break;
+
+        case "user":
+            if (row.from !== undefined && row.from !== "") {
+                out.push(theme.accent(theme.bold(sanitizeLine(row.from))));
+            }
+
+            pushWrapped(row.text);
+
+            if (row.extra !== undefined && row.extra !== "") {
+                out.push("");
+                pushWrapped(row.extra, theme.muted);
+            }
+
+            break;
+
+        case "assistant":
+            pushWrapped(row.text);
+            break;
+    }
+
+    return out;
+}
+
+export class DetailOverlay implements Component, Focusable {
+    focused = false;
+    readonly capturesViewportInput = true;
+    readonly #rowKey: string;
+    readonly #getRow: () => Row | undefined;
+    readonly #fetchFull: (row: Row) => Promise<{ fetched: boolean; error?: string }>;
+    readonly #onCopy: (row: Row) => void;
+    readonly #onClose: () => void;
+    readonly #onRender: () => void;
+    readonly #maxHeight: () => number;
+    #fallbackRow: Row;
+    #scroll = 0;
+    #loading = false;
+    #fetchError: string | undefined;
+    #lastTotalLines = 0;
+
+    constructor(options: {
+        row: Row;
+        getRow: () => Row | undefined;
+        fetchFull: (row: Row) => Promise<{ fetched: boolean; error?: string }>;
+        onCopy: (row: Row) => void;
+        onClose: () => void;
+        onRender: () => void;
+        maxHeight?: () => number;
+    }) {
+        this.#rowKey = options.row.key;
+        this.#fallbackRow = options.row;
+        this.#getRow = options.getRow;
+        this.#fetchFull = options.fetchFull;
+        this.#onCopy = options.onCopy;
+        this.#onClose = options.onClose;
+        this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 20);
+
+        if (fullEntryIdsToFetch(options.row).length > 0) {
+            void this.#loadFull(options.row);
+        }
+    }
+
+    get rowKey(): string {
+        return this.#rowKey;
+    }
+
+    #currentRow(): Row {
+        const fresh = this.#getRow();
+
+        if (fresh !== undefined) {
+            this.#fallbackRow = fresh;
+        }
+
+        return this.#fallbackRow;
+    }
+
+    async #loadFull(row: Row): Promise<void> {
+        this.#loading = true;
+        this.#fetchError = undefined;
+        this.#onRender();
+
+        const res = await this.#fetchFull(row);
+
+        this.#loading = false;
+        this.#fetchError = res.error;
+        this.#onRender();
+    }
+
+    handleInput(data: string): void {
+        const page = Math.max(5, Math.floor(this.#maxHeight() * 0.75));
+
+        if (matchesKey(data, "escape") || data === "q") {
+            this.#onClose();
+        } else if (matchesKey(data, "up") || data === "k") {
+            this.#scroll = Math.max(0, this.#scroll - 1);
+            this.#onRender();
+        } else if (matchesKey(data, "down") || data === "j") {
+            this.#scroll++;
+            this.#onRender();
+        } else if (matchesKey(data, "pageUp") || data === "u") {
+            this.#scroll = Math.max(0, this.#scroll - page);
+            this.#onRender();
+        } else if (matchesKey(data, "pageDown") || data === "d") {
+            this.#scroll += page;
+            this.#onRender();
+        } else if (matchesKey(data, "home") || data === "g") {
+            this.#scroll = 0;
+            this.#onRender();
+        } else if (matchesKey(data, "end") || data === "G") {
+            this.#scroll = Math.max(0, this.#lastTotalLines);
+            this.#onRender();
+        } else if (data === "c" || data === "y") {
+            this.#onCopy(this.#currentRow());
+        } else if (data === "r") {
+            const row = this.#currentRow();
+
+            if (fullEntryIdsToFetch(row).length > 0 && !this.#loading) {
+                void this.#loadFull(row);
+            }
+        }
+    }
+
+    invalidate(): void {}
+
+    render(width: number): readonly string[] {
+        const inner = Math.max(20, width - 4);
+        const row = this.#currentRow();
+        const body: string[] = [];
+
+        if (this.#loading) {
+            body.push(theme.warning("Loading full entry from server…"));
+            body.push("");
+        } else if (this.#fetchError !== undefined) {
+            body.push(
+                theme.danger(
+                    `Could not load full entry: ${sanitizeLine(this.#fetchError)} (r retry · showing preview)`,
+                ),
+            );
+            body.push("");
+        }
+
+        const detailLines = formatRowDetailLines(row, inner);
+
+        for (let i = 0; i < detailLines.length; i++) {
+            body.push(detailLines[i]!);
+        }
+
+        this.#lastTotalLines = body.length;
+        const maxVisible = Math.max(4, this.#maxHeight());
+        const maxScroll = Math.max(0, body.length - maxVisible);
+
+        this.#scroll = Math.max(0, Math.min(this.#scroll, maxScroll));
+        const visible = body.slice(this.#scroll, this.#scroll + maxVisible);
+        const pos = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
+        const title =
+            row.kind === "call"
+                ? `Detail: ${sanitizeLine(row.name)}`
+                : row.kind === "thinking"
+                  ? "Detail: thought"
+                  : row.kind === "note"
+                    ? "Detail: entry"
+                    : `Detail: ${row.kind}`;
+        const footer = [
+            "↑↓/PgUp/PgDn scroll",
+            "c copy",
+            ...(this.#fetchError !== undefined ? ["r retry"] : []),
+            "Esc close",
+            ...(pos === "" ? [] : [pos]),
+        ];
+
+        return frameBox(title, visible, width, footer);
+    }
+}

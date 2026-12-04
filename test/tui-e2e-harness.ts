@@ -515,6 +515,10 @@ export class FakePocketClient implements PocketTransport {
         }));
     }
 
+    stopShell(session: number, taskId: number): Promise<{ ok: boolean }> {
+        return this.#invoke("stopShell", [session, taskId], () => ({ ok: true }));
+    }
+
     prompts(
         session: number,
     ): Promise<{ name: string; description: string; argumentHint?: string; skill?: boolean }[]> {
@@ -597,8 +601,9 @@ export class FakePocketClient implements PocketTransport {
         name: string,
         bytes: Uint8Array,
         mime = "application/octet-stream",
+        signal?: AbortSignal,
     ): Promise<UploadedAttachment> {
-        return this.#invoke("uploadFile", [session, name, bytes, mime], () => ({
+        return this.#invoke("uploadFile", [session, name, bytes, mime, signal], () => ({
             id: `att-${name}`,
             name,
             mime,
@@ -615,6 +620,7 @@ export interface ScreenHarnessOptions {
     base?: string;
     mouse?: boolean;
     clockStartMs?: number;
+    localCwd?: string;
 }
 
 export interface RenderedFrame {
@@ -633,11 +639,13 @@ export interface ScreenHarness {
     readonly resumeWrites: string[];
     readonly titleWrites: string[];
     readonly openedUrls: string[];
+    readonly copiedTexts: string[];
     readonly resumeCommands: (number | undefined)[];
     quitCount: number;
     start(session?: number): void;
     emitHello(overrides?: {
         user?: { id: string; name: string; role: string };
+        users?: { id: string; name: string; role: string }[];
         models?: ModelSummary[];
         server?: ServerInfo;
         folderFavorites?: string[];
@@ -665,6 +673,7 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
     const resumeWrites: string[] = [];
     const titleWrites: string[] = [];
     const openedUrls: string[] = [];
+    const copiedTexts: string[] = [];
     const resumeCommands: (number | undefined)[] = [];
 
     const status = new StatusOutput((seq) => statusWrites.push(seq), true);
@@ -684,6 +693,7 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         resumeWrites,
         titleWrites,
         openedUrls,
+        copiedTexts,
         resumeCommands,
         quitCount: 0,
         start(session?: number) {
@@ -691,10 +701,13 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
             harness.screen.tui.renderNow(true);
         },
         emitHello(overrides = {}) {
+            const user = overrides.user ?? { id: "u1", name: "Owner", role: "owner" };
+
             client.emit({
                 event: "hello",
                 data: {
-                    user: overrides.user ?? { id: "u1", name: "Owner", role: "owner" },
+                    user,
+                    users: overrides.users ?? [user],
                     models: overrides.models ?? [],
                     server: {
                         home: "/home/owner",
@@ -747,6 +760,8 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         terminal,
         clock,
         openUrl: (url) => openedUrls.push(url),
+        copyToClipboard: (text) => copiedTexts.push(text),
+        ...(options.localCwd === undefined ? {} : { localCwd: options.localCwd }),
         resumeCommand: (session) => {
             resumeCommands.push(session);
 

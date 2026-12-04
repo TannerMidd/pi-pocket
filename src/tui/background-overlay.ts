@@ -1,6 +1,7 @@
 /**
- * Background tasks overlay (`Alt+G` or `/bg`): lists the session's background tasks from `GET /api/c/:id/background`,
- * lets the person inspect a task's tail output (`Enter`), stop a running task (`x`), or refresh (`r`).
+ * Background tasks overlay (`Alt+G` or `/bg`): lists the session's background tasks from `GET /api/c/:id/background`
+ * inside the shared viewport-windowed `ScrollableList` (finding 22), lets the person inspect tail output (`Enter`),
+ * stop a running task with named confirmation (`x`), or refresh (`r`).
  */
 import {
     type Component,
@@ -10,6 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { BackgroundTask, PocketTransport } from "./client.ts";
 import { formatDuration, spread, truncate } from "./format.ts";
+import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import { theme } from "./theme.ts";
@@ -22,12 +24,14 @@ export class BackgroundOverlay implements Component, Focusable {
     readonly #onClose: () => void;
     readonly #onRender: () => void;
     readonly #onFlash: (msg: string) => void;
+    readonly #maxHeight: () => number;
+    readonly #list = new ScrollableList<BackgroundTask>();
     #tasks: BackgroundTask[] = [];
     #loading = true;
     #error: string | undefined;
-    #cursor = 0;
     #expandedId: string | undefined;
     #outputText = "";
+    #confirmStop: BackgroundTask | undefined;
 
     constructor(options: {
         client: PocketTransport;
@@ -35,12 +39,14 @@ export class BackgroundOverlay implements Component, Focusable {
         onClose: () => void;
         onRender: () => void;
         onFlash: (msg: string) => void;
+        maxHeight?: () => number;
     }) {
         this.#client = options.client;
         this.#session = options.session;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
         this.#onFlash = options.onFlash;
+        this.#maxHeight = options.maxHeight ?? (() => 16);
         void this.#refresh();
     }
 
@@ -54,6 +60,16 @@ export class BackgroundOverlay implements Component, Focusable {
 
             this.#tasks = res.tasks ?? [];
             this.#loading = false;
+            this.#list.sync(this.#tasks, (task) => task.id);
+
+            if (
+                this.#confirmStop !== undefined &&
+                !this.#tasks.some(
+                    (task) => task.id === this.#confirmStop!.id && task.status === "running",
+                )
+            ) {
+                this.#confirmStop = undefined;
+            }
         } catch (error) {
             this.#loading = false;
             this.#error = (error as Error).message;
@@ -95,9 +111,11 @@ export class BackgroundOverlay implements Component, Focusable {
             return;
         }
 
+        const label = sanitizeLine(task.command.replace(/\s+/g, " "));
+
         try {
             await this.#client.stopBackgroundTask(this.#session, task.taskId ?? task.id);
-            this.#onFlash("Stopped background task.");
+            this.#onFlash(`Stopped background task: ${label}`);
             await this.#refresh();
         } catch (error) {
             this.#onFlash(`Cannot stop task: ${(error as Error).message}`);
@@ -105,27 +123,48 @@ export class BackgroundOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        // Finding 22: confirm stopping a named background task before sending stop.
+        if (this.#confirmStop !== undefined) {
+            const pending = this.#confirmStop;
+
+            if (data === "y" || data === "Y" || matchesKey(data, "enter")) {
+                this.#confirmStop = undefined;
+                this.#onRender();
+                void this.#stopTask(pending);
+            } else if (data === "n" || data === "N" || matchesKey(data, "escape")) {
+                this.#confirmStop = undefined;
+                this.#onRender();
+            }
+
+            return;
+        }
+
         if (matchesKey(data, "escape") || data === "q") {
             this.#onClose();
-        } else if (matchesKey(data, "up") || data === "k") {
-            this.#cursor = Math.max(0, this.#cursor - 1);
+
+            return;
+        }
+
+        if (this.#list.handleNavigation(data, this.#tasks, (task) => task.id)) {
             this.#onRender();
-        } else if (matchesKey(data, "down") || data === "j") {
-            this.#cursor = Math.min(Math.max(0, this.#tasks.length - 1), this.#cursor + 1);
-            this.#onRender();
-        } else if (data === "r") {
+
+            return;
+        }
+
+        if (data === "r") {
             void this.#refresh();
         } else if (matchesKey(data, "enter") || data === " ") {
-            const task = this.#tasks[this.#cursor];
+            const task = this.#list.selected(this.#tasks, (t) => t.id);
 
             if (task !== undefined) {
                 void this.#toggleOutput(task);
             }
         } else if (data === "x") {
-            const task = this.#tasks[this.#cursor];
+            const task = this.#list.selected(this.#tasks, (t) => t.id);
 
             if (task !== undefined && task.status === "running") {
-                void this.#stopTask(task);
+                this.#confirmStop = task;
+                this.#onRender();
             }
         }
     }
@@ -157,47 +196,64 @@ export class BackgroundOverlay implements Component, Focusable {
             );
         }
 
-        this.#cursor = Math.min(this.#cursor, this.#tasks.length - 1);
+        if (this.#confirmStop !== undefined) {
+            const name = sanitizeLine(this.#confirmStop.command.replace(/\s+/g, " "));
+            const prompt = wrapTextWithAnsi(`Stop running task "${name}"?`, inner);
+
+            return frameBox("Confirm stop task", prompt, width, ["y stop", "n / Esc cancel"]);
+        }
+
         const now = Date.now();
-        const body: string[] = [];
+        const view = this.#list.render(this.#tasks, {
+            getId: (task) => task.id,
+            maxLines: Math.max(3, this.#maxHeight()),
+            renderItem: (task, here) => {
+                const lines: string[] = [];
+                const running = task.status === "running";
+                const failed = task.status !== "running" && task.code !== 0 && task.code !== null;
+                const mark = running
+                    ? theme.warning("●")
+                    : failed
+                      ? theme.danger("✗")
+                      : theme.success("✓");
+                const dur =
+                    inner >= 44 ? formatDuration((task.endedAt ?? now) - task.startedAt) : "";
+                const state = running
+                    ? theme.warning("running")
+                    : task.code !== null && task.code !== 0
+                      ? theme.danger(`exit ${task.code}`)
+                      : theme.muted(sanitizeLine(task.outcome ?? task.status));
+                const cmd = sanitizeLine(task.command.replace(/\s+/g, " "));
+                const left = `${here ? theme.accent("›") : " "} ${mark} ${here ? theme.bold(cmd) : cmd}`;
+                const right = `${state}${dur ? ` ${theme.faint(dur)}` : ""}`;
 
-        this.#tasks.slice(0, 12).forEach((task, idx) => {
-            const here = idx === this.#cursor;
-            const running = task.status === "running";
-            const failed = task.status !== "running" && task.code !== 0 && task.code !== null;
-            const mark = running
-                ? theme.warning("●")
-                : failed
-                  ? theme.danger("✗")
-                  : theme.success("✓");
-            const dur = formatDuration((task.endedAt ?? now) - task.startedAt);
-            const state = running
-                ? theme.warning("running")
-                : task.code !== null && task.code !== 0
-                  ? theme.danger(`exit ${task.code}`)
-                  : theme.muted(sanitizeLine(task.outcome ?? task.status));
-            const cmd = sanitizeLine(task.command.replace(/\s+/g, " "));
-            const left = `${here ? theme.accent("›") : " "} ${mark} ${here ? theme.bold(cmd) : cmd}`;
-            const right = `${state}${dur ? ` ${theme.faint(dur)}` : ""}`;
+                lines.push(spread(left, right, inner));
 
-            body.push(spread(left, right, inner));
+                if (this.#expandedId === task.id) {
+                    const wrapped = sanitizeMultiline(this.#outputText)
+                        .split("\n")
+                        .slice(-10)
+                        .flatMap((line) => wrapTextWithAnsi(line, Math.max(10, inner - 6)));
 
-            if (this.#expandedId === task.id) {
-                const wrapped = sanitizeMultiline(this.#outputText)
-                    .split("\n")
-                    .slice(-10)
-                    .flatMap((line) => wrapTextWithAnsi(line, Math.max(10, inner - 6)));
-
-                for (const line of wrapped.slice(-8)) {
-                    body.push(truncate(`    ${theme.faint("│")} ${theme.muted(line)}`, inner));
+                    for (const line of wrapped.slice(-8)) {
+                        lines.push(truncate(`    ${theme.faint("│")} ${theme.muted(line)}`, inner));
+                    }
                 }
-            }
+
+                return lines;
+            },
         });
 
         const runningCount = this.#tasks.filter((task) => task.status === "running").length;
         const title =
             runningCount > 0 ? `Background tasks (${runningCount} running)` : "Background tasks";
 
-        return frameBox(title, body, width, ["Enter output", "x stop", "Esc close", "r refresh"]);
+        return frameBox(title, view.lines, width, [
+            "Enter output",
+            "x stop",
+            "Esc close",
+            "r refresh",
+            ...(view.scrollInfo === "" ? [] : [view.scrollInfo]),
+        ]);
     }
 }

@@ -3,28 +3,41 @@
  * Help, New session, Rename, Archive confirm, Model picker, Queue manager, Attach local file, Subagents, and
  * Background tasks overlays.
  */
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { BackgroundOverlay } from "./background-overlay.ts";
 import type { Composer } from "./composer.ts";
+import { DetailOverlay } from "./detail-overlay.ts";
 import { shortModelName } from "./format.ts";
+import { type ActionMenuItem, ActionMenuOverlay } from "./list-view.ts";
 import type { Live, ModelSummary, SessionSummary } from "./live.ts";
 import { ModelPickerOverlay } from "./model-picker.ts";
 import { NewSessionOverlay } from "./new-session.ts";
-import { ConfirmOverlay, HelpOverlay, InputOverlay, type OverlayManager } from "./overlays.ts";
+import {
+    AttachOverlay,
+    ConfirmOverlay,
+    HelpOverlay,
+    InputOverlay,
+    type OverlayManager,
+} from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
-import { resolveLocalAttachPath } from "./session-controller.ts";
-import type { SubagentSummary } from "./state.ts";
+import { readLocalFileBounded, resolveLocalAttachPath } from "./session-controller.ts";
+import type { Row, SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
 
 export interface OverlayHost {
     readonly live: Live;
     readonly overlays: OverlayManager;
     readonly composer: Composer;
+    /** Local working directory where pocket-tui was launched (finding 21: never use remote server cwd). */
+    readonly localCwd: string;
     draftKey(sessionId: number): string;
     focusComposer(): void;
     openSession(id: number): void;
     getTerminalRows(): number;
+    getRowByKey(key: string): Row | undefined;
+    fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }>;
+    copyRow(row: Row): void;
     flash(message: string): void;
     requestRender(): void;
 }
@@ -35,6 +48,44 @@ export class OverlayLaunchers {
 
     constructor(host: OverlayHost) {
         this.#host = host;
+    }
+
+    #listMaxHeight(chrome = 6): () => number {
+        return () => Math.max(4, Math.floor(this.#host.getTerminalRows() * 0.82) - chrome);
+    }
+
+    openActionMenu(title: string, items: readonly ActionMenuItem[]): void {
+        if (this.#host.overlays.open || items.length === 0) {
+            return;
+        }
+
+        const overlay = new ActionMenuOverlay({
+            title,
+            items,
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(5),
+        });
+
+        this.#host.overlays.show(overlay, { width: "80%", minWidth: 34, maxHeight: "82%" });
+    }
+
+    openDetailOverlay(row: Row): void {
+        if (this.#host.overlays.open) {
+            return;
+        }
+
+        const overlay = new DetailOverlay({
+            row,
+            getRow: () => this.#host.getRowByKey(row.key),
+            fetchFull: (target) => this.#host.fetchFullIfNeeded(target),
+            onCopy: (target) => this.#host.copyRow(target),
+            onClose: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(5),
+        });
+
+        this.#host.overlays.show(overlay, { width: "92%", minWidth: 34, maxHeight: "88%" });
     }
 
     openHelp(): void {
@@ -251,6 +302,7 @@ export class OverlayLaunchers {
             },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(6),
         });
 
         this.#host.overlays.show(overlay, { width: "84%", minWidth: 36, maxHeight: "75%" });
@@ -335,29 +387,34 @@ export class OverlayLaunchers {
         this.#host.requestRender();
     }
 
-    openAttachPrompt(): void {
+    openAttachPrompt(initialValue?: string): void {
         if (this.#host.overlays.open || this.#host.live.state.session === undefined) {
             return;
         }
 
-        const overlay = new InputOverlay({
-            title: "Attach local file",
-            placeholder: "path to file (relative or absolute)",
-            onSubmit: (value) => {
+        const view = this.#host.live.state.view;
+        const serverCwd = view?.agent?.cwd ?? view?.cwd;
+        const serverHome = this.#host.live.state.server?.home;
+        const overlay = new AttachOverlay({
+            localCwd: this.#host.localCwd,
+            ...(serverCwd === undefined ? {} : { serverCwd }),
+            ...(serverHome === undefined ? {} : { serverHome }),
+            ...(initialValue === undefined ? {} : { initialValue }),
+            onSubmit: (resolvedPath) => {
                 this.#host.overlays.closeTop();
-                const path = value.trim();
-
-                if (path !== "") {
-                    void this.attachLocalFile(path);
-                }
+                void this.attachLocalFile(resolvedPath, { alreadyResolved: true });
             },
             onCancel: () => this.#host.overlays.closeTop(),
+            onRender: () => this.#host.requestRender(),
         });
 
-        this.#host.overlays.show(overlay, { width: "80%", minWidth: 34 });
+        this.#host.overlays.show(overlay, { width: "84%", minWidth: 34 });
     }
 
-    async attachLocalFile(rawPath: string): Promise<void> {
+    async attachLocalFile(
+        rawPath: string,
+        options: { alreadyResolved?: boolean; maxBytes?: number } = {},
+    ): Promise<void> {
         const session = this.#host.live.state.session;
 
         if (session === undefined) {
@@ -365,27 +422,51 @@ export class OverlayLaunchers {
         }
 
         const draftKey = this.#host.draftKey(session);
-        const cwd =
-            this.#host.live.state.view?.agent?.cwd ??
-            this.#host.live.state.view?.cwd ??
-            process.cwd();
-        const fullPath = resolveLocalAttachPath(rawPath, cwd);
+        // Finding 21: resolve relative local paths against the local launch directory, never the server workspace.
+        const fullPath =
+            options.alreadyResolved === true
+                ? rawPath
+                : resolveLocalAttachPath(rawPath, this.#host.localCwd);
+        const name = basename(fullPath) || "attachment";
+        const uploadId = randomUUID();
+        const abort = new AbortController();
+
+        this.#host.composer.addPendingUpload(draftKey, {
+            id: uploadId,
+            name,
+            resolvedPath: fullPath,
+            abort: () => abort.abort(),
+        });
+        this.#host.flash(`Uploading ${fullPath}…`);
+        this.#host.requestRender();
 
         try {
-            const bytes = readFileSync(fullPath);
+            const bytes = await readLocalFileBounded(fullPath, {
+                ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+                signal: abort.signal,
+            });
             const uploaded = await this.#host.live.client.uploadFile(
                 session,
-                basename(fullPath),
+                name,
                 bytes,
+                "application/octet-stream",
+                abort.signal,
             );
 
-            this.#host.composer.addAttachmentFor(draftKey, uploaded);
-            this.#host.flash(`Attached ${uploaded.name}.`);
+            if (!abort.signal.aborted) {
+                this.#host.composer.addAttachmentFor(draftKey, uploaded);
+                this.#host.flash(`Attached ${uploaded.name} (${fullPath}).`);
+            }
         } catch (error) {
-            this.#host.flash(`Could not attach file: ${(error as Error).message}`);
+            if ((error as Error).name === "AbortError" || abort.signal.aborted) {
+                this.#host.flash(`Cancelled upload of ${name}.`);
+            } else {
+                this.#host.flash(`Could not attach file: ${(error as Error).message}`);
+            }
+        } finally {
+            this.#host.composer.removePendingUpload(draftKey, uploadId);
+            this.#host.requestRender();
         }
-
-        this.#host.requestRender();
     }
 
     openSubagentsOverlay(): void {
@@ -396,8 +477,13 @@ export class OverlayLaunchers {
         const overlay = new SubagentsOverlay({
             getSubagents: () => this.#host.live.state.view?.subagents ?? [],
             onOpen: (agent) => this.#openSubagentTranscript(agent),
+            onOpenSession: (agent) => {
+                this.#host.overlays.closeAll();
+                this.#host.openSession(agent.conversationId);
+            },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(6),
         });
 
         this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });
@@ -407,8 +493,13 @@ export class OverlayLaunchers {
         const viewer = new SubagentTranscriptOverlay({
             client: this.#host.live.client,
             agent,
+            onOpenSession: () => {
+                this.#host.overlays.closeAll();
+                this.#host.openSession(agent.conversationId);
+            },
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
+            maxHeight: this.#listMaxHeight(6),
         });
 
         this.#host.overlays.show(viewer, { width: "92%", minWidth: 36, maxHeight: "88%" }, () =>
@@ -429,6 +520,7 @@ export class OverlayLaunchers {
             onClose: () => this.#host.overlays.closeTop(),
             onRender: () => this.#host.requestRender(),
             onFlash: (msg) => this.#host.flash(msg),
+            maxHeight: this.#listMaxHeight(6),
         });
 
         this.#host.overlays.show(overlay, { width: "86%", minWidth: 36, maxHeight: "82%" });

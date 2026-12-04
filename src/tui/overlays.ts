@@ -13,9 +13,10 @@ import {
     visibleWidth,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { fitSegments, truncate, wrapIndented } from "./format.ts";
+import { fitSegments, tilde, truncate, wrapIndented } from "./format.ts";
 import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
 import { sanitizeLine } from "./sanitize.ts";
+import { resolveLocalAttachPath } from "./session-controller.ts";
 import { theme } from "./theme.ts";
 
 /** Frame lines inside a clean rounded Tokyo Night border with a title and optional priority-fitted footer hints. */
@@ -123,7 +124,8 @@ const CONTEXT_LABELS: Record<KeyContext, string> = {
     global: "Global",
     session: "Session (composer)",
     transcript: "Transcript selection",
-    waiting: "Approvals & questions",
+    waiting: "Tool approvals",
+    "waiting-ask": "Ask question forms",
     picker: "Session picker",
 };
 
@@ -165,7 +167,14 @@ export class HelpOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(16, width - 4);
         const rows: string[] = [];
-        const contexts: KeyContext[] = ["session", "transcript", "waiting", "picker", "global"];
+        const contexts: KeyContext[] = [
+            "session",
+            "transcript",
+            "waiting",
+            "waiting-ask",
+            "picker",
+            "global",
+        ];
         const keyWidth = Math.min(20, Math.max(10, Math.floor(inner * 0.4)));
 
         for (const context of contexts) {
@@ -194,7 +203,7 @@ export class HelpOverlay implements Component, Focusable {
             }
         }
 
-        const maxVisible = Math.max(6, Math.min(20, this.#maxVisibleRows()));
+        const maxVisible = Math.max(4, this.#maxVisibleRows());
         const maxScroll = Math.max(0, rows.length - maxVisible);
 
         this.#scroll = Math.min(this.#scroll, maxScroll);
@@ -289,5 +298,109 @@ export class InputOverlay implements Component, Focusable {
         const inner = Math.max(16, width - 4);
 
         return frameBox(this.#title, this.#input.render(inner), width, "Enter save · Esc cancel");
+    }
+}
+
+/**
+ * Local file attachment dialog (finding 21): resolves relative paths against the local launch directory (never the
+ * server's workspace path), clearly labels local vs server folder, and previews the exact resolved path before upload.
+ */
+export class AttachOverlay implements Component, Focusable {
+    focused = false;
+    readonly capturesViewportInput = true;
+    readonly #localCwd: string;
+    readonly #serverCwd: string | undefined;
+    readonly #serverHome: string | undefined;
+    readonly #input: Input;
+    readonly #onSubmit: (resolvedPath: string) => void;
+    readonly #onCancel: () => void;
+    readonly #onRender: () => void;
+
+    constructor(options: {
+        localCwd: string;
+        serverCwd?: string;
+        serverHome?: string;
+        initialValue?: string;
+        onSubmit: (resolvedPath: string) => void;
+        onCancel: () => void;
+        onRender: () => void;
+    }) {
+        this.#localCwd = options.localCwd;
+        this.#serverCwd = options.serverCwd;
+        this.#serverHome = options.serverHome;
+        this.#onSubmit = options.onSubmit;
+        this.#onCancel = options.onCancel;
+        this.#onRender = options.onRender;
+        this.#input = new Input({
+            prompt: "> ",
+            placeholder: "local file path (relative to launch folder or absolute)",
+        });
+
+        if (options.initialValue !== undefined) {
+            this.#input.setValue(options.initialValue);
+        }
+
+        this.#input.focused = true;
+
+        this.#input.onSubmit = (value) => {
+            const raw = value.trim();
+
+            if (raw === "") {
+                return;
+            }
+
+            this.#onSubmit(resolveLocalAttachPath(raw, this.#localCwd));
+        };
+
+        this.#input.onEscape = () => options.onCancel();
+    }
+
+    handleInput(data: string): void {
+        if (matchesKey(data, "escape")) {
+            this.#onCancel();
+
+            return;
+        }
+
+        this.#input.handleInput(data);
+        this.#onRender();
+    }
+
+    invalidate(): void {}
+
+    render(width: number): readonly string[] {
+        const inner = Math.max(16, width - 4);
+        const body: string[] = [
+            truncate(
+                `${theme.muted("Local folder:")} ${sanitizeLine(tilde(this.#localCwd))}`,
+                inner,
+            ),
+        ];
+
+        if (this.#serverCwd !== undefined && this.#serverCwd !== this.#localCwd) {
+            body.push(
+                truncate(
+                    `${theme.faint("Server folder:")} ${theme.faint(sanitizeLine(tilde(this.#serverCwd, this.#serverHome)))}`,
+                    inner,
+                ),
+            );
+        }
+
+        body.push("");
+
+        for (const line of this.#input.render(inner)) {
+            body.push(line);
+        }
+
+        const raw = this.#input.getValue().trim();
+
+        if (raw !== "") {
+            const resolved = resolveLocalAttachPath(raw, this.#localCwd);
+
+            body.push("");
+            body.push(truncate(`${theme.accent("Will upload:")} ${sanitizeLine(resolved)}`, inner));
+        }
+
+        return frameBox("Attach local file", body, width, ["Enter upload", "Esc cancel"]);
     }
 }

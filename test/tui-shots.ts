@@ -592,7 +592,7 @@ async function switchToSession(
         (plain) => plain.includes("Filter:") && plain.includes("Recent"),
         `open picker for ${label}`,
     );
-    sendLiteral(tmuxSession, query);
+    sendLiteral(tmuxSession, `/${query}`);
     await settlePane(
         tmuxSession,
         (plain) =>

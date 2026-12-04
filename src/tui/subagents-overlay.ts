@@ -1,11 +1,13 @@
 /**
- * Subagents list overlay (`Alt+S` or `/subagents`) and read-only subagent transcript reader overlay.
- * Reads the exact same `view.subagents` data and `/api/events` stream that the web app uses.
+ * Subagents list overlay (`Alt+S` or `/subagents`) and scrollable subagent transcript reader overlay.
+ * Uses the shared `ScrollableList` viewport (finding 22) and offers an explicit `o` open-session action so the person
+ * can jump directly into a child subagent's session to answer its waiting approvals (finding 23).
  */
 import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
 import type { PocketTransport } from "./client.ts";
 import { renderRow } from "./entries.ts";
 import { ago, spread, truncate } from "./format.ts";
+import { ScrollableList } from "./list-view.ts";
 import { Live } from "./live.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
@@ -65,45 +67,60 @@ function styledSubagentState(kind: SubagentStateKind, text: string, t: TuiTheme)
     }
 }
 
-/** Lists this session's subagents with their live state; press Enter to inspect a subagent's transcript read-only. */
+/** Lists this session's subagents inside `ScrollableList`; Enter reads live transcript, `o` opens its session. */
 export class SubagentsOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
     readonly #getSubagents: () => readonly SubagentSummary[];
     readonly #onOpen: (agent: SubagentSummary) => void;
+    readonly #onOpenSession: ((agent: SubagentSummary) => void) | undefined;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
-    #cursor = 0;
+    readonly #maxHeight: () => number;
+    readonly #list = new ScrollableList<SubagentSummary>();
 
     constructor(options: {
         getSubagents: () => readonly SubagentSummary[];
         onOpen: (agent: SubagentSummary) => void;
+        onOpenSession?: (agent: SubagentSummary) => void;
         onClose: () => void;
         onRender: () => void;
+        maxHeight?: () => number;
     }) {
         this.#getSubagents = options.getSubagents;
         this.#onOpen = options.onOpen;
+        this.#onOpenSession = options.onOpenSession;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 16);
     }
 
     handleInput(data: string): void {
         const list = this.#getSubagents();
+        const getId = (agent: SubagentSummary) => String(agent.conversationId);
 
         if (matchesKey(data, "escape") || data === "q") {
             this.#onClose();
-        } else if (matchesKey(data, "up") || data === "k") {
-            this.#cursor = Math.max(0, this.#cursor - 1);
-            this.#onRender();
-        } else if (matchesKey(data, "down") || data === "j") {
-            this.#cursor = Math.min(Math.max(0, list.length - 1), this.#cursor + 1);
-            this.#onRender();
-        } else if (matchesKey(data, "enter")) {
-            const agent = list[Math.min(this.#cursor, Math.max(0, list.length - 1))];
 
-            if (agent !== undefined) {
-                this.#onOpen(agent);
-            }
+            return;
+        }
+
+        if (this.#list.handleNavigation(data, list, getId)) {
+            this.#onRender();
+
+            return;
+        }
+
+        const agent = this.#list.selected(list, getId);
+
+        if (agent === undefined) {
+            return;
+        }
+
+        if (data === "o" && this.#onOpenSession !== undefined) {
+            this.#onOpenSession(agent);
+        } else if (matchesKey(data, "enter")) {
+            this.#onOpen(agent);
         }
     }
 
@@ -112,8 +129,6 @@ export class SubagentsOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(20, width - 4);
         const list = this.#getSubagents();
-
-        this.#cursor = Math.min(this.#cursor, Math.max(0, list.length - 1));
 
         if (list.length === 0) {
             return frameBox(
@@ -125,57 +140,77 @@ export class SubagentsOverlay implements Component, Focusable {
         }
 
         const now = Date.now();
-        const body: string[] = [];
+        const view = this.#list.render(list, {
+            getId: (agent) => String(agent.conversationId),
+            maxLines: Math.max(3, this.#maxHeight()),
+            renderItem: (agent, here) => {
+                const lines: string[] = [];
+                const st = subagentState(agent);
+                const mark = styledSubagentState(st.kind, st.icon, theme);
+                const safeName = sanitizeLine(agent.name);
+                const name = here ? theme.accent(theme.bold(safeName)) : theme.bold(safeName);
+                const model =
+                    agent.runsOn !== undefined && inner >= 46
+                        ? ` ${theme.faint(sanitizeLine(agent.runsOn.name))}`
+                        : "";
+                const stateLabel = styledSubagentState(st.kind, st.label, theme);
+                const when =
+                    agent.answeredAt !== undefined || agent.askedAt !== undefined
+                        ? ` ${theme.faint(ago(agent.answeredAt ?? agent.askedAt!, now))}`
+                        : "";
 
-        list.forEach((agent, idx) => {
-            const here = idx === this.#cursor;
-            const st = subagentState(agent);
-            const mark = styledSubagentState(st.kind, st.icon, theme);
-            const safeName = sanitizeLine(agent.name);
-            const name = here ? theme.accent(theme.bold(safeName)) : theme.bold(safeName);
-            const model =
-                agent.runsOn !== undefined && inner >= 46
-                    ? ` ${theme.faint(sanitizeLine(agent.runsOn.name))}`
-                    : "";
-            const stateLabel = styledSubagentState(st.kind, st.label, theme);
-            const when =
-                agent.answeredAt !== undefined || agent.askedAt !== undefined
-                    ? ` ${theme.faint(ago(agent.answeredAt ?? agent.askedAt!, now))}`
-                    : "";
+                lines.push(
+                    spread(
+                        `${here ? theme.accent("›") : " "} ${mark} ${name}${model}`,
+                        `${stateLabel}${when}`,
+                        inner,
+                    ),
+                );
 
-            body.push(
-                spread(
-                    `${here ? theme.accent("›") : " "} ${mark} ${name}${model}`,
-                    `${stateLabel}${when}`,
-                    inner,
-                ),
-            );
+                if (agent.waiting === true && agent.approval !== undefined) {
+                    const detail = sanitizeLine(
+                        `${agent.approval.tool}: ${agent.approval.subject}`,
+                    );
 
-            if (agent.asked !== undefined && agent.asked.trim() !== "") {
-                const summary = sanitizeLine(agent.asked.replace(/\s+/g, " ").trim());
+                    lines.push(
+                        truncate(`    ${theme.warning(`! needs approval: ${detail}`)}`, inner),
+                    );
+                } else if (agent.asked !== undefined && agent.asked.trim() !== "") {
+                    const summary = sanitizeLine(agent.asked.replace(/\s+/g, " ").trim());
 
-                body.push(truncate(`    ${theme.muted(summary)}`, inner));
-            } else if (agent.error !== undefined && agent.error !== "") {
-                body.push(truncate(`    ${theme.danger(sanitizeLine(agent.error))}`, inner));
-            }
+                    lines.push(truncate(`    ${theme.muted(summary)}`, inner));
+                } else if (agent.error !== undefined && agent.error !== "") {
+                    lines.push(truncate(`    ${theme.danger(sanitizeLine(agent.error))}`, inner));
+                }
+
+                return lines;
+            },
         });
 
-        return frameBox(`Subagents (${list.length})`, body.slice(0, 18), width, [
+        const selectedWaiting = view.selected?.waiting === true;
+        const footer = [
+            ...(this.#onOpenSession !== undefined
+                ? [selectedWaiting ? "o open & answer" : "o open session"]
+                : []),
             "Enter read",
             "Esc close",
-            "↑↓ move",
-        ]);
+            ...(view.scrollInfo === "" ? [] : [view.scrollInfo]),
+        ];
+
+        return frameBox(`Subagents (${list.length})`, view.lines, width, footer);
     }
 }
 
-/** Read-only scrollable viewer for one subagent's live transcript. */
+/** Scrollable viewer for one subagent's live transcript, with `o` to open the child session and answer approvals. */
 export class SubagentTranscriptOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
     readonly #agent: SubagentSummary;
     readonly #live: Live;
+    readonly #onOpenSession: (() => void) | undefined;
     readonly #onClose: () => void;
     readonly #onRender: () => void;
+    readonly #maxHeight: () => number;
     readonly #markdown = new Map<string, Markdown>();
     #scroll = 0;
     #followEnd = true;
@@ -184,12 +219,16 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     constructor(options: {
         client: PocketTransport;
         agent: SubagentSummary;
+        onOpenSession?: () => void;
         onClose: () => void;
         onRender: () => void;
+        maxHeight?: () => number;
     }) {
         this.#agent = options.agent;
+        this.#onOpenSession = options.onOpenSession;
         this.#onClose = options.onClose;
         this.#onRender = options.onRender;
+        this.#maxHeight = options.maxHeight ?? (() => 18);
         this.#live = new Live(options.client);
         this.#live.onChange = () => this.#onRender();
         this.#live.open(options.agent.conversationId);
@@ -200,9 +239,14 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        const page = Math.max(5, Math.floor(this.#maxHeight() * 0.75));
+
         if (matchesKey(data, "escape") || data === "q") {
             this.dispose();
             this.#onClose();
+        } else if (data === "o" && this.#onOpenSession !== undefined) {
+            this.dispose();
+            this.#onOpenSession();
         } else if (matchesKey(data, "up") || data === "k") {
             this.#followEnd = false;
             this.#scroll = Math.max(0, this.#scroll - 1);
@@ -210,12 +254,12 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
         } else if (matchesKey(data, "down") || data === "j") {
             this.#scroll++;
             this.#onRender();
-        } else if (matchesKey(data, "pageUp")) {
+        } else if (matchesKey(data, "pageUp") || data === "u") {
             this.#followEnd = false;
-            this.#scroll = Math.max(0, this.#scroll - 14);
+            this.#scroll = Math.max(0, this.#scroll - page);
             this.#onRender();
-        } else if (matchesKey(data, "pageDown")) {
-            this.#scroll += 14;
+        } else if (matchesKey(data, "pageDown") || data === "d") {
+            this.#scroll += page;
             this.#onRender();
         } else if (matchesKey(data, "home") || data === "g") {
             this.#followEnd = false;
@@ -235,33 +279,44 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(20, width - 4);
         const view = this.#live.state.view;
-        const maxVisible = 20;
+        const maxVisible = Math.max(4, this.#maxHeight());
 
         if (view === undefined) {
             const msg = sanitizeLine(this.#live.state.missing ?? "Loading subagent transcript…");
 
             return frameBox(
-                `Subagent: ${sanitizeLine(this.#agent.name)} (read-only)`,
+                `Subagent: ${sanitizeLine(this.#agent.name)}`,
                 [theme.muted(msg)],
                 width,
-                "Esc back",
+                [...(this.#onOpenSession !== undefined ? ["o open session"] : []), "Esc back"],
             );
         }
 
         const rows = transcript(view, this.#live.client.base);
         const allLines: string[] = [];
 
-        for (const row of rows) {
+        if (view.approvals.length > 0) {
             allLines.push(
-                ...renderRow(row, inner, {
-                    me: this.#live.state.me?.name ?? "",
-                    multiplayer: false,
-                    markdownCache: this.#markdown,
-                    selected: false,
-                    expanded: false,
-                    tick: 0,
-                }),
+                theme.warning(
+                    `! ${view.approvals.length} pending approval${view.approvals.length === 1 ? "" : "s"} — press o to open session and answer`,
+                ),
             );
+        }
+
+        // Finding 33: loop instead of spread-push so large single entries never exceed JS argument limits.
+        for (let i = 0; i < rows.length; i++) {
+            const rendered = renderRow(rows[i]!, inner, {
+                me: this.#live.state.me?.name ?? "",
+                multiplayer: false,
+                markdownCache: this.#markdown,
+                selected: false,
+                expanded: false,
+                tick: 0,
+            });
+
+            for (let j = 0; j < rendered.length; j++) {
+                allLines.push(rendered[j]!);
+            }
         }
 
         this.#lastHeight = allLines.length;
@@ -276,14 +331,22 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
             allLines.length === 0
                 ? [theme.muted("No messages yet.")]
                 : allLines.slice(this.#scroll, this.#scroll + maxVisible);
-        const stateTag = view.live.busy ? "working" : "idle";
-        const pos = maxScroll > 0 ? ` (${this.#scroll + 1}/${maxScroll + 1})` : "";
+        const stateTag = view.approvals.length > 0 ? "waits" : view.live.busy ? "working" : "idle";
+        const pos = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
+        const footer = [
+            ...(this.#onOpenSession !== undefined
+                ? [view.approvals.length > 0 ? "o open & answer" : "o open session"]
+                : []),
+            "↑↓ scroll",
+            "Esc back",
+            ...(pos === "" ? [] : [pos]),
+        ];
 
         return frameBox(
-            `Subagent: ${this.#agent.name} · ${stateTag} (read-only)`,
+            `Subagent: ${sanitizeLine(this.#agent.name)} · ${stateTag}`,
             visible,
             width,
-            `↑↓/PgUp/PgDn scroll · Esc back${pos}`,
+            footer,
         );
     }
 }

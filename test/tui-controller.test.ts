@@ -65,6 +65,7 @@ function makeLiveState(overrides: Partial<LiveState> = {}): LiveState {
     return {
         connection: "open",
         me: { id: "u1", name: "Owner", role: "owner" },
+        users: [],
         models: [],
         server: { home: "/home/demo" },
         folderFavorites: [],
@@ -86,6 +87,7 @@ function makeLiveState(overrides: Partial<LiveState> = {}): LiveState {
             { id: "u2", name: "Maya", role: "guest", tabs: 1, typing: "pi" },
             { id: "u3", name: "Leo", role: "viewer", tabs: 1, away: true },
         ],
+        runningShells: [],
         seenAt: new Map(),
         sinceServer: 0,
         missing: undefined,

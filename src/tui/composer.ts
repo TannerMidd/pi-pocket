@@ -117,9 +117,23 @@ export function formatComposerChips(options: {
     return lines;
 }
 
+export interface PendingUpload {
+    id: string;
+    name: string;
+    resolvedPath: string;
+    abort: () => void;
+}
+
+export interface RunningShellBadge {
+    taskId: number;
+    command: string;
+    context: boolean;
+}
+
 interface SessionDraftSlot {
     editor: Editor;
     attachments: UploadedAttachment[];
+    pendingUploads: PendingUpload[];
     sendMode: SendMode;
     sending: boolean;
     revision: number;
@@ -193,6 +207,7 @@ export class Composer {
     #autocompleteProvider: AutocompleteProvider | undefined;
     #activeKey = DEFAULT_DRAFT_KEY;
     #busy = false;
+    #runningShells: RunningShellBadge[] = [];
     #suppressRevision = false;
 
     constructor(tui: TUI, onSubmit: (text: string) => void) {
@@ -223,6 +238,7 @@ export class Composer {
         slot = {
             editor,
             attachments: [],
+            pendingUploads: [],
             sendMode: "steer",
             sending: false,
             revision: 0,
@@ -317,6 +333,72 @@ export class Composer {
         this.#refreshChips();
 
         return next;
+    }
+
+    setSendMode(mode: SendMode): SendMode {
+        const slot = this.#active;
+
+        slot.sendMode = mode;
+        this.#refreshChips();
+
+        return mode;
+    }
+
+    setRunningShells(shells: readonly RunningShellBadge[]): void {
+        this.#runningShells = [...shells];
+        this.#refreshChips();
+    }
+
+    addPendingUpload(key: string, upload: PendingUpload): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        slot.pendingUploads = [...slot.pendingUploads, upload];
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
+    }
+
+    removePendingUpload(key: string, id: string): void {
+        const slot = this.#getOrCreateSlot(key);
+        const next = slot.pendingUploads.filter((each) => each.id !== id);
+
+        if (next.length !== slot.pendingUploads.length) {
+            slot.pendingUploads = next;
+
+            if (key === this.#activeKey) {
+                this.#refreshChips();
+            }
+        }
+    }
+
+    hasPendingUploads(key: string = this.#activeKey): boolean {
+        return this.#getOrCreateSlot(key).pendingUploads.length > 0;
+    }
+
+    cancelPendingUploads(key: string = this.#activeKey): number {
+        const slot = this.#getOrCreateSlot(key);
+        const list = slot.pendingUploads;
+
+        if (list.length === 0) {
+            return 0;
+        }
+
+        slot.pendingUploads = [];
+
+        for (const item of list) {
+            item.abort();
+        }
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
+
+        return list.length;
+    }
+
+    hasSeededHistory(key: string = this.#activeKey): boolean {
+        return this.#getOrCreateSlot(key).seededHistory;
     }
 
     setBusy(busy: boolean): void {
@@ -513,6 +595,18 @@ export class Composer {
             });
         }
 
+        if (slot.pendingUploads.length > 0) {
+            const names = slot.pendingUploads
+                .map((item) => theme.chip(`⏳ ${sanitizeLine(item.name)}`, "warning"))
+                .join(" ");
+
+            items.push({
+                firstPrefix: "  ",
+                contPrefix: "  ",
+                text: `${names} ${theme.faint("(uploading · Ctrl+K cancel)")}`,
+            });
+        }
+
         if (slot.attachments.length > 0) {
             const chips = slot.attachments
                 .map((file) => theme.chip(`📎 ${sanitizeLine(file.name)}`, "cyan"))
@@ -523,6 +617,20 @@ export class Composer {
                 contPrefix: "  ",
                 text: `${chips} ${theme.faint("(Ctrl+K remove)")}`,
             });
+        }
+
+        if (this.#runningShells.length > 0) {
+            for (const sh of this.#runningShells) {
+                const cmd = sanitizeLine(sh.command.replace(/\s+/g, " "));
+
+                items.push({
+                    firstPrefix: "  ",
+                    contPrefix: "    ",
+                    text: `${theme.warning("⚙ shell:")} ${theme.bold(`$ ${cmd}`)} ${theme.faint("(/stop-shell or Alt+X)")}`,
+                    narrowText: `${theme.warning("⚙ $")} ${cmd} ${theme.faint("(/stop-shell)")}`,
+                    narrowThreshold: 50,
+                });
+            }
         }
 
         if (this.#busy) {

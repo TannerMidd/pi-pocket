@@ -1,10 +1,12 @@
 /**
- * Queue manager overlay (`Ctrl+Q` or `/queue`): lists queued (`inbox`) and held (`held`) messages, letting the person
- * edit, withdraw/drop, toggle steer↔follow-up, or send held messages where the server permits.
+ * Queue manager overlay (`Ctrl+Q` or `/queue`): lists queued (`inbox`) and held (`held`) messages inside the shared
+ * viewport-windowed `ScrollableList` (finding 22), letting the person edit, withdraw/drop, toggle steer↔follow-up,
+ * or send held messages where the server permits.
  */
 import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
 import { stripSenderPrefix } from "./composer.ts";
 import { truncate } from "./format.ts";
+import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { HeldMessage, Queued } from "./state.ts";
@@ -21,6 +23,11 @@ export interface QueueActions {
     onSendAllHeld: () => void;
     onClose: () => void;
     onRender: () => void;
+    maxHeight?: () => number;
+}
+
+function queueEntryId(entry: QueueEntry): string {
+    return entry.kind === "queued" ? `q:${entry.item.id}` : `h:${entry.item.key}`;
 }
 
 export class QueueOverlay implements Component, Focusable {
@@ -28,11 +35,13 @@ export class QueueOverlay implements Component, Focusable {
     readonly capturesViewportInput = true;
     readonly #getEntries: () => QueueEntry[];
     readonly #actions: QueueActions;
-    #cursor = 0;
+    readonly #maxHeight: () => number;
+    readonly #list = new ScrollableList<QueueEntry>();
 
     constructor(getEntries: () => QueueEntry[], actions: QueueActions) {
         this.#getEntries = getEntries;
         this.#actions = actions;
+        this.#maxHeight = actions.maxHeight ?? (() => 14);
     }
 
     handleInput(data: string): void {
@@ -44,21 +53,13 @@ export class QueueOverlay implements Component, Focusable {
             return;
         }
 
-        if (matchesKey(data, "up") || data === "k") {
-            this.#cursor = Math.max(0, this.#cursor - 1);
+        if (this.#list.handleNavigation(data, entries, queueEntryId)) {
             this.#actions.onRender();
 
             return;
         }
 
-        if (matchesKey(data, "down") || data === "j") {
-            this.#cursor = Math.min(Math.max(0, entries.length - 1), this.#cursor + 1);
-            this.#actions.onRender();
-
-            return;
-        }
-
-        const current = entries[Math.min(this.#cursor, Math.max(0, entries.length - 1))];
+        const current = this.#list.selected(entries, queueEntryId);
 
         if (current === undefined) {
             return;
@@ -91,8 +92,6 @@ export class QueueOverlay implements Component, Focusable {
         const inner = Math.max(20, width - 4);
         const entries = this.#getEntries();
 
-        this.#cursor = Math.min(this.#cursor, Math.max(0, entries.length - 1));
-
         if (entries.length === 0) {
             return frameBox(
                 "Queue",
@@ -102,37 +101,38 @@ export class QueueOverlay implements Component, Focusable {
             );
         }
 
-        const body: string[] = [];
+        const view = this.#list.render(entries, {
+            getId: queueEntryId,
+            maxLines: Math.max(3, this.#maxHeight()),
+            renderItem: (entry, here) => {
+                const prefix = here ? theme.accent("›") : " ";
 
-        entries.forEach((entry, idx) => {
-            const here = idx === this.#cursor;
-            const prefix = here ? theme.accent("›") : " ";
+                if (entry.kind === "queued") {
+                    const mode = sanitizeLine(entry.item.mode ?? "queued");
+                    const tag =
+                        mode === "steer"
+                            ? theme.warning("[steer]")
+                            : mode === "followUp"
+                              ? theme.accent("[queue]")
+                              : theme.muted(`[${mode}]`);
+                    const text = sanitizeLine(
+                        stripSenderPrefix(
+                            (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " "),
+                        ),
+                    );
 
-            if (entry.kind === "queued") {
-                const mode = sanitizeLine(entry.item.mode ?? "queued");
-                const tag =
-                    mode === "steer"
-                        ? theme.warning("[steer]")
-                        : mode === "followUp"
-                          ? theme.accent("[queue]")
-                          : theme.muted(`[${mode}]`);
-                const text = sanitizeLine(
-                    stripSenderPrefix(
-                        (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " "),
-                    ),
-                );
+                    return [truncate(`${prefix} ${tag} ${here ? theme.bold(text) : text}`, inner)];
+                }
 
-                body.push(truncate(`${prefix} ${tag} ${here ? theme.bold(text) : text}`, inner));
-            } else {
                 const text = sanitizeLine(stripSenderPrefix(entry.item.text.replace(/\s+/g, " ")));
 
-                body.push(
+                return [
                     truncate(
                         `${prefix} ${theme.magenta("[held]")} ${here ? theme.bold(text) : text}`,
                         inner,
                     ),
-                );
-            }
+                ];
+            },
         });
 
         const hasHeld = entries.some((entry) => entry.kind === "held");
@@ -142,8 +142,9 @@ export class QueueOverlay implements Component, Focusable {
             "m mode",
             ...(hasHeld ? ["s send held"] : []),
             "Esc close",
+            ...(view.scrollInfo === "" ? [] : [view.scrollInfo]),
         ];
 
-        return frameBox(`Queue (${entries.length})`, body, width, footer);
+        return frameBox(`Queue (${entries.length})`, view.lines, width, footer);
     }
 }

@@ -2,6 +2,8 @@
  * Session controller for pocket-tui: manages session switching, per-session scroll memory, protocol-5 paged loading of
  * earlier entries, full-entry fetches for clipped rows, prompt/file autocomplete caches, and outgoing typing indicators.
  */
+import { constants as fsConstants } from "node:fs";
+import { open as openFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import type { ClientEntry } from "../server/projection.ts";
@@ -55,7 +57,7 @@ export function shouldLoadEarlier(
     return view.order[start];
 }
 
-/** Return the entry ids that must be fetched in full when `row` is expanded. */
+/** Return the entry ids that must be fetched in full when `row` is expanded, viewed in detail, or copied. */
 export function fullEntryIdsToFetch(row: Row): number[] {
     const ids: number[] = [];
 
@@ -72,20 +74,103 @@ export function fullEntryIdsToFetch(row: Row): number[] {
         ) {
             ids.push(row.resultEntryId);
         }
+    } else if (row.kind === "note" && row.truncated !== undefined && row.entryId !== undefined) {
+        ids.push(row.entryId);
     }
 
     return ids;
 }
 
-/** Resolve a user-entered local attachment path against `~` and the session folder. */
-export function resolveLocalAttachPath(rawPath: string, cwd: string, home = homedir()): string {
+/** Maximum local attachment size (matches the server's 50 MiB upload limit). */
+export const MAX_ATTACH_BYTES = 50 * 1024 * 1024;
+
+/** Resolve a user-entered local attachment path against `~` and the local launch directory (finding 21). */
+export function resolveLocalAttachPath(
+    rawPath: string,
+    localCwd: string,
+    home = homedir(),
+): string {
     const expanded = rawPath.startsWith("~/")
         ? resolve(home, rawPath.slice(2))
         : rawPath === "~"
           ? home
           : rawPath;
 
-    return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+    return isAbsolute(expanded) ? expanded : resolve(localCwd, expanded);
+}
+
+/**
+ * Read a local file asynchronously with a strict byte cap, accepting only regular files and supporting cancellation
+ * (finding 21). Uses `O_NONBLOCK` on POSIX so opening a FIFO or special device cannot block the TUI event loop.
+ */
+export async function readLocalFileBounded(
+    fullPath: string,
+    options: { maxBytes?: number; signal?: AbortSignal } = {},
+): Promise<Uint8Array> {
+    const maxBytes = options.maxBytes ?? MAX_ATTACH_BYTES;
+    const signal = options.signal;
+
+    if (signal?.aborted) {
+        const err = new Error("Attachment cancelled.");
+
+        err.name = "AbortError";
+
+        throw err;
+    }
+
+    const flags =
+        fsConstants.O_RDONLY |
+        (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0);
+    const handle = await openFile(fullPath, flags);
+
+    try {
+        const stat = await handle.stat();
+
+        if (!stat.isFile()) {
+            throw new Error("Only regular files can be attached.");
+        }
+
+        if (stat.size > maxBytes) {
+            throw new Error(
+                `File is too large (${Math.ceil(stat.size / (1024 * 1024))} MiB; limit is ${Math.floor(maxBytes / (1024 * 1024))} MiB).`,
+            );
+        }
+
+        const chunkSize = Math.min(64 * 1024, Math.max(4096, maxBytes));
+        const chunks: Buffer[] = [];
+        let total = 0;
+
+        while (true) {
+            if (signal?.aborted) {
+                const err = new Error("Attachment cancelled.");
+
+                err.name = "AbortError";
+
+                throw err;
+            }
+
+            const buf = Buffer.allocUnsafe(chunkSize);
+            const { bytesRead } = await handle.read(buf, 0, chunkSize, null);
+
+            if (bytesRead === 0) {
+                break;
+            }
+
+            total += bytesRead;
+
+            if (total > maxBytes) {
+                throw new Error(
+                    `File exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MiB attachment limit.`,
+                );
+            }
+
+            chunks.push(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+        }
+
+        return Buffer.concat(chunks, total);
+    } finally {
+        await handle.close().catch(() => {});
+    }
 }
 
 /** Extract the user's own previous messages from `view` for composer ↑ history seeding. */
@@ -357,15 +442,24 @@ export class SessionController {
         }
     }
 
-    /** Fetch the full entry from the server when a partial or clipped row is expanded. */
-    async fetchFullIfNeeded(row: Row): Promise<void> {
+    /** Fetch the full entry from the server when a partial or clipped row is expanded, viewed, or copied. */
+    async fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }> {
         const session = this.#live.state.session;
 
         if (session === undefined) {
-            return;
+            return { fetched: false };
         }
 
-        for (const entryId of fullEntryIdsToFetch(row)) {
+        const ids = fullEntryIdsToFetch(row);
+
+        if (ids.length === 0) {
+            return { fetched: false };
+        }
+
+        let fetched = false;
+        let lastError: string | undefined;
+
+        for (const entryId of ids) {
             try {
                 const entry = await this.#live.client.api<ClientEntry>(
                     `c/${session}/entry/${entryId}`,
@@ -374,11 +468,14 @@ export class SessionController {
                 if (this.#live.state.session === session && this.#live.state.view !== undefined) {
                     this.#live.state.view = mergeFullEntry(this.#live.state.view, entry);
                     this.#hooks.onViewMutated();
+                    fetched = true;
                 }
-            } catch {
-                // Ignore transient errors when fetching full details; truncated preview stays visible.
+            } catch (error) {
+                lastError = (error as Error).message;
             }
         }
+
+        return lastError === undefined ? { fetched } : { fetched, error: lastError };
     }
 
     /** Current slash commands (built-ins, server extension commands, and cached session prompts/skills). */

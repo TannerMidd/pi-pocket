@@ -4,12 +4,12 @@
  */
 import { ApiError } from "./client.ts";
 import { parseShellCommand, parseSlashCommand, type SlashCommandDef } from "./commands.ts";
-import type { Composer } from "./composer.ts";
+import type { Composer, SendMode } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
 import type { Live, ModelSummary } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { copyToClipboard, formatPeopleSummary } from "./rex-bridge.ts";
-import type { SessionController } from "./session-controller.ts";
+import { fullEntryIdsToFetch, type SessionController } from "./session-controller.ts";
 import { type Approval, type Row, rowCopyText, type SessionView } from "./state.ts";
 
 /** Match a `/model <query>` argument against the available models (exact match preferred over multi-word substring). */
@@ -68,8 +68,10 @@ export interface ScreenActionsHost {
     readonly sessions: SessionController;
     readonly launchers: OverlayLaunchers;
     draftKey(sessionId: number): string;
-    setApprovalPending(approvalId: string | undefined): void;
+    setApprovalPending(approvalId: string | undefined, active?: boolean): void;
     getTranscriptRows(): readonly Row[];
+    getSelectedRow(): Row | undefined;
+    openSessionActionMenu(): void;
     clearTranscriptSelection(): void;
     scrollToEnd(): void;
     focusComposer(): void;
@@ -93,8 +95,50 @@ export class ScreenActions {
         this.#host.flash(formatPeopleSummary(this.#host.live.state));
     }
 
-    copyRow(row: Row): void {
-        const text = rowCopyText(row);
+    /** Return a short reason if `row` still has clipped/truncated content, or undefined when complete. */
+    #truncationWarning(row: Row): string | undefined {
+        if (row.kind === "call") {
+            const clippedArgs =
+                row.argsClipped !== undefined && Object.keys(row.argsClipped).length > 0;
+            const clippedRes =
+                row.resultClipped !== undefined &&
+                (row.result === undefined || row.resultClipped > row.result.length);
+
+            if (clippedArgs || clippedRes || row.partial === true) {
+                return "tool data is truncated";
+            }
+        } else if (row.kind === "note" && row.truncated !== undefined && row.truncated > 0) {
+            return `${row.truncated} chars truncated`;
+        } else if (row.kind === "thinking" && row.partial === true) {
+            return "thought is partial";
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Copy `row` to the clipboard, fetching its full entry from the server first when clipped/partial (finding 25),
+     * and clearly warning when copied content remains truncated.
+     */
+    async copyRow(row: Row): Promise<void> {
+        let target = row;
+        let fetchError: string | undefined;
+
+        if (fullEntryIdsToFetch(row).length > 0) {
+            this.#host.flash("Fetching full entry for copy…");
+            const res = await this.#host.sessions.fetchFullIfNeeded(row);
+
+            fetchError = res.error;
+            const refreshed = this.#host
+                .getTranscriptRows()
+                .find((candidate) => candidate.key === row.key);
+
+            if (refreshed !== undefined) {
+                target = refreshed;
+            }
+        }
+
+        const text = rowCopyText(target);
 
         if (text === "") {
             this.#host.flash("Nothing to copy.");
@@ -108,7 +152,15 @@ export class ScreenActions {
             copyToClipboard(text);
         }
 
-        this.#host.flash("Copied to clipboard.");
+        const cutReason = this.#truncationWarning(target);
+
+        if (fetchError !== undefined) {
+            this.#host.flash(`Copied preview (could not fetch full entry: ${fetchError}).`);
+        } else if (cutReason !== undefined) {
+            this.#host.flash(`Copied to clipboard (cut: ${cutReason}).`);
+        } else {
+            this.#host.flash("Copied to clipboard.");
+        }
     }
 
     async send(text: string): Promise<void> {
@@ -163,10 +215,18 @@ export class ScreenActions {
                 }
 
                 this.#host.composer.clearRequestId(draftKey, requestId);
+                // Finding 26: retain the running shell taskId so the person can see and stop it separately from Pi.
+                this.#host.live.trackRunningShell({
+                    sessionId: session,
+                    taskId: res.taskId,
+                    command: shell.command,
+                    context: shell.context,
+                    startedAt: this.#host.live.serverNow(),
+                });
                 this.#host.flash(
                     shell.context
-                        ? `Running !${shell.command}`
-                        : `Running !!${shell.command} (visible to people, not sent to Pi)`,
+                        ? `Running !${shell.command} (/stop-shell to stop)`
+                        : `Running !!${shell.command} (visible to people, not sent to Pi · /stop-shell to stop)`,
                 );
             } catch (error) {
                 const uncertain = error instanceof ApiError && error.status === 0;
@@ -207,6 +267,16 @@ export class ScreenActions {
                 sentRevision,
                 parsed.command,
                 parsed.arg,
+            );
+            this.#host.requestRender();
+
+            return;
+        }
+
+        // Finding 21: do not send a composed message while its local file attachment upload is still pending.
+        if (this.#host.composer.hasPendingUploads(draftKey)) {
+            this.#host.flash(
+                "Attachment upload still in progress. Wait for it to finish, or press Ctrl+K to cancel.",
             );
             this.#host.requestRender();
 
@@ -453,21 +523,56 @@ export class ScreenActions {
                     break;
 
                 case "attach":
-                    if (arg === "") {
-                        launchers.openAttachPrompt();
-                    } else {
-                        await launchers.attachLocalFile(arg);
-                    }
-
+                    // Finding 21: show the resolved local path in AttachOverlay before uploading.
+                    launchers.openAttachPrompt(arg === "" ? undefined : arg);
                     break;
 
                 case "queue":
                     launchers.openQueueOverlay();
                     break;
 
+                case "mode": {
+                    const lower = arg.toLowerCase();
+                    let nextMode: SendMode;
+
+                    if (lower === "") {
+                        nextMode = this.#host.composer.cycleSendMode();
+                    } else if (lower === "steer") {
+                        nextMode = this.#host.composer.setSendMode("steer");
+                    } else if (lower === "queue" || lower === "followup") {
+                        nextMode = this.#host.composer.setSendMode("followUp");
+                    } else if (lower === "interrupt") {
+                        nextMode = this.#host.composer.setSendMode("interrupt");
+                    } else {
+                        this.#host.flash("Usage: /mode [steer|queue|interrupt]");
+                        break;
+                    }
+
+                    this.#host.flash(`Send mode: ${nextMode === "followUp" ? "queue" : nextMode}`);
+                    break;
+                }
+
                 case "stop":
                     await this.stopRun();
                     break;
+
+                case "stop-shell":
+                    await this.stopShell();
+                    break;
+
+                case "view": {
+                    const selected = this.#host.getSelectedRow();
+                    const rows = this.#host.getTranscriptRows();
+                    const target = selected ?? rows[rows.length - 1];
+
+                    if (target === undefined) {
+                        this.#host.flash("No transcript entry to inspect.");
+                    } else {
+                        launchers.openDetailOverlay(target);
+                    }
+
+                    break;
+                }
 
                 case "copy": {
                     const rows = this.#host.getTranscriptRows();
@@ -476,7 +581,7 @@ export class ScreenActions {
                     if (last === undefined) {
                         this.#host.flash("Pi has not replied yet.");
                     } else {
-                        this.copyRow(last);
+                        await this.copyRow(last);
                     }
 
                     break;
@@ -500,6 +605,10 @@ export class ScreenActions {
 
                 case "people":
                     this.showPeopleFlash();
+                    break;
+
+                case "menu":
+                    this.#host.openSessionActionMenu();
                     break;
 
                 case "help":
@@ -526,11 +635,62 @@ export class ScreenActions {
             return;
         }
 
+        const busy = this.#host.live.state.view?.live.busy === true;
+        const shells = this.#host.live.runningShellsFor(session);
+
+        // Finding 26: never imply a shell task stopped when only Pi is idle/aborted.
+        if (!busy && shells.length > 0) {
+            this.#host.flash(
+                `Pi is idle. Shell "$ ${shells[0]!.command}" is still running — use /stop-shell (or Alt+X) to stop it.`,
+            );
+
+            return;
+        }
+
         try {
             await this.#host.live.client.stop(session);
-            this.#host.flash("Stopping…");
+            this.#host.flash(
+                shells.length > 0
+                    ? "Stopping Pi… (running shell stays active; use /stop-shell to stop it)"
+                    : "Stopping Pi…",
+            );
         } catch (error) {
-            this.#host.flash(`Cannot stop: ${(error as Error).message}`);
+            this.#host.flash(`Cannot stop Pi: ${(error as Error).message}`);
+        }
+    }
+
+    /** Stop a running `!` / `!!` shell task separately from stopping Pi (finding 26). */
+    async stopShell(taskId?: number): Promise<void> {
+        const session = this.#host.live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const shells = this.#host.live.runningShellsFor(session);
+
+        if (shells.length === 0) {
+            this.#host.flash("No running shell command in this session.");
+
+            return;
+        }
+
+        const target =
+            taskId === undefined
+                ? shells[shells.length - 1]!
+                : shells.find((each) => each.taskId === taskId);
+
+        if (target === undefined) {
+            this.#host.flash("That shell command is no longer running.");
+
+            return;
+        }
+
+        try {
+            await this.#host.live.client.stopShell(session, target.taskId);
+            this.#host.flash(`Stopping shell: $ ${target.command}`);
+        } catch (error) {
+            this.#host.flash(`Cannot stop shell: ${(error as Error).message}`);
         }
     }
 
@@ -550,7 +710,7 @@ export class ScreenActions {
         }
 
         this.#answering.add(approval.id);
-        this.#host.setApprovalPending(approval.id);
+        this.#host.setApprovalPending(approval.id, true);
         this.#host.requestRender();
 
         try {
@@ -561,7 +721,7 @@ export class ScreenActions {
             this.#host.flash((error as Error).message);
         } finally {
             this.#answering.delete(approval.id);
-            this.#host.setApprovalPending(undefined);
+            this.#host.setApprovalPending(approval.id, false);
             this.#host.updateFooter();
             this.#host.requestRender();
         }

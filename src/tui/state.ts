@@ -187,34 +187,51 @@ export function mergeLiveMessage(
 export function applyView(current: SessionView | undefined, data: ViewEvent): SessionView | null {
     const same = current !== undefined && current.id === data.conversation.id;
     const base = data.full || !same ? undefined : current;
-    const entries = new Map(base?.entries ?? []);
+    const nothingNew =
+        data.full &&
+        same &&
+        data.orderFrom === current.order.length &&
+        (data.order?.length ?? 0) === 0 &&
+        data.entries.length === 0;
+    // Finding 20: live-only updates bring no entries or order changes; keep the same Map and order identity
+    // (matching web/view-merge.js) so committed transcript rows and renders stay cached in O(1).
+    const unchanged =
+        nothingNew || (!data.full && same && data.entries.length === 0 && data.order === undefined);
+    const entries = unchanged
+        ? current.entries
+        : new Map(data.full && same ? current.entries : (base?.entries ?? []));
 
-    // On a full view after reconnect for the same session, keep already-loaded earlier entries that are still in order.
-    if (data.full && same && current !== undefined) {
-        for (const [id, entry] of current.entries) {
-            entries.set(id, entry);
+    // Finding 30: on a full view after reconnect with new changes, discard old partial entries outside the
+    // newest window (matching web/view-merge.js) so paging reloads them whole instead of keeping stale previews.
+    if (data.full && same && !unchanged) {
+        for (const [id, entry] of entries) {
+            if ("partial" in entry && entry.partial === true) {
+                entries.delete(id);
+            }
         }
     }
 
-    for (const entry of data.entries) {
-        const existing = entries.get(entry.id);
+    if (!unchanged) {
+        for (const entry of data.entries) {
+            const existing = entries.get(entry.id);
 
-        // Keep an already-loaded full entry when a protocol-5 initial view arrives with a lighter `partial` copy.
-        if (
-            existing !== undefined &&
-            "partial" in entry &&
-            entry.partial === true &&
-            !("partial" in existing && existing.partial === true)
-        ) {
-            continue;
+            // Keep an already-loaded full entry when a protocol-5 initial view arrives with a lighter `partial` copy.
+            if (
+                existing !== undefined &&
+                "partial" in entry &&
+                entry.partial === true &&
+                !("partial" in existing && existing.partial === true)
+            ) {
+                continue;
+            }
+
+            entries.set(entry.id, entry);
         }
-
-        entries.set(entry.id, entry);
     }
 
-    let order = base?.order ?? [];
+    let order = unchanged ? current.order : (base?.order ?? []);
 
-    if (data.order !== undefined) {
+    if (!unchanged && data.order !== undefined) {
         order =
             data.orderFrom === undefined
                 ? data.order
@@ -342,6 +359,7 @@ export {
     rowCopyText,
     sessionLink,
     transcript,
+    transcriptParts,
     WEB_ONLY_TOOLS,
     type CallState,
     type Row,
