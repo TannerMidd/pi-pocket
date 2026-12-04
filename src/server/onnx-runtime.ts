@@ -1,18 +1,7 @@
-/**
- * The ONNX runtime that Pulse Nano and LANCET Guard install on demand, and its process-wide single loader.
- *
- * Install: `installStagedNpmPackages` runs npm with `--ignore-scripts` in a private staging folder beside the target,
- * checks the result, and swaps it into place (the old folder comes back if the swap fails). The pinned versions and
- * the table of platforms with prebuilt `onnxruntime-node` CPU binaries live here too; Hush and Pippen voice use them
- * through `extensions/local-models/local-model.ts`.
- *
- * Load: on Linux (and macOS), `onnxruntime-node` dynamically links against `libonnxruntime.so.1` with
- * versioned symbols tied to its exact minor release (e.g., `VERS_1.30.0` vs `VERS_1.31.1`). If two
- * features (Pulse Nano and LANCET Guard) `dlopen` two different `onnxruntime-node` installs in the
- * same Node.js process, the dynamic linker reuses the first `libonnxruntime.so.1` by SONAME and
- * rejects the second addon with a symbol-version error. Sharing the first loaded `onnxruntime-node`
- * module process-wide prevents that collision completely and avoids loading ONNX Runtime twice.
- */
+// The staged installer of `onnxruntime-node` (Pulse Nano, LANCET Guard, and, through
+// `extensions/local-models/local-model.ts`, Hush and Pippen voice), and its one loader for the whole process. On Linux
+// and macOS two installs loaded into one process collide on the versioned symbols of `libonnxruntime.so.1` (the
+// dynamic linker keeps the first by SONAME and refuses the second addon), so the first one loaded is shared.
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -21,10 +10,6 @@ import { pathToFileURL } from "node:url";
 let shared: Promise<unknown> | undefined;
 let loadedFrom: string | undefined;
 
-/**
- * Load `onnxruntime-node` from `resolvedPath` once per process and return that same module to
- * every subsequent caller (Pulse Nano, LANCET Guard, etc.). Resets cleanly if a load fails.
- */
 export function loadSharedOnnxRuntime(resolvedPath: string): Promise<unknown> {
     if (shared !== undefined) {
         return shared;
@@ -44,28 +29,22 @@ export function loadSharedOnnxRuntime(resolvedPath: string): Promise<unknown> {
     return pending;
 }
 
-/** Path the shared `onnxruntime-node` module was loaded from, if any (for diagnostics and tests). */
 export function sharedOnnxRuntimePath(): string | undefined {
     return loadedFrom;
 }
 
-/** Test-only reset for isolated unit tests. */
 export function resetSharedOnnxRuntimeForTest(): void {
     shared = undefined;
     loadedFrom = undefined;
 }
 
-/** Pinned npm versions of the ONNX runtime packages that Pulse Nano installs on demand. */
+/** Pinned ONNX runtime package versions. */
 export const ONNX_RUNTIME_NODE_VERSION = "1.31.1";
 export const HF_TOKENIZERS_VERSION = "0.1.3";
 
-/** How long one staged `npm install` may run. */
+/** Timeout for one staged `npm install`. */
 const NPM_INSTALL_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * Returns a human-readable reason if this OS/CPU has no prebuilt `onnxruntime-node` CPU binary for
- * `feature`, or `undefined` when its local runtime is supported here.
- */
 export function onnxPlatformUnsupportedReason(
     feature: string,
     platform: NodeJS.Platform = process.platform,
@@ -87,7 +66,6 @@ export function onnxPlatformUnsupportedReason(
 }
 
 export interface StagedNpmInstall {
-    /** The folder the packages end up in. */
     target: string;
     /** The `name` of the staging folder's own `package.json`. */
     packageName: string;
@@ -106,10 +84,7 @@ export interface StagedNpmInstall {
     npmCli?: string;
 }
 
-/**
- * Install pinned npm packages on demand into a private staging directory with `--ignore-scripts`,
- * verify them, and atomically swap the staging directory into place.
- */
+/** Run `npm install --ignore-scripts` in a private staging dir, verify, and swap into `target`. */
 export async function installStagedNpmPackages(options: StagedNpmInstall): Promise<void> {
     const { target, signal } = options;
     const parent = dirname(target);
@@ -214,9 +189,7 @@ export async function installStagedNpmPackages(options: StagedNpmInstall): Promi
         if (retired !== undefined && !existsSync(target)) {
             try {
                 renameSync(retired, target);
-            } catch {
-                // Best-effort rollback.
-            }
+            } catch {}
         }
 
         throw error;
@@ -224,9 +197,7 @@ export async function installStagedNpmPackages(options: StagedNpmInstall): Promi
         if (retired !== undefined && existsSync(retired) && existsSync(target)) {
             try {
                 rmSync(retired, { recursive: true, force: true });
-            } catch {
-                // Best-effort cleanup after successful swap.
-            }
+            } catch {}
         }
     }
 }

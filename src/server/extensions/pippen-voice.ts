@@ -2,10 +2,8 @@
  * Pippen voice: speaks PiP's replies aloud with a small local voice model. Synthesis runs on this server (ONNX Runtime
  * with an 18.2M FP16 Kyutai Pocket TTS and Mimi decoder model, fine-tuned on synthetic Pippen speech — CC-BY-4.0
  * weights derived from Kyutai's ungated `kyutai/pocket-tts-without-voice-cloning` and `kyutai/mimi`, with synthetic
- * training data from VoxCPM2 and Qwen3-TTS, Apache-2.0; no real human voice was recorded or cloned). Set up links
- * Hush's or Pulse Nano's local ONNX runtime into its own folder when present (or installs `onnxruntime-node`) and downloads the model
- * (about 38 MB) from the TannerMidd/pippen-voice release, each file checked against a pinned manifest of SHA-256 sums.
- * Audio stays in memory, and after setup it uses no network.
+ * training data from VoxCPM2 and Qwen3-TTS, Apache-2.0; no real human voice was recorded or cloned). Audio stays in
+ * memory, and after setup it uses no network.
  */
 import {
     copyFileSync,
@@ -39,18 +37,16 @@ import {
 
 export { fetchKeepingHttps, swapIn };
 
-/** The release that hosts `manifest.json` and the files it lists: PI_POCKET_PIPPEN_VOICE_URL names a mirror. */
 export const DEFAULT_MODELS_URL =
     "https://github.com/TannerMidd/pippen-voice/releases/download/v0.1.0";
 
-/** The default release's manifest, pinned: its host is a transport, not a trust root. */
+/** Pinned manifest hash so the release host is only a transport, not a trust root. */
 export const PINNED_MANIFEST = Object.freeze({
     version: "0.1.0",
     bytes: 1424,
     sha256: "5551153dc07bbfc7fea82841c43b3e76493fa1f11a7f0b3400c7749068b14f3d",
 });
 
-/** The model files the engine loads: the manifest must list each with its byte size and SHA-256. */
 export const MODEL_FILES = [
     "text_conditioner_fp16.onnx",
     "lm_main_fp16.onnx",
@@ -63,14 +59,13 @@ export const MODEL_FILES = [
     "bundle.json",
 ] as const;
 
-/** About what the files weigh, for the sheet before the manifest is read. */
+/** Approximate download size shown before reading the manifest. */
 const MODEL_MB = 38;
 const MAX_FILE_BYTES = 256 * 1024 ** 2;
 
-/** Maximum accepted character length for a synthesis request. */
 export const MAX_TEXT_CHARS = 2000;
 const DEFAULT_SAMPLE_RATE = 24_000;
-/** Maximum queued synthesis requests from other users while one synthesis runs. */
+/** Max queued synthesis requests while one runs. */
 const MAX_QUEUED = 4;
 
 function configuredIdleMs(): number {
@@ -87,7 +82,6 @@ function configuredIdleMs(): number {
     return DEFAULT_IDLE_MS;
 }
 
-/** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 export async function readManifest(
     base: string,
     signal: AbortSignal,
@@ -107,10 +101,7 @@ export async function readManifest(
     });
 }
 
-/**
- * Make `to` a copy of the folder tree `from` that does not depend on it: each file is hard-linked, or copied when a link
- * cannot be made (another device), so removing `from` later leaves `to` whole.
- */
+/** Hard-link (or copy across devices) so removing `from` later leaves `to` intact. */
 function linkTree(from: string, to: string): void {
     mkdirSync(to, { recursive: true });
 
@@ -137,8 +128,6 @@ function linkTree(from: string, to: string): void {
         }
     }
 }
-
-// ─── Speech text normalization ───────────────────────────────────────────────
 
 const ONES = [
     "zero",
@@ -442,13 +431,7 @@ function capText(text: string, maxChars: number): string {
     return (cut > maxChars * 0.7 ? slice.slice(0, cut) : slice).trimEnd();
 }
 
-/**
- * Sanitize, cap, and normalize text on the server before synthesis: strips control characters and stray code fences,
- * caps length at `maxChars` (2,000), and expands common numbers, units, versions, URLs, file paths, and code tokens
- * into natural spoken English.
- */
 export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): string {
-    // Strip ASCII control characters (except whitespace) and stray fenced code blocks if called directly.
     let text = String(input ?? "")
         .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
         .replace(/```[\s\S]*?```/g, "a code block")
@@ -465,12 +448,10 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
 
     text = capText(text, maxChars);
 
-    // URLs: speak host cleanly rather than reading raw protocol punctuation.
     text = text.replace(/\bhttps?:\/\/([^\s/]+)[^\s]*/gi, (_match, host: string) =>
         host.replace(/^www\./i, "").replace(/\./g, " dot "),
     );
 
-    // Version numbers like v0.1.0 or 1.31.1.
     text = text.replace(/\b(v)?(\d+\.\d+(?:\.\d+)+)\b/gi, (_match, v: string | undefined, ver) => {
         const parts = String(ver)
             .split(".")
@@ -480,7 +461,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         return v ? `version ${parts}` : parts;
     });
 
-    // File paths containing slashes (e.g. src/server/extensions/hush.ts).
     text = text.replace(/\b[\w.-]+(?:\/[\w.-]+)+\b/g, (path) =>
         path
             .split("/")
@@ -496,19 +476,17 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
             .join(" "),
     );
 
-    // Standalone filenames with known extensions (e.g. manifest.json, index.js).
     text = text.replace(/\b([A-Za-z][\w-]*)\.([A-Za-z]{2,4})\b/g, (match, stem: string, ext) =>
         CODE_EXTENSIONS.has(String(ext).toLowerCase()) ? `${stem} dot ${ext}` : match,
     );
 
-    // ISO dates (e.g. 2026-05-01 -> "May first, twenty twenty-six") before numeric ranges.
+    // ISO dates before numeric ranges.
     text = text.replace(
         /\b(1\d{3}|20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b(?![\d-])/g,
         (_match, year: string, month: string, day: string) =>
             `${MONTHS[Number(month)]} ${ordinalToWords(String(Number(day)))}, ${yearToWords(Number(year))}`,
     );
 
-    // Decades: 1990s -> "nineteen nineties", 2000s -> "two thousands", '90s / "the 80s" -> "nineties" / "the eighties".
     text = text.replace(/\b(1[89]|20)([0-9])0s\b/g, (_match, century: string, tens: string) =>
         decadeToWords(Number(century), Number(tens)),
     );
@@ -521,20 +499,18 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         (_match, lead: string, tens: string) => `${lead}${decadeTailToWords(Number(tens))}`,
     );
 
-    // Clock times: 10:30 -> "ten thirty", 9:05 AM -> "nine oh five AM", 10:00 -> "ten o'clock".
     text = text.replace(
         /(^|[\s(])([01]?\d|2[0-3]):([0-5]\d)(?!:\d|\d)(?:\s*(a\.m\.|p\.m\.|am|pm)(?=$|[\s.,!?;:)\]]))?/gi,
         (_match, lead: string, hh: string, mm: string, meridiem: string | undefined) =>
             `${lead}${timeToWords(Number(hh), Number(mm), meridiem)}`,
     );
 
-    // Issue / PR numbers: #463 -> "number four hundred sixty-three".
     text = text.replace(
         /(^|[\s(])#(\d{1,3}(?:,\d{3})*|\d+)\b/g,
         (_match, lead: string, num: string) => `${lead}number ${integerToWords(num)}`,
     );
 
-    // Code-ish operators (including single `=` -> "equals", after URLs and multi-char operators).
+    // Operators after URLs so query strings do not get rewritten.
     text = text
         .replace(/\s*(?:=>|->)\s*/g, " to ")
         .replace(/\s*!==?\s*/g, " not equal to ")
@@ -544,14 +520,13 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         .replace(/\s*=\s*/g, " equals ")
         .replace(/(\w)\s*&\s*(\w)/g, "$1 and $2");
 
-    // Currency ranges: $10-$20 or $10–$20.
     text = text.replace(
         /(^|[\s(])\$(\d{1,3}(?:,\d{3})*|\d+)(?:-|(?:\s*–\s*))\$(\d{1,3}(?:,\d{3})*|\d+)\b/g,
         (_match, lead: string, a: string, b: string) =>
             `${lead}${integerToWords(a)} to ${integerToWords(b)} dollars`,
     );
 
-    // Numeric ranges: 10-20, 10–20 ms, 10-20%, 1990-1995 (before converting stray en/em dashes into pauses).
+    // Numeric ranges before en/em dashes become pauses.
     text = text.replace(
         /(^|[\s(])(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?:-|(?:\s*–\s*))(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?=$|[\s.,!?;:)\/%]|(?:\s*(?:KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg)\b)|(?:\s+s\b))/g,
         (_match, lead: string, a: string, b: string) => {
@@ -563,10 +538,8 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         },
     );
 
-    // Remaining en-dashes and em-dashes become clean spoken pauses.
     text = text.replace(/\s*[–—]\s*/g, ", ");
 
-    // Currency: $12.50 or $42.
     text = text.replace(
         /(-?)\$(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?\b/g,
         (_match, sign: string, dollars: string, cents: string | undefined) => {
@@ -585,7 +558,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         },
     );
 
-    // Temperatures: 20°C, 72°F, 90°.
     text = text.replace(
         /(^|[\s(])(-?\d+(?:\.\d+)?)\s*°\s*([CF])?\b/g,
         (_match, lead: string, num: string, scale: string | undefined) => {
@@ -600,26 +572,23 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
         },
     );
 
-    // Percentages: 42%, 97.8%.
     text = text.replace(
         /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)%/g,
         (_match, lead: string, num: string) => `${lead}${numberToWords(num)} percent`,
     );
 
-    // Multipliers like 7.9x or 8.2×.
     text = text.replace(
         /(^|[\s(])(\d+(?:\.\d+)?)[x×]\b/g,
         (_match, lead: string, num: string) => `${lead}${numberToWords(num)} times`,
     );
 
-    // Numeric measurements with explicit multi-letter units (36.32 MiB, 80 MB, 35 ms, 24 kHz) — before camelCase.
+    // Multi-letter units before camelCase splitting.
     text = text.replace(
         /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|TiB|kHz|MHz|GHz|KB|MB|GB|TB|Hz|ms|secs?|mins?|hrs?|km|cm|mm|kg|mg)\b/g,
         (_match, lead: string, num: string, unit: string) =>
             `${lead}${numberToWords(num)} ${unitLabel(num, unit)}`,
     );
 
-    // Seconds (`s`): only when separated by a space (e.g. "2.4 s", "30 s") or attached to a decimal (e.g. "0.5s").
     text = text.replace(
         /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s+s\b/g,
         (_match, lead: string, num: string) =>
@@ -631,12 +600,10 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
             `${lead}${numberToWords(num)} ${unitLabel(num, "s")}`,
     );
 
-    // Ordinals: 1st, 2nd, 3rd, 4th, 21st.
     text = text.replace(/\b(\d{1,3}(?:,\d{3})*|\d+)(?:st|nd|rd|th)\b/gi, (_match, num: string) =>
         ordinalToWords(num),
     );
 
-    // snake_case and camelCase identifiers into spoken words (without splitting ALLCAPS acronyms).
     text = text.replace(/\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g, (id) =>
         id.replace(/_+/g, " "),
     );
@@ -651,19 +618,16 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
             .toLowerCase();
     });
 
-    // Standalone 4-digit years (1900–2099, unformatted, not followed by count/measurement nouns).
     text = text.replace(
         /(^|[\s(])(19\d\d|20\d\d)(?=$|[\s.,!?;:)\]])(?!\s+(?:bytes|samples|pixels|px|tokens|lines|files|chars|characters|items|tests|rows|entries|commits|warnings|errors|requests)\b)/gi,
         (_match, lead: string, year: string) => `${lead}${yearToWords(Number(year))}`,
     );
 
-    // Remaining plain integers and decimals.
     text = text.replace(
         /(^|[\s(])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)(?=$|[\s.,!?;:)\]])/g,
         (_match, lead: string, num: string) => `${lead}${numberToWords(num)}`,
     );
 
-    // Clean up stray punctuation and spacing.
     text = text
         .replace(/\s+([.,!?;:])/g, "$1")
         .replace(/\s+/g, " ")
@@ -671,8 +635,6 @@ export function normalizeSpeechText(input: string, maxChars = MAX_TEXT_CHARS): s
 
     return capText(text, maxChars * 2);
 }
-
-// ─── Extension ───────────────────────────────────────────────────────────────
 
 interface SynthJob {
     id: number;
@@ -719,7 +681,6 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
     const modelInstalled = () => MODEL_FILES.every((name) => existsSync(join(model, name)));
     const installed = () => activeRuntime() !== undefined && modelInstalled();
 
-    /** Link a shared runtime into Pippen voice's own folder when its own is missing. Says whether one is there now. */
     const adoptSharedRuntime = (): boolean => {
         if (hasOnnxRuntime(ownRuntime)) {
             return true;
@@ -758,7 +719,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         return hasOnnxRuntime(ownRuntime);
     };
 
-    // An install that loaded from a shared runtime heals here: with no runtime at all, the status asks to set up again.
+    // Heal pre-linking installs that relied on a shared runtime.
     if (modelInstalled()) {
         try {
             adoptSharedRuntime();
@@ -855,9 +816,7 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
 
         try {
             finish();
-        } catch {
-            // Stream already closed or cancelled.
-        }
+        } catch {}
     }
 
     function rest(): void {
@@ -1015,7 +974,6 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
         engine.quit();
     });
 
-    // People who can steer can hear spoken replies; only the owner runs Setup/Remove.
     web.client("pippen-voice", { access: "steer" });
 
     web.route("GET", "status", () => status(), { access: "steer" });
@@ -1154,18 +1112,14 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
 
                             try {
                                 controller.close();
-                            } catch {
-                                // Already closed.
-                            }
+                            } catch {}
                         },
                         onError: (error) => {
                             signal.removeEventListener("abort", onAbort);
 
                             try {
                                 controller.error(error);
-                            } catch {
-                                // Already closed or errored.
-                            }
+                            } catch {}
                         },
                         cancelled: false,
                         started: false,

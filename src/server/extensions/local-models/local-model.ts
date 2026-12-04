@@ -1,7 +1,3 @@
-/**
- * Shared setup, verified model download, atomic folder swap, and JSON-line child engine helpers
- * used by local-model extensions (Hush and Pippen voice).
- */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -24,7 +20,7 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 5;
 
 export const INSTALL_TIMEOUT_MS = 10 * 60_000;
-/** Default idle timeout before unloading an engine child process to reclaim memory. */
+/** Idle timeout before unloading an engine child process. */
 export const DEFAULT_IDLE_MS = 3 * 60_000;
 
 type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
@@ -55,11 +51,7 @@ interface LocalModelStatus {
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
-/**
- * The engine's environment. On Linux, glibc's allocator gets two arenas, not one for each thread, and gives large
- * blocks and free memory at the top of the heap back to the OS past 1 MB: the engine's idle and peak memory are lower,
- * and its output is the same. Other systems ignore these variables, so they get none.
- */
+/** On Linux, cap glibc arenas and trim thresholds at 1 MB to keep engine RSS low. */
 function engineEnv(): NodeJS.ProcessEnv {
     if (process.platform !== "linux") {
         return process.env;
@@ -73,10 +65,7 @@ function engineEnv(): NodeJS.ProcessEnv {
     };
 }
 
-/**
- * Fetch `url` and follow its redirects by hand: no hop may leave HTTPS once on it, nor go to anything but HTTP(S),
- * so an HTTPS release cannot pass through plain HTTP on its way to the file.
- */
+/** Follow redirects manually so an HTTPS download can never downgrade to HTTP or another scheme. */
 export async function fetchKeepingHttps(
     url: string,
     signal: AbortSignal,
@@ -111,7 +100,6 @@ export async function fetchKeepingHttps(
     }
 }
 
-/** Read and check `manifest.json`: against the pin for the default release, and its entries' shape always. */
 export async function readModelManifest(
     base: string,
     signal: AbortSignal,
@@ -172,7 +160,6 @@ export async function readModelManifest(
     return manifest;
 }
 
-/** Download one file into `folder`, and check its size and SHA-256 as it comes. `got` hears each piece's size. */
 async function downloadVerifiedFile(
     base: string,
     name: string,
@@ -208,7 +195,6 @@ async function downloadVerifiedFile(
     }
 }
 
-/** Check whether `dir` has a working `onnxruntime-node` install (and is not a symbolic link). */
 export function hasOnnxRuntime(dir: string): boolean {
     const pkg = join(dir, "package.json");
 
@@ -231,7 +217,6 @@ export function hasOnnxRuntime(dir: string): boolean {
     }
 }
 
-/** Install the pinned `onnxruntime-node` package into `target` through the shared staged npm installer. */
 export async function installOnnxRuntime(options: {
     target: string;
     feature: string;
@@ -254,10 +239,7 @@ export async function installOnnxRuntime(options: {
     });
 }
 
-/**
- * Fill a folder beside `target`, then put it in the place of `target` at once: a setup cut off leaves nothing half done.
- * The old `target` waits aside until the new one is in place, and comes back if the swap fails.
- */
+/** Stage beside `target` and swap atomically; restores the previous folder if replacement fails. */
 export async function swapIn(
     target: string,
     fill: (folder: string) => Promise<void>,
@@ -302,7 +284,6 @@ export async function swapIn(
     }
 }
 
-/** Download every file in `files` into a staging folder, verify each, write `manifest.json`, and swap it into `target`. */
 export async function downloadModelBundle(options: {
     base: string;
     files: readonly string[];
@@ -335,7 +316,7 @@ export async function downloadModelBundle(options: {
                 (bytes) => {
                     done += bytes;
 
-                    // A word to the tabs once a second is enough.
+                    // Throttle progress updates to once per second.
                     if (Date.now() - told > 1000) {
                         told = Date.now();
                         tell();
@@ -352,7 +333,6 @@ export async function downloadModelBundle(options: {
     });
 }
 
-/** Read the installed model's `version` from `<modelDir>/manifest.json`, if present and valid. */
 export function readInstalledVersion(modelDir: string): string | undefined {
     const manifestPath = join(modelDir, "manifest.json");
 
@@ -371,7 +351,6 @@ export function readInstalledVersion(modelDir: string): string | undefined {
     }
 }
 
-/** Build the status payload reported by a local-model extension's `status` route and push updates. */
 export function buildModelStatus(options: {
     unsupportedReason: string | undefined;
     installing: boolean;
@@ -430,25 +409,20 @@ export function buildModelStatus(options: {
 }
 
 interface JsonLineEngineOptions<TReady> {
-    /** Human-readable name used in exit errors, e.g. "The speech engine" or "The voice engine". */
+    /** The engine's name in the error when it exits, such as "The speech engine". */
     engineLabel: string;
-    /** Error message when `start()` is called after `stopSignal` is aborted. */
+    /** The error of `start()` once `stopSignal` is aborted. */
     offMessage: string;
-    /** Error message when `start()` is called with no installed ONNX runtime. */
     missingRuntimeMessage: string;
-    /** Abort signal that shuts the engine down on extension dispose. */
     stopSignal: AbortSignal;
-    /** Path to the `engine.cjs` script. */
     scriptPath: string;
-    /** Resolve the runtime directory on demand, or `undefined` if missing. */
     runtimeDir: () => string | undefined;
-    /** Extra CLI arguments passed after `[scriptPath, runtimeDir]`. */
+    /** What follows `[scriptPath, runtimeDir]` on the command line. */
     args: readonly string[];
-    /** Extract the resolved value from a `{ ready: true, ... }` message. */
     onReady: (message: Record<string, unknown>) => TReady;
-    /** Handle any non-ready/non-fatal JSON message from the engine. */
+    /** Gets each JSON line that is neither `{ ready }` nor `{ fatal }`. */
     onMessage: (message: Record<string, unknown>) => void;
-    /** Called whenever the engine stops (explicitly, on exit, on spawn error, or on stdin error). */
+    /** Called each time the engine stops: asked to, on its exit, on a failed spawn, or on a broken pipe. */
     onQuit: () => void;
 }
 
@@ -459,11 +433,6 @@ interface JsonLineEngine<TReady> {
     quit(): void;
 }
 
-/**
- * Manage a child-process ONNX engine that speaks newline-delimited JSON on stdin and stdout.
- * Handles `{ ready: true }` / `{ fatal }` startup, ignores non-JSON native stdout lines,
- * guards `stdin` against `EPIPE` errors when the child dies mid-write, and calls `onQuit` on teardown.
- */
 export function createJsonLineEngine<TReady>(
     options: JsonLineEngineOptions<TReady>,
 ): JsonLineEngine<TReady> {

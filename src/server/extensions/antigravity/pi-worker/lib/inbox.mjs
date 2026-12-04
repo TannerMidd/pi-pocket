@@ -29,10 +29,6 @@ function senderOf(from) {
     return "Pi";
 }
 
-/**
- * Drain queued `.json` steering envelopes from `<inboxRoot>/<conversationId>/` into its `delivered/` subfolder.
- * Skips `.tmp` files and unreadable or malformed envelopes.
- */
 export function drainInbox(inboxRoot, conversationId) {
     if (
         typeof inboxRoot !== "string" ||
@@ -118,7 +114,6 @@ export function drainInbox(inboxRoot, conversationId) {
     return messages;
 }
 
-/** Format one or more steering messages into the injected prompt text. */
 export function formatSteeringMessage(messages, arrivedAtStop = false) {
     return messages
         .map((item) => {
