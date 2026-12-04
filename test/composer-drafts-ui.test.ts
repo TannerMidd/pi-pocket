@@ -290,3 +290,196 @@ test("a starting tab keeps its answer for the same person only", real, async () 
     );
     assert.equal(await tab.run(`return JSON.stringify(sessionStorage.getItem("shown"))`), null);
 });
+
+test("Mac Option digits switch sessions without taking ordinary text", real, async () => {
+    await chromium.connection.send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        {
+            source: 'Object.defineProperty(navigator, "platform", { value: "MacIntel" })',
+        },
+        tab.session,
+    );
+    await newSession(app);
+    await login(tab, app.config.ownerToken, owner(app).id);
+    await tab.sees(
+        '(await import("/store.js")).workspaceOrder().length === 2',
+        "the session order",
+    );
+    const [first, second] = await tab.run<[number, number]>(`
+        return JSON.stringify((await import("/store.js")).workspaceOrder().map((session) => session.id));
+    `);
+    const opened = (id: number) =>
+        tab.sees(
+            `
+        (await import("/store.js")).store.state.view.conversation?.id === ${id} && ${box} !== null
+    `,
+            `session ${id} open`,
+        );
+    const focused = () => tab.sees(`document.activeElement === ${box}`, "the message box to focus");
+    const text = () => tab.run<string>(`return JSON.stringify(${box}.value)`);
+    const input = (text: string) =>
+        chromium.connection.send("Input.insertText", { text }, tab.session);
+
+    const option = async (digit: number, text: string, modifiers = 1) => {
+        const key = {
+            key: text,
+            code: `Digit${digit}`,
+            modifiers,
+            windowsVirtualKeyCode: 48 + digit,
+            nativeVirtualKeyCode: 48 + digit,
+        };
+
+        await chromium.connection.send(
+            "Input.dispatchKeyEvent",
+            {
+                type: "keyDown",
+                ...key,
+                text,
+                unmodifiedText: String(digit),
+            },
+            tab.session,
+        );
+        await chromium.connection.send(
+            "Input.dispatchKeyEvent",
+            { type: "keyUp", ...key },
+            tab.session,
+        );
+    };
+
+    const frames = () => new Promise<void>((resolve) => setTimeout(resolve, 200));
+
+    // Earlier tests in this file can leave drafts in the shared browser storage.
+    for (const id of [first, second]) {
+        await tab.page.navigate(`${base}/s/${id}`);
+        await opened(id);
+        await type(tab, "");
+        await tab.sees(`${box}.value === ""`, "the test draft cleared");
+    }
+
+    await tab.page.navigate(`${base}/s/${first}`);
+    await opened(first);
+    await focused();
+    assert.equal(await tab.run(`return JSON.stringify(navigator.platform)`), "MacIntel");
+    await input("first draft");
+    await option(9, "ª");
+    await option(1, "⁄", 9);
+    await tab.sees(`${box}.value === "first draftª⁄"`, "ordinary Option text typed");
+
+    for (const key of [
+        { key: "™", code: "Digit2", altKey: true, modifierAltGraph: true },
+        { key: "™", code: "Digit2", altKey: true, isComposing: true },
+        { key: "™", code: "Digit2", altKey: true, keyCode: 229 },
+        { key: "Process", code: "Digit2", altKey: true },
+        // Other Mac layouts type signs with Option digits: Spanish `@`, Italian `«`.
+        { key: "@", code: "Digit2", altKey: true },
+        { key: "«", code: "Digit1", altKey: true },
+        { key: "ArrowDown", code: "ArrowDown", altKey: true },
+    ]) {
+        assert.equal(
+            await tab.run<boolean>(`
+            if (document.activeElement !== ${box}) throw new Error("message box lost focus");
+            return JSON.stringify(${box}.dispatchEvent(new KeyboardEvent("keydown", {
+                bubbles: true, cancelable: true, ...${JSON.stringify(key)}
+            })));
+        `),
+            true,
+            `${key.key} remains available to the box`,
+        );
+    }
+
+    await opened(first);
+    await tab.run(`
+        addEventListener("keydown", (event) => {
+            if (event.code === "Digit2") globalThis.optionPrevented = event.defaultPrevented;
+        });
+        return "null";
+    `);
+    await option(2, "™");
+    assert.equal(
+        await tab.run(`return JSON.stringify(globalThis.optionPrevented)`),
+        true,
+        "Option+2 is prevented",
+    );
+    await opened(second);
+    await focused();
+    assert.equal(await text(), "");
+    await input("second draft");
+    await tab.sees(`${box}.value === "second draft"`, "the second draft typed");
+    await option(1, "¡");
+    await opened(first);
+    await focused();
+    await tab.sees(`${box}.value === "first draftª⁄"`, "the first draft restored");
+    await option(2, "™");
+    await opened(second);
+    await focused();
+    await tab.sees(`${box}.value === "second draft"`, "the second draft restored");
+
+    await tab.page.navigate(`${base}/s/${first}`);
+    await opened(first);
+    await tab.run(`
+        document.body.insertAdjacentHTML("beforeend", '<input id="outside"><button id="button"></button>');
+        document.querySelector("#outside").focus();
+        return "null";
+    `);
+    await option(2, "™");
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.querySelector("#outside").value)`),
+        "™",
+    );
+    await opened(first);
+    await tab.run(`document.querySelector("#button").focus(); return "null"`);
+    await option(2, "™");
+    await opened(second);
+    await focused();
+    await tab.run(`document.querySelector("#button").focus(); return "null"`);
+    await tab.page.press("Alt+ArrowUp");
+    await opened(first);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "Option+arrow keeps its existing focus policy",
+    );
+    await tab.run(`
+        document.querySelector("#button").focus();
+        addEventListener("keydown", () => document.querySelector("#outside").focus(), { once: true });
+        return "null";
+    `);
+    await option(2, "™");
+    await opened(second);
+    await frames();
+    assert.equal(await tab.run(`return JSON.stringify(document.activeElement.id)`), "outside");
+    // Where Option digits type other signs (Italian `«` and `“`), the box stays unfocused, so the next one switches.
+    await tab.run(`document.querySelector("#button").focus(); return "null"`);
+    await option(1, "«");
+    await opened(first);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "another layout's Option digit leaves the box unfocused",
+    );
+    await option(2, "“");
+    await opened(second);
+    // Such a layout can share a sign (British Option+1 is `¡` too): the box still stays unfocused.
+    await option(1, "¡");
+    await opened(first);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "a shared sign on another layout leaves the box unfocused",
+    );
+    await tab.page.setViewport(VIEWPORTS.mobile);
+    await tab.page.navigate(`${base}/s/${first}`);
+    await opened(first);
+    await tab.run(`document.body.tabIndex = -1; document.body.focus(); return "null"`);
+    await option(2, "™");
+    await opened(second);
+    await frames();
+    assert.equal(
+        await tab.run(`return JSON.stringify(document.activeElement === ${box})`),
+        false,
+        "a touch screen does not open its keyboard",
+    );
+});
