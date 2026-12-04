@@ -732,17 +732,26 @@ const FILE_TYPES = new Set(
 
 /**
  * Whether inline code names a file: `src/app.ts`, `./run.sh`, `~/notes.md`, `app.ts:42`, `package.json`. A path with
- * folders needs an extension of some kind; a bare name needs a common one.
+ * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
+ * (`reports/2026/`). A name can hold single spaces (`~/Documents/Q2 review/plan/`, `notes/Site visit.md`), as many
+ * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
+ * with words after it (`/compact keep the plan`) stays code.
  */
 function looksLikePath(text) {
     if (text.length > 300) {
         return false;
     }
 
-    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`.
+    const spaced = text.includes(" ");
+    // A name: no space at its start or end, and never two in a row.
+    const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
+    const line = "(?::\\d+(?:-\\d+)?)?";
+
+    // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`, `~/Documents/Q2 review/`.
     if (
-        /^(?:~|\.{1,2}|)\/[\w@.+-]+(?:\/[\w@.+-]+)*(?::\d+(?:-\d+)?)?$/.test(text) &&
-        text !== "/"
+        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
+        text !== "/" &&
+        (!spaced || text.replace(/\/$/, "").split("/").length > 2)
     ) {
         return true;
     }
@@ -751,10 +760,18 @@ function looksLikePath(text) {
         return true;
     }
 
-    const match =
-        /^((?:[\w@.+-]+\/)*)([\w@+-][\w@.+-]*\.([A-Za-z0-9]{1,10}))(?::\d+(?:-\d+)?)?$/.exec(text);
+    // A folder by its ending `/`, with a folder before it: `reports/Q2 review/plan/`.
+    if (new RegExp(`^${name}(?:\\/${name})+\\/$`).test(text)) {
+        return true;
+    }
 
-    return match !== null && (match[1] !== "" || FILE_TYPES.has(match[3].toLowerCase()));
+    const match = new RegExp(
+        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))${line}$`,
+    ).exec(text);
+
+    return (
+        match !== null && (match[1] !== "" || (!spaced && FILE_TYPES.has(match[3].toLowerCase())))
+    );
 }
 
 /** A local file link, using the same path recognition as inline code. App routes and URL schemes stay links. */
