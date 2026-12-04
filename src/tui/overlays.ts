@@ -135,23 +135,28 @@ const CONTEXT_LABELS: Record<KeyContext, string> = {
     picker: "Session picker",
 };
 
-/** Help overlay generated directly from the key-binding table (`src/tui/keys.ts`). */
+/** Help overlay generated directly from the key-binding table (`src/tui/keys.ts`), context-first with `a` for all keys. */
 export class HelpOverlay implements Component, Focusable {
     focused = false;
     readonly capturesViewportInput = true;
     readonly #onClose: () => void;
     readonly #bindings: readonly KeyBinding[];
     readonly #maxVisibleRows: () => number;
+    readonly #initialContext: KeyContext | undefined;
+    #showAll: boolean;
     #scroll = 0;
 
     constructor(
         onClose: () => void,
         bindings: readonly KeyBinding[] = helpBindings(),
         maxVisibleRows: () => number = () => 20,
+        initialContext?: KeyContext,
     ) {
         this.#onClose = onClose;
         this.#bindings = bindings;
         this.#maxVisibleRows = maxVisibleRows;
+        this.#initialContext = initialContext;
+        this.#showAll = initialContext === undefined;
     }
 
     handleInput(data: string): void {
@@ -165,6 +170,13 @@ export class HelpOverlay implements Component, Focusable {
             if (!repeat) {
                 this.#onClose();
             }
+        } else if (
+            !repeat &&
+            this.#initialContext !== undefined &&
+            (data === "a" || data === "A" || matchesKey(data, "tab"))
+        ) {
+            this.#showAll = !this.#showAll;
+            this.#scroll = 0;
         } else if (matchesKey(data, "down") || data === "j") {
             this.#scroll++;
         } else if (matchesKey(data, "up") || data === "k") {
@@ -181,7 +193,7 @@ export class HelpOverlay implements Component, Focusable {
     render(width: number): readonly string[] {
         const inner = Math.max(16, width - 4);
         const rows: string[] = [];
-        const contexts: KeyContext[] = [
+        const allContexts: KeyContext[] = [
             "session",
             "transcript",
             "waiting",
@@ -189,6 +201,17 @@ export class HelpOverlay implements Component, Focusable {
             "picker",
             "global",
         ];
+        const contexts: KeyContext[] =
+            !this.#showAll && this.#initialContext !== undefined
+                ? this.#initialContext === "global"
+                    ? ["global"]
+                    : [this.#initialContext, "global"]
+                : this.#initialContext !== undefined
+                  ? [
+                        this.#initialContext,
+                        ...allContexts.filter((ctx) => ctx !== this.#initialContext),
+                    ]
+                  : allContexts;
         const keyWidth = Math.min(20, Math.max(10, Math.floor(inner * 0.4)));
 
         for (const context of contexts) {
@@ -224,13 +247,24 @@ export class HelpOverlay implements Component, Focusable {
         this.#scroll = Math.min(this.#scroll, maxScroll);
         const visible = rows.slice(this.#scroll, this.#scroll + maxVisible);
         const scrollInfo = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
+        const toggleHint =
+            this.#initialContext === undefined
+                ? undefined
+                : this.#showAll
+                  ? "a this view"
+                  : "a all keys";
         const footerParts = [
+            ...(toggleHint === undefined ? [] : [toggleHint]),
             "↑↓ scroll",
             "Esc/? close",
             ...(scrollInfo === "" ? [] : [scrollInfo]),
         ];
+        const title =
+            !this.#showAll && this.#initialContext !== undefined
+                ? `Keyboard shortcuts (${CONTEXT_LABELS[this.#initialContext]})`
+                : "Keyboard shortcuts";
 
-        return frameBox("Keyboard shortcuts", visible, width, footerParts);
+        return frameBox(title, visible, width, footerParts);
     }
 }
 

@@ -4,7 +4,7 @@
  */
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
-import { footerHints, type KeyContext, type KeyOverrides } from "./keys.ts";
+import { effectiveActionHint, footerHints, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { LiveState } from "./live.ts";
 import { safeHyperlink, sanitizeLine } from "./sanitize.ts";
 import { sessionLink } from "./state.ts";
@@ -15,6 +15,10 @@ export interface StatusStripOptions {
     backgroundCount?: number;
     shellCount?: number;
     subagentCount?: number;
+    otherWaitingCount?: number;
+    cardFocused?: boolean;
+    replacedWaitNotice?: string;
+    sessionsKey?: string;
     typingText?: string;
     peopleCount?: number;
     scrolledUp?: boolean;
@@ -50,20 +54,40 @@ export function formatStatusStrip(
 
     const segments: string[] = [];
 
-    // 1. Run state (highest priority).
+    // 1. Run state / calm waiting banner (highest priority, never covers header or transcript).
     const waiting = view.approvals[0];
 
-    if (state.connection === "closed") {
+    if (state.signIn) {
+        segments.push(t.danger("✗ sign in again (r retry)"));
+    } else if (state.connection === "closed") {
         segments.push(t.danger("● reconnecting…"));
     } else if (waiting !== undefined) {
-        const count = view.approvals.length;
-        const suffix = count > 1 ? ` (${count})` : "";
+        if (options.replacedWaitNotice !== undefined && options.replacedWaitNotice !== "") {
+            segments.push(
+                t.warning(`! ${sanitizeLine(options.replacedWaitNotice)}`) +
+                    (options.cardFocused === true ? "" : ` ${t.bold("· Tab")}`),
+            );
+        } else {
+            const count = view.approvals.length;
+            const allQuestions = view.approvals.every((each) => each.form !== undefined);
+            const allApprovals = view.approvals.every((each) => each.form === undefined);
+            const noun = allQuestions
+                ? count === 1
+                    ? "question"
+                    : "questions"
+                : allApprovals
+                  ? count === 1
+                      ? "approval"
+                      : "approvals"
+                  : "waiting";
+            const label = noun === "waiting" ? `${count} waiting` : `${count} ${noun} waiting`;
+            const nextAction = options.cardFocused === true ? "" : ` ${t.bold("· Tab")}`;
 
-        segments.push(
-            waiting.form === undefined
-                ? t.warning(`! approval waiting${suffix}`)
-                : t.magenta(`? question waiting${suffix}`),
-        );
+            segments.push(
+                (waiting.form === undefined ? t.warning(`! ${label}`) : t.magenta(`? ${label}`)) +
+                    nextAction,
+            );
+        }
     } else if (view.live.limit !== undefined) {
         segments.push(t.warning(`◐ ${sanitizeLine(view.live.limit.provider)} limit`));
     } else if (view.live.generation?.retry !== undefined) {
@@ -75,6 +99,17 @@ export function formatStatusStrip(
         segments.push(t.accent(`${spinnerFrame(options.tick)} ${verb}`));
     } else {
         segments.push(t.success("● ready"));
+    }
+
+    if ((options.otherWaitingCount ?? 0) > 0) {
+        const n = options.otherWaitingCount!;
+        const key = options.sessionsKey ?? "Ctrl+O";
+        const otherText =
+            width < 58
+                ? `${n} other wait · ${key}`
+                : `${n} other session${n === 1 ? "" : "s"} wait${n === 1 ? "s" : ""} · ${key}`;
+
+        segments.push(t.warning(otherText));
     }
 
     if (options.scrolledUp === true) {
@@ -172,6 +207,7 @@ export function formatFooter(
     context: Exclude<KeyContext, "global">,
     options: {
         busy?: boolean;
+        connectionState?: "open" | "connecting" | "closed" | "signIn";
         webUrl?: string;
         width: number;
         activeTheme?: TuiTheme;
@@ -185,6 +221,21 @@ export function formatFooter(
         cleanWebUrl === "" ? "" : t.muted(`web: ${safeHyperlink(cleanWebUrl, cleanWebUrl)}`);
     const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
     const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
+    const conn = options.connectionState ?? "open";
+
+    // Calmer design: while reconnecting or signed out, never advertise `Esc stop`; show the connection's next action.
+    if (context !== "picker" && conn !== "open") {
+        const sessionsKey = effectiveActionHint("sessions", options.keyOverrides) ?? "Ctrl+O";
+        const parts = [
+            conn === "signIn" ? `${t.bold("r")} retry sign-in` : `${t.bold("r")} reconnect`,
+            `${t.bold(sessionsKey)} sessions`,
+            `${t.bold("?")} help`,
+        ];
+        const hints = fitSegments(parts, t.faint(" · "), hintBudget);
+
+        return showLink ? spread(` ${hints}`, `${webLink} `, options.width) : ` ${hints}`;
+    }
+
     // Finding 35: use default terminal foreground for critical footer key/label text so contrast holds on dark & light.
     const hints = footerHints(context, {
         busy: options.busy === true,
@@ -216,7 +267,8 @@ export class StatusBar implements Component {
             cardRights?: { canAllow: boolean; canDecline: boolean };
         } = {},
     ): void {
-        const busy = state.view?.live.busy === true;
+        const connectionState = state.signIn ? "signIn" : state.connection;
+        const busy = connectionState === "open" && state.view?.live.busy === true;
         const webUrl =
             context !== "picker" && state.session !== undefined
                 ? sessionLink(base, state.session)
@@ -225,6 +277,7 @@ export class StatusBar implements Component {
         this.#line.draw = (width) =>
             formatFooter(context, {
                 busy,
+                connectionState,
                 ...(webUrl === undefined ? {} : { webUrl }),
                 width,
                 ...(options.keyOverrides === undefined

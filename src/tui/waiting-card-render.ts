@@ -102,18 +102,6 @@ export function renderWaitingCard(options: {
 
         if (isPending) {
             add(theme.warning("Submitting decision…"));
-        } else if (!focused) {
-            add(theme.muted("Tab to review"));
-        } else if (rights.canAllow && rights.canDecline) {
-            add(
-                `${theme.success(theme.bold("y"))} ${theme.muted("allow")} · ${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`,
-            );
-        } else if (rights.canDecline) {
-            add(
-                `${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`,
-            );
-        } else {
-            add(theme.muted("Read-only · Esc composer"));
         }
 
         return ["", ...lines];
@@ -138,15 +126,9 @@ export function renderWaitingCard(options: {
             add(theme.muted(rights.notice));
         }
 
-        add(
-            isPending
-                ? theme.warning("Submitting…")
-                : !focused
-                  ? theme.muted("Tab to review")
-                  : rights.canDecline
-                    ? `${theme.danger(theme.bold("n"))} ${theme.muted("decline")} · ${theme.muted("Esc composer")}`
-                    : theme.muted("Read-only · Esc composer"),
-        );
+        if (isPending) {
+            add(theme.warning("Submitting…"));
+        }
 
         return ["", ...lines];
     }
@@ -193,15 +175,9 @@ export function renderWaitingCard(options: {
         }
     }
 
-    add(
-        isPending
-            ? theme.warning("Submitting answer…")
-            : focused
-              ? theme.muted(
-                    `${field?.multiple === true ? "Space mark · " : ""}Enter ${fieldIndex + 1 < fields.length ? "next" : "send"} · Ctrl+D decline · Esc back`,
-                )
-              : theme.muted("Tab to review & answer"),
-    );
+    if (isPending) {
+        add(theme.warning("Submitting answer…"));
+    }
 
     return ["", ...lines];
 }

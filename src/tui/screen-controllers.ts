@@ -7,7 +7,7 @@ import { ScreenActions } from "./actions.ts";
 import type { Clock } from "./clock.ts";
 import { PocketAutocompleteProvider } from "./commands.ts";
 import { Composer } from "./composer.ts";
-import type { KeyOverrides } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
@@ -31,6 +31,7 @@ export interface ScreenControllerDeps {
     nextCopyGeneration(): number;
     isCopyGenerationCurrent(gen: number): boolean;
     getMode(): ScreenMode;
+    getHelpContext(): KeyContext;
     getFocusGeneration(): number;
     bumpFocusGeneration(): void;
     draftKey(sessionId: number): string;
@@ -102,6 +103,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         composer,
         localCwd: deps.localCwd,
         ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
+        getHelpContext: () => deps.getHelpContext(),
         draftKey: (id) => deps.draftKey(id),
         focusComposer: () => {
             if (!overlays.open) {

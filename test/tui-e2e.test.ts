@@ -705,7 +705,7 @@ test("finding 24: Escape dismisses autocomplete without stopping busy Pi, and Ta
         h.feed("\t"); // composer -> card
         const onCard = await h.flush();
 
-        assert.match(onCard.text, /y allow/, "first Tab focuses waiting card");
+        assert.match(onCard.text, /y\/n allow\/deny/, "first Tab focuses waiting card");
 
         h.feed("\t"); // card -> transcript
         const onTranscript = await h.flush();

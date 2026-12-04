@@ -104,6 +104,7 @@ export class IndentedStrip implements Component {
 export function buildComposerStripItems(options: {
     attachments: readonly UploadedAttachment[];
     busy: boolean;
+    waiting?: boolean;
     sendMode: SendMode;
     sending?: boolean;
     pendingUploads?: readonly PendingUpload[];
@@ -205,7 +206,8 @@ export function buildComposerStripItems(options: {
         });
     }
 
-    if (options.busy) {
+    // Hide the busy send-mode strip while a waiting approval/question banner is active (calmer design).
+    if (options.busy && options.waiting !== true) {
         const label =
             options.sendMode === "steer"
                 ? theme.warning("steer")

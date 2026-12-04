@@ -64,6 +64,7 @@ export class Composer {
     #activeKey = DEFAULT_DRAFT_KEY;
     #activeSlot: SessionDraftSlot;
     #busy = false;
+    #waiting = false;
     #submitAllowed = false;
     #runningShells: RunningShellBadge[] = [];
     #suppressRevision = false;
@@ -317,6 +318,16 @@ export class Composer {
         this.#refreshChips();
     }
 
+    /** Track whether a waiting approval/question card is currently displayed (suppresses duplicate mode strip). */
+    setWaiting(waiting: boolean): void {
+        if (this.#waiting === waiting) {
+            return;
+        }
+
+        this.#waiting = waiting;
+        this.#refreshChips();
+    }
+
     isSending(key: string = this.#activeKey): boolean {
         return this.#getOrCreateSlot(key).sending;
     }
@@ -560,6 +571,7 @@ export class Composer {
         this.chips.items = buildComposerStripItems({
             attachments: slot.attachments,
             busy: this.#busy,
+            waiting: this.#waiting,
             sendMode: slot.sendMode,
             sending: slot.sending,
             pendingUploads: slot.pendingUploads,

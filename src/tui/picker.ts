@@ -372,7 +372,7 @@ export class Picker implements Component, Focusable {
             ? `  ${theme.accent("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? theme.inverse(" ") : ""}`
             : this.filter !== ""
               ? `  ${theme.muted("Filter:")} ${sanitizeLine(this.filter)}`
-              : `  ${theme.muted("Filter:")} ${theme.faint("/ search · m menu")}`;
+              : `  ${theme.muted("/ filter")}`;
         const lines = ["", spread(filterLine, `${tabs} `, width), ""];
 
         if (!this.loaded) {

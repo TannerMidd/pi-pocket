@@ -36,11 +36,16 @@ export function windowTitle(mode: ScreenMode, state: LiveState): string {
     return `π Session #${state.session ?? ""}`;
 }
 
-/** Derive status-strip counts and typing text from live state. */
+/** Derive status-strip counts, other-session waits, and typing text from live state. */
 export function deriveStatusStripOptions(
     state: LiveState,
     tick: number,
     scrolledUp = false,
+    extra: {
+        cardFocused?: boolean;
+        replacedWaitNotice?: string;
+        sessionsKey?: string;
+    } = {},
 ): StatusStripOptions {
     const summary = state.sessions.find((session) => session.id === state.session);
     const backgroundCount = summary?.background ?? 0;
@@ -50,6 +55,10 @@ export function deriveStatusStripOptions(
             : state.runningShells.filter((each) => each.sessionId === state.session).length;
     const subagentCount = (state.view?.subagents ?? []).filter(
         (agent) => agent.busy || agent.waiting === true || agent.reporting === true,
+    ).length;
+    const otherWaitingCount = state.sessions.filter(
+        (session) =>
+            session.id !== state.session && session.archived !== true && session.waiting === true,
     ).length;
     const othersTyping = state.presence
         .filter((person) => person.id !== state.me?.id && person.typing !== undefined)
@@ -64,8 +73,14 @@ export function deriveStatusStripOptions(
         backgroundCount,
         shellCount,
         subagentCount,
+        otherWaitingCount,
         peopleCount,
         scrolledUp,
+        ...(extra.cardFocused === undefined ? {} : { cardFocused: extra.cardFocused }),
+        ...(extra.replacedWaitNotice === undefined
+            ? {}
+            : { replacedWaitNotice: extra.replacedWaitNotice }),
+        ...(extra.sessionsKey === undefined ? {} : { sessionsKey: extra.sessionsKey }),
         ...(typingText === undefined ? {} : { typingText }),
     };
 }

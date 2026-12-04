@@ -72,6 +72,7 @@ export interface KeyRouteContext {
     hasTranscriptSelection: boolean;
     busy: boolean;
     signIn?: boolean;
+    disconnected?: boolean;
     keyOverrides?: KeyOverrides;
 
     markSeen(): void;
@@ -259,9 +260,9 @@ export function routeScreenKey(
         return undefined;
     }
 
-    // Finding 18: after a 401 sign-in failure, `r` reloads credentials and retries when not typing.
+    // Finding 18 & calmer design: after 401 sign-in failure or lost connection, `r` retries when not typing.
     if (
-        ctx.signIn === true &&
+        (ctx.signIn === true || ctx.disconnected === true) &&
         data === "r" &&
         canTriggerQuestionHelp(
             ctx.mode,

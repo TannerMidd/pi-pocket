@@ -143,11 +143,17 @@ export function buildScreenKeyContext(deps: ScreenKeyContextDeps): KeyRouteConte
         hasTranscriptSelection: deps.transcript.selectedIndex !== -1,
         busy: deps.live.state.view?.live.busy === true,
         signIn: deps.live.state.signIn,
+        disconnected: deps.live.state.connection === "closed",
         ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
         markSeen: () => deps.rex.markSeen(deps.mode, deps.live.state),
         reconnect: () => {
-            deps.flash("Retrying sign-in…");
-            deps.live.reconnect({ reloadCredentials: true });
+            if (deps.live.state.signIn) {
+                deps.flash("Retrying sign-in…");
+                deps.live.reconnect({ reloadCredentials: true });
+            } else {
+                deps.flash("Reconnecting…");
+                deps.live.reconnect();
+            }
         },
         closeTopOverlay: () => deps.overlays.closeTop(),
         clearComposer: () => {

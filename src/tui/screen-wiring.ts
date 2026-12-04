@@ -165,7 +165,17 @@ export function wireScreenComponents(deps: ScreenWiringDeps): void {
 
     tui.addInputListener((data) => deps.handleKey(data));
     live.onChange = () => deps.onLiveChange();
-    live.onNotice = (text) => tui.flash(sanitizeLine(text));
+
+    // Calmer design: suppress floating top-right waiting notices (status line summarizes waits calmly).
+    live.onNotice = (text) => {
+        const clean = sanitizeLine(text);
+
+        if (/\b(approval|question)\s+waiting\b/i.test(clean)) {
+            return;
+        }
+
+        tui.flash(clean);
+    };
 }
 
 export interface SessionViewSyncDeps {
@@ -184,11 +194,15 @@ export interface SessionViewSyncDeps {
 }
 
 /** Sync transcript, scroll restore, composer strips/history, and approval focus for the active session view. */
-export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefined {
+export function syncSessionViewState(deps: SessionViewSyncDeps): {
+    cardFor: string | undefined;
+    replacedWaitNotice: string | undefined;
+} {
     const { tui, overlays, live, transcript, scroll, composer, card, sessions } = deps;
     const state = live.state;
     const view = state.view;
     let cardFor = deps.cardFor;
+    let replacedWaitNotice: string | undefined;
 
     transcript.empty =
         state.missing !== undefined
@@ -225,7 +239,10 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefi
         }
     }
 
+    const approvals = view?.approvals ?? [];
+
     composer.setBusy(view?.live.busy === true);
+    composer.setWaiting(approvals.length > 0);
     composer.setRunningShells(live.runningShellsFor(view?.id));
     composer.setQueue(view?.inbox ?? [], view?.held ?? []);
 
@@ -239,7 +256,6 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefi
         }
     }
 
-    const approvals = view?.approvals ?? [];
     const prevCardId = card.approval?.id;
     const cardWasFocused = !overlays.open && tui.getFocusedComponent() === card;
 
@@ -255,13 +271,16 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefi
         cardFor = waiting?.id;
 
         if (waiting !== undefined) {
-            tui.flash(formatApprovalNotice(waiting, approvals.length, true));
+            // Surface replacement notice quietly in the status line rather than a top-right flash over the header.
+            replacedWaitNotice = formatApprovalNotice(waiting, approvals.length, true).replace(
+                /\s*\(Tab to (?:review|answer)\)$/,
+                "",
+            );
         }
 
         deps.updateFooter();
     } else if (waiting !== undefined && waiting.id !== cardFor) {
         cardFor = waiting.id;
-        tui.flash(formatApprovalNotice(waiting, approvals.length, false));
     } else if (waiting === undefined) {
         cardFor = undefined;
 
@@ -273,7 +292,7 @@ export function syncSessionViewState(deps: SessionViewSyncDeps): string | undefi
 
     deps.updateFooter();
 
-    return cardFor;
+    return { cardFor, replacedWaitNotice };
 }
 
 /** Clear all person-scoped drafts, overlays, approvals, transcript rows, and caches on identity change. */

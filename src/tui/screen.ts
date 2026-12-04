@@ -9,7 +9,7 @@ import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import type { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import type { FocusTarget } from "./key-router.ts";
-import type { KeyContext, KeyOverrides } from "./keys.ts";
+import { effectiveActionHint, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { OverlayManager } from "./overlays.ts";
@@ -101,6 +101,7 @@ export class Screen {
     #mode: ScreenMode = "picker";
     #previousSession: number | undefined;
     #cardFor: string | undefined;
+    #replacedWaitNotice: string | undefined;
     #focusGeneration = 0;
     #copyGeneration = 0;
     #lastPersonId = "";
@@ -217,6 +218,7 @@ export class Screen {
             nextCopyGeneration: () => ++this.#copyGeneration,
             isCopyGenerationCurrent: (gen) => this.#copyGeneration === gen,
             getMode: () => this.#mode,
+            getHelpContext: () => this.#focusContext(),
             getFocusGeneration: () => this.#focusGeneration,
             bumpFocusGeneration: () => {
                 this.#focusGeneration++;
@@ -311,6 +313,7 @@ export class Screen {
             this.#card.clearSecrets();
             this.#card.showAll([]);
             this.#cardFor = undefined;
+            this.#replacedWaitNotice = undefined;
             this.#transcript.resetSessionState();
             this.#rex.reportResume(id);
         }
@@ -344,6 +347,7 @@ export class Screen {
         this.#card.clearSecrets();
         this.#card.showAll([]);
         this.#cardFor = undefined;
+        this.#replacedWaitNotice = undefined;
         this.#picker.resetSelection();
 
         this.#live.open(undefined);
@@ -390,9 +394,17 @@ export class Screen {
     }
 
     #refreshStatusStrip(): void {
+        const sessionsKey = effectiveActionHint("sessions", this.#options.keyOverrides);
+
         this.#statusStrip.update(
             this.#live.state,
-            deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp()),
+            deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp(), {
+                cardFocused: this.#currentFocus() === "card",
+                ...(this.#replacedWaitNotice === undefined
+                    ? {}
+                    : { replacedWaitNotice: this.#replacedWaitNotice }),
+                ...(sessionsKey === undefined ? {} : { sessionsKey }),
+            }),
         );
     }
 
@@ -496,6 +508,11 @@ export class Screen {
                 }
 
                 this.#focusGeneration++;
+
+                if (next.target === "card") {
+                    this.#replacedWaitNotice = undefined;
+                }
+
                 this.tui.setFocus(
                     next.target === "card"
                         ? this.#card
@@ -503,6 +520,7 @@ export class Screen {
                           ? this.#transcript
                           : this.#composer.editor,
                 );
+                this.#refreshStatusStrip();
                 this.#updateFooter();
                 this.tui.requestRender();
             },
@@ -545,6 +563,7 @@ export class Screen {
 
     #resetSensitiveSurfacesForIdentityChange(): void {
         this.#cardFor = undefined;
+        this.#replacedWaitNotice = undefined;
         this.#pendingAnchor = undefined;
         this.#focusGeneration++;
         resetScreenForIdentityChange({
@@ -613,6 +632,7 @@ export class Screen {
             this.#picker.loaded = state.sessionsLoaded;
         } else {
             this.#syncSessionView();
+            this.#refreshStatusStrip();
         }
 
         this.#syncSpinner();
@@ -621,7 +641,7 @@ export class Screen {
     }
 
     #syncSessionView(): void {
-        this.#cardFor = syncSessionViewState({
+        const result = syncSessionViewState({
             tui: this.tui,
             overlays: this.overlays,
             live: this.#live,
@@ -635,6 +655,14 @@ export class Screen {
             draftKey: (id) => this.#draftKey(id),
             updateFooter: () => this.#updateFooter(),
         });
+
+        this.#cardFor = result.cardFor;
+
+        if (result.replacedWaitNotice !== undefined) {
+            this.#replacedWaitNotice = result.replacedWaitNotice;
+        } else if (result.cardFor === undefined) {
+            this.#replacedWaitNotice = undefined;
+        }
     }
 
     /** Stop drawing: the terminal is the shell's again. */
