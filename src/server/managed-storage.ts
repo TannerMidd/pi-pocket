@@ -197,6 +197,7 @@ export class ManagedStorage {
     root(store: ManagedStore, requirePersistent = false): string {
         this.#verifyData(requirePersistent);
         const path = join(this.canonicalDataDir, store);
+
         if (!this.#matches(path, identity(path, this.#births, requirePersistent))) {
             throw refused();
         }

@@ -1,14 +1,6 @@
 /** The server issues upload descriptors. Only a placed input's references can pass on to a fork. */
 import { createHash, randomUUID } from "node:crypto";
-import {
-    constants,
-    copyFileSync,
-    linkSync,
-    lstatSync,
-    realpathSync,
-    rmSync,
-    unlinkSync,
-} from "node:fs";
+import { constants, copyFileSync, linkSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
