@@ -40,7 +40,7 @@ export interface ViewportWindow {
  * post-layout reading anchors after `ScrollView.updateLayout` updates its content height (finding 17).
  */
 export class PagingScrollView extends ScrollView {
-    onScrollUp?: () => void;
+    onScrollUp?: (userInitiated: boolean) => void;
     onAfterLayout?: () => void;
     #scrollSeq = 0;
 
@@ -58,7 +58,7 @@ export class PagingScrollView extends ScrollView {
         const result = super.scrollBy(lines);
 
         if (lines < 0) {
-            this.onScrollUp?.();
+            this.onScrollUp?.(true);
         }
 
         return result;
@@ -67,7 +67,7 @@ export class PagingScrollView extends ScrollView {
     override scrollToStart(): void {
         this.#scrollSeq++;
         super.scrollToStart();
-        this.onScrollUp?.();
+        this.onScrollUp?.(true);
     }
 
     override scrollToEnd(): void {
@@ -80,7 +80,7 @@ export class PagingScrollView extends ScrollView {
         super.scrollTo(scrollTop, options);
 
         if (scrollTop <= 6 && !this.isFollowingEnd) {
-            this.onScrollUp?.();
+            this.onScrollUp?.(true);
         }
     }
 
@@ -93,7 +93,7 @@ export class PagingScrollView extends ScrollView {
         this.onAfterLayout?.();
 
         if (!this.isFollowingEnd && this.scrollTop <= 6) {
-            this.onScrollUp?.();
+            this.onScrollUp?.(false);
         }
     }
 }

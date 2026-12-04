@@ -31,12 +31,22 @@ export function credentialsFile(env: NodeJS.ProcessEnv = process.env): string {
     return join(config, "pocket-tui", "credentials.json");
 }
 
+/** Non-secret profile file beside `credentials.json` for per-origin settings such as explicit HTTP consent (finding 45). */
+export function profileFile(env: NodeJS.ProcessEnv = process.env): string {
+    const config = env.XDG_CONFIG_HOME || join(homedir(), ".config");
+
+    return join(config, "pocket-tui", "profile.json");
+}
+
 /** The form a server takes as a key: its origin, so `http://host:8899/` and `http://host:8899` are one. */
 export function serverKey(url: string): string {
     return new URL(url).origin;
 }
 
 type Saved = { servers: Record<string, { token: string; savedAt: number }>; last?: string };
+type ProfileData = {
+    insecureHttpOrigins?: Record<string, { allowedAt: number }>;
+};
 
 /** Verify that `dir` is a private, non-symlink directory owned by the current user (POSIX). */
 function verifyPrivateDir(dir: string): void {
@@ -200,6 +210,150 @@ export function forgetToken(url: string, file = credentialsFile()): boolean {
     }
 
     write(file, data);
+
+    return true;
+}
+
+function readProfile(file: string): ProfileData {
+    if (!existsSync(file)) {
+        return {};
+    }
+
+    const dir = dirname(file);
+
+    verifyPrivateDir(dir);
+    verifyPrivateFile(file);
+
+    try {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<ProfileData>;
+
+        return {
+            ...(parsed.insecureHttpOrigins !== undefined &&
+            typeof parsed.insecureHttpOrigins === "object" &&
+            !Array.isArray(parsed.insecureHttpOrigins)
+                ? { insecureHttpOrigins: parsed.insecureHttpOrigins }
+                : {}),
+        };
+    } catch {
+        return {};
+    }
+}
+
+function writeProfile(file: string, data: ProfileData): void {
+    const dir = dirname(file);
+
+    if (!existsSync(dir)) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+
+    verifyPrivateDir(dir);
+
+    if (existsSync(file)) {
+        verifyPrivateFile(file);
+    }
+
+    const temporary = join(dir, `.profile.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    const payload = `${JSON.stringify(data, null, 4)}\n`;
+    const flags =
+        constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+    let fd: number | undefined;
+
+    try {
+        fd = openSync(temporary, flags, 0o600);
+        writeFileSync(fd, payload, "utf8");
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = undefined;
+        renameSync(temporary, file);
+    } catch (error) {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close.
+            }
+        }
+
+        try {
+            unlinkSync(temporary);
+        } catch {
+            // Best-effort temp cleanup.
+        }
+
+        throw error;
+    }
+}
+
+/**
+ * Whether explicit `--allow-insecure-http` consent was stored for `url`'s canonical origin in the non-secret
+ * profile (finding 45: enables Rex resume of an explicitly consented HTTP origin without weakening the default
+ * for any other origin or putting secrets in OSC 7577).
+ */
+export function isInsecureHttpAllowedForOrigin(url: string, file = profileFile()): boolean {
+    let key: string;
+
+    try {
+        const parsed = new URL(url);
+
+        if (parsed.protocol !== "http:") {
+            return false;
+        }
+
+        key = parsed.origin;
+    } catch {
+        return false;
+    }
+
+    try {
+        return readProfile(file).insecureHttpOrigins?.[key] !== undefined;
+    } catch {
+        return false;
+    }
+}
+
+/** Record explicit `--allow-insecure-http` consent strictly for `url`'s canonical origin in the non-secret profile. */
+export function allowInsecureHttpForOrigin(url: string, file = profileFile()): void {
+    const parsed = new URL(url);
+
+    if (parsed.protocol !== "http:") {
+        return;
+    }
+
+    const data = readProfile(file);
+    const origins = { ...(data.insecureHttpOrigins ?? {}) };
+
+    origins[parsed.origin] = { allowedAt: Date.now() };
+    writeProfile(file, { ...data, insecureHttpOrigins: origins });
+}
+
+/** Remove stored insecure-HTTP consent for `url`'s canonical origin (called on logout). */
+export function forgetInsecureHttpForOrigin(url: string, file = profileFile()): boolean {
+    let key: string;
+
+    try {
+        key = serverKey(url);
+    } catch {
+        return false;
+    }
+
+    if (!existsSync(file)) {
+        return false;
+    }
+
+    const data = readProfile(file);
+
+    if (data.insecureHttpOrigins?.[key] === undefined) {
+        return false;
+    }
+
+    const origins = { ...data.insecureHttpOrigins };
+
+    delete origins[key];
+    writeProfile(file, { ...data, insecureHttpOrigins: origins });
 
     return true;
 }

@@ -211,8 +211,11 @@ export class SessionController {
     #filesCache:
         { session: number; cwd: string; version: string; at: number; files: string[] } | undefined;
     #loadingEarlierSession: number | undefined;
+    /** Finding 43: latch failed or no-progress page loads until explicit new user scroll/key input. */
+    #latchedPage: { sessionId: number; before: number; reason: "error" | "empty" } | undefined;
     #lastTypingSent = 0;
     #typingActive = false;
+    #typingSession: number | undefined;
 
     constructor(live: Live, hooks: SessionControllerHooks, clock: Clock = systemClock) {
         this.#live = live;
@@ -227,7 +230,22 @@ export class SessionController {
         this.#promptsCache = undefined;
         this.#filesCache = undefined;
         this.#loadingEarlierSession = undefined;
+        this.#latchedPage = undefined;
         this.#typingActive = false;
+        this.#typingSession = undefined;
+        this.#lastTypingSent = 0;
+    }
+
+    /** Clear any outgoing typing indicator on session or mode change (finding 44). */
+    clearTyping(): void {
+        if (this.#typingActive && this.#typingSession !== undefined) {
+            const prev = this.#typingSession;
+
+            void this.#live.client.setTyping(prev, null).catch(() => {});
+        }
+
+        this.#typingActive = false;
+        this.#typingSession = undefined;
         this.#lastTypingSent = 0;
     }
 
@@ -256,8 +274,10 @@ export class SessionController {
         const sameSession = this.#live.state.session === id && this.#live.state.view?.id === id;
 
         if (!sameSession) {
+            this.clearTyping();
             this.#promptsCache = undefined;
             this.#filesCache = undefined;
+            this.#latchedPage = undefined;
             const saved = this.#scrollPositions.get(id);
 
             this.#pendingScrollRestore =
@@ -410,7 +430,11 @@ export class SessionController {
     }
 
     /** Load the next page of earlier entries when scrolled near the top of a long session. */
-    maybeLoadEarlier(): void {
+    maybeLoadEarlier(userInitiated = false): void {
+        if (userInitiated) {
+            this.#latchedPage = undefined;
+        }
+
         const view = this.#live.state.view;
         const scroll = this.#hooks.getScrollState();
         const before = shouldLoadEarlier(
@@ -422,6 +446,16 @@ export class SessionController {
         );
 
         if (before === undefined || view === undefined) {
+            return;
+        }
+
+        // Finding 43: never auto-retry a failed or no-progress page on layout passes; wait for new user input.
+        if (
+            !userInitiated &&
+            this.#latchedPage !== undefined &&
+            this.#latchedPage.sessionId === view.id &&
+            this.#latchedPage.before === before
+        ) {
             return;
         }
 
@@ -447,27 +481,45 @@ export class SessionController {
                 return;
             }
 
-            if (earlier.length > 0) {
-                this.#live.state.view = mergeEarlierEntries(view, earlier);
-                this.#hooks.onViewMutated();
+            if (earlier.length === 0) {
+                // Finding 43: guard against empty successful pages causing repeated layout-driven loads.
+                this.#latchedPage = { sessionId, before, reason: "empty" };
 
-                // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
-                // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
-                if (this.#hooks.getScrollSeq() === prevScrollSeq) {
-                    if (anchor !== undefined) {
-                        this.#hooks.schedulePostLayoutAnchor(anchor, prevScrollSeq);
-                    } else {
-                        const nextLines = this.#hooks.renderTranscriptLines();
-                        const delta = Math.max(0, nextLines - prevLines);
-
-                        this.#hooks.anchorScroll(prevTop + delta);
-                    }
-                }
-
-                this.#hooks.requestRender();
+                return;
             }
+
+            const prevStart = loadedFrom(view);
+            const merged = mergeEarlierEntries(view, earlier);
+            const nextStart = loadedFrom(merged);
+
+            if (nextStart >= prevStart) {
+                // Finding 43: guard against no-progress responses causing unbounded layout retries.
+                this.#latchedPage = { sessionId, before, reason: "empty" };
+
+                return;
+            }
+
+            this.#latchedPage = undefined;
+            this.#live.state.view = merged;
+            this.#hooks.onViewMutated();
+
+            // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
+            // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
+            if (this.#hooks.getScrollSeq() === prevScrollSeq) {
+                if (anchor !== undefined) {
+                    this.#hooks.schedulePostLayoutAnchor(anchor, prevScrollSeq);
+                } else {
+                    const nextLines = this.#hooks.renderTranscriptLines();
+                    const delta = Math.max(0, nextLines - prevLines);
+
+                    this.#hooks.anchorScroll(prevTop + delta);
+                }
+            }
+
+            this.#hooks.requestRender();
         } catch (error) {
-            // Finding 17: surface paging failures clearly so the person knows why earlier entries did not load.
+            // Findings 17 & 43: latch this failed page and surface ONE clear error until new user input retries.
+            this.#latchedPage = { sessionId, before, reason: "error" };
             this.#hooks.flash(
                 `Failed to load earlier entries: ${(error as Error).message} (scroll up / PgUp to retry)`,
             );
@@ -608,17 +660,23 @@ export class SessionController {
             return;
         }
 
+        if (this.#typingSession !== undefined && this.#typingSession !== session) {
+            this.clearTyping();
+        }
+
         const hasText = text.trim() !== "";
         const now = this.#clock.now();
 
         if (hasText) {
             if (!this.#typingActive || now - this.#lastTypingSent >= 4000) {
                 this.#typingActive = true;
+                this.#typingSession = session;
                 this.#lastTypingSent = now;
                 void this.#live.client.setTyping(session, "pi").catch(() => {});
             }
         } else if (this.#typingActive) {
             this.#typingActive = false;
+            this.#typingSession = undefined;
             void this.#live.client.setTyping(session, null).catch(() => {});
         }
     }

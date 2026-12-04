@@ -16,7 +16,16 @@ import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { PocketClient, redeemInvite, tokenOfLoginLink } from "./client.ts";
-import { credentialsFile, forgetToken, lastServer, savedToken, saveToken } from "./credentials.ts";
+import {
+    allowInsecureHttpForOrigin,
+    credentialsFile,
+    forgetInsecureHttpForOrigin,
+    forgetToken,
+    isInsecureHttpAllowedForOrigin,
+    lastServer,
+    savedToken,
+    saveToken,
+} from "./credentials.ts";
 import { parseKeyOverrides } from "./keys.ts";
 import { Live } from "./live.ts";
 import { resumeArgv } from "./rex.ts";
@@ -349,6 +358,13 @@ async function login(given: string | undefined, allowInsecureHttp: boolean): Pro
     }
 
     saveToken(base, token);
+
+    // Finding 45: persist explicit --allow-insecure-http consent strictly for this non-loopback origin
+    // in the non-secret profile so Rex can resume this saved login safely in a fresh shell.
+    if (allowInsecureHttp && base.startsWith("http://") && !isLoopbackHost(link.hostname)) {
+        allowInsecureHttpForOrigin(base);
+    }
+
     const displayName = sanitizeLine(me.user?.name ?? "?");
     const displayRole = sanitizeLine(me.user?.role ?? "?");
 
@@ -367,10 +383,13 @@ async function run(
 ): Promise<void> {
     const envUrlRaw = bootstrapSecrets.pocketUrl;
     const envToken = bootstrapSecrets.pocketToken;
-    const base = serverUrl(
-        url ?? envUrlRaw ?? lastServer() ?? fail("No server: give --url, or run pocket-tui login."),
-        { allowInsecureHttp },
-    );
+    const rawTarget =
+        url ?? envUrlRaw ?? lastServer() ?? fail("No server: give --url, or run pocket-tui login.");
+    // Finding 45: honor explicit per-origin insecure-HTTP consent stored in the non-secret profile on resume,
+    // without weakening HTTPS-by-default for any other origin.
+    const originConsent = isInsecureHttpAllowedForOrigin(rawTarget);
+    const effectiveAllowHttp = allowInsecureHttp || originConsent;
+    const base = serverUrl(rawTarget, { allowInsecureHttp: effectiveAllowHttp });
 
     let token: string | undefined;
     let hasSavedProfile = false;
@@ -383,7 +402,7 @@ async function run(
             );
         }
 
-        const boundOrigin = serverUrl(envUrlRaw, { allowInsecureHttp });
+        const boundOrigin = serverUrl(envUrlRaw, { allowInsecureHttp: effectiveAllowHttp });
 
         if (boundOrigin !== base) {
             fail(
@@ -396,6 +415,16 @@ async function run(
     } else {
         token = savedToken(base);
         hasSavedProfile = token !== undefined && token !== "";
+    }
+
+    if (
+        hasSavedProfile &&
+        allowInsecureHttp &&
+        !originConsent &&
+        base.startsWith("http://") &&
+        !isLoopbackHost(new URL(base).hostname)
+    ) {
+        allowInsecureHttpForOrigin(base);
     }
 
     if (token === undefined || token === "") {
@@ -545,10 +574,11 @@ async function main(): Promise<void> {
             { allowAnyHttp: true },
         );
 
+        const forgot = forgetToken(base);
+
+        forgetInsecureHttpForOrigin(base);
         process.stderr.write(
-            forgetToken(base)
-                ? `Forgot the sign-in for ${base}.\n`
-                : `No sign-in saved for ${base}.\n`,
+            forgot ? `Forgot the sign-in for ${base}.\n` : `No sign-in saved for ${base}.\n`,
         );
 
         return;

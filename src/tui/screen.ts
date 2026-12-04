@@ -103,6 +103,7 @@ export class Screen {
     #mode: ScreenMode = "picker";
     #previousSession: number | undefined;
     #cardFor: string | undefined;
+    #focusGeneration = 0;
     #lastPersonId = "";
     #lastAuthGeneration = 0;
     #hadAuthenticatedPerson = false;
@@ -201,9 +202,9 @@ export class Screen {
 
         this.#transcript.onHeightChange = () => this.tui.requestRender();
 
-        this.#scroll.onScrollUp = () => {
+        this.#scroll.onScrollUp = (userInitiated) => {
             this.#refreshStatusStrip();
-            setImmediate(() => this.#sessions.maybeLoadEarlier());
+            setImmediate(() => this.#sessions.maybeLoadEarlier(userInitiated));
         };
 
         this.#scroll.onAfterLayout = () => {
@@ -268,14 +269,29 @@ export class Screen {
             sessions: this.#sessions,
             launchers: this.#launchers,
             draftKey: (id) => this.#draftKey(id),
-            setApprovalPending: (approvalId, active) => this.#card.setPending(approvalId, active),
+            getFocusGeneration: () => this.#focusGeneration,
+            beginApprovalPending: (approvalId) => this.#card.beginPending(approvalId),
+            endApprovalPending: (approvalId, token) => this.#card.endPending(approvalId, token),
+            resetApprovalForm: (approvalId) => {
+                if (this.#card.approval?.id === approvalId) {
+                    this.#card.resetForm();
+                }
+            },
             getTranscriptRows: () => this.#transcript.rows,
             getSelectedRow: () => this.#transcript.selectedRow(),
             openSessionActionMenu: () => this.#openSessionActionMenu(),
             clearTranscriptSelection: () => this.#transcript.clearSelection(),
             scrollToEnd: () => this.#scroll.scrollToEnd(),
-            focusComposer: () => {
-                if (!this.overlays.open) {
+            focusComposerIfStill: (scope) => {
+                // Finding 42: never steal focus from the picker, an overlay, another session, or newer focus.
+                if (
+                    this.#mode === "session" &&
+                    !this.overlays.open &&
+                    this.#live.state.session === scope.sessionId &&
+                    this.#focusGeneration === scope.focusGeneration &&
+                    this.tui.getFocusedComponent() === this.#card
+                ) {
+                    this.#focusGeneration++;
                     this.tui.setFocus(this.#composer.editor);
                 }
             },
@@ -348,7 +364,7 @@ export class Screen {
 
         this.#transcript.onSelectChange = (bounds) => {
             this.#ensureVisible(bounds);
-            this.#sessions.maybeLoadEarlier();
+            this.#sessions.maybeLoadEarlier(true);
             this.#updateFooter();
             this.tui.requestRender();
         };
@@ -384,6 +400,7 @@ export class Screen {
 
         this.#transcript.onLeave = () => {
             this.#transcript.clearSelection();
+            this.#focusGeneration++;
             this.tui.setFocus(this.#composer.editor);
             this.#updateFooter();
             this.tui.requestRender();
@@ -398,6 +415,7 @@ export class Screen {
         };
 
         this.#card.onLeave = () => {
+            this.#focusGeneration++;
             this.tui.setFocus(this.#composer.editor);
             this.#updateFooter();
             this.tui.requestRender();
@@ -472,6 +490,7 @@ export class Screen {
 
     #showSession(): void {
         this.#mode = "session";
+        this.#focusGeneration++;
         this.tui.setLayoutRoot(this.#sessionRoot);
         this.tui.setFocus(this.#composer.editor);
         this.#changed();
@@ -479,12 +498,14 @@ export class Screen {
 
     #showPicker(): void {
         this.#sessions.saveScrollPosition();
+        this.#sessions.clearTyping();
 
         if (this.#live.state.session !== undefined) {
             this.#previousSession = this.#live.state.session;
         }
 
         this.#mode = "picker";
+        this.#focusGeneration++;
         this.#pendingAnchor = undefined;
         // Finding 3: leaving for the picker drops any buffered secret ask state on the waiting card.
         this.#card.clearSecrets();
@@ -881,7 +902,7 @@ export class Screen {
             openHelp: () => this.#launchers.openHelp(),
             showPicker: () => this.#showPicker(),
             openNewSession: () => this.#launchers.openNewSession(),
-            scheduleLoadEarlier: () => setImmediate(() => this.#sessions.maybeLoadEarlier()),
+            scheduleLoadEarlier: () => setImmediate(() => this.#sessions.maybeLoadEarlier(true)),
             selectPrev: () => this.#transcript.selectPrev(),
             selectNext: () => this.#transcript.selectNext(),
             toggleSelectedOrLatest: () => this.#transcript.toggleSelectedOrLatest(),
@@ -944,6 +965,7 @@ export class Screen {
                     this.#transcript.selectIndex(this.#transcript.rowCount - 1);
                 }
 
+                this.#focusGeneration++;
                 this.tui.setFocus(
                     next.target === "card"
                         ? this.#card
@@ -1013,6 +1035,7 @@ export class Screen {
         this.#transcript.setParts([], []);
         this.#sessions.resetIdentityState();
         this.#pendingAnchor = undefined;
+        this.#focusGeneration++;
 
         if (this.#mode === "picker") {
             this.#picker.sessions = [];

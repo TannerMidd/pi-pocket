@@ -123,6 +123,8 @@ class MaskedInput implements FieldInput {
     readonly #placeholder: string;
     #value = "";
     #cursor = 0;
+    #inPaste = false;
+    #pasteBuf = "";
 
     constructor(placeholder?: string) {
         this.#placeholder = placeholder === undefined ? "" : sanitizeLine(placeholder);
@@ -131,9 +133,47 @@ class MaskedInput implements FieldInput {
     clear(): void {
         this.#value = "";
         this.#cursor = 0;
+        this.#inPaste = false;
+        this.#pasteBuf = "";
     }
 
     handleInput(data: string): void {
+        // Finding 41: parse bracketed paste (\x1b[200~ ... \x1b[201~) across single or split chunks as one
+        // single-line masked input operation instead of discarding ESC-prefixed chunks.
+        if (this.#inPaste || data.includes("\x1b[200~")) {
+            let rest = data;
+
+            if (!this.#inPaste) {
+                const start = rest.indexOf("\x1b[200~");
+
+                rest = rest.slice(start + "\x1b[200~".length);
+                this.#inPaste = true;
+                this.#pasteBuf = "";
+            }
+
+            const end = rest.indexOf("\x1b[201~");
+
+            if (end >= 0) {
+                this.#pasteBuf += rest.slice(0, end);
+                const pasted = sanitizeLine(this.#pasteBuf.replace(/[\r\n]+/g, ""));
+
+                this.#inPaste = false;
+                this.#pasteBuf = "";
+
+                if (pasted !== "") {
+                    this.#value =
+                        this.#value.slice(0, this.#cursor) +
+                        pasted +
+                        this.#value.slice(this.#cursor);
+                    this.#cursor += pasted.length;
+                }
+            } else {
+                this.#pasteBuf += rest;
+            }
+
+            return;
+        }
+
         if (matchesKey(data, "enter")) {
             const secret = this.#value;
 
@@ -263,7 +303,8 @@ export class WaitingCard implements Component, Focusable {
     #cursor = 0;
     #answers: FieldAnswer[] = [];
     #typing: FieldInput | undefined;
-    #pendingIds = new Set<string>();
+    #pendingTokens = new Map<string, Set<symbol>>();
+    #legacyPendingTokens = new Map<string, symbol>();
     #validationError: string | undefined;
 
     get focused(): boolean {
@@ -278,23 +319,64 @@ export class WaitingCard implements Component, Focusable {
         this.#focused = value;
     }
 
+    /** Scoped pending token for an in-flight answer submission (finding 42: older finishes cannot clear newer ones). */
+    beginPending(approvalId: string): symbol {
+        const token = Symbol(approvalId);
+        let set = this.#pendingTokens.get(approvalId);
+
+        if (set === undefined) {
+            set = new Set();
+            this.#pendingTokens.set(approvalId, set);
+        }
+
+        set.add(token);
+
+        return token;
+    }
+
+    /** Release a specific pending token allocated by `beginPending`. */
+    endPending(approvalId: string, token: symbol): void {
+        const set = this.#pendingTokens.get(approvalId);
+
+        if (set === undefined) {
+            return;
+        }
+
+        set.delete(token);
+
+        if (set.size === 0) {
+            this.#pendingTokens.delete(approvalId);
+        }
+    }
+
     /** Mark whether an answer submission is currently in flight for `approvalId` (prevents double submit). */
     setPending(approvalId: string | undefined, active = true): void {
         if (approvalId === undefined) {
-            this.#pendingIds.clear();
+            this.#pendingTokens.clear();
+            this.#legacyPendingTokens.clear();
 
             return;
         }
 
         if (active) {
-            this.#pendingIds.add(approvalId);
+            if (!this.#legacyPendingTokens.has(approvalId)) {
+                this.#legacyPendingTokens.set(approvalId, this.beginPending(approvalId));
+            }
         } else {
-            this.#pendingIds.delete(approvalId);
+            const token = this.#legacyPendingTokens.get(approvalId);
+
+            if (token !== undefined) {
+                this.#legacyPendingTokens.delete(approvalId);
+                this.endPending(approvalId, token);
+            }
         }
     }
 
     get isPending(): boolean {
-        return this.approval !== undefined && this.#pendingIds.has(this.approval.id);
+        return (
+            this.approval !== undefined &&
+            (this.#pendingTokens.get(this.approval.id)?.size ?? 0) > 0
+        );
     }
 
     get approvals(): readonly Approval[] {
@@ -580,8 +662,7 @@ export class WaitingCard implements Component, Focusable {
             values[field.name] = val;
         }
 
-        this.#pendingIds.add(approval.id);
-        this.clearSecrets();
+        this.resetForm();
         this.onAnswer(approval, true, values);
     }
 
@@ -639,10 +720,8 @@ export class WaitingCard implements Component, Focusable {
             }
 
             if ((data === "y" || data === "Y") && rights.canAllow) {
-                this.#pendingIds.add(approval.id);
                 this.onAnswer(approval, true);
             } else if ((data === "n" || data === "N") && rights.canDecline) {
-                this.#pendingIds.add(approval.id);
                 this.onAnswer(approval, false);
             } else if (matchesKey(data, "escape")) {
                 this.onLeave();
@@ -652,8 +731,7 @@ export class WaitingCard implements Component, Focusable {
         }
 
         if (!repeat && matchesKey(data, "ctrl+d") && rights.canDecline) {
-            this.#pendingIds.add(approval.id);
-            this.clearSecrets();
+            this.resetForm();
             this.onAnswer(approval, false);
 
             return;
@@ -662,7 +740,6 @@ export class WaitingCard implements Component, Focusable {
         // If user cannot answer this ask card (e.g. another person's ask), allow decline with `n` or Esc to leave.
         if (!rights.canAllow) {
             if (!repeat && (data === "n" || data === "N") && rights.canDecline) {
-                this.#pendingIds.add(approval.id);
                 this.onAnswer(approval, false);
             } else if (matchesKey(data, "escape")) {
                 this.onLeave();

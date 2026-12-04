@@ -74,13 +74,20 @@ export interface ScreenActionsHost {
     readonly sessions: SessionController;
     readonly launchers: OverlayLaunchers;
     draftKey(sessionId: number): string;
-    setApprovalPending(approvalId: string | undefined, active?: boolean): void;
+    getFocusGeneration(): number;
+    beginApprovalPending(approvalId: string): symbol;
+    endApprovalPending(approvalId: string, token: symbol): void;
+    resetApprovalForm(approvalId: string): void;
     getTranscriptRows(): readonly Row[];
     getSelectedRow(): Row | undefined;
     openSessionActionMenu(): void;
     clearTranscriptSelection(): void;
     scrollToEnd(): void;
-    focusComposer(): void;
+    focusComposerIfStill(scope: {
+        sessionId: number | undefined;
+        approvalId: string;
+        focusGeneration: number;
+    }): void;
     updateFooter(): void;
     showPicker(): void;
     flash(message: string): void;
@@ -880,19 +887,29 @@ export class ScreenActions {
             return;
         }
 
+        const originSession = this.#host.live.state.session;
+        const focusGeneration = this.#host.getFocusGeneration();
+        const pendingToken = this.#host.beginApprovalPending(approval.id);
+
         this.#answering.add(approval.id);
-        this.#host.setApprovalPending(approval.id, true);
         this.#host.requestRender();
 
         try {
             await this.#host.live.client.answer(approval.id, allow, values);
             this.#host.flash(formatApprovalFlash(approval, allow));
-            this.#host.focusComposer();
+            // Finding 42: only move focus to the composer if mode, session, card, and focus generation are unchanged.
+            this.#host.focusComposerIfStill({
+                sessionId: originSession,
+                approvalId: approval.id,
+                focusGeneration,
+            });
         } catch (error) {
+            // Finding 40: recreate an empty first field on failed submit so secret/multi-field forms stay editable.
+            this.#host.resetApprovalForm(approval.id);
             this.#host.flash((error as Error).message);
         } finally {
             this.#answering.delete(approval.id);
-            this.#host.setApprovalPending(approval.id, false);
+            this.#host.endApprovalPending(approval.id, pendingToken);
             this.#host.updateFooter();
             this.#host.requestRender();
         }
