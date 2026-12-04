@@ -754,7 +754,7 @@ function looksLikePath(text, linked = false) {
         if (
             first.includes(" ") ||
             /(?:^| )--?\w/.test(text) ||
-            /\.[A-Za-z0-9]+[,;]? /.test(text) ||
+            /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
             !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
         ) {
             return false;
