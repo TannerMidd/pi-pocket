@@ -1315,9 +1315,21 @@ function pocketFor(record) {
                       },
             );
 
-            // The session's message box starts dictation when it shows (`voice.js`).
+            // The session's message box starts dictation when it shows (`voice.js`), unless the person goes elsewhere
+            // first: then the mic must not start when they come back.
             if (dictate) {
-                dictateInSession(value);
+                const request = dictateInSession(value);
+                let arrived = store.state.conversationId === value;
+                const stop = store.subscribe((state) => {
+                    if (!request.waits()) {
+                        stop();
+                    } else if (state.conversationId === value) {
+                        arrived = true;
+                    } else if (arrived) {
+                        stop();
+                        request.cancel();
+                    }
+                });
             }
         },
         /**

@@ -41,7 +41,7 @@ type Voice = {
         onText: (value: string, at: number) => void,
         options?: { top?: boolean; conversation?: number | null },
     ) => Dictation;
-    dictateInSession: (conversationId: number) => void;
+    dictateInSession: (conversationId: number) => { waits: () => boolean; cancel: () => void };
     toggleDictation: () => boolean;
     voiceAvailable: () => boolean;
     moduleDictationAvailable: () => boolean;
@@ -446,6 +446,29 @@ test("a session opened with dictate starts dictation in its box, now or once the
         voice.useDictation({ current: new Box("") }, () => {}, { conversation: 9 });
         await Promise.resolve();
         assert.equal(recognitions.length, before + 2);
+        unmountAll();
+
+        // Cancelled (the person went elsewhere first): the box does not start when it shows later.
+        const cancelled = voice.dictateInSession(10);
+
+        assert.equal(cancelled.waits(), true);
+        cancelled.cancel();
+        assert.equal(cancelled.waits(), false);
+        voice.useDictation({ current: new Box("") }, () => {}, { conversation: 10 });
+        await Promise.resolve();
+        assert.equal(recognitions.length, before + 2);
+        unmountAll();
+
+        // A hidden tab does not start the mic.
+        const hidden = page as unknown as { hidden: boolean };
+
+        hidden.hidden = true;
+        voice.dictateInSession(11);
+        voice.useDictation({ current: new Box("") }, () => {}, { conversation: 11 });
+        await Promise.resolve();
+        hidden.hidden = false;
+        assert.equal(recognitions.length, before + 2);
+        mock.timers.tick(10_000);
         unmountAll();
     } finally {
         mock.timers.reset();

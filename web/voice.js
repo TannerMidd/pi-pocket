@@ -81,6 +81,7 @@ function takesWanted(self) {
 
     return (
         wanted !== null &&
+        !document.hidden &&
         self.conversation !== null &&
         Number(self.conversation) === wanted.conversationId &&
         element?.isConnected === true &&
@@ -88,15 +89,19 @@ function takesWanted(self) {
     );
 }
 
+/** What `dictateInSession` gives back when nothing is left waiting. */
+const NOTHING_WAITS = Object.freeze({ waits: () => false, cancel: () => {} });
+
 /**
  * Start dictation in the message box of session `conversationId` now, or when its box shows: the session is on its
  * way (`pocket.openConversation`). A notice says when dictation cannot work here, or when the box did not show in time.
+ * Gives back `waits()`, whether the box has not taken it yet, and `cancel()`, for when the person goes elsewhere first.
  */
 export function dictateInSession(conversationId) {
     if (!voiceAvailable()) {
         notify("error", "Dictation is not available in this browser.");
 
-        return;
+        return NOTHING_WAITS;
     }
 
     const request = { conversationId: Number(conversationId) };
@@ -112,7 +117,7 @@ export function dictateInSession(conversationId) {
             box.start();
         }
 
-        return;
+        return NOTHING_WAITS;
     }
 
     setTimeout(() => {
@@ -121,6 +126,15 @@ export function dictateInSession(conversationId) {
             notify("info", "Dictation did not start: the session's message box did not show.");
         }
     }, WANTED_MS);
+
+    return {
+        waits: () => wanted === request,
+        cancel: () => {
+            if (wanted === request) {
+                wanted = null;
+            }
+        },
+    };
 }
 
 /** Alt+V: start or stop dictation in PiP's box or the newest; false when no box can. */
@@ -231,7 +245,7 @@ export function useDictation(box, onText, { top = false, place = null, conversat
         self.current = {
             box,
             top,
-            conversation,
+            conversation: null,
             recognition: null,
             /** A recognizer told to stop that is still finishing its last words, until its `onend`. */
             stopping: null,
@@ -469,6 +483,9 @@ export function useDictation(box, onText, { top = false, place = null, conversat
 
     const dictation = self.current;
 
+    // PiP's box can become another conversation's, or the board's, while it stays.
+    dictation.conversation = conversation;
+
     // The newest box takes the shortcut while it shows; leaving it ends dictation, as does the tab going out of sight.
     useEffect(() => {
         const hidden = () => document.hidden && dictation.stop();
@@ -488,7 +505,11 @@ export function useDictation(box, onText, { top = false, place = null, conversat
         if (takesWanted(dictation)) {
             wanted = null;
             queueMicrotask(() => {
-                if (dictation.box.current?.isConnected && !dictation.recognition) {
+                if (
+                    dictation.box.current?.isConnected &&
+                    !dictation.recognition &&
+                    !document.hidden
+                ) {
                     dictation.start();
                 }
             });

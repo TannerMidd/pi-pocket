@@ -30,6 +30,7 @@ const dropIns = join(root, "data", "extensions");
 
 /** Chips, words, a filter, and actions: what each gets and does goes on `globalThis`, for the test to read. */
 const LABELS_JS = `export default (pocket) => {
+	globalThis.labelsPocket = pocket;
 	globalThis.labelsChips = pocket.sessionChips({
 		id: "ids",
 		chips: (session) => [{ label: "id" + session.id, title: session.title, run: () => (globalThis.chipRan = session.id) }],
@@ -522,6 +523,25 @@ test(
             "dictation started again",
         );
         await inPage(`(await import("/voice.js")).toggleDictation(); return "null"`);
+        // Gone elsewhere before the box showed: coming back later does not start the mic by itself.
+        await inPage(`const { navigate } = await import("/store.js");
+            globalThis.labelsPocket.openConversation(${first}, { dictate: true });
+            navigate(null);
+            return "null"`);
+        await until(
+            async () => (await inPage<string>(`return JSON.stringify(location.pathname)`)) === "/",
+            "back on the list",
+        );
+        await inPage(`(await import("/store.js")).navigate(${first}); return "null"`);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('[data-part="composer"] textarea') !== null && location.pathname === "/s/${first}")`,
+                ),
+            "the first session's box",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(await inPage<number>(`return JSON.stringify(window.heard.length)`), 2);
         // A browser that cannot dictate says so, and opens nothing it was not asked to.
         await inPage(`delete globalThis.SpeechRecognition; delete globalThis.webkitSpeechRecognition;
             (await import("/voice.js")).dictateInSession(${first});
