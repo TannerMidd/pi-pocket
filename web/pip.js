@@ -988,8 +988,9 @@ function Composer({ id, busy, board = false }) {
         }
     };
 
-    // PiP's box takes Alt+V while it shows, over the session's.
-    const dictation = useDictation(ref, change, { top: true });
+    // PiP's box takes Alt+V while it shows, over the session's. As the board, it is the box of PiP's conversation open in
+    // the app's place, which a module can open to dictate (`pocket.openConversation`).
+    const dictation = useDictation(ref, change, { top: true, conversation: board ? id : null });
 
     useLayoutEffect(fit, [text]);
     // A phone's keyboard would cover the panel as it opens: there, the box waits for a tap, unless one asked for the

@@ -6784,7 +6784,8 @@ pre.diff .del {
 
 @media (hover: hover) {
     .session:hover,
-    .session-row:has(span.session-chip:hover) > .session {
+    .session-row:has(span.session-chip:hover) > .session,
+    .session-row:has(.session-act:hover) > .session {
         background: var(--hover);
     }
 }
@@ -7132,6 +7133,88 @@ pre.diff .del {
 
 :root[data-alt="on"] .session-time:has(~ .session-num) {
     display: none;
+}
+
+/*
+ * Extensions' buttons on a row (`pocket.sessionAction` with `row`), on its title's line at the right, left of a family's
+ * count. They show while a mouse is over the row or the keyboard's focus is in it, in the place of the row's right side,
+ * and the title ends before them. Touch screens have them in a long press's sheet: a button not seen would take taps.
+ */
+.session-actions {
+    position: absolute;
+    inset-block: 0;
+    right: calc(var(--fold-w, 4px) + 2px);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    pointer-events: none;
+}
+
+/* Chips take the button's last 20px: the buttons stay on the title's line. */
+.session-row.with-chips .session-actions {
+    bottom: 20px;
+}
+
+.session-act {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    color: var(--muted);
+    background: var(--card-2);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-seg);
+    opacity: 0;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out);
+}
+
+.session-act:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+@media (hover: none) {
+    .session-actions {
+        display: none;
+    }
+}
+
+@media (hover: hover) {
+    .session-act:hover {
+        color: var(--accent);
+        border-color: var(--accent-line);
+    }
+    /* Not while Ctrl/⌘ drags a selection over the rows. */
+    :root:not(.selecting) .session-row.with-acts:hover .session-actions {
+        pointer-events: auto;
+    }
+    :root:not(.selecting) .session-row.with-acts:hover .session-act {
+        opacity: 1;
+    }
+    :root:not(.selecting) .session-row.with-acts:hover > .session {
+        padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
+    }
+    :root:not(.selecting) .session-row.with-acts:hover .session-side {
+        display: none;
+    }
+    /* Keyboard focus in the row shows them too, not the focus a click leaves on the open session's row. Kept apart from
+       the rules above: a browser without :has() drops only these. */
+    .session-row.with-acts:has(:focus-visible) .session-actions {
+        pointer-events: auto;
+    }
+    .session-row.with-acts:has(:focus-visible) .session-act {
+        opacity: 1;
+    }
+    .session-row.with-acts:has(:focus-visible) > .session {
+        padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
+    }
+    .session-row.with-acts:has(:focus-visible) .session-side {
+        display: none;
+    }
 }
 
 /*

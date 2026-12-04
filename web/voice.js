@@ -68,6 +68,75 @@ let current = null;
  */
 const boxes = [];
 
+/**
+ * A dictation that a module asked for as it opened a session (`pocket.openConversation(id, { dictate: true })`): that
+ * session's message box starts it when it shows, if it shows in time.
+ */
+let wanted = null;
+const WANTED_MS = 10_000;
+
+/** Whether `self`, a session's box that shows and can take words, is the one a module asked to dictate into. */
+function takesWanted(self) {
+    const element = self.box.current;
+
+    return (
+        wanted !== null &&
+        !document.hidden &&
+        self.conversation !== null &&
+        Number(self.conversation) === wanted.conversationId &&
+        element?.isConnected === true &&
+        !element.readOnly
+    );
+}
+
+/** What `dictateInSession` gives back when nothing is left waiting. */
+const NOTHING_WAITS = Object.freeze({ waits: () => false, cancel: () => {} });
+
+/**
+ * Start dictation in the message box of session `conversationId` now, or when its box shows: the session is on its
+ * way (`pocket.openConversation`). A notice says when dictation cannot work here, or when the box did not show in time.
+ * Gives back `waits()`, whether the box has not taken it yet, and `cancel()`, for when the person goes elsewhere first.
+ */
+export function dictateInSession(conversationId) {
+    if (!voiceAvailable()) {
+        notify("error", "Dictation is not available in this browser.");
+
+        return NOTHING_WAITS;
+    }
+
+    const request = { conversationId: Number(conversationId) };
+
+    wanted = request;
+
+    const box = boxes.findLast(takesWanted);
+
+    if (box) {
+        wanted = null;
+
+        if (!box.recognition) {
+            box.start();
+        }
+
+        return NOTHING_WAITS;
+    }
+
+    setTimeout(() => {
+        if (wanted === request) {
+            wanted = null;
+            notify("info", "Dictation did not start: the session's message box did not show.");
+        }
+    }, WANTED_MS);
+
+    return {
+        waits: () => wanted === request,
+        cancel: () => {
+            if (wanted === request) {
+                wanted = null;
+            }
+        },
+    };
+}
+
 /** Alt+V: start or stop dictation in PiP's box or the newest; false when no box can. */
 export function toggleDictation() {
     const shown = (each) => each.box.current?.isConnected === true;
@@ -160,9 +229,10 @@ function readResults(results, from = 0) {
  * Returns whether it listens, and `toggle` and `stop` (`stop(true)` drops words not yet settled: for sending, leaving).
  * `top` marks PiP's box, which takes Alt+V while it shows. `place(value, start, end)` may move where words go from the
  * selection `start`..`end`: it gives back `{ text, start, end }` (the text may change, a line added for them), or null
- * to leave them there (the session's box keeps them out of a quote).
+ * to leave them there (the session's box keeps them out of a quote). `conversation` is the session a session's box
+ * writes to, for a dictation a module asks for as it opens that session (`dictateInSession`).
  */
-export function useDictation(box, onText, { top = false, place = null } = {}) {
+export function useDictation(box, onText, { top = false, place = null, conversation = null } = {}) {
     const [listening, setListening] = useState(false);
     const hear = useRef(onText);
     const where = useRef(place);
@@ -175,6 +245,7 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
         self.current = {
             box,
             top,
+            conversation: null,
             recognition: null,
             /** A recognizer told to stop that is still finishing its last words, until its `onend`. */
             stopping: null,
@@ -412,6 +483,9 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
 
     const dictation = self.current;
 
+    // PiP's box can become another conversation's, or the board's, while it stays.
+    dictation.conversation = conversation;
+
     // The newest box takes the shortcut while it shows; leaving it ends dictation, as does the tab going out of sight.
     useEffect(() => {
         const hidden = () => document.hidden && dictation.stop();
@@ -425,6 +499,22 @@ export function useDictation(box, onText, { top = false, place = null } = {}) {
             dictation.stop(true);
         };
     }, []);
+    // A dictation a module asked for as it opened this session starts once the box shows and can take words: after the
+    // box's other effects of this draw, as the one that clears the box for a new session stops any dictation.
+    useEffect(() => {
+        if (takesWanted(dictation)) {
+            wanted = null;
+            queueMicrotask(() => {
+                if (
+                    dictation.box.current?.isConnected &&
+                    !dictation.recognition &&
+                    !document.hidden
+                ) {
+                    dictation.start();
+                }
+            });
+        }
+    });
 
     return {
         listening,

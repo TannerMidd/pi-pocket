@@ -37,7 +37,7 @@ import {
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
 import { setSpeeches } from "./speech.js";
-import { setDictations } from "./voice.js";
+import { dictateInSession, setDictations } from "./voice.js";
 import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
@@ -919,6 +919,10 @@ function check(kind, spec, module) {
         throw new Error(`${name} ${spec.id}: access is "steer" or "view"`);
     }
 
+    if (kind === "sessionAction" && spec.row !== undefined && typeof spec.row !== "boolean") {
+        throw new Error(`${name} ${spec.id}: row is true or false`);
+    }
+
     if (
         kind === "sessionFilter" &&
         spec.started !== undefined &&
@@ -1296,6 +1300,7 @@ function pocketFor(record) {
             // The artifact option names one of that session's artifacts; anything else in it is ignored.
             const artifact = typeof options?.artifact === "string" ? options.artifact : "";
             const version = options?.version;
+            const dictate = options?.dictate === true;
 
             navigate(
                 value,
@@ -1309,6 +1314,23 @@ function pocketFor(record) {
                           },
                       },
             );
+
+            // The session's message box starts dictation when it shows (`voice.js`), unless the person goes elsewhere
+            // first: then the mic must not start when they come back.
+            if (dictate) {
+                const request = dictateInSession(value);
+                let arrived = store.state.conversationId === value;
+                const stop = store.subscribe((state) => {
+                    if (!request.waits()) {
+                        stop();
+                    } else if (state.conversationId === value) {
+                        arrived = true;
+                    } else if (arrived) {
+                        stop();
+                        request.cancel();
+                    }
+                });
+            }
         },
         /**
          * Call one of the module's routes: `api("status")` gets, `api("items", { name })` posts, and
@@ -2484,7 +2506,10 @@ export function sessionWords(session) {
     return words;
 }
 
-/** The actions extensions offer on sessions: `run(ids)` does the action on those sessions. */
+/**
+ * The actions extensions offer on sessions: `run(ids)` does the action on those sessions. `row` marks one that also
+ * shows as a button on each row (`sessions.js`), with its icon, or the app's square of four when it gave none.
+ */
 export function sessionActions() {
     const steer = canSteer();
 
@@ -2495,8 +2520,11 @@ export function sessionActions() {
             label: cutText(spec.label, ACTION_TEXT),
             title: spec.label,
             module: record.title,
-            // Kept for extensions that read it; rows draw no hover buttons since 0.31.0 (`sessions.js`).
-            iconPath: spec.icon !== undefined || spec.iconPath !== undefined ? pathOf(spec) : null,
+            row: spec.row === true,
+            iconPath:
+                spec.row === true || spec.icon !== undefined || spec.iconPath !== undefined
+                    ? pathOf(spec)
+                    : null,
             run: (ids) => {
                 const sessions = Object.freeze([...ids]);
 

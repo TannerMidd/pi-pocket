@@ -230,7 +230,10 @@ export function Composer() {
             setBrowsing(null);
             edit(value, at);
         },
-        { place: (value, start, end) => writeAt(value, start, end, " ") },
+        {
+            place: (value, start, end) => writeAt(value, start, end, " "),
+            conversation: conversationId,
+        },
     );
     // What is above the message box, and how it shares the room with the conversation (`dock.js`).
     const dock = useRef(null);

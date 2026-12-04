@@ -1,5 +1,6 @@
 // The session list's extension points in a real Chromium (`pocket.sessionChips`, `sessionSearch`, `sessionFilter`, and
-// `sessionAction`), through a drop-in that uses them all; and Session tags, the built-in module that uses them.
+// `sessionAction`, with buttons on rows), through a drop-in that uses them all; and Session tags, the built-in module
+// that uses them.
 import {
     type App,
     cleanUp,
@@ -27,8 +28,9 @@ const real = {
 } as const;
 const dropIns = join(root, "data", "extensions");
 
-/** Chips, words, a filter, and an action: what each gets and does goes on `globalThis`, for the test to read. */
+/** Chips, words, a filter, and actions: what each gets and does goes on `globalThis`, for the test to read. */
 const LABELS_JS = `export default (pocket) => {
+	globalThis.labelsPocket = pocket;
 	globalThis.labelsChips = pocket.sessionChips({
 		id: "ids",
 		chips: (session) => [{ label: "id" + session.id, title: session.title, run: () => (globalThis.chipRan = session.id) }],
@@ -36,6 +38,15 @@ const LABELS_JS = `export default (pocket) => {
 	globalThis.labelsWords = pocket.sessionSearch({ id: "words", words: (session) => { globalThis.wordsRead = (globalThis.wordsRead ?? 0) + 1; return ["word" + session.id]; } });
 	globalThis.labelsFilter = pocket.sessionFilter({ id: "one", title: "Only one", icon: "grid", run: () => (globalThis.filterRan = true), started: (id) => (globalThis.started = id) });
 	pocket.sessionAction({ id: "note", label: "Note", icon: "pin", run: (ids) => (globalThis.noted = [...ids]) });
+	globalThis.labelsDictate = pocket.sessionAction({
+		id: "dictate",
+		label: "Open and dictate",
+		icon: "mic",
+		row: true,
+		run: ([id]) => pocket.openConversation(id, { dictate: true }),
+	});
+	pocket.sessionAction({ id: "row-2", label: "Second", row: true, run: () => {} });
+	pocket.sessionAction({ id: "row-3", label: "Third", row: true, run: () => {} });
 };
 `;
 
@@ -60,6 +71,18 @@ const rows = () =>
 const chipsOf = (id: ConversationId) =>
     inPage<string[]>(
         `return JSON.stringify([...document.querySelectorAll('.sidebar .session-row[data-id="${id}"] .session-chip')].map((chip) => chip.textContent.trim()))`,
+    );
+
+/** The labels of the extensions' buttons on a row. */
+const rowButtons = (id: ConversationId) =>
+    inPage<string[]>(
+        `return JSON.stringify([...document.querySelectorAll('.sidebar .session-row[data-id="${id}"] [data-part="session-action"]')].map((button) => button.getAttribute("aria-label")))`,
+    );
+
+/** How much the first of a row's extension buttons shows: 0 while hidden, 1 once shown. */
+const rowButtonShows = (id: ConversationId) =>
+    inPage<number>(
+        `return JSON.stringify(Number(getComputedStyle(document.querySelector('.sidebar .session-row[data-id="${id}"] [data-part="session-action"]')).opacity))`,
     );
 
 const value = <T>(name: string) => inPage<T>(`return JSON.stringify(globalThis.${name} ?? null)`);
@@ -358,12 +381,10 @@ test(
         await inPage(`globalThis.noted = null; return "null"`);
         const row = `.sidebar .session-row[data-id="${first}"]`;
 
-        assert.equal(
-            await inPage<number>(
-                `return JSON.stringify(document.querySelectorAll(${JSON.stringify(`${row} .session-ext-act, ${row} .session-act`)}).length)`,
-            ),
-            0,
-            "no button on the row",
+        assert.deepEqual(
+            await rowButtons(first),
+            ["Open and dictate", "Second"],
+            "no button on the row for an action without row",
         );
         // A right-click: the menu has the action, and choosing it runs it on that row.
         await inPage(
@@ -408,6 +429,134 @@ test(
         );
         // A click soon after a layer closed is let go (back.js): wait it out.
         await new Promise((resolve) => setTimeout(resolve, 600));
+    },
+);
+
+test(
+    "an action with row is a button on each row, shown on hover and keyboard focus, the first 2 only",
+    real,
+    async () => {
+        const row = `.sidebar .session-row[data-id="${second}"]`;
+
+        await page.navigate(`${base}/`);
+        await until(async () => (await rowButtons(second)).length === 2, "the row's buttons");
+        assert.deepEqual(await rowButtons(second), ["Open and dictate", "Second"]);
+        await page.hover({ selector: `.sidebar .session-row[data-id="${first}"] > .session` });
+        await until(async () => (await rowButtonShows(second)) === 0, "hidden on another row");
+        await page.hover({ selector: `${row} > .session` });
+        await until(async () => (await rowButtonShows(second)) === 1, "shown on hover");
+        const room = await inPage<{ title: number; button: number }>(
+            `const row = document.querySelector(${JSON.stringify(row)});
+            return JSON.stringify({
+                title: row.querySelector(".session-title").getBoundingClientRect().right,
+                button: row.querySelector('[data-part="session-actions"]').getBoundingClientRect().left,
+            })`,
+        );
+
+        assert.ok(room.title <= room.button, "the title ends before the buttons");
+        // Keyboard: Tab from the row passes its chip, then reaches its first button, which shows.
+        await page.hover({ selector: ".sidebar .search input" });
+        await inPage(
+            `document.querySelector(${JSON.stringify(`${row} > .session`)}).focus(); return "null"`,
+        );
+        await page.press("Tab");
+        await page.press("Tab");
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.activeElement.getAttribute("aria-label"))`,
+            ),
+            "Open and dictate",
+        );
+        await until(async () => (await rowButtonShows(second)) === 1, "shown on focus");
+    },
+);
+
+test(
+    "a row button that opens its session with dictate starts dictation in that session's box",
+    real,
+    async () => {
+        await inPage(`window.heard = [];
+            globalThis.SpeechRecognition = class {
+                constructor() { window.heard.push(this); }
+                start() { this.started = true; }
+                stop() { this.started = false; this.onend?.(); }
+                abort() { this.started = false; this.onend?.(); }
+            };
+            return "null"`);
+        // The button from the keyboard: Enter on it, as a person does.
+        await page.hover({ selector: `.sidebar .session-row[data-id="${second}"] > .session` });
+        await inPage(
+            `document.querySelector('.sidebar .session-row[data-id="${second}"] [data-part="session-action"]').focus(); return "null"`,
+        );
+        await page.press("Enter");
+        await until(
+            async () =>
+                (await inPage<string>(`return JSON.stringify(location.pathname)`)) ===
+                `/s/${second}`,
+            "the session open",
+        );
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(window.heard.length === 1 && window.heard[0].started === true)`,
+                ),
+            "dictation started",
+        );
+        await inPage(
+            `window.heard[0].onresult({ results: [{ 0: { transcript: "hello there" }, isFinal: true }] }); return "null"`,
+        );
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector('[data-part="composer"] textarea').value)`,
+            ),
+            "Hello there",
+        );
+        // With the session open already, it starts in the box at once, and not twice.
+        await inPage(
+            `(await import("/voice.js")).toggleDictation(); (await import("/voice.js")).dictateInSession(${second}); return "null"`,
+        );
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(window.heard.length === 2 && window.heard[1].started === true)`,
+                ),
+            "dictation started again",
+        );
+        await inPage(`(await import("/voice.js")).toggleDictation(); return "null"`);
+        // Gone elsewhere before the box showed: coming back later does not start the mic by itself.
+        await inPage(`const { navigate } = await import("/store.js");
+            globalThis.labelsPocket.openConversation(${first}, { dictate: true });
+            navigate(null);
+            return "null"`);
+        await until(
+            async () => (await inPage<string>(`return JSON.stringify(location.pathname)`)) === "/",
+            "back on the list",
+        );
+        await inPage(`(await import("/store.js")).navigate(${first}); return "null"`);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('[data-part="composer"] textarea') !== null && location.pathname === "/s/${first}")`,
+                ),
+            "the first session's box",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(await inPage<number>(`return JSON.stringify(window.heard.length)`), 2);
+        // A browser that cannot dictate says so, and opens nothing it was not asked to.
+        await inPage(`delete globalThis.SpeechRecognition; delete globalThis.webkitSpeechRecognition;
+            (await import("/voice.js")).dictateInSession(${first});
+            return "null"`);
+        await until(
+            async () =>
+                (
+                    await inPage<string>(
+                        `return JSON.stringify(document.querySelector(".notice")?.textContent ?? "")`,
+                    )
+                ).includes("Dictation is not available"),
+            "the notice",
+        );
+        await page.navigate(`${base}/`);
+        await until(async () => (await rows()).length === 2, "the list again");
     },
 );
 

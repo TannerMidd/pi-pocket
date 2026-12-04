@@ -2529,8 +2529,8 @@ export type SessionActionSpec = (
      */
     access?: "steer" | "view";
     /**
-     * The name of one of the app's icons. Rows draw no buttons on hover (since 0.31.0): the action shows by its label
-     * in the row's menu, its long-press sheet, and the selection bar.
+     * The name of one of the app's icons. It draws on rows only with `row: true`: otherwise the action shows by its
+     * label in the row's menu, its long-press sheet, and the selection bar.
      * @since 0.20.0
      * @experimental
      */
@@ -2541,6 +2541,14 @@ export type SessionActionSpec = (
      * @experimental
      */
     iconPath?: string;
+    /**
+     * Also draws the action as a button with its icon at the right end of each session row, shown on hover or keyboard
+     * focus in the row (not on touch screens, where the long-press sheet has it). A row shows the first 2. Its `run`
+     * gets `[id]`, that row's session.
+     * @since 0.32.0
+     * @experimental
+     */
+    row?: boolean;
 };
 
 /**
@@ -3373,10 +3381,14 @@ export interface Pocket {
      * Opens a conversation through normal navigation. The server still checks access. With `options.artifact`, it then
      * opens the app's viewer on that artifact of the conversation (at `options.version`, a positive integer, or the
      * latest). It does not say whether the artifact exists: a missing one fails as in the Artifacts sheet. A bad
-     * `artifact` or `version` is ignored.
+     * `artifact` or `version` is ignored. With `options.dictate` (since 0.32.0, experimental), it then starts dictation
+     * in the session's message box once the box shows; a notice says when it cannot.
      * @since 0.16.0
      */
-    openConversation(id: number | string, options?: { artifact?: string; version?: number }): void;
+    openConversation(
+        id: number | string,
+        options?: { artifact?: string; version?: number; dictate?: boolean },
+    ): void;
     /**
      * Hears which session the tab shows: the listener gets its id, or null, now and on each change. Returns how to stop.
      * @since 0.20.0

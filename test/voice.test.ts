@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 /** What voice.js imports, stood in for: hooks for one call outside a component, and no page to draw on. */
 const STUBS: Record<string, string> = {
     "preact/hooks": `
         export const useState = (initial) => [typeof initial === "function" ? initial() : initial, () => {}];
         export const useRef = (current) => ({ current });
-        export const useEffect = (effect) => globalThis.voiceCleanups.push(effect());
+        export const useEffect = (effect) => {
+            const cleanup = effect();
+
+            if (typeof cleanup === "function") {
+                globalThis.voiceCleanups.push(cleanup);
+            }
+        };
     `,
     "./store.js": `export const notify = (level, words) => globalThis.voiceNotices.push([level, words]);`,
     "./ui.js": `export const html = () => null; export const Icon = () => null;`,
@@ -33,8 +39,9 @@ type Voice = {
     useDictation: (
         box: { current: Box | null },
         onText: (value: string, at: number) => void,
-        options?: { top?: boolean },
+        options?: { top?: boolean; conversation?: number | null },
     ) => Dictation;
+    dictateInSession: (conversationId: number) => { waits: () => boolean; cancel: () => void };
     toggleDictation: () => boolean;
     voiceAvailable: () => boolean;
     moduleDictationAvailable: () => boolean;
@@ -394,5 +401,77 @@ test("startModuleDictation uses only a module recognizer and forwards levels and
         assert.equal(levels.at(-1), 0);
     } finally {
         voice.setDictations(() => []);
+    }
+});
+
+test("a session opened with dictate starts dictation in its box, now or once the box shows", async () => {
+    const notices = (globalThis as unknown as { voiceNotices: [string, string][] }).voiceNotices;
+
+    notices.splice(0);
+    // Open already: its box starts at once, and a box of another session does not.
+    const other = voice.useDictation({ current: new Box("") }, () => {}, { conversation: 3 });
+    const open = voice.useDictation({ current: new Box("") }, () => {}, { conversation: 7 });
+    const before = recognitions.length;
+
+    voice.dictateInSession(7);
+    assert.equal(recognitions.length, before + 1);
+    assert.equal(recognitions.at(-1)!.started, true);
+    open.stop(true);
+    other.stop(true);
+    unmountAll();
+
+    mock.timers.enable({ apis: ["setTimeout"] });
+
+    try {
+        // On its way: the box starts as it shows, after its other effects.
+        voice.dictateInSession(8);
+        assert.equal(recognitions.length, before + 1, "nothing to dictate into yet");
+        const late = voice.useDictation({ current: new Box("") }, () => {}, { conversation: 8 });
+
+        await Promise.resolve();
+        assert.equal(recognitions.length, before + 2);
+        assert.equal(recognitions.at(-1)!.started, true);
+        late.stop(true);
+        unmountAll();
+        mock.timers.tick(10_000);
+        assert.equal(notices.length, 0, "a request that was taken says nothing later");
+
+        // A box that never shows: a notice, and a box later does not start by itself.
+        voice.dictateInSession(9);
+        mock.timers.tick(10_000);
+        assert.deepEqual(notices.at(-1), [
+            "info",
+            "Dictation did not start: the session's message box did not show.",
+        ]);
+        voice.useDictation({ current: new Box("") }, () => {}, { conversation: 9 });
+        await Promise.resolve();
+        assert.equal(recognitions.length, before + 2);
+        unmountAll();
+
+        // Cancelled (the person went elsewhere first): the box does not start when it shows later.
+        const cancelled = voice.dictateInSession(10);
+
+        assert.equal(cancelled.waits(), true);
+        cancelled.cancel();
+        assert.equal(cancelled.waits(), false);
+        voice.useDictation({ current: new Box("") }, () => {}, { conversation: 10 });
+        await Promise.resolve();
+        assert.equal(recognitions.length, before + 2);
+        unmountAll();
+
+        // A hidden tab does not start the mic.
+        const hidden = page as unknown as { hidden: boolean };
+
+        hidden.hidden = true;
+        voice.dictateInSession(11);
+        voice.useDictation({ current: new Box("") }, () => {}, { conversation: 11 });
+        await Promise.resolve();
+        hidden.hidden = false;
+        assert.equal(recognitions.length, before + 2);
+        mock.timers.tick(10_000);
+        unmountAll();
+    } finally {
+        mock.timers.reset();
+        notices.splice(0);
     }
 });
