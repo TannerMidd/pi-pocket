@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { CANCEL_DRAG_PX } from "./assistant-hold.js";
 import { VoiceLine } from "./assistant-line.js";
+import { shortcutKeys } from "./assistant-shortcut.js";
 import {
     assistantEnabled,
     cancelHold,
@@ -13,6 +14,7 @@ import {
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    isAssistantShortcut,
     openAssistant,
     releaseHold,
     replaySpokenReply,
@@ -26,7 +28,7 @@ import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet } from "./store.js";
 import { motionLevel } from "./theme.js";
-import { APPLE, html, Icon, Markdown, usePresence } from "./ui.js";
+import { html, Icon, Markdown, usePresence } from "./ui.js";
 
 export {
     assistantEnabled,
@@ -36,6 +38,7 @@ export {
     handleAssistantKeyDown,
     handleAssistantKeyUp,
     isAssistantOpen,
+    isAssistantShortcut,
     openAssistant,
     releaseHold,
     retrySend,
@@ -44,7 +47,10 @@ export {
 };
 
 const touch = matchMedia("(pointer: coarse)").matches;
-const ALT_LABEL = APPLE ? "Option" : "Alt";
+
+/** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
+const ShortcutKeys = () =>
+    shortcutKeys().map((key, index) => html`${index > 0 ? " " : ""}<kbd>${key}</kbd>`);
 
 const VISUAL_LABELS = {
     "no-hush": "Local dictation needed",
@@ -86,6 +92,15 @@ function LiveWords({ settled, interim, turnId }) {
     </h2>`;
 }
 
+/** Space or Enter with no modifier, which presses the focused mic button. */
+const pressesMic = (event) =>
+    (event.key === " " || event.key === "Enter") &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.metaKey &&
+    !event.getModifierState?.("AltGraph");
+
 function HintContent({ visualState }) {
     if (visualState === "listening") {
         return "Release to send";
@@ -106,19 +121,19 @@ function HintContent({ visualState }) {
 
     if (visualState === "ready") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> or the mic to talk</span
+                >Hold <${ShortcutKeys} /> or the mic to talk</span
             ><span class="assistant-phone">Hold to talk</span>`;
     }
 
     if (visualState === "error") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to try again · <kbd>Esc</kbd> closes</span
+                >Hold <${ShortcutKeys} /> to try again · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to try again</span>`;
     }
 
     if (visualState === "done") {
         return html`<span class="assistant-desk"
-                >Hold <kbd>${ALT_LABEL}</kbd> <kbd>Space</kbd> to follow up · <kbd>Esc</kbd> closes</span
+                >Hold <${ShortcutKeys} /> to follow up · <kbd>Esc</kbd> closes</span
             ><span class="assistant-phone">Hold to follow up</span>`;
     }
 
@@ -355,12 +370,9 @@ function AssistantOverlay({ snap, leaving }) {
         }
     };
 
+    // Space or Enter alone presses the mic: with a modifier, the keys are a shortcut's, such as Ctrl+Shift+Space.
     const onHoldKeyDown = (event) => {
-        if (
-            (event.key === " " || event.key === "Enter") &&
-            !event.altKey &&
-            !event.getModifierState?.("AltGraph")
-        ) {
+        if (pressesMic(event)) {
             event.preventDefault();
 
             if (!holdDisabled && !event.repeat) {
@@ -369,12 +381,9 @@ function AssistantOverlay({ snap, leaving }) {
         }
     };
 
+    // Any Space or Enter keyup ends the mic's own hold; `releaseHold` leaves a hold of the shortcut alone.
     const onHoldKeyUp = (event) => {
-        if (
-            (event.key === " " || event.key === "Enter") &&
-            !event.altKey &&
-            !event.getModifierState?.("AltGraph")
-        ) {
+        if (event.key === " " || event.key === "Enter") {
             event.preventDefault();
             releaseHold("pointer");
         }

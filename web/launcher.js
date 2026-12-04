@@ -17,6 +17,7 @@ import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
+import { shortcutKeys } from "./assistant-shortcut.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { markRead, setArchived, toggleBoard } from "./sessions.js";
@@ -476,7 +477,7 @@ function actionItems() {
             detail: "talk to PiP by voice with Hush",
             keywords: "voice assistant mode speak talk hush",
             icon: "mic",
-            keys: "Alt Space",
+            keys: shortcutKeys().join(" "),
             run: () => openAssistant(),
         },
         {
