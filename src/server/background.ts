@@ -386,7 +386,12 @@ export class BackgroundTasks {
     /** Extensions' short end reports for their tasks, by key prefix (`summarizeEnd`). */
     readonly #endSummaries = new Map<
         string,
-        (tail: string, id: string, item: BackgroundTask) => string | undefined
+        (
+            tail: string,
+            id: string,
+            item: BackgroundTask,
+            conversationId: ConversationId,
+        ) => string | undefined
     >();
     /** The durable task behind each background command; the background extension installs it. */
     readonly task: Task<WatchInput, WatchState, null, object>;
@@ -1230,11 +1235,16 @@ export class BackgroundTasks {
     /**
      * Report how tasks whose key starts with `prefix` end with `summarize`, from the end of their output, in place of
      * the raw tail in Pi's message (an extension's parsed summary of its own tasks). It returns undefined to keep the
-     * raw tail. It gets the task too, as it ended. Returns how to stop.
+     * raw tail. It gets the task too, as it ended, and its session. Returns how to stop.
      */
     summarizeEnd(
         prefix: string,
-        summarize: (tail: string, id: string, item: BackgroundTask) => string | undefined,
+        summarize: (
+            tail: string,
+            id: string,
+            item: BackgroundTask,
+            conversationId: ConversationId,
+        ) => string | undefined,
     ): () => void {
         this.#endSummaries.set(prefix, summarize);
 
@@ -1257,6 +1267,7 @@ export class BackgroundTasks {
                 this.#tail(conversationId, item, SUMMARY_TAIL_CHARS).text,
                 item.id,
                 item,
+                conversationId,
             );
 
             return summary === undefined || summary.trim() === "" ? undefined : summary.trim();

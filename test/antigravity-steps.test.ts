@@ -177,6 +177,21 @@ test("a run's folder relativizes paths until agy's init says it, as when a sweep
     assert.equal(parser.since(0).meta.cwd, undefined, "only agy's own word sets the run's folder");
 });
 
+test("a log with CRLF line ends parses as one with LF", () => {
+    const lf = parseAgySteps(agyRunLines(CWD).join("\n"));
+    const crlf = parseAgySteps(agyRunLines(CWD).join("\r\n"));
+
+    assert.equal(crlf.steps.length, 12);
+    assert.deepEqual(crlf.steps, lf.steps);
+    assert.equal(crlf.meta.report?.status, "done");
+
+    // A `\r` inside a line is still a spinner drawn over: what comes after it counts.
+    const parser = createStepParser();
+
+    parser.line("⠋ working\r⠙ working\rWarning: drawn over\r");
+    assert.equal(parser.all()[0]!.text, "Warning: drawn over");
+});
+
 test("a live run shows its running tool; a run that ended early leaves nothing running", () => {
     const running = parseAgySteps(agyRunLines(CWD, "running").join("\n"));
 
@@ -445,7 +460,8 @@ test("fileDiff clips a huge diff, takes paths literally, and refuses what is not
     await assert.rejects(fileDiff(join(repo, "not-here"), "a.txt"), { status: 404 });
 });
 
-test("fileDiff runs no filter program the folder's git config or attributes name", async () => {
+/** A repository whose own config and attributes name a filter program: fileDiff must diff it and never run it. */
+async function filterRepoCheck() {
     const repo = join(work, `diff-filter-${crypto.randomUUID().slice(0, 8)}`);
     const mark = join(repo, "RAN");
     const git = (...args: string[]) =>
@@ -469,6 +485,35 @@ test("fileDiff runs no filter program the folder's git config or attributes name
     assert.equal((await fileDiff(repo, "tree.txt")).state, "modified");
     assert.equal((await fileDiff(repo, "info.txt")).state, "modified");
     assert.equal(existsSync(mark), false, "the filter program never ran");
+}
+
+test("fileDiff runs no filter program the folder's git config or attributes name", async () => {
+    await filterRepoCheck();
+});
+
+test("fileDiff works with a git too old for --attr-source, and still runs no filter", async () => {
+    const shim = join(root, `old-git-${crypto.randomUUID().slice(0, 8)}`);
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const path = process.env.PATH;
+
+    mkdirSync(shim, { recursive: true });
+    writeFileSync(
+        join(shim, "git"),
+        [
+            "#!/bin/sh",
+            'for a in "$@"; do case "$a" in --attr-source*) echo "unknown option: $a" >&2; exit 129;; esac; done',
+            `exec ${shellQuote(real)} "$@"`,
+            "",
+        ].join("\n"),
+        { mode: 0o755 },
+    );
+    process.env.PATH = `${shim}:${path ?? ""}`;
+
+    try {
+        await filterRepoCheck();
+    } finally {
+        process.env.PATH = path;
+    }
 });
 
 test("toolOutput takes agy's time lines and a command's exit line away", () => {
@@ -859,7 +904,7 @@ test(
 );
 
 test(
-    "a stop from the viewer is a person's stop: Pi hears that the run ended",
+    "a stop from the viewer is a person's stop: Pi hears of it and of the owner's steers, and nothing still runs",
     { skip },
     async () => {
         const id = await newSession(app);
@@ -867,16 +912,47 @@ test(
         const run = await gatedRun(id, gate);
 
         try {
-            await until(
-                async () => (await app.background.list(id))[0]?.status === "running",
-                "the run to work",
+            let held: Record<string, any> = {};
+
+            await until(async () => {
+                held = (await call(`runs/${id}/${run.id}/steps?since=0`)).body;
+
+                return held.steps?.length === 10;
+            }, "the run to print");
+            assert.equal(held.steps.at(-1).state, "ACTIVE");
+            assert.equal(
+                (
+                    await call(`runs/${id}/${run.id}/steer`, ownerCookie, {
+                        message: "Stop after the tests.",
+                    })
+                ).status,
+                200,
             );
 
             const stopped = await call(`runs/${id}/${run.id}/stop`, ownerCookie, {});
 
             assert.equal(stopped.status, 200);
             assert.equal(stopped.body.outcome, "stopped by a person");
+
+            // A viewer that holds the running step gets it stopped: no spinner runs on.
+            const after = (
+                await call(`runs/${id}/${run.id}/steps?since=${held.rev}&gen=${held.gen}`)
+            ).body;
+
+            assert.equal(after.run.status, "stopped");
+            assert.deepEqual(
+                after.steps.map((step: { key: string; state: string }) => [step.key, step.state]),
+                [["s9", "STOPPED"]],
+            );
+
+            // With no result to sum up, Pi still hears what the owner sent it.
             await until(async () => (await userTexts(id)).includes("[background]"), "Pi's message");
+
+            const told = await userTexts(id);
+
+            assert.match(told, /It ended without a result/);
+            assert.match(told, /The owner steered this run from the run viewer \(1 message/);
+            assert.match(told, /queued, not delivered yet: .*Stop after the tests\./);
         } finally {
             writeFileSync(gate, "");
         }

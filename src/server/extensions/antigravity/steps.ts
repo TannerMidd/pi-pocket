@@ -368,6 +368,8 @@ export type StepParser = {
     all(): AgyStep[];
     /** The log's start is gone (a sweep): no step that comes now is the run's own task. */
     lost(): void;
+    /** The run's process ended (stopped, or cut off with no result): what it left running is stopped. */
+    ended(): void;
     readonly rev: number;
 };
 
@@ -650,7 +652,8 @@ export function createStepParser(options: { cwd?: string } = {}): StepParser {
     };
 
     const line = (raw: string) => {
-        const clean = raw.replace(ANSI, "");
+        // A CRLF line's own `\r` goes first: only a `\r` inside the line is a spinner drawn over.
+        const clean = raw.replace(ANSI, "").replace(/\r+$/, "");
         const cut = clean.includes("\r") ? clean.slice(clean.lastIndexOf("\r") + 1) : clean;
         const trimmed = cut.trim();
 
@@ -729,6 +732,14 @@ export function createStepParser(options: { cwd?: string } = {}): StepParser {
         all: () => steps,
         lost() {
             begun = true;
+        },
+        ended() {
+            for (const step of steps) {
+                if (step.state === "ACTIVE") {
+                    step.state = "STOPPED";
+                    touch(step);
+                }
+            }
         },
         get rev() {
             return rev;

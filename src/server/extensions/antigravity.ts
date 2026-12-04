@@ -1083,16 +1083,44 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 type GitOut = { code: number; out: string; clipped: boolean };
 
+/** Whether the git on each `PATH` takes `--attr-source` (git 2.40 and later), found once. */
+const attrSourceByPath = new Map<string, Promise<boolean>>();
+
+/**
+ * Whether git takes `--attr-source`. An older git refuses it, and every command with it: then attributes come from the
+ * folder, and the filter driver they name is made plain `cat` (`filterOf`), so no program runs either way.
+ */
+function attrSourceWorks(): Promise<boolean> {
+    const key = process.env.PATH ?? "";
+    let known = attrSourceByPath.get(key);
+
+    if (known === undefined) {
+        known = new Promise((settle) => {
+            const child = spawn("git", [`--attr-source=${EMPTY_TREE}`, "version"], {
+                env: gitEnv(),
+                stdio: "ignore",
+            });
+
+            child.on("error", () => settle(false));
+            child.on("close", (code) => settle(code === 0));
+        });
+        attrSourceByPath.set(key, known);
+    }
+
+    return known;
+}
+
 /**
  * Run git with no pager, hook, external diff, fsmonitor, or global attributes, and no prompt; `filters` are the filter
  * drivers to make plain `cat` (a folder's own config can name a program for them). Its output up to `limit` bytes: at
  * the limit git is stopped and `clipped` is true. Undefined when git did not run or took over 5 seconds.
  */
-function git(
+async function git(
     cwd: string,
     args: string[],
     { limit = MAX_GIT_OUT, filters = [] }: { limit?: number; filters?: string[] } = {},
 ): Promise<GitOut | undefined> {
+    const attrSource = (await attrSourceWorks()) ? [`--attr-source=${EMPTY_TREE}`] : [];
     const neutral = filters.flatMap((name) => [
         "-c",
         `filter.${name}.clean=cat`,
@@ -1105,7 +1133,7 @@ function git(
     ]);
     const flags = [
         "--no-pager",
-        `--attr-source=${EMPTY_TREE}`,
+        ...attrSource,
         "-c",
         "core.pager=cat",
         "-c",
@@ -1460,6 +1488,23 @@ export function runSteers(dir: string, item: Pick<BackgroundTask, "startedAt" | 
     return steers.sort((a, b) => a.ts - b.ts || a.key.localeCompare(b.key)).slice(-20);
 }
 
+/** How much of a run's output the message when it ends shows when the run left no result. */
+const END_TAIL_CHARS = 1_500;
+
+/** The last `max` characters of `text`, from a line's start when one is near. */
+export function endOf(text: string, max: number): string {
+    const trimmed = text.trimEnd();
+
+    if (trimmed.length <= max) {
+        return trimmed;
+    }
+
+    const cut = trimmed.slice(-max);
+    const line = cut.indexOf("\n");
+
+    return line >= 0 && line < max / 2 ? cut.slice(line + 1) : cut;
+}
+
 /** Lines for Pi about what the owner sent a run from the run viewer, which Pi did not send and may not know of. */
 export function ownerSteerLines(steers: readonly RunSteer[], quote: (text: string) => string) {
     const own = steers.filter((steer) => steer.from === "owner");
@@ -1593,11 +1638,16 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
     // owner sent it from the run viewer, which Pi did not see.
     if (typeof background.summarizeEnd === "function") {
         web.onDispose(
-            background.summarizeEnd(KEY_PREFIX, (tail, id, item) => {
+            background.summarizeEnd(KEY_PREFIX, (tail, id, item, conversationId) => {
                 const summary = summarizeAgyEnd(tail, id);
-                const agyConversation = parseAgyStream(tail).conversationId;
+                // A run stopped or cut off before its result: the id kept beside it at its start.
+                const agyConversation =
+                    parseAgyStream(tail).conversationId ??
+                    (conversationId === undefined
+                        ? undefined
+                        : keptConversationSync(conversationId, id));
 
-                if (summary === undefined || item === undefined || agyConversation === undefined) {
+                if (item === undefined || agyConversation === undefined) {
                     return summary;
                 }
 
@@ -1610,7 +1660,12 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     return summary;
                 }
 
-                const lines = summary.split("\n");
+                // No result to sum up: the end of what it printed, as Pi would get it, then the steers.
+                const lines = summary?.split("\n") ?? [
+                    "It ended without a result: its turn did not finish. The end of what it printed:",
+                    endOf(tail, END_TAIL_CHARS),
+                    `Read the rest with the antigravity tool: action output, id ${id}.`,
+                ];
 
                 return [...lines.slice(0, -1), ...told, ...lines.slice(-1)].join("\n");
             }),
@@ -1624,6 +1679,17 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
     };
 
     const ours = (item: BackgroundTask) => item.key?.startsWith(KEY_PREFIX) === true;
+
+    /** The agy conversation kept beside run `id` at its start, read at once (for the message when it ends). */
+    const keptConversationSync = (conversationId: ConversationId, id: string) => {
+        try {
+            const kept = readFileSync(keptFileFor(conversationId, id), "utf8").trim();
+
+            return CONVERSATION_ID.test(kept) ? kept.toLowerCase() : undefined;
+        } catch {
+            return undefined;
+        }
+    };
 
     const keptFileFor = (conversationId: ConversationId, id: string) =>
         join(host.dataDir, "antigravity", String(conversationId), `${id}.conversation`);
@@ -2043,6 +2109,16 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         }
     };
 
+    /**
+     * A run whose process ended, read to its end: a step it left running (it stopped, or was cut off before its result)
+     * runs no more. The change bumps the step's revision, so a viewer that holds it gets it.
+     */
+    const endedRun = (item: BackgroundTask, view: RunView) => {
+        if (!view.more && item.status !== "running" && item.status !== "starting") {
+            view.parser.ended();
+        }
+    };
+
     /** Bring a run's parse up to the end of its log, reading at most `VIEW_READ_BYTES` this time. */
     const viewOf = async (conversationId: ConversationId, item: BackgroundTask) => {
         const key = `${String(conversationId)}:${item.id}`;
@@ -2079,6 +2155,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             try {
                 if (typeof background.lines !== "function") {
                     await parseWhole(conversationId, item, current);
+                    endedRun(item, current);
 
                     return;
                 }
@@ -2114,6 +2191,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         break;
                     }
                 }
+
+                endedRun(item, current);
             } finally {
                 current.reading = undefined;
             }
