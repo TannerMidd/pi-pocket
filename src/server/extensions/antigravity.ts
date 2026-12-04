@@ -6,7 +6,7 @@
  * Antigravity sheet for grouped model/thinking selection (via `agy models`), custom agents (`agy agents`), guardrails,
  * and live session runs. It needs Background tasks on.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -36,6 +36,7 @@ import {
 import { type BackgroundTask, type ByteRange, duration, outcome } from "../background.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
+import { createStepParser, foldSummary, type StepParser } from "./antigravity/steps.ts";
 
 export const ANTIGRAVITY_EXTENSION = "pocket-antigravity";
 /** How much of the start of a run's output the live list reads for its model, agent, and conversation. */
@@ -1028,6 +1029,142 @@ async function pruneInbox(inbox: string, now: number): Promise<void> {
     }
 }
 
+/** How many runs the viewer keeps parsed, and how much of a log one look reads at most (the next look reads on). */
+const VIEW_CACHE = 12;
+const VIEW_READ_BYTES = 8 * 1024 * 1024;
+
+/** A run's parse for the viewer: where its log was read up to, and how much of its start a sweep removed. */
+type RunView = {
+    gen: string;
+    parser: StepParser;
+    offset: number;
+    gone: number;
+    /** The last look stopped at `VIEW_READ_BYTES`: there is more to read. */
+    more: boolean;
+    used: number;
+    reading: Promise<void> | undefined;
+};
+
+/** The most of a diff the viewer gets, in bytes. */
+const MAX_DIFF = 256 * 1024;
+
+/** Run git with no external diff, filter, or fsmonitor program, and no prompt; its output, or undefined. */
+function git(cwd: string, args: string[]): Promise<{ code: number; out: string } | undefined> {
+    return new Promise((resolveOut) => {
+        execFile(
+            "git",
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "diff.external=",
+                "-c",
+                "core.quotePath=false",
+                ...args,
+            ],
+            {
+                cwd,
+                timeout: 5_000,
+                maxBuffer: MAX_DIFF * 2,
+                env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+            },
+            (error, stdout) => {
+                const code =
+                    error === null ? 0 : typeof error.code === "number" ? error.code : undefined;
+
+                resolveOut(code === undefined ? undefined : { code, out: String(stdout) });
+            },
+        );
+    });
+}
+
+export type FileDiff = {
+    path: string;
+    state: "modified" | "untracked" | "clean" | "missing" | "no-git";
+    diff: string;
+    added: number;
+    removed: number;
+    clipped: boolean;
+};
+
+/**
+ * The diff of `asked` (absolute, or relative to `root`) now: the working tree against HEAD, or the whole file when git
+ * does not track it. Refused for a file outside `root`, the session's folder.
+ */
+export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
+    const top = await realpath(root);
+    const wanted = resolve(top, asked);
+    const parent = await realpath(dirname(wanted)).catch(() => undefined);
+    const file =
+        parent === undefined ? wanted : join(parent, wanted.slice(dirname(wanted).length + 1));
+    const inside = relative(top, file);
+
+    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
+        throw Object.assign(new Error("That file is not inside the session's folder."), {
+            status: 403,
+        });
+    }
+
+    const shown = inside.split(sep).join("/");
+    const empty = (state: FileDiff["state"]): FileDiff => ({
+        path: shown,
+        state,
+        diff: "",
+        added: 0,
+        removed: 0,
+        clipped: false,
+    });
+
+    if (parent === undefined) {
+        return empty("missing");
+    }
+
+    const repo = await git(parent, ["rev-parse", "--show-toplevel"]);
+
+    if (repo === undefined || repo.code !== 0) {
+        return empty("no-git");
+    }
+
+    const base = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+    const status = await git(parent, ["status", "--porcelain=v1", "--", file]);
+    const untracked = status?.out.startsWith("??") === true;
+    const exists = (await stat(file).catch(() => undefined))?.isFile() === true;
+    let said = untracked
+        ? await git(parent, [...base, "--no-index", "--", "/dev/null", file])
+        : await git(parent, [...base, "HEAD", "--", file]);
+
+    // A repository with no commit yet has no HEAD: against the index, then.
+    if (!untracked && (said === undefined || said.code > 1)) {
+        said = await git(parent, [...base, "--", file]);
+    }
+
+    if (said === undefined || said.code > 1) {
+        return empty(exists ? "no-git" : "missing");
+    }
+
+    const clipped = Buffer.byteLength(said.out) > MAX_DIFF;
+    const diff = clipped ? said.out.slice(0, MAX_DIFF) : said.out;
+    let added = 0;
+    let removed = 0;
+
+    for (const line of diff.split("\n")) {
+        if (line.startsWith("+") && !line.startsWith("+++")) {
+            added++;
+        } else if (line.startsWith("-") && !line.startsWith("---")) {
+            removed++;
+        }
+    }
+
+    return {
+        path: shown,
+        state: diff === "" ? (exists ? "clean" : "missing") : untracked ? "untracked" : "modified",
+        diff,
+        added,
+        removed,
+        clipped,
+    };
+}
+
 /** The custom agent whose hooks deliver steering messages (Pi Pocket ships it; see `agy-flow/`). */
 export const STEER_AGENT = "pi-worker";
 
@@ -1293,6 +1430,86 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return found;
     };
 
+    /** Kinds of secret in `said`, a hidden value of the owner's too: Google may review what Antigravity is sent. */
+    const secretsIn = (said: string, conversationId: ConversationId) => {
+        const kinds = secretKinds(said);
+
+        if (
+            typeof host.redactHidden === "function" &&
+            host.redactHidden(said, conversationId) !== said
+        ) {
+            kinds.push("a hidden value of the owner");
+        }
+
+        return kinds;
+    };
+
+    /**
+     * Where a steering message for a run goes: its conversation's inbox, which the pi-worker agent's hook reads before
+     * each model call. Why it cannot take one, when it cannot: it ended, it has no conversation id yet, or it runs
+     * another agent.
+     */
+    const steerInbox = async (
+        conversationId: ConversationId,
+        item: BackgroundTask,
+    ): Promise<{ dir: string } | { reason: string }> => {
+        if (item.status !== "running") {
+            return {
+                reason: `Antigravity run ${item.id} has ${outcome(item)}: start with resume "${item.id}" to continue its conversation instead.`,
+            };
+        }
+
+        const head =
+            typeof background.head === "function"
+                ? await background.head(conversationId, item.id, 131_072)
+                : undefined;
+        const parsed = head === undefined ? undefined : parseAgyStream(head.text);
+        // Kept beside the run, so a long run can still be steered once its log's first lines are gone.
+        const agyConversation =
+            (await conversationOfRun(conversationId, item.id)) ?? parsed?.conversationId;
+
+        if (agyConversation === undefined) {
+            return {
+                reason: `Antigravity run ${item.id} has not printed a conversation id yet. Try again shortly.`,
+            };
+        }
+
+        if ((parsed?.agent ?? (await agentOfRun(conversationId, item.id))) !== STEER_AGENT) {
+            return {
+                reason: `Antigravity run ${item.id} does not run the ${STEER_AGENT} agent, whose hooks deliver steering messages. Wait for it to end and resume it, or set Custom agent to ${STEER_AGENT} for the next run.`,
+            };
+        }
+
+        return { dir: join(inboxDir, agyConversation) };
+    };
+
+    /**
+     * Queue a steering message as `name` in `dir`, only when it is neither queued nor delivered, so a call run again
+     * never queues it twice. Checked in that order: the hook only moves a file from the queue to `delivered/`. False
+     * when it was there already.
+     */
+    const queueSteer = async (dir: string, name: string, from: string, message: string) => {
+        const exists = (path: string) =>
+            stat(path).then(
+                () => true,
+                () => false,
+            );
+
+        if ((await exists(join(dir, name))) || (await exists(join(dir, "delivered", name)))) {
+            return false;
+        }
+
+        const temporary = join(dir, `.${name}.${crypto.randomUUID()}.tmp`);
+
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(temporary, JSON.stringify({ ts: Date.now(), from, message }), {
+            mode: 0o600,
+        });
+        await rename(temporary, join(dir, name));
+
+        return true;
+    };
+
     let cachedModels:
         { setting: string; binary: string; models: AgyModel[]; fetchedAt: number } | undefined;
     let cachedAgents:
@@ -1540,6 +1757,278 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         { access: "owner" },
     );
 
+    /** A run of this session by its id, or a 404. */
+    const runOf = async (conversationId: ConversationId, id: string | undefined) => {
+        const found = (await background.list(conversationId)).find(
+            (item) => item.id === id && ours(item),
+        );
+
+        if (found === undefined) {
+            throw web.error(404, `There is no Antigravity run ${id ?? ""} in this session.`);
+        }
+
+        return found;
+    };
+
+    /** Parsed runs for the viewer, by session and run: each reads on from where its log was read last. */
+    const views = new Map<string, RunView>();
+
+    /** Bring a run's parse up to the end of its log, reading at most `VIEW_READ_BYTES` this time. */
+    const viewOf = async (conversationId: ConversationId, item: BackgroundTask) => {
+        const key = `${String(conversationId)}:${item.id}`;
+        let view = views.get(key);
+
+        if (view === undefined) {
+            view = {
+                gen: crypto.randomUUID().slice(0, 8),
+                parser: createStepParser(),
+                offset: 0,
+                gone: 0,
+                more: false,
+                used: Date.now(),
+                reading: undefined,
+            };
+            views.set(key, view);
+
+            for (const [other, old] of [...views].sort((a, b) => a[1].used - b[1].used)) {
+                if (views.size <= VIEW_CACHE) {
+                    break;
+                }
+
+                if (other !== key && old.reading === undefined) {
+                    views.delete(other);
+                }
+            }
+        }
+
+        const current = view;
+
+        current.used = Date.now();
+        // One read at a time per run: two looks at once would feed the parser the same lines twice.
+        current.reading ??= (async () => {
+            try {
+                if (typeof background.lines !== "function") {
+                    // A server from before `background.lines` (its next start has it): the whole log, parsed afresh
+                    // while the run works, so no line is read twice.
+                    if (current.offset === 0 || item.status === "running") {
+                        const head = await background.head(conversationId, item.id, 1 << 26);
+
+                        current.parser = createStepParser();
+                        current.gen = crypto.randomUUID().slice(0, 8);
+
+                        for (const raw of (head?.text ?? "").split("\n")) {
+                            current.parser.line(raw);
+                        }
+
+                        current.offset = 1;
+                    }
+
+                    return;
+                }
+
+                let read = 0;
+
+                current.more = false;
+
+                for (;;) {
+                    const page = await background.lines(conversationId, item.id, current.offset);
+
+                    if (page === undefined || page.to <= current.offset) {
+                        break;
+                    }
+
+                    current.gone += page.gone;
+
+                    for (const raw of page.text.split("\n")) {
+                        current.parser.line(raw);
+                    }
+
+                    read += page.to - current.offset;
+                    current.offset = page.to;
+
+                    if (read >= VIEW_READ_BYTES) {
+                        current.more = true;
+                        break;
+                    }
+                }
+            } finally {
+                current.reading = undefined;
+            }
+        })();
+        await current.reading;
+
+        return current;
+    };
+
+    const taskFileFor = (conversationId: ConversationId, key: string) =>
+        join(
+            host.dataDir,
+            "antigravity",
+            String(conversationId),
+            `${createHash("sha256").update(key).digest("hex").slice(0, 24)}.md`,
+        );
+
+    // A run's steps for the viewer (owner only, as the rest of Antigravity): those changed since revision `since`, or
+    // with `since=0` the last `tail` of them and what came before in a line. `gen` names the parse a browser holds: a
+    // server that parsed again (a restart) sends everything.
+    web.route(
+        "GET",
+        "runs/:session/:id/steps",
+        async ({ params, query, sessions }) => {
+            const conversationId = resolveSessionId(params.session, sessions);
+            const item = await runOf(conversationId, params.id);
+            const view = await viewOf(conversationId, item);
+            const asked = Number(query.get("since") ?? 0);
+            const fresh = query.get("gen") !== view.gen || !Number.isFinite(asked) || asked <= 0;
+            const since = fresh ? 0 : asked;
+            const changed = view.parser.since(since);
+            const tailAsked = Number(query.get("tail") ?? 0);
+            const tail = Number.isInteger(tailAsked) && tailAsked > 0 ? tailAsked : 0;
+            let steps = changed.steps;
+            let earlier: { count: number; summary: string } | undefined;
+
+            if (fresh && tail > 0 && steps.length > tail) {
+                const left = steps.slice(0, steps.length - tail);
+
+                earlier = { count: left.length, summary: foldSummary(left) };
+                steps = steps.slice(-tail);
+            }
+
+            const agent = changed.meta.agent ?? (await agentOfRun(conversationId, item.id));
+            const live = item.status === "running" || item.status === "starting";
+            const steer = !live
+                ? { can: false, reason: "The run has ended: ask Pi to resume it to continue." }
+                : agent !== STEER_AGENT
+                  ? {
+                        can: false,
+                        reason: `Steer needs the ${STEER_AGENT} agent; this run uses ${agent ?? "Antigravity's default agent"}.`,
+                    }
+                  : { can: true };
+            const brief = fresh
+                ? await readFile(taskFileFor(conversationId, item.key ?? ""), "utf8").catch(
+                      () => undefined,
+                  )
+                : undefined;
+
+            return {
+                gen: view.gen,
+                rev: changed.rev,
+                fresh,
+                more: view.more,
+                gone: view.gone,
+                ...(earlier === undefined ? {} : { earlier }),
+                ...(brief === undefined ? {} : { brief: brief.slice(0, MAX_TASK) }),
+                steps,
+                meta: { ...changed.meta, agent },
+                steer,
+                run: {
+                    id: item.id,
+                    status: item.status,
+                    outcome: outcome(item),
+                    startedAt: item.startedAt,
+                    endedAt: item.endedAt ?? null,
+                    lastOutputAt: item.lastOutputAt ?? null,
+                    cwd: item.cwd,
+                },
+            };
+        },
+        { access: "owner" },
+    );
+
+    // A steering message from the run viewer: the owner's own words, with the checks Pi's steer has. Lancet Guard asking
+    // needs a card in the transcript, which only Pi's call has: the viewer then says to ask Pi.
+    web.route(
+        "POST",
+        "runs/:session/:id/steer",
+        async ({ params, body, sessions }) => {
+            const conversationId = resolveSessionId(params.session, sessions);
+            const item = await runOf(conversationId, params.id);
+            const message = typeof body.message === "string" ? body.message.trim() : "";
+
+            if (message === "") {
+                throw web.error(400, "Write the update to send.");
+            }
+
+            if (message.length > MAX_STEER) {
+                throw web.error(
+                    400,
+                    `A steering message can have ${MAX_STEER} characters at most: for a new task, ask Pi to start a run.`,
+                );
+            }
+
+            const inbox = await steerInbox(conversationId, item);
+
+            if ("reason" in inbox) {
+                throw web.error(409, inbox.reason);
+            }
+
+            const kinds = secretsIn(message, conversationId);
+
+            if (kinds.length > 0) {
+                throw web.error(
+                    400,
+                    `The steering message seems to hold ${kinds.join(", ")}. Google may review what Antigravity is sent: remove it and try again.`,
+                );
+            }
+
+            const judged = await host.guard.judge(
+                "antigravity",
+                { action: "steer", id: item.id, message },
+                host.cwdOf(conversationId),
+            );
+
+            if (judged?.decision.action === "block") {
+                throw web.error(
+                    403,
+                    `Lancet Guard blocked this message: ${judged.decision.reason}.`,
+                );
+            }
+
+            if (judged?.decision.action === "ask") {
+                throw web.error(
+                    409,
+                    `Lancet Guard wants to ask about this message (${judged.decision.reason}): ask Pi to steer the run, which shows the card.`,
+                );
+            }
+
+            const name = `${Date.now()}-${crypto.randomUUID().slice(0, 12)}.json`;
+
+            await queueSteer(inbox.dir, name, "the owner, in the run viewer", message);
+
+            return { queued: true };
+        },
+        { access: "owner" },
+    );
+
+    // The git diff of a file a run edited or wrote, now: the working tree against HEAD, or the whole file when git does
+    // not track it. Only a file inside the session's folder, and only with git's own diff (no external diff or filter).
+    web.route(
+        "GET",
+        "runs/:session/:id/diff",
+        async ({ params, query, sessions }) => {
+            const conversationId = resolveSessionId(params.session, sessions);
+
+            await runOf(conversationId, params.id);
+
+            const asked = query.get("path") ?? "";
+
+            if (asked === "" || asked.length > 4096 || asked.includes("\0")) {
+                throw web.error(400, "Name the file.");
+            }
+
+            try {
+                return await fileDiff(host.cwdOf(conversationId), asked);
+            } catch (error) {
+                if ((error as { status?: unknown }).status === 403) {
+                    throw web.error(403, (error as Error).message);
+                }
+
+                throw error;
+            }
+        },
+        { access: "owner" },
+    );
+
     web.client("antigravity", { access: "owner" });
 
     const tool = defineTool({
@@ -1607,14 +2096,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
             // Google may review what Antigravity is sent: no secret, and no hidden value of the owner, goes into it.
             const refuseSecrets = (said: string, what: string) => {
-                const kinds = secretKinds(said);
-
-                if (
-                    typeof host.redactHidden === "function" &&
-                    host.redactHidden(said, conversationId) !== said
-                ) {
-                    kinds.push("a hidden value of the owner");
-                }
+                const kinds = secretsIn(said, conversationId);
 
                 if (kinds.length > 0) {
                     throw new Error(
@@ -1871,33 +2353,10 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     return reply(done);
                 }
 
-                if (item.status !== "running") {
-                    throw new Error(
-                        `Antigravity run ${item.id} has ${outcome(item)}: start with resume "${item.id}" to continue its conversation instead.`,
-                    );
-                }
+                const inbox = await steerInbox(conversationId, item);
 
-                const head =
-                    typeof background.head === "function"
-                        ? await background.head(conversationId, item.id, 131_072)
-                        : undefined;
-                const parsed = head === undefined ? undefined : parseAgyStream(head.text);
-                // Kept beside the run, so a long run can still be steered once its log's first lines are gone.
-                const agyConversation =
-                    (await conversationOfRun(conversationId, item.id)) ?? parsed?.conversationId;
-
-                if (agyConversation === undefined) {
-                    throw new Error(
-                        `Antigravity run ${item.id} has not printed a conversation id yet. Try again shortly.`,
-                    );
-                }
-
-                if (
-                    (parsed?.agent ?? (await agentOfRun(conversationId, item.id))) !== STEER_AGENT
-                ) {
-                    throw new Error(
-                        `Antigravity run ${item.id} does not run the ${STEER_AGENT} agent, whose hooks deliver steering messages. Wait for it to end and resume it, or set Custom agent to ${STEER_AGENT} for the next run.`,
-                    );
+                if ("reason" in inbox) {
+                    throw new Error(inbox.reason);
                 }
 
                 refuseSecrets(message, "steering message");
@@ -1943,7 +2402,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     }
                 }
 
-                const dir = join(inboxDir, agyConversation);
                 // Kept in a memo: a replayed call writes the same file, which the hook delivers once.
                 const name = await api.memo(
                     "antigravity.steer.file",
@@ -1951,31 +2409,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     context,
                 );
 
-                // Queued only when it is neither queued nor delivered, so a call run again never queues it twice. Checked in that
-                // order: the hook only moves a file from the queue to `delivered/`, and only this call writes it.
-                const exists = (path: string) =>
-                    stat(path).then(
-                        () => true,
-                        () => false,
-                    );
-
-                if (
-                    (await exists(join(dir, name))) ||
-                    (await exists(join(dir, "delivered", name)))
-                ) {
+                if (!(await queueSteer(inbox.dir, name, "Pi (owner-approved)", message))) {
                     return reply(`Antigravity run ${item.id} already has this message.`);
                 }
-
-                const temporary = join(dir, `.${name}.${crypto.randomUUID()}.tmp`);
-
-                await mkdir(dir, { recursive: true, mode: 0o700 });
-
-                await writeFile(
-                    temporary,
-                    JSON.stringify({ ts: Date.now(), from: "Pi (owner-approved)", message }),
-                    { mode: 0o600 },
-                );
-                await rename(temporary, join(dir, name));
 
                 return reply(
                     await api.memo(

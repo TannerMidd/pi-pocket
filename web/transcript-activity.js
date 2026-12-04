@@ -2,6 +2,7 @@
 // answer a jump asked to see (`pocket:reveal`).
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { activityOpen } from "./activity-fold.js";
+import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { browserAvailable, setBrowserOpen } from "./browser.js";
 import { describeCall, describersRevision } from "./calls.js";
@@ -673,7 +674,9 @@ function ToolStep({
         call.name === "ask" && !result?.isError && Array.isArray(details?.answers)
             ? details.answers
             : null;
-    const extras = imagesUnder || artifact || watch || lesson || answers;
+    // An Antigravity run this call started or named: its run viewer, for the owner while the module is on.
+    const agyRun = status === "done" && agyViewer() ? agyRunOfCall(call, resultText) : undefined;
+    const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
 
     return html`<div
         class=${`step ${open ? "open" : ""} ${settled ? "settled" : ""}`}
@@ -767,6 +770,16 @@ function ToolStep({
                         onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: artifact.version })}
                     >
                         Open ${artifact.title} · version ${artifact.version} →
+                    </button>`
+                }
+                ${
+                    agyRun &&
+                    html`<button
+                        class="artifact-link"
+                        data-part="watch-agy-run"
+                        onClick=${() => openAgyRun(conversationId ?? view.conversation?.id, agyRun)}
+                    >
+                        ${call.args?.action === "start" ? "Watch run" : "Open run"} ${agyRun} →
                     </button>`
                 }
                 ${
