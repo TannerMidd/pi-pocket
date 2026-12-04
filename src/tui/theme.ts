@@ -12,19 +12,22 @@ import {
     type TerminalColorMode,
 } from "@earendil-works/pi-tui";
 
-/** Pi Pocket's Tokyo Night palette. */
+/**
+ * Pi Pocket's Tokyo Night palette, tuned for >=3:1 contrast on both dark (#1a1b26) and light (#f5f5f7) terminal
+ * backgrounds while keeping Tokyo Night's dark surface bar (#20212d) crisp.
+ */
 export const PALETTE = {
     text: "#c0caf5",
     body: "#a9b1d6",
-    muted: "#8389a8",
-    faint: "#51556a",
-    accent: "#7aa2f7",
-    danger: "#f7768e",
-    warning: "#e0af68",
-    success: "#9ece6a",
-    magenta: "#ad8ee6",
-    cyan: "#449dab",
-    orange: "#eb927b",
+    muted: "#6f7696",
+    faint: "#606785",
+    accent: "#5682e3",
+    danger: "#df5270",
+    warning: "#bd8022",
+    success: "#4e963e",
+    magenta: "#9568db",
+    cyan: "#2a8b9c",
+    orange: "#cf6b46",
     surface: "#20212d",
     border: "#2d2f3d",
 } as const;

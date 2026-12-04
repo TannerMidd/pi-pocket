@@ -2,16 +2,10 @@
  * Subagents list overlay (`Alt+S` or `/subagents`) and read-only subagent transcript reader overlay.
  * Reads the exact same `view.subagents` data and `/api/events` stream that the web app uses.
  */
-import {
-    type Component,
-    type Focusable,
-    type Markdown,
-    matchesKey,
-    truncateToWidth,
-} from "@earendil-works/pi-tui";
+import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
 import type { PocketClient } from "./client.ts";
 import { renderRow } from "./entries.ts";
-import { ago, spread } from "./format.ts";
+import { ago, spread, truncate } from "./format.ts";
 import { Live } from "./live.ts";
 import { frameBox } from "./overlays.ts";
 import { type SubagentSummary, transcript } from "./state.ts";
@@ -158,18 +152,17 @@ export class SubagentsOverlay implements Component, Focusable {
             if (agent.asked !== undefined && agent.asked.trim() !== "") {
                 const summary = agent.asked.replace(/\s+/g, " ").trim();
 
-                body.push(truncateToWidth(`    ${theme.muted(summary)}`, inner));
+                body.push(truncate(`    ${theme.muted(summary)}`, inner));
             } else if (agent.error !== undefined && agent.error !== "") {
-                body.push(truncateToWidth(`    ${theme.danger(agent.error)}`, inner));
+                body.push(truncate(`    ${theme.danger(agent.error)}`, inner));
             }
         });
 
-        return frameBox(
-            `Subagents (${list.length})`,
-            body.slice(0, 18),
-            width,
-            "Enter read transcript · ↑↓ move · Esc close",
-        );
+        return frameBox(`Subagents (${list.length})`, body.slice(0, 18), width, [
+            "Enter read",
+            "Esc close",
+            "↑↓ move",
+        ]);
     }
 }
 

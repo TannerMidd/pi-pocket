@@ -129,6 +129,7 @@ export class Screen {
             composer: this.#composer,
             focusComposer: () => this.tui.setFocus(this.#composer.editor),
             openSession: (id) => this.openSession(id),
+            getTerminalRows: () => this.tui.terminal.rows,
             flash: (msg) => this.tui.flash(msg),
             requestRender: () => this.tui.requestRender(),
         });
@@ -434,6 +435,7 @@ export class Screen {
 
         if (this.#mode === "picker") {
             this.#picker.sessions = state.sessions;
+            this.#picker.serverHome = state.server?.home;
             this.#picker.seenAt = state.seenAt;
             this.#picker.sinceServer = state.sinceServer;
             this.#picker.loaded = state.sessionsLoaded;

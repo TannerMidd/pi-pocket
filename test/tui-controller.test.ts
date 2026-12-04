@@ -6,6 +6,9 @@ import {
     formatSessionSummaryFlash,
     matchModelQuery,
 } from "../src/tui/actions.ts";
+import { stripSenderPrefix } from "../src/tui/composer.ts";
+import { renderNoticeRow, renderUserRow } from "../src/tui/entries.ts";
+import { truncate, wrapIndented } from "../src/tui/format.ts";
 import {
     canTriggerQuestionHelp,
     type KeyRouteContext,
@@ -13,6 +16,8 @@ import {
     routeScreenKey,
 } from "../src/tui/key-router.ts";
 import type { LiveState, ModelSummary } from "../src/tui/live.ts";
+import { frameBox, HelpOverlay } from "../src/tui/overlays.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import {
     deriveStatusStripOptions,
     formatPeopleSummary,
@@ -303,4 +308,74 @@ test("actions: matchModelQuery, formatSessionSummaryFlash, and formatApprovalFla
     assert.equal(formatApprovalFlash(perm, true), "Allowed.");
     assert.equal(formatApprovalFlash(perm, false), "Declined.");
     assert.equal(formatApprovalFlash(form, true), "Answered.");
+});
+
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+test("narrow polish: HelpOverlay preserves hanging indents at 38 and 72 cols", () => {
+    const help = new HelpOverlay(() => {});
+
+    for (const width of [38, 72]) {
+        const lines = help.render(width).map(stripAnsi);
+
+        for (const line of lines) {
+            assert.ok(visibleWidth(line) <= width, `width ${width} overflow: ${line}`);
+        }
+
+        // Wrapped descriptions must stay indented inside the box borders (`│   ...` narrow, `│   ...` wide).
+        const wrappedCont = lines.find(
+            (line) => line.includes("and transcript") && !line.includes("Switch focus"),
+        );
+
+        assert.ok(wrappedCont !== undefined, `expected wrapped description at width ${width}`);
+        assert.match(
+            wrappedCont!,
+            width >= 60 ? /^│\s{12,}/ : /^│\s{3,}/,
+            `wrapped help description lost its indent at width ${width}: ${wrappedCont}`,
+        );
+    }
+});
+
+test("narrow polish: frameBox priority footers, single-glyph ellipsis, indented notices, and scrollbar margin", () => {
+    assert.equal(stripAnsi(truncate("abcdefghijkl", 8)), "abcdefg…");
+    assert.deepEqual(wrapIndented("alpha beta gamma delta", "  · ", "    ", 16), [
+        "  · alpha beta",
+        "    gamma delta",
+    ]);
+    assert.equal(stripSenderPrefix("[from: Owner] Hello world"), "Hello world");
+
+    const box = frameBox("New session", ["body"], 37, [
+        "Enter create",
+        "Esc cancel",
+        "Tab complete",
+        "↑↓ pick",
+    ]).map(stripAnsi);
+    const footerLine = box.at(-2)!;
+
+    assert.ok(footerLine.includes("Enter create · Esc cancel"));
+    assert.ok(!footerLine.includes("..."), `footer should not clip with ...: ${footerLine}`);
+
+    const notice = renderNoticeRow(
+        {
+            kind: "note",
+            key: "earlier:banner",
+            text: "138 earlier entries not loaded (scroll up / PgUp to load)",
+        },
+        44,
+        { selected: false, expanded: false },
+    ).map(stripAnsi);
+
+    assert.ok(notice.length >= 2);
+    assert.ok(notice[1]!.startsWith("    "), `continuation line should be indented: ${notice[1]}`);
+
+    const userLines = renderUserRow(
+        { kind: "user", key: "u1", entryId: 1, text: "hello", at: Date.now() },
+        80,
+        { me: "Owner", multiplayer: false, selected: false },
+    ).map(stripAnsi);
+
+    assert.ok(
+        visibleWidth(userLines[1]!) <= 79,
+        "user row timestamp should leave 1 col for scrollbar",
+    );
 });

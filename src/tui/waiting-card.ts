@@ -2,13 +2,8 @@
  * The card for a call that waits for a person: an approval (`y`/`n`), or an `ask` card (fields one at a time, with
  * single/multi-choice and optional free-text answer).
  */
-import {
-    type Component,
-    type Focusable,
-    Input,
-    matchesKey,
-    wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { type Component, type Focusable, Input, matchesKey } from "@earendil-works/pi-tui";
+import { wrapIndented } from "./format.ts";
 import type { AskField } from "../server/host.ts";
 import type { Approval } from "./state.ts";
 import { theme } from "./theme.ts";
@@ -220,8 +215,10 @@ export class WaitingCard implements Component, Focusable {
         const bar = barColor("┃ ");
         const lines: string[] = [];
 
-        const add = (text: string) => {
-            for (const line of wrapTextWithAnsi(text, Math.max(10, width - 4))) {
+        const inner = Math.max(10, width - 4);
+
+        const add = (text: string, firstPrefix = "", contPrefix = "") => {
+            for (const line of wrapIndented(text, firstPrefix, contPrefix, inner)) {
                 lines.push(`  ${bar}${line}`);
             }
         };
@@ -272,9 +269,11 @@ export class WaitingCard implements Component, Focusable {
                 const box = answer.picked.has(at) ? "[x]" : "[ ]";
                 const mark =
                     field.multiple === true ? `${here ? "›" : " "}${box}` : here ? "›" : " ";
-                const line = `${here ? theme.accent(mark) : theme.faint(mark)} ${here ? theme.bold(choice.label) : choice.label}${choice.description === undefined ? "" : theme.muted(` — ${choice.description}`)}`;
+                const prefix = `${here ? theme.accent(mark) : theme.faint(mark)} `;
+                const cont = " ".repeat(field.multiple === true ? 5 : 2);
+                const text = `${here ? theme.bold(choice.label) : choice.label}${choice.description === undefined ? "" : theme.muted(` — ${choice.description}`)}`;
 
-                add(line);
+                add(text, prefix, cont);
             });
 
             if (field.other === true) {

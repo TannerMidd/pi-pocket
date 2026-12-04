@@ -2,8 +2,8 @@
  * The top header line of pocket-tui: one calm bar with session title, folder (`~`), git branch, and model chip,
  * gracefully degrading down to 40 columns.
  */
-import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { Line, padToWidth, shortFolder, shortModelName, spread } from "./format.ts";
+import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import { Line, padToWidth, shortFolder, shortModelName, spread, truncate } from "./format.ts";
 import type { LiveState } from "./live.ts";
 import type { SessionView } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
@@ -14,7 +14,7 @@ export function formatHeader(
     state: Pick<
         LiveState,
         "connection" | "signIn" | "error" | "me" | "session" | "missing" | "view"
-    >,
+    > & { server?: LiveState["server"] },
     width: number,
     activeTheme: TuiTheme = theme,
 ): string {
@@ -53,7 +53,7 @@ export function formatHeader(
     const prefixWidth = visibleWidth(prefix);
     const titleRoom = Math.max(8, leftBudget - prefixWidth);
 
-    let left = `${prefix}${activeTheme.bold(truncateToWidth(title, titleRoom))}`;
+    let left = `${prefix}${activeTheme.bold(truncate(title, titleRoom))}`;
     let leftWidth = visibleWidth(left);
 
     // Add git branch when it fits comfortably beside the title.
@@ -65,7 +65,7 @@ export function formatHeader(
               : view.branch.detached.slice(0, 7);
 
     if (branchLabel !== "") {
-        const branchPiece = ` ${activeTheme.faint("·")} ${activeTheme.cyan(`⎇ ${truncateToWidth(branchLabel, 18)}`)}`;
+        const branchPiece = ` ${activeTheme.faint("·")} ${activeTheme.cyan(`⎇ ${truncate(branchLabel, 18)}`)}`;
 
         if (leftWidth + visibleWidth(branchPiece) <= leftBudget) {
             left += branchPiece;
@@ -78,7 +78,7 @@ export function formatHeader(
 
     if (folder !== undefined && leftBudget - leftWidth >= 10) {
         const folderMax = Math.min(28, leftBudget - leftWidth - 3);
-        const shown = shortFolder(folder, folderMax);
+        const shown = shortFolder(folder, folderMax, state.server?.home);
         const folderPiece = ` ${activeTheme.faint("·")} ${activeTheme.muted(shown)}`;
 
         if (leftWidth + visibleWidth(folderPiece) <= leftBudget) {
@@ -86,7 +86,7 @@ export function formatHeader(
         }
     }
 
-    const line = includeRight ? spread(left, right, width) : truncateToWidth(left, width);
+    const line = includeRight ? spread(left, right, width) : truncate(left, width);
 
     return activeTheme.bar(padToWidth(line, width));
 }

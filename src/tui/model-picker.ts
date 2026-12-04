@@ -9,9 +9,9 @@ import {
     fuzzyFilter,
     Input,
     matchesKey,
-    truncateToWidth,
+    visibleWidth,
 } from "@earendil-works/pi-tui";
-import { formatTokens, spread } from "./format.ts";
+import { formatTokens, spread, truncate } from "./format.ts";
 import type { ModelSummary } from "./live.ts";
 import { frameBox } from "./overlays.ts";
 import { theme } from "./theme.ts";
@@ -252,9 +252,10 @@ export class ModelPickerOverlay implements Component, Focusable {
                 ? `${theme.accent(theme.bold("Scoped"))} ${theme.faint("/")} ${theme.muted("All")} ${theme.faint("(Tab)")}`
                 : `${theme.muted("Scoped")} ${theme.faint("/")} ${theme.accent(theme.bold("All"))} ${theme.faint("(Tab)")}`
             : theme.muted(`${this.#models.length} models`);
+        const ruleLen = Math.max(2, inner - visibleWidth(scopeChip) - 1);
         const body: string[] = [
             ...this.#input.render(inner),
-            spread(theme.faint("─".repeat(Math.max(4, inner - 22))), scopeChip, inner),
+            spread(theme.faint("─".repeat(ruleLen)), scopeChip, inner),
         ];
 
         if (totalModels === 0) {
@@ -297,14 +298,14 @@ export class ModelPickerOverlay implements Component, Focusable {
 
         body.push(
             theme.faint("─".repeat(inner)),
-            truncateToWidth(`${theme.muted("Thinking:")} ${levelChips}`, inner),
+            truncate(`${theme.muted("Thinking:")} ${levelChips}`, inner),
         );
 
-        return frameBox(
-            "Model & thinking",
-            body,
-            width,
-            `Enter apply · Ctrl+T thinking${this.#hasScoped ? " · Tab scope" : ""} · Esc close`,
-        );
+        return frameBox("Model & thinking", body, width, [
+            "Enter apply",
+            "Ctrl+T thinking",
+            ...(this.#hasScoped ? ["Tab scope"] : []),
+            "Esc close",
+        ]);
     }
 }

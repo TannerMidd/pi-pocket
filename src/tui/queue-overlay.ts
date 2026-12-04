@@ -2,12 +2,9 @@
  * Queue manager overlay (`Ctrl+Q` or `/queue`): lists queued (`inbox`) and held (`held`) messages, letting the person
  * edit, withdraw/drop, toggle steer↔follow-up, or send held messages where the server permits.
  */
-import {
-    type Component,
-    type Focusable,
-    matchesKey,
-    truncateToWidth,
-} from "@earendil-works/pi-tui";
+import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
+import { stripSenderPrefix } from "./composer.ts";
+import { truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
@@ -118,16 +115,16 @@ export class QueueOverlay implements Component, Focusable {
                         : mode === "followUp"
                           ? theme.accent("[queue]")
                           : theme.muted(`[${mode}]`);
-                const text = (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " ");
-
-                body.push(
-                    truncateToWidth(`${prefix} ${tag} ${here ? theme.bold(text) : text}`, inner),
+                const text = stripSenderPrefix(
+                    (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " "),
                 );
+
+                body.push(truncate(`${prefix} ${tag} ${here ? theme.bold(text) : text}`, inner));
             } else {
-                const text = entry.item.text.replace(/\s+/g, " ");
+                const text = stripSenderPrefix(entry.item.text.replace(/\s+/g, " "));
 
                 body.push(
-                    truncateToWidth(
+                    truncate(
                         `${prefix} ${theme.magenta("[held]")} ${here ? theme.bold(text) : text}`,
                         inner,
                     ),
@@ -136,7 +133,13 @@ export class QueueOverlay implements Component, Focusable {
         });
 
         const hasHeld = entries.some((entry) => entry.kind === "held");
-        const footer = `e edit · d withdraw · m mode${hasHeld ? " · s send held" : ""} · Esc close`;
+        const footer = [
+            "e edit",
+            "d withdraw",
+            "m mode",
+            ...(hasHeld ? ["s send held"] : []),
+            "Esc close",
+        ];
 
         return frameBox(`Queue (${entries.length})`, body, width, footer);
     }

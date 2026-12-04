@@ -5,6 +5,7 @@
  */
 import {
     type AutocompleteProvider,
+    type Component,
     Editor,
     KeybindingsManager,
     setKeybindings,
@@ -12,9 +13,38 @@ import {
     type TUI,
 } from "@earendil-works/pi-tui";
 import type { UploadedAttachment } from "./client.ts";
-import { Lines } from "./format.ts";
+import { wrapIndented } from "./format.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
+
+/** Strip server-prepended `[from: Name] ` prefix from queued/held text for cleaner display. */
+export function stripSenderPrefix(text: string): string {
+    return text.replace(/^\[from: [^\]]+\]\s+/, "");
+}
+
+/** Width-aware hanging-indented line list for composer strips (queue & chips/mode). */
+class IndentedStrip implements Component {
+    items: {
+        firstPrefix: string;
+        contPrefix: string;
+        text: string;
+        narrowText?: string;
+        narrowThreshold?: number;
+    }[] = [];
+
+    render(width: number): readonly string[] {
+        return this.items.flatMap((item) => {
+            const chosen =
+                item.narrowText !== undefined && width < (item.narrowThreshold ?? 50)
+                    ? item.narrowText
+                    : item.text;
+
+            return wrapIndented(chosen, item.firstPrefix, item.contPrefix, width);
+        });
+    }
+
+    invalidate(): void {}
+}
 
 export type SendMode = "steer" | "followUp" | "interrupt";
 
@@ -76,8 +106,8 @@ export function formatComposerChips(options: {
 
 export class Composer {
     readonly editor: Editor;
-    readonly queue = new Lines();
-    readonly chips = new Lines();
+    readonly queue = new IndentedStrip();
+    readonly chips = new IndentedStrip();
     #attachments: UploadedAttachment[] = [];
     #sendMode: SendMode = "steer";
     #busy = false;
@@ -156,15 +186,48 @@ export class Composer {
     }
 
     #refreshChips(): void {
-        this.chips.lines = formatComposerChips({
-            attachments: this.#attachments,
-            busy: this.#busy,
-            sendMode: this.#sendMode,
-        });
+        const items: IndentedStrip["items"] = [];
+
+        if (this.#attachments.length > 0) {
+            const chips = this.#attachments
+                .map((file) => theme.chip(`📎 ${file.name}`, "cyan"))
+                .join(" ");
+
+            items.push({
+                firstPrefix: "  ",
+                contPrefix: "  ",
+                text: `${chips} ${theme.faint("(Ctrl+K remove)")}`,
+            });
+        }
+
+        if (this.#busy) {
+            const label =
+                this.#sendMode === "steer"
+                    ? theme.warning("steer")
+                    : this.#sendMode === "followUp"
+                      ? theme.accent("queue")
+                      : theme.danger("interrupt");
+            const hint =
+                this.#sendMode === "steer"
+                    ? "after current tool"
+                    : this.#sendMode === "followUp"
+                      ? "after Pi finishes"
+                      : "stop now, then send";
+
+            items.push({
+                firstPrefix: "  ",
+                contPrefix: "    ",
+                text: `${theme.faint("mode:")} ${label} ${theme.faint(`(${hint} · Ctrl+T)`)}`,
+                narrowText: `${theme.faint("mode:")} ${label} ${theme.faint("· Ctrl+T switch")}`,
+                narrowThreshold: 48,
+            });
+        }
+
+        this.chips.items = items;
     }
 
     setQueue(inbox: readonly Queued[], held: readonly HeldMessage[] = []): void {
-        const lines: string[] = [];
+        const items: { firstPrefix: string; contPrefix: string; text: string }[] = [];
         const queued = inbox.filter((item) => item.text !== undefined || item.label !== undefined);
 
         for (const item of queued) {
@@ -174,25 +237,34 @@ export class Composer {
                     : item.mode === "followUp"
                       ? theme.accent("queue")
                       : theme.muted(item.mode ?? "queued");
-            const text =
+            const raw =
                 item.label !== undefined
                     ? `${item.label}${item.summary ? ` · ${item.summary}` : ""}`
                     : (item.text ?? "").split("\n")[0]!;
+            const text = stripSenderPrefix(raw);
 
-            lines.push(`  ${theme.faint("↳")} ${tag} ${theme.muted(text)}`);
+            items.push({
+                firstPrefix: `  ${theme.faint("↳")} `,
+                contPrefix: "    ",
+                text: `${tag} ${theme.muted(text)}`,
+            });
         }
 
         for (const item of held) {
-            lines.push(
-                `  ${theme.faint("↳")} ${theme.magenta("held")} ${theme.muted(item.text.split("\n")[0] ?? "")}`,
-            );
+            const text = stripSenderPrefix(item.text.split("\n")[0] ?? "");
+
+            items.push({
+                firstPrefix: `  ${theme.faint("↳")} `,
+                contPrefix: "    ",
+                text: `${theme.magenta("held")} ${theme.muted(text)}`,
+            });
         }
 
-        if (lines.length > 0) {
-            lines[lines.length - 1] += ` ${theme.faint("(Ctrl+Q edit/withdraw)")}`;
+        if (items.length > 0) {
+            items[items.length - 1]!.text += ` ${theme.faint("(Ctrl+Q)")}`;
         }
 
-        this.queue.lines = lines;
+        this.queue.items = items;
     }
 
     /** Seed ↑ history once per session from the person's earlier messages in that session. */

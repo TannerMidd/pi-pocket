@@ -23,6 +23,7 @@ export interface OverlayHost {
     readonly composer: Composer;
     focusComposer(): void;
     openSession(id: number): void;
+    getTerminalRows(): number;
     flash(message: string): void;
     requestRender(): void;
 }
@@ -40,7 +41,11 @@ export class OverlayLaunchers {
             return;
         }
 
-        const help = new HelpOverlay(() => this.#host.overlays.closeTop());
+        const help = new HelpOverlay(
+            () => this.#host.overlays.closeTop(),
+            undefined,
+            () => Math.max(6, Math.floor(this.#host.getTerminalRows() * 0.82) - 4),
+        );
 
         this.#host.overlays.show(help, { width: "84%", minWidth: 36, maxHeight: "82%" });
     }
@@ -58,6 +63,7 @@ export class OverlayLaunchers {
             favorites: state.folderFavorites,
             recent,
             ...(initialCwd === undefined ? {} : { initialCwd }),
+            ...(state.server?.home === undefined ? {} : { home: state.server.home }),
             onCreate: (cwd, worktree) => {
                 this.#host.overlays.closeTop();
                 void this.createSession(cwd, worktree);

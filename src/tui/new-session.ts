@@ -8,10 +8,9 @@ import {
     fuzzyFilter,
     Input,
     matchesKey,
-    truncateToWidth,
 } from "@earendil-works/pi-tui";
 import type { FolderListing, PocketClient } from "./client.ts";
-import { tilde } from "./format.ts";
+import { shortFolder, tilde, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { theme } from "./theme.ts";
 
@@ -27,9 +26,11 @@ export function buildFolderChoices(options: {
     recent: readonly string[];
     listing?: FolderListing;
     currentCwd?: string;
+    home?: string;
 }): FolderChoice[] {
     const seen = new Set<string>();
     const out: FolderChoice[] = [];
+    const home = options.home ?? options.listing?.home;
 
     const add = (path: string, group: FolderChoice["group"], label?: string) => {
         if (path === "" || seen.has(path)) {
@@ -37,11 +38,11 @@ export function buildFolderChoices(options: {
         }
 
         seen.add(path);
-        out.push({ path, group, label: label ?? tilde(path) });
+        out.push({ path, group, label: label ?? tilde(path, home) });
     };
 
     if (options.currentCwd !== undefined) {
-        add(options.currentCwd, "current", `${tilde(options.currentCwd)} (current)`);
+        add(options.currentCwd, "current", `${tilde(options.currentCwd, home)} (current)`);
     }
 
     for (const fav of options.favorites) {
@@ -66,6 +67,7 @@ export class NewSessionOverlay implements Component, Focusable {
     readonly #favorites: readonly string[];
     readonly #recentFallback: readonly string[];
     readonly #currentCwd: string | undefined;
+    readonly #home: string | undefined;
     readonly #onCreate: (cwd: string, worktree: boolean) => void;
     readonly #onCancel: () => void;
     readonly #onRender: () => void;
@@ -83,6 +85,7 @@ export class NewSessionOverlay implements Component, Focusable {
         favorites: readonly string[];
         recent: readonly string[];
         initialCwd?: string;
+        home?: string;
         onCreate: (cwd: string, worktree: boolean) => void;
         onCancel: () => void;
         onRender: () => void;
@@ -91,12 +94,13 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#favorites = options.favorites;
         this.#recentFallback = options.recent;
         this.#currentCwd = options.initialCwd;
+        this.#home = options.home;
         this.#onCreate = options.onCreate;
         this.#onCancel = options.onCancel;
         this.#onRender = options.onRender;
         this.#input = new Input({
             prompt: "Path: ",
-            placeholder: "type a folder or pick below",
+            placeholder: "folder or pick below",
         });
         this.#input.focused = true;
         this.#input.onEscape = () => this.#onCancel();
@@ -134,12 +138,18 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#onRender();
     }
 
+    #resolvedHome(): string | undefined {
+        return this.#home ?? this.#listing?.home;
+    }
+
     #choices(): FolderChoice[] {
+        const home = this.#resolvedHome();
         const all = buildFolderChoices({
             favorites: this.#favorites,
             recent: this.#listing?.recent ?? this.#recentFallback,
             ...(this.#listing === undefined ? {} : { listing: this.#listing }),
             ...(this.#currentCwd === undefined ? {} : { currentCwd: this.#currentCwd }),
+            ...(home === undefined ? {} : { home }),
         });
         const query = this.#input.getValue().trim();
 
@@ -178,7 +188,7 @@ export class NewSessionOverlay implements Component, Focusable {
         const picked = choices[this.#cursor];
 
         if (picked !== undefined) {
-            const shown = tilde(picked.path);
+            const shown = tilde(picked.path, this.#resolvedHome());
 
             this.#input.setValue(shown.endsWith("/") ? shown : `${shown}/`);
             this.#cursor = 0;
@@ -248,7 +258,7 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#top = Math.max(0, this.#top);
 
         if (this.#error !== undefined) {
-            rows.push(theme.danger(truncateToWidth(this.#error, inner)));
+            rows.push(theme.danger(truncate(this.#error, inner)));
         }
 
         if (choices.length === 0) {
@@ -258,6 +268,9 @@ export class NewSessionOverlay implements Component, Focusable {
                 ),
             );
         } else {
+            const home = this.#resolvedHome();
+            const labelMax = Math.max(12, inner - 4);
+
             choices.slice(this.#top, this.#top + maxRows).forEach((choice, offset) => {
                 const at = this.#top + offset;
                 const here = at === this.#cursor;
@@ -269,11 +282,15 @@ export class NewSessionOverlay implements Component, Focusable {
                           : choice.group === "recent"
                             ? theme.cyan("↺")
                             : theme.muted("▸");
-                const text = here ? theme.accent(theme.bold(choice.label)) : choice.label;
+                const display =
+                    choice.group === "subdir"
+                        ? truncate(choice.label, labelMax)
+                        : choice.group === "current"
+                          ? `${shortFolder(choice.path, Math.max(8, labelMax - 10), home)} (current)`
+                          : shortFolder(choice.path, labelMax, home);
+                const text = here ? theme.accent(theme.bold(display)) : display;
 
-                rows.push(
-                    truncateToWidth(`${here ? theme.accent("›") : " "} ${badge} ${text}`, inner),
-                );
+                rows.push(truncate(`${here ? theme.accent("›") : " "} ${badge} ${text}`, inner));
             });
         }
 
@@ -284,6 +301,11 @@ export class NewSessionOverlay implements Component, Focusable {
 
         rows.push("", `${worktreeNote} ${theme.faint("· Ctrl+W toggle")}`);
 
-        return frameBox(title, rows, width, "Enter create · Tab complete · ↑↓ pick · Esc cancel");
+        return frameBox(title, rows, width, [
+            "Enter create",
+            "Esc cancel",
+            "Tab complete",
+            "↑↓ pick",
+        ]);
     }
 }

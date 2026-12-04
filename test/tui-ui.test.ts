@@ -117,7 +117,7 @@ test("theme detects truecolor, 256-color fallback, and NO_COLOR cleanly", () => 
     const c256 = createTheme("256color");
     const none = createTheme("none");
 
-    assert.match(tc.accent("hi"), /\x1b\[38;2;122;162;247mhi\x1b\[39m/);
+    assert.match(tc.accent("hi"), /\x1b\[38;2;86;130;227mhi\x1b\[39m/);
     assert.match(c256.accent("hi"), /\x1b\[38;5;\d+mhi\x1b\[39m/);
     assert.equal(none.accent("hi"), "hi");
     assert.equal(none.chip("Sonnet"), "[Sonnet]");

@@ -3,14 +3,16 @@
  * (with syntax-highlighted code blocks), foldable thinking rows, compact expandable tool calls with spinner and
  * duration, quiet timestamps, notices, errors, and web link-outs.
  */
+import { hyperlink, Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
-    hyperlink,
-    Markdown,
-    truncateToWidth,
-    visibleWidth,
-    wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { formatDuration, formatTime, linkifyUrls, spinnerFrame, spread } from "./format.ts";
+    formatDuration,
+    formatTime,
+    linkifyUrls,
+    spinnerFrame,
+    spread,
+    truncate,
+    wrapIndented,
+} from "./format.ts";
 import type { CallState, Row } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -65,8 +67,10 @@ export function renderUserRow(
 ): string[] {
     const t = options.activeTheme ?? theme;
     const isOther = row.from !== undefined && row.from !== "" && row.from !== options.me;
+    // Reserve 1 right column so ScrollView's auto scrollbar never overwrites timestamps or status text.
+    const contentWidth = Math.max(12, width - 1);
     const bar = isOther ? t.magenta("┃") : t.accent("┃");
-    const inner = Math.max(10, width - 5);
+    const inner = Math.max(10, contentWidth - 5);
     const wrapped = row.text
         .split("\n")
         .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
@@ -75,11 +79,11 @@ export function renderUserRow(
         : options.multiplayer && row.from !== undefined && row.from !== ""
           ? t.accent(t.bold(row.from))
           : "";
-    const stamp = timeStamp(row.at, width, t);
+    const stamp = timeStamp(row.at, contentWidth, t);
     const lines: string[] = [""];
 
     if (whoLabel !== "") {
-        lines.push(spread(`  ${bar} ${whoLabel}`, stamp, width));
+        lines.push(spread(`  ${bar} ${whoLabel}`, stamp, contentWidth));
 
         for (const line of wrapped) {
             lines.push(`  ${bar} ${line}`);
@@ -87,7 +91,9 @@ export function renderUserRow(
     } else {
         const first = `  ${bar} ${t.bold(wrapped[0] ?? "")}`;
 
-        lines.push(stamp === "" ? truncateToWidth(first, width) : spread(first, stamp, width));
+        lines.push(
+            stamp === "" ? truncate(first, contentWidth) : spread(first, stamp, contentWidth),
+        );
 
         for (const line of wrapped.slice(1)) {
             lines.push(`  ${bar} ${t.bold(line)}`);
@@ -119,14 +125,15 @@ export function renderAssistantRow(
         markdown.setText(row.text);
     }
 
-    const rendered = [...markdown.render(width)];
+    const contentWidth = Math.max(12, width - 1);
+    const rendered = [...markdown.render(contentWidth)];
 
-    if (!row.live && row.at !== undefined && width >= 54 && rendered.length > 0) {
+    if (!row.live && row.at !== undefined && contentWidth >= 54 && rendered.length > 0) {
         const stamp = t.faint(formatTime(row.at));
         const first = rendered[0]!;
 
-        if (visibleWidth(first) + visibleWidth(stamp) + 2 <= width) {
-            rendered[0] = spread(first, stamp, width);
+        if (visibleWidth(first) + visibleWidth(stamp) + 2 <= contentWidth) {
+            rendered[0] = spread(first, stamp, contentWidth);
         }
     }
 
@@ -155,7 +162,8 @@ export function renderThinkingRow(
         label = lineCount <= 1 ? "thought" : `thought (${lineCount} lines)`;
     }
 
-    const header = truncateToWidth(`  ${t.faint(chevron)} ${t.muted(t.italic(label))}`, width);
+    const contentWidth = Math.max(12, width - 1);
+    const header = truncate(`  ${t.faint(chevron)} ${t.muted(t.italic(label))}`, contentWidth);
 
     if (!options.expanded) {
         return withSelection([header], options.selected, t);
@@ -243,15 +251,16 @@ export function renderCallRow(
         row.durationMs !== undefined && row.durationMs > 0
             ? t.faint(formatDuration(row.durationMs))
             : "";
+    const contentWidth = Math.max(12, width - 1);
     const rightParts = [
         stateWord === "" ? "" : color(stateWord),
-        width >= 48 ? duration : "",
+        contentWidth >= 48 ? duration : "",
     ].filter(Boolean);
     const tail = rightParts.join(t.faint(" · "));
-    const lines = [spread(head, tail, width)];
+    const lines = [spread(head, tail, contentWidth)];
 
     if (options.expanded) {
-        const inner = Math.max(10, width - 7);
+        const inner = Math.max(10, contentWidth - 7);
         const rail = `    ${t.faint("│")} `;
 
         // Arguments section
@@ -328,12 +337,18 @@ export function renderNoticeRow(
     options: Pick<EntryRenderOptions, "selected" | "expanded" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
+    const contentWidth = Math.max(12, width - 1);
     const expandable = row.output !== undefined && row.output !== "";
     const prefix = expandable ? (options.expanded ? "  ▾ " : "  ▸ ") : "  · ";
-    const lines = wrapTextWithAnsi(t.muted(`${prefix}${linkifyUrls(row.text)}`), width);
+    const lines = wrapIndented(
+        t.muted(linkifyUrls(row.text)),
+        t.muted(prefix),
+        "    ",
+        contentWidth,
+    );
 
     if (expandable && options.expanded) {
-        const inner = Math.max(10, width - 7);
+        const inner = Math.max(10, contentWidth - 7);
         const rail = `    ${t.faint("│")} `;
         const wrapped = row.output!.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
 
@@ -356,7 +371,8 @@ export function renderErrorRow(
     options: Pick<EntryRenderOptions, "selected" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
-    const inner = Math.max(10, width - 6);
+    const contentWidth = Math.max(12, width - 1);
+    const inner = Math.max(10, contentWidth - 6);
     const wrapped = wrapTextWithAnsi(linkifyUrls(row.text), inner);
     const lines = wrapped.map((line, index) =>
         index === 0

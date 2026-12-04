@@ -6,11 +6,10 @@ import {
     type Component,
     type Focusable,
     matchesKey,
-    truncateToWidth,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { BackgroundTask, PocketClient } from "./client.ts";
-import { formatDuration, spread } from "./format.ts";
+import { formatDuration, spread, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { theme } from "./theme.ts";
 
@@ -189,9 +188,7 @@ export class BackgroundOverlay implements Component, Focusable {
                     .flatMap((line) => wrapTextWithAnsi(line, Math.max(10, inner - 6)));
 
                 for (const line of wrapped.slice(-8)) {
-                    body.push(
-                        truncateToWidth(`    ${theme.faint("│")} ${theme.muted(line)}`, inner),
-                    );
+                    body.push(truncate(`    ${theme.faint("│")} ${theme.muted(line)}`, inner));
                 }
             }
         });
@@ -200,6 +197,6 @@ export class BackgroundOverlay implements Component, Focusable {
         const title =
             runningCount > 0 ? `Background tasks (${runningCount} running)` : "Background tasks";
 
-        return frameBox(title, body, width, "Enter output · x stop · r refresh · Esc close");
+        return frameBox(title, body, width, ["Enter output", "x stop", "Esc close", "r refresh"]);
     }
 }

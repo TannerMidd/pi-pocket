@@ -2,14 +2,8 @@
  * The session picker: lists sessions with live state indicators (working, waits on you, done/unread, failed, limited),
  * Recent/Folders grouping, fuzzy filtering, and rename/archive/new-session actions.
  */
-import {
-    type Component,
-    type Focusable,
-    fuzzyMatch,
-    matchesKey,
-    truncateToWidth,
-} from "@earendil-works/pi-tui";
-import { ago, shortFolder, spread, tilde } from "./format.ts";
+import { type Component, type Focusable, fuzzyMatch, matchesKey } from "@earendil-works/pi-tui";
+import { ago, shortFolder, spread, tilde, truncate } from "./format.ts";
 import { isSessionUnread, newestFirst, type SessionSummary } from "./live.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -119,6 +113,7 @@ export function groupSessions(
     sessions: readonly SessionSummary[],
     mode: PickerGroupMode,
     now = Date.now(),
+    home?: string,
 ): SessionGroup[] {
     const groups = new Map<string, SessionSummary[]>();
 
@@ -137,7 +132,7 @@ export function groupSessions(
         }
     } else {
         for (const session of sessions) {
-            const label = tilde(session.cwd);
+            const label = tilde(session.cwd, home);
             const list = groups.get(label);
 
             if (list === undefined) {
@@ -220,6 +215,7 @@ export class Picker implements Component, Focusable {
     groupMode: PickerGroupMode = "recent";
     showArchived = false;
     sessions: SessionSummary[] = [];
+    serverHome: string | undefined;
     seenAt: ReadonlyMap<number, number> = new Map();
     sinceServer = Date.now();
     loaded = false;
@@ -349,7 +345,7 @@ export class Picker implements Component, Focusable {
                 renderRows.push({ kind: "session", session, sessionIndex });
             });
         } else {
-            const groups = groupSessions(shown, this.groupMode, now);
+            const groups = groupSessions(shown, this.groupMode, now, this.serverHome);
             let sessionIndex = 0;
 
             for (const group of groups) {
@@ -388,9 +384,18 @@ export class Picker implements Component, Focusable {
 
         for (const row of renderRows.slice(this.#top, this.#top + visibleRows)) {
             if (row.kind === "heading") {
-                const heading = `  ${theme.accent(theme.bold(row.label))} ${theme.faint(`(${row.count})`)}`;
+                const countPart = `(${row.count})`;
+                const labelText =
+                    this.groupMode === "folder"
+                        ? shortFolder(
+                              row.label,
+                              Math.max(12, width - countPart.length - 4),
+                              this.serverHome,
+                          )
+                        : row.label;
+                const heading = `  ${theme.accent(theme.bold(labelText))} ${theme.faint(countPart)}`;
 
-                lines.push(truncateToWidth(heading, width));
+                lines.push(truncate(heading, width));
                 continue;
             }
 
@@ -411,7 +416,7 @@ export class Picker implements Component, Focusable {
                 this.groupMode === "folder" && this.filter.trim() === ""
                     ? ""
                     : width >= 52
-                      ? `${theme.muted(shortFolder(session.cwd, width >= 90 ? 28 : 16))}  `
+                      ? `${theme.muted(shortFolder(session.cwd, width >= 90 ? 28 : 16, this.serverHome))}  `
                       : "";
             const right = `${statePart}${folderPart}${theme.faint(timePart)} `;
 

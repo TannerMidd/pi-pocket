@@ -10,23 +10,24 @@ import {
     type OverlayHandle,
     type OverlayOptions,
     type TuiAltScreen,
-    truncateToWidth,
     visibleWidth,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { fitSegments, truncate, wrapIndented } from "./format.ts";
 import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
 import { theme } from "./theme.ts";
 
-/** Frame lines inside a clean rounded Tokyo Night border with a title and optional footer hint. */
+/** Frame lines inside a clean rounded Tokyo Night border with a title and optional priority-fitted footer hints. */
 export function frameBox(
     title: string,
     body: readonly string[],
     width: number,
-    footer?: string,
+    footer?: string | readonly string[],
 ): string[] {
     const boxWidth = Math.max(20, width);
     const inner = boxWidth - 4;
-    const titlePart = ` ${title} `;
+    const shownTitle = truncate(title, Math.max(8, boxWidth - 6));
+    const titlePart = ` ${shownTitle} `;
     const topFill = Math.max(0, boxWidth - 3 - visibleWidth(titlePart));
     const border = theme.faint;
     const top =
@@ -34,18 +35,24 @@ export function frameBox(
     const lines: string[] = [top];
 
     for (const raw of body) {
-        const shown = truncateToWidth(raw, inner);
+        const shown = truncate(raw, inner);
         const pad = Math.max(0, inner - visibleWidth(shown));
 
         lines.push(`${border("│")} ${shown}${" ".repeat(pad)} ${border("│")}`);
     }
 
-    if (footer !== undefined && footer !== "") {
-        const foot = truncateToWidth(footer, inner);
-        const pad = Math.max(0, inner - visibleWidth(foot));
+    const footText =
+        footer === undefined
+            ? ""
+            : typeof footer === "string"
+              ? truncate(footer, inner)
+              : fitSegments(footer, " · ", inner);
+
+    if (footText !== "") {
+        const pad = Math.max(0, inner - visibleWidth(footText));
 
         lines.push(border(`├${"─".repeat(boxWidth - 2)}┤`));
-        lines.push(`${border("│")} ${theme.muted(foot)}${" ".repeat(pad)} ${border("│")}`);
+        lines.push(`${border("│")} ${theme.muted(footText)}${" ".repeat(pad)} ${border("│")}`);
     }
 
     lines.push(border(`╰${"─".repeat(boxWidth - 2)}╯`));
@@ -125,11 +132,17 @@ export class HelpOverlay implements Component, Focusable {
     readonly capturesViewportInput = true;
     readonly #onClose: () => void;
     readonly #bindings: readonly KeyBinding[];
+    readonly #maxVisibleRows: () => number;
     #scroll = 0;
 
-    constructor(onClose: () => void, bindings: readonly KeyBinding[] = helpBindings()) {
+    constructor(
+        onClose: () => void,
+        bindings: readonly KeyBinding[] = helpBindings(),
+        maxVisibleRows: () => number = () => 20,
+    ) {
         this.#onClose = onClose;
         this.#bindings = bindings;
+        this.#maxVisibleRows = maxVisibleRows;
     }
 
     handleInput(data: string): void {
@@ -168,32 +181,31 @@ export class HelpOverlay implements Component, Focusable {
             rows.push(theme.accent(theme.bold(CONTEXT_LABELS[context])));
 
             for (const binding of group) {
-                const key = theme.cyan(theme.bold(binding.key.padEnd(keyWidth)));
-
-                if (inner < 36) {
+                if (inner < 40 || visibleWidth(binding.key) > keyWidth) {
                     rows.push(theme.cyan(theme.bold(binding.key)));
-                    rows.push(...wrapTextWithAnsi(theme.muted(`  ${binding.description}`), inner));
+                    rows.push(...wrapIndented(theme.muted(binding.description), "  ", "  ", inner));
                 } else {
-                    const line = `${key} ${binding.description}`;
+                    const keyCol = `${theme.cyan(theme.bold(binding.key.padEnd(keyWidth)))} `;
+                    const contPad = " ".repeat(keyWidth + 1);
 
-                    rows.push(...wrapTextWithAnsi(line, inner));
+                    rows.push(...wrapIndented(binding.description, keyCol, contPad, inner));
                 }
             }
         }
 
-        const maxVisible = 20;
+        const maxVisible = Math.max(6, Math.min(20, this.#maxVisibleRows()));
         const maxScroll = Math.max(0, rows.length - maxVisible);
 
         this.#scroll = Math.min(this.#scroll, maxScroll);
         const visible = rows.slice(this.#scroll, this.#scroll + maxVisible);
-        const scrollInfo = maxScroll > 0 ? ` (${this.#scroll + 1}/${maxScroll + 1})` : "";
+        const scrollInfo = maxScroll > 0 ? `${this.#scroll + 1}/${maxScroll + 1}` : "";
+        const footerParts = [
+            "↑↓ scroll",
+            "Esc/? close",
+            ...(scrollInfo === "" ? [] : [scrollInfo]),
+        ];
 
-        return frameBox(
-            "Keyboard shortcuts",
-            visible,
-            width,
-            `↑↓ scroll · Esc/? close${scrollInfo}`,
-        );
+        return frameBox("Keyboard shortcuts", visible, width, footerParts);
     }
 }
 

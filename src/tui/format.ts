@@ -22,6 +22,33 @@ export function tilde(path: string, home = homedir()): string {
     return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 
+/** Truncate `text` to `maxWidth` visible columns using a single-character ellipsis (`…`). */
+export function truncate(text: string, maxWidth: number): string {
+    return truncateToWidth(text, maxWidth, "…");
+}
+
+/**
+ * Wrap `text` to `width` columns with `firstPrefix` on line 0 and `contPrefix` on every continuation line,
+ * preserving hanging indentation cleanly at narrow widths.
+ */
+export function wrapIndented(
+    text: string,
+    firstPrefix: string,
+    contPrefix: string,
+    width: number,
+): string[] {
+    const firstWidth = visibleWidth(firstPrefix);
+    const contWidth = visibleWidth(contPrefix);
+    const inner = Math.max(8, width - Math.max(firstWidth, contWidth));
+    const wrapped = wrapTextWithAnsi(text, inner);
+
+    if (wrapped.length === 0) {
+        return [firstPrefix];
+    }
+
+    return wrapped.map((line, index) => `${index === 0 ? firstPrefix : contPrefix}${line}`);
+}
+
 /** Shorten a folder path to fit `maxWidth` columns, preserving the basename and `~`. */
 export function shortFolder(path: string, maxWidth: number, home = homedir()): string {
     const shown = tilde(path, home);
@@ -37,7 +64,7 @@ export function shortFolder(path: string, maxWidth: number, home = homedir()): s
     const parts = shown.split("/").filter(Boolean);
 
     if (parts.length <= 1) {
-        return truncateToWidth(shown, maxWidth);
+        return truncate(shown, maxWidth);
     }
 
     const lead = shown.startsWith("~") ? "~/" : "/";
@@ -48,7 +75,7 @@ export function shortFolder(path: string, maxWidth: number, home = homedir()): s
         return compact;
     }
 
-    return truncateToWidth(last, maxWidth);
+    return truncate(last, maxWidth);
 }
 
 /** Shorten a model display name or id for tight header chips and narrow screens. */
@@ -145,16 +172,16 @@ export function spread(left: string, right: string, width: number): string {
     const rightWidth = visibleWidth(right);
 
     if (rightWidth === 0) {
-        return truncateToWidth(left, width);
+        return truncate(left, width);
     }
 
     const room = width - rightWidth - 1;
 
     if (room < 8) {
-        return truncateToWidth(left, width);
+        return truncate(left, width);
     }
 
-    const shown = truncateToWidth(left, room);
+    const shown = truncate(left, room);
     const gap = Math.max(1, width - visibleWidth(shown) - rightWidth);
 
     return `${shown}${" ".repeat(gap)}${right}`;
@@ -178,7 +205,7 @@ export function fitSegments(segments: readonly string[], sep: string, width: num
                 out = part;
                 used = partWidth;
             } else {
-                return truncateToWidth(part, width);
+                return truncate(part, width);
             }
         } else if (used + sepWidth + partWidth <= width) {
             out += sep + part;
@@ -191,7 +218,7 @@ export function fitSegments(segments: readonly string[], sep: string, width: num
 
 /** Pad a styled line on the right with spaces to exactly `width` visible columns. */
 export function padToWidth(line: string, width: number): string {
-    const shown = truncateToWidth(line, width);
+    const shown = truncate(line, width);
     const pad = Math.max(0, width - visibleWidth(shown));
 
     return `${shown}${" ".repeat(pad)}`;
@@ -235,7 +262,7 @@ export class Line implements Component {
     draw: (width: number) => string = () => "";
 
     render(width: number): readonly string[] {
-        return [truncateToWidth(this.draw(width), width)];
+        return [truncate(this.draw(width), width)];
     }
 
     invalidate(): void {}
