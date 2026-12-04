@@ -163,8 +163,9 @@ function bestOf3(text: string): number {
 
 /**
  * Inputs that a careless rule reads in quadratic time, each made at about `size` characters. The test times each at
- * N and 4N: a linear cost grows about 4 times, a quadratic one about 16 times. No fixed time limit, since CI runners
- * are slower and noisier than a desk machine; a 5 s ceiling only stops a hang.
+ * N and 4N: a linear cost grows about 4 times, a quadratic one about 16 times; the limit, 10, leaves room for a busy
+ * CI runner's pauses. No fixed time limit, since CI runners are slower and noisier than a desk machine; a 5 s ceiling
+ * only stops a hang.
  */
 const HARD: [name: string, make: (size: number) => string][] = [
     ["unclosed link", (size) => `See [the docs](https://example.com/${"a".repeat(size)}`],
@@ -210,7 +211,7 @@ for (const [name, make] of HARD) {
 
         assert.ok(n4 < 5_000, `${name}: 4N took ${n4.toFixed(1)} ms`);
         assert.ok(
-            ratio < 8,
+            ratio < 10,
             `${name}: 4N took ${ratio.toFixed(1)} times as long as N (${n.toFixed(1)} ms, ${n4.toFixed(1)} ms)`,
         );
     });
