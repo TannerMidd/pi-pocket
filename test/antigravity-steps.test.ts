@@ -304,6 +304,11 @@ test("reportOf takes a fenced block at a line's start, of any fence length, and 
         "done",
     );
     assert.equal(reportOf('~~~agy-report\n{"status":"done"}\n~~~').report?.status, "done");
+    assert.deepEqual(
+        reportOf('Intro\r\n```agy-report\r\n{"status":"done"}\r\n```\r\nAfter'),
+        { report: { status: "done" }, notes: "After" },
+        "CRLF line ends close the block too",
+    );
 
     // The text step shows the words without the block, also with a longer fence.
     const parser = createStepParser();
@@ -346,6 +351,12 @@ test("the viewer asks a long log's last steps again while it reads the log in pa
         "a fresh answer replaces the steps, so the fold holds the rest",
     );
     assert.equal(again.earlier.count, 9);
+    assert.equal(first.more, false);
+    assert.equal(
+        mergeRun(first, { fresh: true, more: true, steps: [], meta: {}, run: {} }).more,
+        true,
+        "the viewer knows a part is still to come, so a report's place waits for it",
+    );
     assert.equal(nextSince({ more: true, rev: 80 }, false), 0, "folded: the last steps again");
     assert.equal(nextSince({ more: true, rev: 80 }, true), 80, "whole: what changed");
     assert.equal(nextSince({ more: false, rev: 80 }, false), 80);

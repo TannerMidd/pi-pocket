@@ -101,6 +101,7 @@ export function mergeRun(before, data) {
         run: data.run,
         steer: data.steer,
         steers: data.steers ?? before?.steers ?? [],
+        more: data.more === true,
     };
 }
 
@@ -819,8 +820,14 @@ export function createRunView(pocket) {
             }
 
             if (!placed.current) {
-                placed.current = true;
                 const box = node.querySelector('[data-part="agy-report"], [data-part="agy-ended"]');
+
+                // A long log read in parts has its report only in its last part: the place waits for it.
+                if (focus === "report" && box === null && model.more) {
+                    return;
+                }
+
+                placed.current = true;
 
                 if (focus === "report" && box !== null) {
                     node.scrollTop = box.offsetTop - node.offsetTop - 12;

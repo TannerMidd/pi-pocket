@@ -94,7 +94,7 @@ const MAX_PROMPT = 1_200;
 const MAX_NOTICES = 40;
 const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** An agy-report block's opening line: a fence of 3 or more backticks or tildes at a line's start. */
+/** An agy-report block's opening line: a fence of 3 or more backticks or tildes at a line's start (CRLF too). */
 const REPORT_OPEN = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})agy-report[^\n`]*(?:\n|$)/g;
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -275,7 +275,7 @@ export function reportBlocks(said: string): ReportBlock[] {
         const start = found.index + (said[found.index] === "\n" ? 1 : 0);
         const from = found.index + found[0].length;
         const close = new RegExp(
-            `(?:^|\\n)[ \\t]{0,3}${fence[0]}{${fence.length},}[ \\t]*(?=\\n|$)`,
+            `(?:^|\\n)[ \\t]{0,3}${fence[0]}{${fence.length},}[ \\t]*\\r?(?=\\n|$)`,
             "g",
         );
 
