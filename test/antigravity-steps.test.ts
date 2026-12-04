@@ -460,6 +460,23 @@ test("fileDiff clips a huge diff, takes paths literally, and refuses what is not
     await assert.rejects(fileDiff(join(repo, "not-here"), "a.txt"), { status: 404 });
 });
 
+test("fileDiff shows a staged file whole in a repository with no commit yet", async () => {
+    const repo = join(work, `diff-unborn-${crypto.randomUUID().slice(0, 8)}`);
+
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    writeFileSync(join(repo, "new.txt"), "one\ntwo\n");
+    execFileSync("git", ["add", "new.txt"], { cwd: repo });
+
+    const staged = await fileDiff(repo, "new.txt");
+
+    assert.equal(staged.state, "modified");
+    assert.equal(staged.added, 2);
+    assert.match(staged.diff, /^\+two$/m);
+    writeFileSync(join(repo, "new.txt"), "one\ntwo\nthree\n");
+    assert.equal((await fileDiff(repo, "new.txt")).added, 3, "the file as it is now");
+});
+
 /** A repository whose own config and attributes name a filter program: fileDiff must diff it and never run it. */
 async function filterRepoCheck() {
     const repo = join(work, `diff-filter-${crypto.randomUUID().slice(0, 8)}`);

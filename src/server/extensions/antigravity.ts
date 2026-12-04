@@ -1293,9 +1293,18 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
         ? await run([...base, "--no-index", "--", "/dev/null", file])
         : await run([...base, "HEAD", "--", file]);
 
-    // A repository with no commit yet has no HEAD: against the index, then.
+    // A repository with no commit yet has no HEAD: against its empty tree, so a staged new file shows whole.
     if (!untracked && (said === undefined || said.code > 1)) {
-        said = await run([...base, "--", file]);
+        const head = await git(parent, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+        const tree =
+            head?.code === 1
+                ? await git(parent, ["hash-object", "-t", "tree", "/dev/null"])
+                : undefined;
+        const empty = tree?.code === 0 ? tree.out.trim() : "";
+
+        if (/^[0-9a-f]{40,64}$/.test(empty)) {
+            said = await run([...base, empty, "--", file]);
+        }
     }
 
     if (said === undefined || said.code > 1) {
