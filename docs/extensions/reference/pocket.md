@@ -1336,7 +1336,7 @@ Since 0.32.0 · Experimental
 
 - `id`: the provider's id in the module.
 - `label`: its name, shown in App settings beside **Spoken replies**.
-- `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Rejecting with an error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
+- `speak`: speaks the plain text and returns a Promise that resolves when playback ends. Reject with an error whose `name` is `"NotAllowedError"` when the device blocks sound until a tap (as a browser's own autoplay block does): the app keeps the words for a tap to play, with no error notice. Rejecting with any other error (other than an abort) shows an error notice. Aborting `options.signal` must stop playback at once.
 - `prepare`: optional hint called once when PiP's answer first starts streaming (with the plain text so far) to warm up a server-backed engine, and called with `{ prefetch: true }` when the rest of a tool-using reply completes while an acknowledgement is still playing so the second part can pre-fetch immediately.
 - `unlock`: optional hook called synchronously inside user gestures (holding to talk or turning **Spoken replies** on) so a Web Audio provider can create and resume a shared `AudioContext` on mobile browsers.
 

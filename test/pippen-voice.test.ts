@@ -801,6 +801,41 @@ test(
     },
 );
 
+test(
+    "a voice engine that stops reading fails the speech waiting for it, and the next speech starts a new engine",
+    {
+        skip:
+            process.platform === "win32" &&
+            "the fake engine closes its stdin by POSIX file descriptor",
+        timeout: 15_000,
+    },
+    async () => {
+        fakeEngine(pippenDir);
+        setFakeConfig(pippenDir, { stepMs: 40, frames: 10, closeStdin: true });
+
+        // The engine closes its request pipe while it speaks: a write to that pipe fails, and the speech ends in an error.
+        const first = await api("owner", "speak", {
+            body: { text: "The engine stops reading now." },
+        });
+        const queued = await api("owner", "speak", {
+            body: { text: "This text waits.", queue: true },
+        });
+
+        assert.equal(first.status, 200);
+        assert.equal(queued.status, 200);
+        await first.arrayBuffer().catch(() => {});
+        await assert.rejects(queued.arrayBuffer(), "the queued speech ends with an error");
+
+        // The server is still here, and the next speech starts a new engine.
+        setFakeConfig(pippenDir, { stepMs: 5, frames: 6 });
+
+        const next = await api("owner", "speak", { body: { text: "A new engine speaks." } });
+
+        assert.equal(next.status, 200);
+        assert.equal((await next.arrayBuffer()).byteLength, 6 * 1920 * 2);
+    },
+);
+
 // ─── Optional real-model test (runs when model is present in default location or PIPPEN_VOICE_TEST_MODELS) ───
 
 function findRealRuntime(modelsRoot: string, pippenHome: string): string | undefined {

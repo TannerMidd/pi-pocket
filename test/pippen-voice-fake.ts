@@ -48,6 +48,7 @@ class InferenceSession {
             return {
                 async run({ sequence, state_0 }) {
                     const cfg = readFakeConfig(modelDir);
+
                     const stepMs =
                         typeof cfg.stepMs === "number"
                             ? cfg.stepMs
@@ -64,6 +65,14 @@ class InferenceSession {
                             eos_logit: new Tensor("float32", Float32Array.from([-5]), [1, 1]),
                             out_state_0: new Tensor("float32", Float32Array.from([0]), [1]),
                         };
+                    }
+
+                    // An engine that stops reading its requests mid-speech, and stays alive for 5 s: the server's next
+                    // write to it fails.
+                    if (cfg.closeStdin === true && !process.stdin.destroyed) {
+                        process.stdin.destroy();
+                        require("node:fs").closeSync(0);
+                        setTimeout(() => process.exit(0), 5_000);
                     }
 
                     if (stepMs > 0) {
@@ -231,10 +240,13 @@ export function fakeEngine(
     }
 }
 
-/** Update the fake engine's live per-step delay and frame count without restarting the child process. */
+/**
+ * Update the fake engine's live per-step delay and frame count without restarting the child process. With
+ * `closeStdin`, the engine closes its end of the request pipe at its next step.
+ */
 export function setFakeConfig(
     pippenDir: string,
-    config: { stepMs?: number; frames?: number },
+    config: { stepMs?: number; frames?: number; closeStdin?: boolean },
 ): void {
     writeFileSync(
         join(pippenDir, PINNED_MANIFEST.version, "fake-config.json"),

@@ -304,7 +304,7 @@ import map in the browser and a dependency in Node.
 
 - Before lexing: `<session-output>` and `</session-output>` become line breaks (as today), and line endings become
   `\n`.
-- Tokens, walked through `tokens` (and `items`, `header`, `rows` for lists and tables): `code` becomes "(code)";
+- Tokens, walked through `tokens` (and `items`, `header`, `rows` for lists and tables): `code` becomes "a code block";
   `link`, `image` (its `text`), `strong`, `em`, `del`, `heading`, `paragraph`, `blockquote`, and table cells give the
   text of their children, so a formatted or wrapped link label reads as words; `codespan` gives its text; `escape` its
   character; `br` and `hr` a pause; `space` and `def` nothing; list items one line each; table cells joined by ", ".

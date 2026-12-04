@@ -709,7 +709,11 @@ function speechQueue(onChange) {
 
                     const aborted = controller.signal.aborted || error?.name === "AbortError";
 
-                    if (!aborted && /allow sound/i.test(error?.message ?? "")) {
+                    const blocked =
+                        error?.name === "NotAllowedError" ||
+                        /allow sound/i.test(error?.message ?? "");
+
+                    if (!aborted && blocked) {
                         // A phone blocked the sound: keep PiP's words for a tap, and try nothing more.
                         queue.soundBlocked = true;
                         queue.replay = [

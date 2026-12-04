@@ -35,6 +35,7 @@ import {
     section,
 } from "@earendil-works/pi-durable";
 import { type BackgroundTask, type ByteRange, duration, outcome } from "../background.ts";
+import { defang, quoted } from "../fence.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
 import { createStepParser, foldSummary, type StepParser } from "./antigravity/steps.ts";
@@ -656,30 +657,33 @@ export function parseAgyStream(output: string): ParsedAgyStream {
     return parsed;
 }
 
-/** Format parsed `stream-json` events into a compact, high-signal report for Pi. */
-export function formatAgyParsed(
-    parsed: ParsedAgyStream,
-    defang: (text: string) => string = (value) => value,
-): string {
+/** One line of the run's own words outside the fence: no tag, no line break, cut to `max`. */
+const plain = (text: string, max: number) => quoted(text, max).slice(1, -1);
+
+/**
+ * Format parsed `stream-json` events into a short report for Pi. The run's own words are data: outside the
+ * `<antigravity-response>` fence each one is a single quoted line, and the response inside it is defanged.
+ */
+export function formatAgyParsed(parsed: ParsedAgyStream): string {
     const parts: string[] = [];
     const meta: string[] = [];
 
     if (parsed.finishedReason !== undefined) {
         parts.push(
-            `ENDED EARLY (${parsed.finishedReason}): the run did not finish its turn, so its work and report can be incomplete.`,
+            `ENDED EARLY (${plain(parsed.finishedReason, 80)}): the run did not finish its turn, so its work and report can be incomplete.`,
         );
     }
 
     if (parsed.status !== undefined) {
-        meta.push(`status ${parsed.status}`);
+        meta.push(`status ${plain(parsed.status, 80)}`);
     }
 
     if (parsed.model !== undefined) {
-        meta.push(`model ${parsed.model}`);
+        meta.push(`model ${plain(parsed.model, 80)}`);
     }
 
     if (parsed.agent !== undefined) {
-        meta.push(`agent ${parsed.agent}`);
+        meta.push(`agent ${plain(parsed.agent, 80)}`);
     }
 
     if (parsed.durationSeconds !== undefined) {
@@ -699,17 +703,17 @@ export function formatAgyParsed(
     }
 
     if (parsed.activeStep !== undefined) {
-        parts.push(`Active step: ${parsed.activeStep}`);
+        parts.push(`Active step: ${plain(parsed.activeStep, 200)}`);
     }
 
     if (parsed.tools.length > 0) {
         const shown = parsed.tools
             .slice(-12)
             .map((tool) => {
-                const detail = tool.detail === undefined ? "" : `(${tool.detail})`;
-                const err = tool.error === undefined ? "" : ` [error: ${tool.error}]`;
+                const detail = tool.detail === undefined ? "" : `(${quoted(tool.detail, 100)})`;
+                const err = tool.error === undefined ? "" : ` [error: ${quoted(tool.error, 300)}]`;
 
-                return `${tool.name}${detail}${err}`;
+                return `${plain(tool.name, 60)}${detail}${err}`;
             })
             .join(", ");
         const prefix =
@@ -721,11 +725,11 @@ export function formatAgyParsed(
     }
 
     if (parsed.error !== undefined) {
-        parts.push(`Error: ${parsed.error}`);
+        parts.push(`Error: ${quoted(parsed.error, 600)}`);
     }
 
     if (parsed.notices.length > 0) {
-        parts.push(`Notices:\n${parsed.notices.join("\n")}`);
+        parts.push(`Notices:\n${parsed.notices.map((notice) => quoted(notice, 300)).join("\n")}`);
     }
 
     const body = (parsed.response ?? parsed.streamedText).trim();
@@ -1369,13 +1373,13 @@ async function treeHash(dir: string): Promise<string> {
     return hash.digest("hex");
 }
 
+/** Installs in progress, by target folder: one at a time, so two runs that start together never race. */
+const installing = new Map<string, Promise<unknown>>();
+
 /**
  * Install or update the pi-worker custom agent in `agentsDir` (Antigravity's `~/.gemini/config/agents`). A pi-worker
  * folder that Pi Pocket did not install is left alone: the owner's own agent wins.
  */
-/** Installs in progress, by target folder: one at a time, so two runs that start together never race. */
-const installing = new Map<string, Promise<unknown>>();
-
 export function installWorker(
     agentsDir: string,
     source = WORKER_SOURCE,
@@ -2864,8 +2868,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 printed === ""
                     ? ""
                     : parsed?.hasEvents
-                      ? formatAgyParsed(parsed, host.text.defang)
-                      : printed;
+                      ? formatAgyParsed(parsed)
+                      : `<antigravity-output>\n${defang(printed)}\n</antigravity-output>`;
             let advice = "";
 
             if (found !== undefined && parsed !== undefined) {

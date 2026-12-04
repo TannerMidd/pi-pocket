@@ -143,10 +143,15 @@ export default function (pocket) {
                         return Promise.resolve();
                     }
                     if (state.failNext) {
-                        const message = state.failNext;
+                        const { name, message } =
+                            typeof state.failNext === "string"
+                                ? { name: "Error", message: state.failNext }
+                                : state.failNext;
                         state.failNext = null;
                         state.calls.push({ text, aborted: false, settled: true, failed: message });
-                        return Promise.reject(new Error(message));
+                        const error = new Error(message);
+                        error.name = name;
+                        return Promise.reject(error);
                     }
                     const record = {
                         text,
@@ -3564,7 +3569,8 @@ test(
                 });
                 window.fakeSpeech.register();
                 window.fakeSpeech.calls.length = 0;
-                window.fakeSpeech.failNext = "Tap to allow sound";
+                // Blocked by name alone, as a browser's own autoplay block is: its words say nothing of sound.
+                window.fakeSpeech.failNext = { name: "NotAllowedError", message: "play() failed" };
                 (await import("/theme.js")).setPrefs({ assistantSpeak: true });
                 window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", altKey: true, bubbles: true, cancelable: true }));
                 return "null";
