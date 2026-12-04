@@ -17,8 +17,16 @@ export type ScreenMode = "picker" | "session";
 
 /** Derive the OSC 2 terminal window/tab title for the current mode and live state. */
 export function windowTitle(mode: ScreenMode, state: LiveState): string {
+    if (state.signIn) {
+        return "π Sign in required";
+    }
+
     if (mode === "picker") {
         return "π Pi Pocket";
+    }
+
+    if (state.missing !== undefined) {
+        return "π Not found";
     }
 
     if (state.view !== undefined) {
@@ -107,14 +115,24 @@ export class RexBridge {
         this.#options.resume.report(this.#options.resumeCommand(session));
     }
 
-    /** Push current OSC 7501 status and OSC 2 title to the terminal. */
+    /** Push current OSC 7501 status and OSC 2 title to the terminal (explicitly handles picker/loading/missing/auth). */
     report(mode: ScreenMode, state: LiveState): void {
-        // A session on its way: its status comes with its view.
-        if (state.session !== undefined && state.view === undefined && !state.signIn) {
-            return;
-        }
+        let status: StatusReport;
 
-        const status: StatusReport = this.#tracker.status(state.view, state.signIn);
+        if (state.signIn) {
+            status = this.#tracker.status(undefined, true);
+        } else if (mode === "picker") {
+            status = this.#tracker.status(undefined, false);
+        } else if (state.missing !== undefined) {
+            // Reset previous session's tracker state and emit an explicit missing status instead of leaving stale state.
+            this.#tracker.status(undefined, false);
+            status = { state: "error", msg: state.missing };
+        } else if (state.session !== undefined && state.view === undefined) {
+            this.#tracker.status(undefined, false);
+            status = { state: "idle", msg: `Loading session #${state.session}` };
+        } else {
+            status = this.#tracker.status(state.view, false);
+        }
 
         this.#options.status.set(status);
         this.#options.title?.set(windowTitle(mode, state));

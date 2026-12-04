@@ -29,7 +29,12 @@ import { transcript } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 import { theme } from "./theme.ts";
-import { PagingScrollView, type RowBounds, TranscriptView } from "./transcript.ts";
+import {
+    PagingScrollView,
+    type RowBounds,
+    type ScrollAnchor,
+    TranscriptView,
+} from "./transcript.ts";
 import { WaitingCard } from "./waiting-card.ts";
 
 export { ago } from "./format.ts";
@@ -79,8 +84,10 @@ export class Screen {
     readonly #sessionRoot: VStack;
     readonly #pickerRoot: VStack;
     #mode: ScreenMode = "picker";
+    #previousSession: number | undefined;
     #cardFor: string | undefined;
     #lastPersonId = "";
+    #pendingAnchor: { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
     #spinnerTick = 0;
     #spinnerTimer: TimerHandle | undefined;
     readonly #onResize = () => {
@@ -136,6 +143,9 @@ export class Screen {
                     scrollTop: this.#scroll.scrollTop,
                     followingEnd: this.#scroll.isFollowingEnd,
                 }),
+                getScrollSeq: () => this.#scroll.scrollSeq,
+                captureAnchor: () => this.#transcript.anchorAtLine(this.#scroll.scrollTop),
+                lineForAnchor: (anchor) => this.#transcript.lineForAnchor(anchor),
                 getSelectedIndex: () => this.#transcript.selectedIndex,
                 getTranscriptLineCount: () => this.#transcript.lineCount,
                 renderTranscriptLines: () => {
@@ -143,14 +153,37 @@ export class Screen {
 
                     return this.#transcript.render(width).length;
                 },
-                anchorScroll: (scrollTop) =>
-                    this.#scroll.scrollTo(scrollTop, { disableFollow: true }),
+                anchorScroll: (scrollTop) => this.#scroll.scrollToAnchor(scrollTop),
+                schedulePostLayoutAnchor: (anchor, expectedScrollSeq) => {
+                    this.#pendingAnchor = { anchor, expectedScrollSeq };
+                },
                 onViewMutated: () => this.#changed(),
+                flash: (msg) => this.tui.flash(sanitizeLine(msg)),
                 requestRender: () => this.tui.requestRender(),
             },
             this.#clock,
         );
         this.#scroll.onScrollUp = () => setImmediate(() => this.#sessions.maybeLoadEarlier());
+
+        this.#scroll.onAfterLayout = () => {
+            const pending = this.#pendingAnchor;
+
+            if (pending === undefined) {
+                return;
+            }
+
+            this.#pendingAnchor = undefined;
+
+            if (this.#scroll.scrollSeq !== pending.expectedScrollSeq) {
+                return;
+            }
+
+            const line = this.#transcript.lineForAnchor(pending.anchor);
+
+            if (line !== undefined) {
+                this.#scroll.scrollToAnchor(line);
+            }
+        };
 
         this.#composer = new Composer(this.tui, (text) => void this.#actions.send(text));
         this.#composer.editor.onChange = (text) => this.#sessions.onComposerChange(text);
@@ -235,8 +268,8 @@ export class Screen {
         this.#picker.onPick = (session) => this.openSession(session.id);
 
         this.#picker.onBack = () => {
-            if (this.#live.state.session !== undefined) {
-                this.#showSession();
+            if (this.#previousSession !== undefined) {
+                this.openSession(this.#previousSession);
             }
         };
 
@@ -325,6 +358,8 @@ export class Screen {
     openSession(id: number): void {
         const { sameSession, hasSavedScroll } = this.#sessions.prepareOpen(id);
 
+        this.#previousSession = id;
+        this.#pendingAnchor = undefined;
         this.#composer.selectSession(this.#draftKey(id));
 
         if (!sameSession) {
@@ -348,14 +383,19 @@ export class Screen {
 
     #showPicker(): void {
         this.#sessions.saveScrollPosition();
+
+        if (this.#live.state.session !== undefined) {
+            this.#previousSession = this.#live.state.session;
+        }
+
         this.#mode = "picker";
+        this.#pendingAnchor = undefined;
         this.#picker.resetSelection();
 
-        // Showing the list alone: the stream stops naming a session, and the resume command opens the picker.
-        if (this.#live.state.session === undefined) {
-            this.#live.open(undefined);
-            this.#rex.reportResume(undefined);
-        }
+        // Finding 19: always unsubscribe from the previous session's view stream, suspend seen updates,
+        // and report the picker resume command & idle status to Rex.
+        this.#live.open(undefined);
+        this.#rex.reportResume(undefined);
 
         this.tui.setLayoutRoot(this.#pickerRoot);
         this.tui.setFocus(this.#picker);
@@ -441,7 +481,12 @@ export class Screen {
             hasTranscriptRows: this.#transcript.rows.length > 0,
             hasTranscriptSelection: this.#transcript.selectedIndex !== -1,
             busy: this.#live.state.view?.live.busy === true,
+            signIn: this.#live.state.signIn,
             markSeen: () => this.#rex.markSeen(this.#mode, this.#live.state),
+            reconnect: () => {
+                this.tui.flash("Retrying sign-in…");
+                this.#live.reconnect({ reloadCredentials: true });
+            },
             closeTopOverlay: () => this.overlays.closeTop(),
             clearComposer: () => {
                 this.#composer.setText("");
@@ -555,11 +600,19 @@ export class Screen {
             const restore =
                 view === undefined ? undefined : this.#sessions.takeScrollRestore(view.id);
 
-            if (restore !== undefined) {
+            if (restore !== undefined && view !== undefined) {
                 if (restore.followingEnd) {
                     this.#scroll.scrollToEnd();
+                } else if (restore.anchor !== undefined) {
+                    const expectedSeq = this.#scroll.scrollSeq;
+
+                    void this.#sessions.restoreAnchorWithPaging(
+                        view.id,
+                        restore.anchor,
+                        expectedSeq,
+                    );
                 } else {
-                    this.#scroll.scrollTo(restore.scrollTop, { disableFollow: true });
+                    this.#scroll.scrollToAnchor(restore.scrollTop);
                 }
             }
 

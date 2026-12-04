@@ -16,10 +16,12 @@ import {
     type Row,
     type SessionView,
 } from "./state.ts";
+import type { ScrollAnchor } from "./transcript.ts";
 
 export interface SavedScroll {
     scrollTop: number;
     followingEnd: boolean;
+    anchor?: ScrollAnchor;
 }
 
 /**
@@ -100,11 +102,16 @@ export function userHistoryMessages(view: SessionView, me: string | undefined): 
 export interface SessionControllerHooks {
     getMode(): ScreenMode;
     getScrollState(): SavedScroll;
+    getScrollSeq(): number;
+    captureAnchor(): ScrollAnchor | undefined;
+    lineForAnchor(anchor: ScrollAnchor): number | undefined;
     getSelectedIndex(): number;
     getTranscriptLineCount(): number;
     renderTranscriptLines(): number;
     anchorScroll(scrollTop: number): void;
+    schedulePostLayoutAnchor(anchor: ScrollAnchor, expectedScrollSeq: number): void;
     onViewMutated(): void;
+    flash(message: string): void;
     requestRender(): void;
 }
 
@@ -128,12 +135,19 @@ export class SessionController {
         this.#clock = clock;
     }
 
-    /** Save the active session's scroll position before switching away. */
+    /** Save the active session's scroll position and entry reading anchor before switching away. */
     saveScrollPosition(): void {
         const current = this.#live.state.session;
 
         if (current !== undefined && this.#live.state.view?.id === current) {
-            this.#scrollPositions.set(current, this.#hooks.getScrollState());
+            const scroll = this.#hooks.getScrollState();
+            const anchor = scroll.followingEnd ? undefined : this.#hooks.captureAnchor();
+
+            this.#scrollPositions.set(current, {
+                scrollTop: scroll.scrollTop,
+                followingEnd: scroll.followingEnd,
+                ...(anchor === undefined ? {} : { anchor }),
+            });
         }
     }
 
@@ -171,7 +185,106 @@ export class SessionController {
 
         this.#pendingScrollRestore = undefined;
 
-        return { scrollTop: restore.scrollTop, followingEnd: restore.followingEnd };
+        return {
+            scrollTop: restore.scrollTop,
+            followingEnd: restore.followingEnd,
+            ...(restore.anchor === undefined ? {} : { anchor: restore.anchor }),
+        };
+    }
+
+    /**
+     * When returning to a session whose saved anchor entry lies before the initially loaded tail, page backward until
+     * that entry is loaded, then restore the exact entry anchor after layout (finding 17).
+     */
+    async restoreAnchorWithPaging(
+        sessionId: number,
+        anchor: ScrollAnchor,
+        expectedScrollSeq: number,
+    ): Promise<void> {
+        const targetId = anchor.entryId;
+
+        if (targetId === undefined) {
+            this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+            this.#hooks.requestRender();
+
+            return;
+        }
+
+        const viewNow = this.#live.state.view;
+
+        if (viewNow === undefined || viewNow.id !== sessionId) {
+            return;
+        }
+
+        if (viewNow.entries.has(targetId) || !viewNow.order.includes(targetId)) {
+            this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+            this.#hooks.requestRender();
+
+            return;
+        }
+
+        this.#loadingEarlierSession = sessionId;
+
+        try {
+            for (let pages = 0; pages < 12; pages++) {
+                const view = this.#live.state.view;
+
+                if (
+                    view === undefined ||
+                    view.id !== sessionId ||
+                    this.#hooks.getScrollSeq() !== expectedScrollSeq
+                ) {
+                    return;
+                }
+
+                if (view.entries.has(targetId)) {
+                    break;
+                }
+
+                const start = loadedFrom(view);
+
+                if (start <= 0) {
+                    break;
+                }
+
+                const before = view.order[start]!;
+                const earlier = (await this.#live.client.loadEarlier(
+                    sessionId,
+                    before,
+                    80,
+                )) as ClientEntry[];
+
+                if (earlier.length === 0) {
+                    break;
+                }
+
+                const fresh = this.#live.state.view;
+
+                if (fresh === undefined || fresh.id !== sessionId) {
+                    return;
+                }
+
+                this.#live.state.view = mergeEarlierEntries(fresh, earlier);
+                this.#hooks.onViewMutated();
+            }
+
+            if (
+                this.#live.state.view?.id === sessionId &&
+                this.#hooks.getScrollSeq() === expectedScrollSeq
+            ) {
+                this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+                this.#hooks.requestRender();
+            }
+        } catch (error) {
+            this.#hooks.flash(
+                `Failed to load earlier entries: ${(error as Error).message} (PgUp to retry)`,
+            );
+            this.#hooks.requestRender();
+        } finally {
+            if (this.#loadingEarlierSession === sessionId) {
+                this.#loadingEarlierSession = undefined;
+            }
+        }
     }
 
     /** Load the next page of earlier entries when scrolled near the top of a long session. */
@@ -195,6 +308,8 @@ export class SessionController {
     }
 
     async #loadEarlierPage(sessionId: number, before: number): Promise<void> {
+        const anchor = this.#hooks.captureAnchor();
+        const prevScrollSeq = this.#hooks.getScrollSeq();
         const prevLines = this.#hooks.getTranscriptLineCount();
         const prevTop = this.#hooks.getScrollState().scrollTop;
 
@@ -213,14 +328,28 @@ export class SessionController {
             if (earlier.length > 0) {
                 this.#live.state.view = mergeEarlierEntries(view, earlier);
                 this.#hooks.onViewMutated();
-                const nextLines = this.#hooks.renderTranscriptLines();
-                const delta = Math.max(0, nextLines - prevLines);
 
-                this.#hooks.anchorScroll(prevTop + delta);
+                // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
+                // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
+                if (this.#hooks.getScrollSeq() === prevScrollSeq) {
+                    if (anchor !== undefined) {
+                        this.#hooks.schedulePostLayoutAnchor(anchor, prevScrollSeq);
+                    } else {
+                        const nextLines = this.#hooks.renderTranscriptLines();
+                        const delta = Math.max(0, nextLines - prevLines);
+
+                        this.#hooks.anchorScroll(prevTop + delta);
+                    }
+                }
+
                 this.#hooks.requestRender();
             }
-        } catch {
-            // Transient fetch failure: user can scroll up again to retry.
+        } catch (error) {
+            // Finding 17: surface paging failures clearly so the person knows why earlier entries did not load.
+            this.#hooks.flash(
+                `Failed to load earlier entries: ${(error as Error).message} (scroll up / PgUp to retry)`,
+            );
+            this.#hooks.requestRender();
         } finally {
             if (this.#loadingEarlierSession === sessionId) {
                 this.#loadingEarlierSession = undefined;

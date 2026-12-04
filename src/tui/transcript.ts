@@ -19,11 +19,33 @@ export interface RowBounds {
     end: number;
 }
 
-/** ScrollView subclass that triggers earlier-entry paging when scrolled upward. */
+/** Stable reading anchor inside a transcript (finding 17): entry identity + intra-entry line offset. */
+export interface ScrollAnchor {
+    rowKey: string;
+    entryId?: number;
+    intraOffset: number;
+}
+
+/**
+ * ScrollView subclass that drives earlier-entry paging from real scroll/layout changes (finding 16) and applies
+ * post-layout reading anchors after `ScrollView.updateLayout` updates its content height (finding 17).
+ */
 export class PagingScrollView extends ScrollView {
     onScrollUp?: () => void;
+    onAfterLayout?: () => void;
+    #scrollSeq = 0;
+
+    get scrollSeq(): number {
+        return this.#scrollSeq;
+    }
+
+    /** Programmatically restore an anchor offset without invalidating user-scroll tracking. */
+    scrollToAnchor(line: number): void {
+        super.scrollTo(line, { disableFollow: true });
+    }
 
     override scrollBy(lines: number): number {
+        this.#scrollSeq++;
         const result = super.scrollBy(lines);
 
         if (lines < 0) {
@@ -34,8 +56,36 @@ export class PagingScrollView extends ScrollView {
     }
 
     override scrollToStart(): void {
+        this.#scrollSeq++;
         super.scrollToStart();
         this.onScrollUp?.();
+    }
+
+    override scrollToEnd(): void {
+        this.#scrollSeq++;
+        super.scrollToEnd();
+    }
+
+    override scrollTo(scrollTop: number, options?: { disableFollow?: boolean }): void {
+        this.#scrollSeq++;
+        super.scrollTo(scrollTop, options);
+
+        if (scrollTop <= 6 && !this.isFollowingEnd) {
+            this.onScrollUp?.();
+        }
+    }
+
+    override updateLayout(
+        contentHeight: number,
+        viewportHeight: number,
+        requestRender: () => void,
+    ): void {
+        super.updateLayout(contentHeight, viewportHeight, requestRender);
+        this.onAfterLayout?.();
+
+        if (!this.isFollowingEnd && this.scrollTop <= 6) {
+            this.onScrollUp?.();
+        }
     }
 }
 
@@ -168,6 +218,59 @@ export class TranscriptView implements Component, Focusable {
     /** Total line count of the most recent render. */
     get lineCount(): number {
         return this.#lastFrame?.lines.length ?? 0;
+    }
+
+    /** Capture a stable reading anchor (entry ID + row key + intra-row line offset) for `scrollTop`. */
+    anchorAtLine(scrollTop: number): ScrollAnchor | undefined {
+        if (this.#rows.length === 0 || this.#bounds.length !== this.#rows.length) {
+            return undefined;
+        }
+
+        let index = this.#bounds.findIndex((b) => scrollTop < b.end);
+
+        if (index === -1) {
+            index = this.#rows.length - 1;
+        }
+
+        // Skip synthetic earlier-entries banner when anchoring so prepending earlier pages stays on the first real row.
+        if (this.#rows[index]?.key === "earlier:banner" && index + 1 < this.#rows.length) {
+            index++;
+        }
+
+        const row = this.#rows[index]!;
+        const bounds = this.#bounds[index]!;
+        const entryId = "entryId" in row ? row.entryId : undefined;
+        const intraOffset = Math.max(0, scrollTop - bounds.start);
+
+        return {
+            rowKey: row.key,
+            ...(entryId === undefined ? {} : { entryId }),
+            intraOffset,
+        };
+    }
+
+    /** Resolve `anchor` back to a line offset in the current rendered layout, or `undefined` if not loaded. */
+    lineForAnchor(anchor: ScrollAnchor): number | undefined {
+        if (this.#bounds.length !== this.#rows.length) {
+            return undefined;
+        }
+
+        let index = this.#rows.findIndex((row) => row.key === anchor.rowKey);
+
+        if (index === -1 && anchor.entryId !== undefined) {
+            index = this.#rows.findIndex(
+                (row) => "entryId" in row && row.entryId === anchor.entryId,
+            );
+        }
+
+        if (index === -1) {
+            return undefined;
+        }
+
+        const bounds = this.#bounds[index]!;
+        const span = Math.max(1, bounds.end - bounds.start);
+
+        return bounds.start + Math.min(anchor.intraOffset, span - 1);
     }
 
     setRows(rows: Row[]): void {

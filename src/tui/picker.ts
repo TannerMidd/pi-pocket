@@ -211,6 +211,8 @@ type RenderRow =
 
 export class Picker implements Component, Focusable {
     focused = false;
+    // Finding 16: capture PgUp/PgDn/Home/End so the session list scrolls instead of the hidden transcript viewport.
+    readonly capturesViewportInput = true;
     filter = "";
     cursor = 0;
     groupMode: PickerGroupMode = "recent";

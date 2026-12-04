@@ -2,14 +2,14 @@
  * Pure focus-cycling and screen-level keyboard routing for pocket-tui.
  * Kept independent of `ProcessTerminal` / `TuiAltScreen` so focus rules and key bindings can be unit-tested directly.
  */
-import { matchesKey } from "@earendil-works/pi-tui";
+import { isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
 import type { ScreenMode } from "./rex-bridge.ts";
 
 export type FocusTarget = "composer" | "card" | "transcript";
 
 /**
- * Next focus target when pressing `Tab` inside a session:
- * composer -> waiting card (if any) -> composer; or composer -> transcript -> composer.
+ * Next focus target when pressing `Tab` inside a session (finding 24):
+ * composer -> waiting card (if any) -> transcript (if rows) -> composer.
  */
 export function nextFocusTarget(
     current: FocusTarget,
@@ -29,6 +29,10 @@ export function nextFocusTarget(
     }
 
     if (current === "card") {
+        if (hasTranscriptRows) {
+            return { target: "transcript", selectLastRow: true, clearSelection: false };
+        }
+
         return { target: "composer", selectLastRow: false, clearSelection: false };
     }
 
@@ -61,8 +65,10 @@ export interface KeyRouteContext {
     hasTranscriptRows: boolean;
     hasTranscriptSelection: boolean;
     busy: boolean;
+    signIn?: boolean;
 
     markSeen(): void;
+    reconnect?(): void;
     closeTopOverlay(): void;
     clearComposer(): void;
     quit(): void;
@@ -95,10 +101,21 @@ export function routeScreenKey(
     data: string,
     ctx: KeyRouteContext,
 ): { consume?: boolean } | undefined {
+    // Finding 13: Kitty key-release events must never trigger global shortcuts or mark runs seen.
+    if (isKeyRelease(data)) {
+        return { consume: true };
+    }
+
+    const repeat = isKeyRepeat(data);
+
     // The person is here: a run's end that waited to be seen is seen now.
     ctx.markSeen();
 
     if (matchesKey(data, "ctrl+c")) {
+        if (repeat) {
+            return { consume: true };
+        }
+
         if (ctx.overlayOpen) {
             ctx.closeTopOverlay();
 
@@ -117,6 +134,10 @@ export function routeScreenKey(
     }
 
     if (matchesKey(data, "f1")) {
+        if (repeat) {
+            return { consume: true };
+        }
+
         if (ctx.overlayOpen) {
             ctx.closeTopOverlay();
         } else {
@@ -130,24 +151,43 @@ export function routeScreenKey(
         return undefined;
     }
 
+    // Finding 18: after a 401 sign-in failure, `r` reloads credentials and retries when not typing.
+    if (
+        ctx.signIn === true &&
+        data === "r" &&
+        canTriggerQuestionHelp(ctx.mode, ctx.pickerFilter, ctx.focus, ctx.composerText)
+    ) {
+        if (!repeat) {
+            ctx.reconnect?.();
+        }
+
+        return { consume: true };
+    }
+
     // `?` opens help when not actively typing into an editor or filter.
     if (
         data === "?" &&
         canTriggerQuestionHelp(ctx.mode, ctx.pickerFilter, ctx.focus, ctx.composerText)
     ) {
-        ctx.openHelp();
+        if (!repeat) {
+            ctx.openHelp();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "ctrl+o")) {
-        ctx.showPicker();
+        if (!repeat) {
+            ctx.showPicker();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "ctrl+n")) {
-        ctx.openNewSession();
+        if (!repeat) {
+            ctx.openNewSession();
+        }
 
         return { consume: true };
     }
@@ -157,7 +197,9 @@ export function routeScreenKey(
     }
 
     if (matchesKey(data, "ctrl+d") && ctx.focus === "composer" && ctx.composerText === "") {
-        ctx.quit();
+        if (!repeat) {
+            ctx.quit();
+        }
 
         return { consume: true };
     }
@@ -180,49 +222,65 @@ export function routeScreenKey(
     }
 
     if (matchesKey(data, "alt+e") || (matchesKey(data, "ctrl+e") && ctx.composerText === "")) {
-        ctx.toggleSelectedOrLatest();
+        if (!repeat) {
+            ctx.toggleSelectedOrLatest();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "alt+s")) {
-        ctx.openSubagents();
+        if (!repeat) {
+            ctx.openSubagents();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "alt+g")) {
-        ctx.openBackground();
+        if (!repeat) {
+            ctx.openBackground();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "alt+p")) {
-        ctx.showPeople();
+        if (!repeat) {
+            ctx.showPeople();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "ctrl+l")) {
-        ctx.openModelPicker();
+        if (!repeat) {
+            ctx.openModelPicker();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "ctrl+q")) {
-        ctx.openQueue();
+        if (!repeat) {
+            ctx.openQueue();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "ctrl+t") && ctx.busy) {
-        ctx.cycleSendMode();
+        if (!repeat) {
+            ctx.cycleSendMode();
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "alt+a") || (matchesKey(data, "ctrl+u") && ctx.composerText === "")) {
-        ctx.openAttach();
+        if (!repeat) {
+            ctx.openAttach();
+        }
 
         return { consume: true };
     }
@@ -231,6 +289,7 @@ export function routeScreenKey(
         matchesKey(data, "ctrl+k") &&
         ctx.composerText === "" &&
         ctx.composerAttachments > 0 &&
+        !repeat &&
         ctx.removeLastAttachment()
     ) {
         return { consume: true };
@@ -242,12 +301,23 @@ export function routeScreenKey(
             return undefined;
         }
 
-        ctx.applyFocus(nextFocusTarget(ctx.focus, ctx.hasWaitingCard, ctx.hasTranscriptRows));
+        if (!repeat) {
+            ctx.applyFocus(nextFocusTarget(ctx.focus, ctx.hasWaitingCard, ctx.hasTranscriptRows));
+        }
 
         return { consume: true };
     }
 
     if (matchesKey(data, "escape") && ctx.focus === "composer") {
+        // Finding 24: popups own Escape dismissal first so Esc never stops a busy run when closing autocomplete.
+        if (ctx.composerAutocompleteOpen) {
+            return undefined;
+        }
+
+        if (repeat) {
+            return { consume: true };
+        }
+
         if (ctx.hasTranscriptSelection) {
             ctx.clearTranscriptSelection();
 

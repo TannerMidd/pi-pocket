@@ -338,7 +338,10 @@ async function run(
     process.env.PI_PROGRAM_STATUS = "0";
     const resume = new ResumeOutput(write, resumeToken);
     const title = new TitleOutput(write);
-    const live = new Live(new PocketClient(base, token));
+    const client = new PocketClient(base, token, {
+        ...(envToken !== undefined ? {} : { loadToken: () => savedToken(base) }),
+    });
+    const live = new Live(client);
     const found = onPath("pocket-tui");
     let quitting = false;
 

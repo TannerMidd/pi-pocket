@@ -152,6 +152,11 @@ test("key-router: Tab cycles focus cleanly across composer, waiting card, and tr
         clearSelection: false,
     });
     assert.deepEqual(nextFocusTarget("card", true, true), {
+        target: "transcript",
+        selectLastRow: true,
+        clearSelection: false,
+    });
+    assert.deepEqual(nextFocusTarget("card", true, false), {
         target: "composer",
         selectLastRow: false,
         clearSelection: false,

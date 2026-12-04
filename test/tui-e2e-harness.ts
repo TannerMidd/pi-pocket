@@ -416,9 +416,8 @@ export class FakePocketClient implements PocketTransport {
             attachments?: UploadedAttachment[];
             inlineFiles?: boolean;
         },
-    ): Promise<unknown> {
+    ): Promise<{ submissionId: number }> {
         return this.#invoke("submit", [session, text, requestId, options], () => ({
-            ok: true,
             submissionId: this.#nextSubmissionId++,
         }));
     }
@@ -527,8 +526,9 @@ export class FakePocketClient implements PocketTransport {
         commandId: string,
         args: string,
         requestId?: string,
-    ): Promise<{ type?: string; level?: string; message?: string }> {
+    ): Promise<{ taskId: number; type?: string; level?: string; message?: string }> {
         return this.#invoke("extensionCommand", [session, commandId, args, requestId], () => ({
+            taskId: this.#nextTaskId++,
             type: "toast",
             message: "ok",
         }));

@@ -2,6 +2,7 @@
  * Interactive message & command actions for pocket-tui: sending messages, `!`/`!!` shell commands, slash commands,
  * stopping runs, answering approvals/ask cards, clipboard copy, and people summary flashes.
  */
+import { ApiError } from "./client.ts";
 import { parseShellCommand, parseSlashCommand, type SlashCommandDef } from "./commands.ts";
 import type { Composer } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
@@ -132,6 +133,13 @@ export class ScreenActions {
         const shell = parseShellCommand(message);
 
         if (shell !== null) {
+            const fingerprint = JSON.stringify({
+                kind: "shell",
+                command: shell.command,
+                context: shell.context,
+            });
+            const requestId = this.#host.composer.requestIdFor(draftKey, fingerprint);
+
             this.#host.composer.addToHistory(message, draftKey);
             this.#host.composer.setText("", draftKey);
             const sentRevision = this.#host.composer.draftRevision(draftKey);
@@ -140,15 +148,39 @@ export class ScreenActions {
             this.#host.requestRender();
 
             try {
-                await this.#host.live.client.runShell(session, shell.command, shell.context);
+                const res = await this.#host.live.client.runShell(
+                    session,
+                    shell.command,
+                    shell.context,
+                    requestId,
+                );
+
+                if (res?.taskId === undefined) {
+                    throw new ApiError(
+                        0,
+                        "The answer could not be read. Send it again: it goes once.",
+                    );
+                }
+
+                this.#host.composer.clearRequestId(draftKey, requestId);
                 this.#host.flash(
                     shell.context
                         ? `Running !${shell.command}`
                         : `Running !!${shell.command} (visible to people, not sent to Pi)`,
                 );
             } catch (error) {
+                const uncertain = error instanceof ApiError && error.status === 0;
+
+                if (!uncertain) {
+                    this.#host.composer.clearRequestId(draftKey, requestId);
+                }
+
                 this.#host.composer.recoverDraft(draftKey, { text: message }, sentRevision);
-                this.#host.flash(`Shell failed: ${(error as Error).message}`);
+                this.#host.flash(
+                    uncertain
+                        ? `Outcome unknown (send again to retry safely): ${(error as Error).message}`
+                        : `Shell failed: ${(error as Error).message}`,
+                );
             } finally {
                 this.#host.composer.setSending(draftKey, false);
                 this.#host.requestRender();
@@ -181,6 +213,16 @@ export class ScreenActions {
             return;
         }
 
+        const busy = this.#host.live.state.view?.live.busy === true;
+        const mode = busy ? this.#host.composer.sendMode : undefined;
+        const fingerprint = JSON.stringify({
+            kind: "submit",
+            text: message,
+            mode: mode ?? null,
+            attachments: attachments.map((file) => file.id || file.path),
+        });
+        const requestId = this.#host.composer.requestIdFor(draftKey, fingerprint);
+
         this.#host.composer.addToHistory(message, draftKey);
         this.#host.composer.setText("", draftKey);
         this.#host.composer.clearAttachments(draftKey);
@@ -189,25 +231,38 @@ export class ScreenActions {
         this.#host.composer.setSending(draftKey, true);
         this.#host.clearTranscriptSelection();
         this.#host.scrollToEnd();
-        const busy = this.#host.live.state.view?.live.busy === true;
-        const mode = busy ? this.#host.composer.sendMode : undefined;
-
         this.#host.requestRender();
 
         try {
-            await this.#host.live.client.submit(session, message, undefined, {
+            const res = await this.#host.live.client.submit(session, message, requestId, {
                 ...(mode === undefined ? {} : { mode }),
                 ...(attachments.length === 0 ? {} : { attachments }),
             });
+
+            if (res?.submissionId === undefined) {
+                throw new ApiError(0, "The answer could not be read. Send it again: it goes once.");
+            }
+
+            this.#host.composer.clearRequestId(draftKey, requestId);
         } catch (error) {
-            // Finding 5: recover text and attachments strictly into the originating session's draft without
-            // overwriting newer typing or writing into another session.
+            const uncertain = error instanceof ApiError && error.status === 0;
+
+            if (!uncertain) {
+                this.#host.composer.clearRequestId(draftKey, requestId);
+            }
+
+            // Findings 5 & 14: recover text and attachments strictly into the originating session's draft,
+            // preserving requestId on uncertain failures so retry deduplicates cleanly.
             this.#host.composer.recoverDraft(
                 draftKey,
                 { text: message, attachments },
                 sentRevision,
             );
-            this.#host.flash(`Not sent: ${(error as Error).message}`);
+            this.#host.flash(
+                uncertain
+                    ? `Outcome unknown (send again to retry safely): ${(error as Error).message}`
+                    : `Not sent: ${(error as Error).message}`,
+            );
         } finally {
             this.#host.composer.setSending(draftKey, false);
             this.#host.requestRender();
@@ -228,14 +283,51 @@ export class ScreenActions {
 
         try {
             if (command.source === "extension" && command.extensionId !== undefined) {
-                const res = await this.#host.live.client.extensionCommand(
-                    session,
-                    command.extensionId,
-                    arg,
-                );
+                const fingerprint = JSON.stringify({
+                    kind: "extension",
+                    commandId: command.extensionId,
+                    args: arg,
+                });
+                const requestId = this.#host.composer.requestIdFor(draftKey, fingerprint);
 
-                if (res?.type === "toast" && typeof res.message === "string") {
-                    this.#host.flash(res.message);
+                this.#host.composer.setSending(draftKey, true);
+                this.#host.requestRender();
+
+                try {
+                    const res = await this.#host.live.client.extensionCommand(
+                        session,
+                        command.extensionId,
+                        arg,
+                        requestId,
+                    );
+
+                    if (res?.taskId === undefined) {
+                        throw new ApiError(
+                            0,
+                            "The answer could not be read. Send it again: it goes once.",
+                        );
+                    }
+
+                    this.#host.composer.clearRequestId(draftKey, requestId);
+
+                    if (res.type === "toast" && typeof res.message === "string") {
+                        this.#host.flash(res.message);
+                    }
+                } catch (error) {
+                    const uncertain = error instanceof ApiError && error.status === 0;
+
+                    if (!uncertain) {
+                        this.#host.composer.clearRequestId(draftKey, requestId);
+                    }
+
+                    this.#host.composer.recoverDraft(draftKey, { text: rawInput }, sentRevision);
+                    this.#host.flash(
+                        uncertain
+                            ? `/${command.name}: outcome unknown (send again to retry safely)`
+                            : `/${command.name}: ${(error as Error).message}`,
+                    );
+                } finally {
+                    this.#host.composer.setSending(draftKey, false);
                 }
 
                 return;
@@ -447,6 +539,12 @@ export class ScreenActions {
         allow: boolean,
         values?: Record<string, string>,
     ): Promise<void> {
+        if (this.#host.live.state.signIn) {
+            this.#host.flash("Sign in again before answering approvals.");
+
+            return;
+        }
+
         if (this.#answering.has(approval.id)) {
             return;
         }

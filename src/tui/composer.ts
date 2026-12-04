@@ -15,6 +15,7 @@ import {
     type TuiMouseEvent,
     type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { randomUUID } from "node:crypto";
 import type { UploadedAttachment } from "./client.ts";
 import { wrapIndented } from "./format.ts";
 import { sanitizeLine } from "./sanitize.ts";
@@ -66,6 +67,9 @@ function configureEditorKeybindings(): void {
     setKeybindings(
         new KeybindingsManager(TUI_KEYBINDINGS, {
             "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"],
+            // Finding 16: keep Ctrl+Up/Down free for transcript entry selection (Ctrl+Shift+Up/Down still jumps prompts).
+            "tui.altScreen.previousPrompt": ["ctrl+shift+up"],
+            "tui.altScreen.nextPrompt": ["ctrl+shift+down"],
         }),
     );
 }
@@ -120,6 +124,7 @@ interface SessionDraftSlot {
     sending: boolean;
     revision: number;
     seededHistory: boolean;
+    pendingRequest: { fingerprint: string; requestId: string } | undefined;
 }
 
 /** Stable `Component & Focusable` facade forwarding to whichever session's `Editor` is currently active. */
@@ -222,6 +227,7 @@ export class Composer {
             sending: false,
             revision: 0,
             seededHistory: false,
+            pendingRequest: undefined,
         };
 
         const capturedSlot = slot;
@@ -331,6 +337,33 @@ export class Composer {
 
     isSending(key: string = this.#activeKey): boolean {
         return this.#getOrCreateSlot(key).sending;
+    }
+
+    /**
+     * Reuse the same `requestId` when retrying an identical payload after an uncertain failure (finding 14),
+     * allocating a new UUID when the payload changed or no pending request exists.
+     */
+    requestIdFor(key: string, fingerprint: string): string {
+        const slot = this.#getOrCreateSlot(key);
+
+        if (slot.pendingRequest !== undefined && slot.pendingRequest.fingerprint === fingerprint) {
+            return slot.pendingRequest.requestId;
+        }
+
+        const requestId = randomUUID();
+
+        slot.pendingRequest = { fingerprint, requestId };
+
+        return requestId;
+    }
+
+    /** Clear a stored `requestId` once the server confirmed receipt or returned an explicit HTTP refusal. */
+    clearRequestId(key: string, requestId: string): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        if (slot.pendingRequest?.requestId === requestId) {
+            slot.pendingRequest = undefined;
+        }
     }
 
     /** Lock or unlock submission for a specific session (finding 7: rejects Enter before Editor clears text). */

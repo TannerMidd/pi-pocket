@@ -7,6 +7,8 @@ import {
     decodeKittyPrintable,
     type Focusable,
     Input,
+    isKeyRelease,
+    isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
 import type { AskField } from "../server/host.ts";
@@ -317,6 +319,11 @@ export class WaitingCard implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const approval = this.approval;
 
         if (approval === undefined) {
@@ -326,7 +333,7 @@ export class WaitingCard implements Component, Focusable {
         }
 
         if (this.isPending) {
-            if (matchesKey(data, "escape")) {
+            if (!repeat && matchesKey(data, "escape")) {
                 this.onLeave();
             }
 
@@ -334,6 +341,10 @@ export class WaitingCard implements Component, Focusable {
         }
 
         if (approval.form === undefined) {
+            if (repeat) {
+                return;
+            }
+
             if (data === "y" || data === "Y") {
                 this.#pendingId = approval.id;
                 this.onAnswer(approval, true);
@@ -347,7 +358,7 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
-        if (matchesKey(data, "ctrl+d")) {
+        if (!repeat && matchesKey(data, "ctrl+d")) {
             this.#pendingId = approval.id;
             this.clearSecrets();
             this.onAnswer(approval, false);

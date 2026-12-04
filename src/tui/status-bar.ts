@@ -30,7 +30,7 @@ export function formatStatusStrip(
 
     if (view === undefined) {
         if (state.signIn) {
-            return ` ${t.danger("✗ sign in again: pocket-tui login")}`;
+            return ` ${t.danger("✗ sign in again: pocket-tui login (press r to retry)")}`;
         }
 
         if (state.connection === "closed") {

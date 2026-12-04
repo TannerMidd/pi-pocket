@@ -85,18 +85,63 @@ export type PocketTransport = Pick<
     | "stopBackgroundTask"
     | "setTyping"
     | "uploadFile"
->;
+> & {
+    reloadToken?: () => boolean;
+};
+
+/**
+ * Validate that a send/command response carries the expected server receipt key (finding 14, matching `web/actions.js`).
+ * Missing receipts throw `ApiError(0, ...)` (outcome unknown) so retries preserve the same `requestId`.
+ */
+function requireReceipt<T>(answer: unknown, key: string): T {
+    if (
+        answer === null ||
+        typeof answer !== "object" ||
+        (answer as Record<string, unknown>)[key] === undefined
+    ) {
+        throw new ApiError(0, "The answer could not be read. Send it again: it goes once.");
+    }
+
+    return answer as T;
+}
 
 /** A Pi Pocket server, and the token pocket-tui signs in with. */
 export class PocketClient {
     readonly base: string;
-    readonly #token: string;
+    #token: string;
+    readonly #loadToken: (() => string | undefined) | undefined;
     /** This client as one tab: the same for each connection it makes, as a browser tab keeps its id. */
     readonly tab: string = randomUUID();
 
-    constructor(base: string, token: string) {
+    constructor(
+        base: string,
+        token: string,
+        options: { loadToken?: () => string | undefined } = {},
+    ) {
         this.base = base.replace(/\/+$/, "");
         this.#token = token;
+        this.#loadToken = options.loadToken;
+    }
+
+    /** Reload the bearer token from saved credentials after a 401 and external `pocket-tui login` (finding 18). */
+    reloadToken(): boolean {
+        if (this.#loadToken === undefined) {
+            return false;
+        }
+
+        try {
+            const fresh = this.#loadToken();
+
+            if (fresh !== undefined && fresh !== "") {
+                this.#token = fresh;
+
+                return true;
+            }
+        } catch {
+            // Credential file unavailable or invalid.
+        }
+
+        return false;
     }
 
     #headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -126,10 +171,12 @@ export class PocketClient {
 
         const text = await response.text();
         let data: unknown = {};
+        let parseFailed = false;
 
         try {
             data = text === "" ? {} : JSON.parse(text);
         } catch {
+            parseFailed = true;
             data = { error: `HTTP ${response.status}` };
         }
 
@@ -140,6 +187,11 @@ export class PocketClient {
                 response.status,
                 typeof message === "string" ? message : `HTTP ${response.status}`,
             );
+        }
+
+        // Finding 14: an unreadable HTTP 200 (e.g. proxy sign-in HTML or truncated JSON) is NEVER a valid success.
+        if (parseFailed) {
+            throw new ApiError(0, "The server's response could not be read.");
         }
 
         return data as T;
@@ -205,17 +257,17 @@ export class PocketClient {
     }
 
     /** Send a message to Pi in `session`. Each call has its own request id, so a retry of the same call is sent once. */
-    submit(
+    async submit(
         session: number,
         text: string,
-        requestId = randomUUID(),
+        requestId: string = randomUUID(),
         options: {
             mode?: "steer" | "followUp" | "interrupt";
             attachments?: UploadedAttachment[];
             inlineFiles?: boolean;
         } = {},
-    ): Promise<unknown> {
-        return this.api(`c/${session}/submit`, {
+    ): Promise<{ submissionId: number }> {
+        const answer = await this.api(`c/${session}/submit`, {
             text,
             requestId,
             ...(options.mode === undefined ? {} : { mode: options.mode }),
@@ -224,6 +276,8 @@ export class PocketClient {
                 : { attachments: options.attachments }),
             ...(options.inlineFiles === undefined ? {} : { inlineFiles: options.inlineFiles }),
         });
+
+        return requireReceipt<{ submissionId: number }>(answer, "submissionId");
     }
 
     /** Stop the run in `session`. */
@@ -328,13 +382,15 @@ export class PocketClient {
     }
 
     /** Run a `!` (context: true) or `!!` (context: false) shell command in `session`. */
-    runShell(
+    async runShell(
         session: number,
         command: string,
         context: boolean,
-        requestId = randomUUID(),
+        requestId: string = randomUUID(),
     ): Promise<{ taskId: number }> {
-        return this.api(`c/${session}/shell`, { command, context, requestId });
+        const answer = await this.api(`c/${session}/shell`, { command, context, requestId });
+
+        return requireReceipt<{ taskId: number }>(answer, "taskId");
     }
 
     /** Fetch prompt templates and skills for `session`. */
@@ -344,14 +400,23 @@ export class PocketClient {
         return this.api(`c/${session}/prompts`);
     }
 
-    /** Run an extension slash command in `session`. */
-    extensionCommand(
+    /** Run an extension slash command in `session` (finding 15: sends `commandId` and checks `taskId` receipt). */
+    async extensionCommand(
         session: number,
-        id: string,
+        commandId: string,
         args: string,
-        requestId = randomUUID(),
-    ): Promise<{ type?: string; level?: string; message?: string }> {
-        return this.api(`c/${session}/extension-commands`, { id, args, requestId });
+        requestId: string = randomUUID(),
+    ): Promise<{ taskId: number; type?: string; level?: string; message?: string }> {
+        const answer = await this.api(`c/${session}/extension-commands`, {
+            commandId,
+            args,
+            requestId,
+        });
+
+        return requireReceipt<{ taskId: number; type?: string; level?: string; message?: string }>(
+            answer,
+            "taskId",
+        );
     }
 
     /** Fetch files in `session`'s folder for `@` mention completion. */
@@ -444,10 +509,12 @@ export class PocketClient {
 
         const text = await response.text();
         let data: unknown = {};
+        let parseFailed = false;
 
         try {
             data = text === "" ? {} : JSON.parse(text);
         } catch {
+            parseFailed = true;
             data = { error: `HTTP ${response.status}` };
         }
 
@@ -458,6 +525,10 @@ export class PocketClient {
                 response.status,
                 typeof message === "string" ? message : `HTTP ${response.status}`,
             );
+        }
+
+        if (parseFailed) {
+            throw new ApiError(0, "The server's upload response could not be read.");
         }
 
         return data as UploadedAttachment;

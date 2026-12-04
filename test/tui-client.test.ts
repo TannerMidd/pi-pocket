@@ -277,3 +277,61 @@ test("the client configures model/thinking, uploads files, lists files/prompts, 
         live.stop();
     }
 });
+
+test("finding 14 & 15: registered extension command dispatches with commandId, checks taskId receipt, and invalid 200 JSON throws ApiError(0)", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const extFile = "tui-echo-cmd.ts";
+
+    writeFileSync(
+        join(app.dataDir, "extensions", extFile),
+        `/** TUI test command. */
+export default (_host, web) => {
+    web.command("tui-ping", {
+        description: "Test command for TUI",
+        scope: "conversation",
+        handler: async (args) => ({ type: "toast", level: "info", message: "pong:" + args }),
+    });
+};
+`,
+    );
+    await app.setExtensionEnabled(owner(app), extFile, true);
+    const cmd = app.webs.commands().find((c) => c.name === "tui-ping");
+
+    assert.ok(cmd !== undefined, "extension command should be registered");
+
+    const client = new PocketClient(base, app.config.ownerToken);
+    const reqId = crypto.randomUUID();
+    const first = await client.extensionCommand(Number(session), cmd.id, "hello", reqId);
+
+    assert.equal(first.type, "toast");
+    assert.equal(first.message, "pong:hello");
+    assert.equal(typeof (first as { taskId?: unknown }).taskId, "number");
+
+    // Retrying with the same requestId returns the same taskId receipt cleanly.
+    const retry = await client.extensionCommand(Number(session), cmd.id, "hello", reqId);
+
+    assert.equal((retry as { taskId?: number }).taskId, (first as { taskId?: number }).taskId);
+
+    // Invalid HTML/non-JSON HTTP 200 (e.g. proxy login page) must throw ApiError with status 0, never succeed.
+    const badServer = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html><body>Proxy Sign-In</body></html>");
+    });
+
+    await new Promise<void>((resolve) => badServer.listen(0, loopback, resolve));
+
+    try {
+        const badBase = `http://${loopback}:${(badServer.address() as { port: number }).port}`;
+        const badClient = new PocketClient(badBase, "tok");
+
+        await assert.rejects(badClient.submit(1, "hello"), (error: unknown) => {
+            assert.ok(error instanceof ApiError);
+            assert.equal(error.status, 0);
+
+            return true;
+        });
+    } finally {
+        badServer.closeAllConnections();
+        badServer.close();
+    }
+});
