@@ -2686,7 +2686,7 @@ test(
             assert.equal(duringFinal.hasLevel, true, "strands follow speech level during part 2");
             assert.equal(duringFinal.level, 0.74);
 
-            // Finish part 2 cleanly -> done.
+            // Part 2 finishes: done.
             await inPage(`window.fakeSpeech.finishers[1](); return "null"`);
             await see(
                 `document.querySelector('.assistant-overlay[data-state="done"]') !== null`,
@@ -3307,7 +3307,7 @@ test(
                 "closed after hold check",
             );
 
-            // 3. Disabling Assistant mode hides the bottom bar button cleanly.
+            // 3. Disabling Assistant mode hides the bottom bar button.
             await inPage(
                 `(await import("/theme.js")).setPrefs({ assistantMode: false }); return "null"`,
             );
@@ -3513,7 +3513,7 @@ test(
                 "Back while listening cancelled without sending",
             );
 
-            // 3. Closing Assistant via the close button pops its layer cleanly, so the next Back returns to `/`.
+            // 3. Closing Assistant via the close button pops its layer, so the next Back returns to `/`.
             await new Promise((r) => setTimeout(r, 320));
             await page.click({ selector: ".mobile-rail .rail-assistant" });
             await see(
@@ -3527,7 +3527,7 @@ test(
                 "× closed Assistant and popped its history entry",
             );
 
-            // One single Back now navigates cleanly from `/s/<session>` back to `/`!
+            // One Back now goes from `/s/<session>` to `/`.
             await page.evaluate(`history.back()`);
             await see(
                 `location.pathname === "/" && document.querySelector('.home-list .session-row[data-id="${session}"]') !== null`,

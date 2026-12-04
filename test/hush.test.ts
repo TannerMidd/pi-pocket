@@ -286,7 +286,7 @@ test("a v0.3.0 install with tokenizer.json stays installed, offers the update, a
     assert.equal(legacyStatus.updateAvailable, true);
     assert.match(String(legacyStatus.detail), /Update to v0\.3\.1 available/);
 
-    // Updating swaps in the v0.3.1 vocab.json layout cleanly.
+    // Updating swaps in the v0.3.1 vocab.json layout.
     assert.equal((await call("owner", "setup", "POST", {})).status, 200);
 
     const updated = await settled();

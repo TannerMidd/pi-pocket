@@ -128,8 +128,6 @@ after(async () => {
     cleanUp();
 });
 
-// ─── Pure unit tests ─────────────────────────────────────────────────────────
-
 test("normalizeSpeechText handles real PiP replies across times, decades, years, ranges, PRs, dates, operators, units, and length cap", () => {
     const cases: readonly [string, string][] = [
         ["Checking the release branch now.", "Checking the release branch now."],
@@ -445,8 +443,6 @@ test("swapIn restores the previous folder on failure and refuses symlinks", asyn
     }
 });
 
-// ─── Route, setup, streaming, abort, and preemption tests ────────────────────
-
 test("Pippen voice is off by default, enforces access control, verifies checksums on setup, and reuses Hush runtime", async () => {
     const listed = (await app.extensions(owner(app))).modules.find(
         (mod) => mod.file === "pippen-voice.ts",
@@ -503,7 +499,7 @@ test("Pippen voice is off by default, enforces access control, verifies checksum
     assert.match(badHash.detail, /checksum/);
     assert.ok(!existsSync(join(pippenDir, PINNED_MANIFEST.version)), "nothing half-done left");
 
-    // Oversized file also refused cleanly.
+    // An oversized file is refused too.
     release["bundle.json"] = Buffer.concat([goodBundle, Buffer.from("extra bytes")]);
     await api("owner", "setup", { method: "POST", body: {} });
 
@@ -565,7 +561,7 @@ test("Pippen voice keeps its own copy of a shared runtime, and an older install 
 });
 
 test("POST speak streams PCM16LE chunks progressively, stops on abort, and preempts same-user requests", async () => {
-    // Ensure fake runtime + model are installed cleanly.
+    // The fake runtime and model are installed.
     fakeEngine(pippenDir);
 
     // Invalid input -> 400.
@@ -736,7 +732,7 @@ test("POST speak streams PCM16LE chunks progressively, stops on abort, and preem
     );
     assert.equal(restBytes, 8 * 1920 * 2, "queued part 2 must stream right after part 1");
 
-    // DELETE setup removes the model folder cleanly.
+    // DELETE setup removes the model folder.
     const removed = await api("owner", "setup", { method: "DELETE" });
 
     assert.equal(removed.status, 200);
@@ -782,7 +778,7 @@ test(
 
             await response.arrayBuffer();
         } catch {
-            // Expected: the stream errors cleanly when the child dies.
+            // Expected: the stream ends in an error when the child dies.
         }
 
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -835,8 +831,6 @@ test(
         assert.equal((await next.arrayBuffer()).byteLength, 6 * 1920 * 2);
     },
 );
-
-// ─── Optional real-model test (runs when model is present in default location or PIPPEN_VOICE_TEST_MODELS) ───
 
 function findRealRuntime(modelsRoot: string, pippenHome: string): string | undefined {
     for (const candidate of [

@@ -550,8 +550,6 @@ test("foldSummary sums up steps in words", () => {
     assert.equal(foldSummary(steps), "3 model calls, 3 edits, 2 commands, 1 reads");
 });
 
-// ─── The routes, on a fake run ──────────────────────────────────────────────────────────────────
-
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
 
 let app: App;
