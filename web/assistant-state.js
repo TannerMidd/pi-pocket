@@ -2,6 +2,14 @@
 // spoken replies, and global shortcut / hold-release safeguards. Leaf module (no Preact or view dependency; never
 // creates import cycles).
 import { registerAssistantHold } from "./assistant-hold.js";
+import {
+    assistantShortcut,
+    matchesShortcut,
+    modifiersHeld,
+    onApple,
+    releasesShortcut,
+    shortcutText,
+} from "./assistant-shortcut.js";
 import { askTurn, followTurn, newRequestId, TERMINAL } from "./assistant-turn.js";
 import { clearSavedPipDraft, markPipSeen, pipAvailable, savePipDraft } from "./pip.js";
 import { plainText, speechAvailable, speechProvider, speechText, unlockSpeech } from "./speech.js";
@@ -14,7 +22,6 @@ import { dictationErrorText, moduleDictationAvailable, startModuleDictation } fr
 const MAX_HOLD_MS = 60_000;
 /** The most characters of PiP's answer said aloud. */
 const SPEECH_CHARS = 2000;
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 
 const listeners = new Set();
 const levelListeners = new Set();
@@ -331,7 +338,7 @@ export const isAssistantOpen = () => state.phase !== "closed";
 export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
 
 const NO_HUSH =
-    "Local dictation needed. Assistant mode listens with Hush. Turn it on in Menu, Extensions.";
+    "Local dictation needed. Assistant mode listens with Hush, set up in Pocket Models.";
 
 /** Close Assistant mode cleanly at any step. Cancels listening without sending; stops speech; PiP keeps working. */
 export function closeAssistant() {
@@ -1038,64 +1045,61 @@ if (typeof document !== "undefined") {
 
 // ─── Global keyboard hooks (called by app.js) ────────────────────────────────
 
+/** The `event.code` of the shortcut's main key while it is down after a press the shortcut took, else null. */
+let pressedCode = null;
+
 /**
- * Whether the Alt/Option modifier for Assistant mode is active on `event`.
- * On Apple platforms, Chromium and Safari map Option to `altKey: true` with `AltGraph: false`, while Firefox
- * (`widget/cocoa/nsCocoaUtils.mm`) sets both `altKey: true` and `AltGraph: true` for Option; accept either on Apple
- * while continuing to exclude `AltGraph` (AltGr) on Windows/Linux layouts.
+ * True when a keydown event presses Assistant mode's hold-to-talk shortcut (`assistant-shortcut.js`): the person's
+ * own, or the platform's default. On Apple, Option counts as Alt also when Firefox reports it as `AltGraph`; elsewhere
+ * AltGr never does.
  */
-function assistantAltActive(event, apple = APPLE) {
-    const altGraph = Boolean(event.getModifierState?.("AltGraph"));
-
-    if (apple) {
-        return Boolean(event.altKey || altGraph);
-    }
-
-    return Boolean(event.altKey) && !altGraph;
+export function isAssistantShortcut(event, apple = onApple(), shortcut = assistantShortcut()) {
+    return matchesShortcut(event, shortcut, apple);
 }
 
 /**
- * True when a keydown event matches Assistant mode's hold-to-talk shortcut:
- * Alt+Space / Alt+Shift+Space on Windows & Linux (excluding AltGr), or Option+Space / Option+Shift+Space on macOS
- * (including Firefox's `AltGraph` flag and NBSP `key` value).
- */
-export function isAssistantShortcut(event, apple = APPLE) {
-    return (
-        event.code === "Space" &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        assistantAltActive(event, apple)
-    );
-}
-
-/**
- * Handle Alt+Space or Alt+Shift+Space keydown everywhere (including text fields, sheets, launcher, and macOS
- * Option+Space). Also treats any later key event without Alt/Option as release if a keyboard keyup was lost.
+ * Handle the shortcut's keydown everywhere (including text fields, sheets, launcher, and macOS Option+Space). Also
+ * treats any later key event without the shortcut's modifiers as release if a keyboard keyup was lost.
  */
 export function handleAssistantKeyDown(event) {
-    if (state.holdSource === "key" && !assistantAltActive(event)) {
-        releaseHold("key");
+    const shortcut = assistantShortcut();
+    const apple = onApple();
 
-        return false;
+    if (state.holdSource === "key" && !modifiersHeld(event, shortcut, apple)) {
+        releaseHold("key");
     }
 
-    if (!isAssistantShortcut(event)) {
-        if (event.code === "Space" && (event.altKey || event.getModifierState?.("AltGraph"))) {
-            const reason = event.ctrlKey
-                ? "ctrlKey held"
-                : event.metaKey
-                  ? "metaKey held"
-                  : "AltGraph on non-Apple platform";
+    // The shortcut's key, still down: its repeats stay the shortcut's, also after a modifier came up first or another key
+    // went down, so they never reach what has focus (the overlay's buttons, a field). It stays recorded until its own
+    // keyup or a blur; a new press of it (no repeat) means that keyup got lost.
+    if (event.code === pressedCode) {
+        if (event.repeat) {
+            event.preventDefault();
 
-            console.debug("Assistant shortcut ignored:", reason, {
-                key: event.key,
-                code: event.code,
-                altKey: event.altKey,
-                shiftKey: event.shiftKey,
-                ctrlKey: event.ctrlKey,
-                metaKey: event.metaKey,
-                altGraph: Boolean(event.getModifierState?.("AltGraph")),
-            });
+            return true;
+        }
+
+        pressedCode = null;
+    }
+
+    if (!isAssistantShortcut(event, apple, shortcut)) {
+        if (
+            event.code === shortcut.code &&
+            (event.altKey || event.ctrlKey || event.metaKey || event.getModifierState?.("AltGraph"))
+        ) {
+            console.debug(
+                "Assistant shortcut ignored: other modifiers than",
+                shortcutText(shortcut),
+                {
+                    key: event.key,
+                    code: event.code,
+                    altKey: event.altKey,
+                    shiftKey: event.shiftKey,
+                    ctrlKey: event.ctrlKey,
+                    metaKey: event.metaKey,
+                    altGraph: Boolean(event.getModifierState?.("AltGraph")),
+                },
+            );
         }
 
         return false;
@@ -1114,6 +1118,7 @@ export function handleAssistantKeyDown(event) {
     }
 
     event.preventDefault();
+    pressedCode = event.code;
 
     if (!event.repeat) {
         startHold("key");
@@ -1122,21 +1127,29 @@ export function handleAssistantKeyDown(event) {
     return true;
 }
 
-/** Handle Space, Alt/Option, or any non-Alt keyup to finish a keyboard-initiated hold. */
+/**
+ * Finish a keyboard hold when the shortcut's main key or one of its modifiers comes up. True when the keyup is the
+ * shortcut's own key, which then must not reach what has focus.
+ */
 export function handleAssistantKeyUp(event) {
-    if (
-        state.holdSource === "key" &&
-        (event.code === "Space" ||
-            event.key === "Alt" ||
-            event.key === "AltGraph" ||
-            !assistantAltActive(event))
-    ) {
+    if (state.holdSource === "key" && releasesShortcut(event, assistantShortcut(), onApple())) {
         releaseHold("key");
     }
+
+    if (pressedCode !== null && event.code === pressedCode) {
+        pressedCode = null;
+        event.preventDefault();
+
+        return true;
+    }
+
+    return false;
 }
 
 /** Release any active hold if the browser window loses focus while held. */
 export function handleAssistantBlur() {
+    pressedCode = null;
+
     if (state.phase === "listening") {
         releaseHold();
     }

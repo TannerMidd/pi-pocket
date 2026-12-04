@@ -113,8 +113,13 @@ const DEFAULTS = {
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: [],
-    /** Assistant mode: hold Alt+Space (or Alt+Shift+Space) to talk to PiP in a dimmed voice overlay. On by default. */
+    /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
+    /**
+     * Assistant mode's shortcut, `{ code, ctrl, alt, shift, meta }` matched on `event.code`, or null for the platform's
+     * default (`assistant-shortcut.js`).
+     */
+    assistantShortcut: null,
     /** Spoken replies in Assistant mode, when a speech extension (`pocket.speech`) is active. Off by default. */
     assistantSpeak: false,
 };

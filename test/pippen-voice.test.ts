@@ -465,9 +465,19 @@ test("Pippen voice is off by default, enforces access control, verifies checksum
     assert.equal((await api("guest", "setup", { method: "POST", body: {} })).status, 404);
     assert.equal((await api("guest", "setup", { method: "DELETE" })).status, 404);
 
-    // Before setup: prepare and speak answer 409.
-    assert.equal((await api("owner", "prepare", { body: {} })).status, 409);
-    assert.equal((await api("owner", "speak", { body: { text: "hello" } })).status, 409);
+    // Before setup: prepare and speak answer 409, and say where the owner sets it up.
+    for (const [path, body] of [
+        ["prepare", {}],
+        ["speak", { text: "hello" }],
+    ] as const) {
+        const early = await api("owner", path, { body });
+
+        assert.equal(early.status, 409);
+        assert.match(
+            String(((await early.json()) as { error?: string }).error),
+            /Menu → Pocket Models/,
+        );
+    }
 
     // Pre-place a fake runtime in Hush's runtime folder to verify zero-extra-download reuse.
     fakeRuntime(join(dataDir, "models", "hush", "runtime"));
