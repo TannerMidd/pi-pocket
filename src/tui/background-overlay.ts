@@ -6,6 +6,8 @@
 import {
     type Component,
     type Focusable,
+    isKeyRelease,
+    isKeyRepeat,
     matchesKey,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
@@ -123,8 +125,18 @@ export class BackgroundOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
+
         // Finding 22: confirm stopping a named background task before sending stop.
         if (this.#confirmStop !== undefined) {
+            if (repeat) {
+                return;
+            }
+
             const pending = this.#confirmStop;
 
             if (data === "y" || data === "Y" || matchesKey(data, "enter")) {
@@ -140,7 +152,9 @@ export class BackgroundOverlay implements Component, Focusable {
         }
 
         if (matchesKey(data, "escape") || data === "q") {
-            this.#onClose();
+            if (!repeat) {
+                this.#onClose();
+            }
 
             return;
         }
@@ -148,6 +162,10 @@ export class BackgroundOverlay implements Component, Focusable {
         if (this.#list.handleNavigation(data, this.#tasks, (task) => task.id)) {
             this.#onRender();
 
+            return;
+        }
+
+        if (repeat) {
             return;
         }
 

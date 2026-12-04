@@ -2,7 +2,13 @@
  * Reusable viewport-windowed list controller (`ScrollableList`) shared across overlays (finding 22) and a
  * phone-friendly printable action menu overlay (`ActionMenuOverlay`, finding 27).
  */
-import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
+import {
+    type Component,
+    type Focusable,
+    isKeyRelease,
+    isKeyRepeat,
+    matchesKey,
+} from "@earendil-works/pi-tui";
 import { spread, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
@@ -235,14 +241,22 @@ export class ActionMenuOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
+
         if (matchesKey(data, "escape")) {
-            this.#onClose();
+            if (!repeat) {
+                this.#onClose();
+            }
 
             return;
         }
 
         // Check direct printable shortcut keys first (except j/k when not explicitly bound).
-        if (data.length === 1 && data >= " " && data !== "\x7f") {
+        if (!repeat && data.length === 1 && data >= " " && data !== "\x7f") {
             const direct = this.#items.find((item) => item.key === data);
 
             if (direct !== undefined) {
@@ -259,7 +273,7 @@ export class ActionMenuOverlay implements Component, Focusable {
             return;
         }
 
-        if (matchesKey(data, "enter") || data === " ") {
+        if (!repeat && (matchesKey(data, "enter") || data === " ")) {
             const picked = this.#list.selected(this.#items, (item) => item.id);
 
             if (picked !== undefined) {

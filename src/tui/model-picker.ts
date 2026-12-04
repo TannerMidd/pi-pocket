@@ -8,6 +8,8 @@ import {
     type Focusable,
     fuzzyFilter,
     Input,
+    isKeyRelease,
+    isKeyRepeat,
     matchesKey,
     visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -95,7 +97,7 @@ export class ModelPickerOverlay implements Component, Focusable {
         });
 
         if (options.initialQuery !== undefined && options.initialQuery !== "") {
-            this.#input.setValue(options.initialQuery);
+            this.#input.setValue(sanitizeLine(options.initialQuery));
             this.#scopedOnly = false;
         }
 
@@ -174,10 +176,17 @@ export class ModelPickerOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const flat = this.#flatModels();
 
         if (matchesKey(data, "escape")) {
-            this.#onCancel();
+            if (!repeat) {
+                this.#onCancel();
+            }
         } else if (matchesKey(data, "up")) {
             this.#cursor = Math.max(0, this.#cursor - 1);
             this.#onRender();
@@ -191,18 +200,28 @@ export class ModelPickerOverlay implements Component, Focusable {
             this.#cursor = Math.min(Math.max(0, flat.length - 1), this.#cursor + 8);
             this.#onRender();
         } else if (matchesKey(data, "tab") && this.#hasScoped) {
-            this.#scopedOnly = !this.#scopedOnly;
-            this.#cursor = 0;
-            this.#top = 0;
-            this.#onRender();
+            if (!repeat) {
+                this.#scopedOnly = !this.#scopedOnly;
+                this.#cursor = 0;
+                this.#top = 0;
+                this.#onRender();
+            }
         } else if (matchesKey(data, "left") && this.#input.getValue() === "") {
-            this.#cycleThinking(-1);
+            if (!repeat) {
+                this.#cycleThinking(-1);
+            }
         } else if (matchesKey(data, "right") && this.#input.getValue() === "") {
-            this.#cycleThinking(1);
+            if (!repeat) {
+                this.#cycleThinking(1);
+            }
         } else if (matchesKey(data, "ctrl+t")) {
-            this.#cycleThinking(1);
+            if (!repeat) {
+                this.#cycleThinking(1);
+            }
         } else if (matchesKey(data, "enter")) {
-            this.#confirm();
+            if (!repeat) {
+                this.#confirm();
+            }
         } else {
             const before = this.#input.getValue();
 

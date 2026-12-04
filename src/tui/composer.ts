@@ -18,7 +18,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { UploadedAttachment } from "./client.ts";
 import { wrapIndented } from "./format.ts";
-import { sanitizeLine } from "./sanitize.ts";
+import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
 
@@ -74,17 +74,93 @@ function configureEditorKeybindings(): void {
     );
 }
 
-/** Format attachment chips and active busy send-mode hint for the composer strip (pure, unit-testable). */
-export function formatComposerChips(options: {
+export interface ComposerStripItem {
+    firstPrefix: string;
+    contPrefix: string;
+    text: string;
+    narrowText?: string;
+    narrowThreshold?: number;
+}
+
+/** Build the structured composer strip items shared by `Composer` and unit tests (finding 36). */
+export function buildComposerStripItems(options: {
     attachments: readonly UploadedAttachment[];
     busy: boolean;
     sendMode: SendMode;
     sending?: boolean;
-}): string[] {
-    const lines: string[] = [];
+    pendingUploads?: readonly PendingUpload[];
+    pendingRetries?: readonly FailedOperation[];
+    stashedDrafts?: readonly StashedDraft[];
+    runningShells?: readonly RunningShellBadge[];
+}): ComposerStripItem[] {
+    const items: ComposerStripItem[] = [];
 
     if (options.sending === true) {
-        lines.push(`  ${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`);
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "  ",
+            text: `${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`,
+        });
+    }
+
+    for (const op of options.pendingRetries ?? []) {
+        const rawLabel =
+            op.kind === "shell" || op.kind === "extension"
+                ? op.rawInput
+                : op.text !== ""
+                  ? op.text
+                  : `(${op.attachments.length} attachment${op.attachments.length === 1 ? "" : "s"})`;
+        const preview = sanitizeLine(rawLabel.replace(/\s+/g, " "));
+        const kindTag =
+            op.kind === "shell"
+                ? "failed shell"
+                : op.kind === "extension"
+                  ? "failed cmd"
+                  : "failed send";
+        const attSuffix =
+            op.kind === "submit" && op.attachments.length > 0
+                ? ` [+${op.attachments.length} file${op.attachments.length === 1 ? "" : "s"}]`
+                : "";
+
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "    ",
+            text: `${theme.danger(`⚠ ${kindTag}:`)} ${theme.bold(preview)}${theme.faint(`${attSuffix} (Alt+R or /retry · /retry drop)`)}`,
+            narrowText: `${theme.danger("⚠ retry:")} ${preview} ${theme.faint("(/retry)")}`,
+            narrowThreshold: 52,
+        });
+    }
+
+    for (const stashed of options.stashedDrafts ?? []) {
+        const rawPreview =
+            stashed.text !== ""
+                ? stashed.text
+                : `(${stashed.attachments.length} attachment${stashed.attachments.length === 1 ? "" : "s"})`;
+        const preview = sanitizeLine(rawPreview.replace(/\s+/g, " "));
+        const attSuffix =
+            stashed.attachments.length > 0
+                ? ` [+${stashed.attachments.length} file${stashed.attachments.length === 1 ? "" : "s"}]`
+                : "";
+
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "    ",
+            text: `${theme.accent(`✎ ${sanitizeLine(stashed.label)}:`)} ${theme.muted(preview)}${theme.faint(`${attSuffix} (/restore-draft)`)}`,
+            narrowText: `${theme.accent("✎ saved:")} ${theme.muted(preview)} ${theme.faint("(/restore-draft)")}`,
+            narrowThreshold: 52,
+        });
+    }
+
+    if ((options.pendingUploads?.length ?? 0) > 0) {
+        const names = options
+            .pendingUploads!.map((item) => theme.chip(`⏳ ${sanitizeLine(item.name)}`, "warning"))
+            .join(" ");
+
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "  ",
+            text: `${names} ${theme.faint("(uploading · Ctrl+K cancel)")}`,
+        });
     }
 
     if (options.attachments.length > 0) {
@@ -92,7 +168,23 @@ export function formatComposerChips(options: {
             .map((file) => theme.chip(`📎 ${sanitizeLine(file.name)}`, "cyan"))
             .join(" ");
 
-        lines.push(`  ${chips} ${theme.faint("(Ctrl+K remove)")}`);
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "  ",
+            text: `${chips} ${theme.faint("(Ctrl+K remove)")}`,
+        });
+    }
+
+    for (const sh of options.runningShells ?? []) {
+        const cmd = sanitizeLine(sh.command.replace(/\s+/g, " "));
+
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "    ",
+            text: `${theme.warning("⚙ shell:")} ${theme.bold(`$ ${cmd}`)} ${theme.faint("(/stop-shell or Alt+X)")}`,
+            narrowText: `${theme.warning("⚙ $")} ${cmd} ${theme.faint("(/stop-shell)")}`,
+            narrowThreshold: 50,
+        });
     }
 
     if (options.busy) {
@@ -104,17 +196,37 @@ export function formatComposerChips(options: {
                   : theme.danger("interrupt");
         const hint =
             options.sendMode === "steer"
-                ? "guides after current tool"
+                ? "after current tool"
                 : options.sendMode === "followUp"
-                  ? "waits until Pi finishes"
-                  : "stops run now, then sends";
+                  ? "after Pi finishes"
+                  : "stop now, then send";
 
-        lines.push(
-            `  ${theme.faint("mode:")} ${label} ${theme.faint(`(${hint} · Ctrl+T switch)`)}`,
-        );
+        items.push({
+            firstPrefix: "  ",
+            contPrefix: "    ",
+            text: `${theme.faint("mode:")} ${label} ${theme.faint(`(${hint} · Ctrl+T)`)}`,
+            narrowText: `${theme.faint("mode:")} ${label} ${theme.faint("· Ctrl+T switch")}`,
+            narrowThreshold: 48,
+        });
     }
 
-    return lines;
+    return items;
+}
+
+/** Format attachment chips and active busy send-mode hint for the composer strip (pure, unit-testable). */
+export function formatComposerChips(options: {
+    attachments: readonly UploadedAttachment[];
+    busy: boolean;
+    sendMode: SendMode;
+    sending?: boolean;
+}): string[] {
+    return buildComposerStripItems(options).map((item) => `${item.firstPrefix}${item.text}`);
+}
+
+export interface StashedDraft {
+    readonly label: string;
+    readonly text: string;
+    readonly attachments: readonly UploadedAttachment[];
 }
 
 export interface PendingUpload {
@@ -185,6 +297,7 @@ interface SessionDraftSlot {
     seededHistory: boolean;
     pendingRequest: { fingerprint: string; requestId: string } | undefined;
     pendingRetries: FailedOperation[];
+    stashedDrafts: StashedDraft[];
     editorRetry: { op: FailedOperation; revision: number } | undefined;
 }
 
@@ -301,6 +414,7 @@ export class Composer {
             seededHistory: false,
             pendingRequest: undefined,
             pendingRetries: [],
+            stashedDrafts: [],
             editorRetry: undefined,
         };
 
@@ -399,6 +513,7 @@ export class Composer {
             slot.pendingUploads = [];
             slot.attachments = [];
             slot.pendingRetries = [];
+            slot.stashedDrafts = [];
             slot.editorRetry = undefined;
             slot.pendingRequest = undefined;
             slot.sending = false;
@@ -643,8 +758,187 @@ export class Composer {
         const slot = handle as SessionDraftSlot;
 
         if (!slot.disposed) {
-            slot.editor.addToHistory(text);
+            slot.editor.addToHistory(sanitizeMultiline(text));
         }
+    }
+
+    addPendingUploadToSlot(handle: DraftSlotHandle, upload: PendingUpload): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            upload.abort();
+
+            return;
+        }
+
+        slot.pendingUploads = [...slot.pendingUploads, upload];
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+    }
+
+    removePendingUploadFromSlot(handle: DraftSlotHandle, id: string): void {
+        const slot = handle as SessionDraftSlot;
+        const next = slot.pendingUploads.filter((each) => each.id !== id);
+
+        if (next.length !== slot.pendingUploads.length) {
+            slot.pendingUploads = next;
+
+            if (slot === this.#activeSlot) {
+                this.#refreshChips();
+            }
+        }
+    }
+
+    addAttachmentToSlot(handle: DraftSlotHandle, attachment: UploadedAttachment): void {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return;
+        }
+
+        slot.attachments = [...slot.attachments, attachment];
+        slot.revision++;
+        slot.editorRetry = undefined;
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+    }
+
+    slotRevision(handle: DraftSlotHandle): number {
+        return (handle as SessionDraftSlot).revision;
+    }
+
+    /**
+     * Apply a queued/held message edit into `handle` without ever destroying an existing non-empty draft or its
+     * attachments (findings 1 & 5).
+     * - If the editor and attachments are empty, loads the edited message directly.
+     * - If the editor had an existing draft that was not edited during the await, stashes the previous draft and its
+     *   attachments separately so `/restore-draft` brings it back cleanly, and loads the queued edit into the editor.
+     * - If the person typed newer content while the edit request was in flight, preserves their newer typing in the
+     *   editor and stashes the queued edit separately so neither is overwritten.
+     */
+    applyQueuedEdit(
+        handle: DraftSlotHandle,
+        edited: { text: string; attachments: readonly UploadedAttachment[] },
+        expectedRevision: number,
+    ): "loaded" | "stashed-previous" | "stashed-incoming" {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed) {
+            return "stashed-incoming";
+        }
+
+        const cleanText = sanitizeMultiline(edited.text);
+        const currentText = slot.editor.getText();
+        const hasExisting = currentText.trim() !== "" || slot.attachments.length > 0;
+        const unchangedDuringAwait = slot.revision === expectedRevision;
+
+        if (!hasExisting) {
+            this.#suppressRevision = true;
+
+            try {
+                slot.editor.setText(cleanText);
+            } finally {
+                this.#suppressRevision = false;
+            }
+
+            slot.attachments = [...edited.attachments];
+            slot.editorRetry = undefined;
+
+            if (slot === this.#activeSlot) {
+                this.#refreshChips();
+            }
+
+            return "loaded";
+        }
+
+        if (unchangedDuringAwait) {
+            slot.stashedDrafts = [
+                ...slot.stashedDrafts,
+                {
+                    label: "previous draft",
+                    text: currentText,
+                    attachments: [...slot.attachments],
+                },
+            ];
+            this.#suppressRevision = true;
+
+            try {
+                slot.editor.setText(cleanText);
+            } finally {
+                this.#suppressRevision = false;
+            }
+
+            slot.attachments = [...edited.attachments];
+            slot.editorRetry = undefined;
+
+            if (slot === this.#activeSlot) {
+                this.#refreshChips();
+            }
+
+            return "stashed-previous";
+        }
+
+        slot.stashedDrafts = [
+            ...slot.stashedDrafts,
+            {
+                label: "queued edit",
+                text: cleanText,
+                attachments: [...edited.attachments],
+            },
+        ];
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return "stashed-incoming";
+    }
+
+    /** Restore the most recent stashed draft on `handle`, saving any non-empty current draft aside first. */
+    restoreStashedDraft(handle: DraftSlotHandle = this.#activeSlot): StashedDraft | undefined {
+        const slot = handle as SessionDraftSlot;
+
+        if (slot.disposed || slot.stashedDrafts.length === 0) {
+            return undefined;
+        }
+
+        const next = slot.stashedDrafts[slot.stashedDrafts.length - 1]!;
+        const rest = slot.stashedDrafts.slice(0, -1);
+        const currentText = slot.editor.getText();
+
+        if (currentText.trim() !== "" || slot.attachments.length > 0) {
+            rest.push({
+                label: "previous draft",
+                text: currentText,
+                attachments: [...slot.attachments],
+            });
+        }
+
+        slot.stashedDrafts = rest;
+        this.#suppressRevision = true;
+
+        try {
+            slot.editor.setText(next.text);
+        } finally {
+            this.#suppressRevision = false;
+        }
+
+        slot.attachments = [...next.attachments];
+        slot.editorRetry = undefined;
+
+        if (slot === this.#activeSlot) {
+            this.#refreshChips();
+        }
+
+        return next;
+    }
+
+    stashedDrafts(handle: DraftSlotHandle = this.#activeSlot): readonly StashedDraft[] {
+        return (handle as SessionDraftSlot).stashedDrafts;
     }
 
     setSlotText(handle: DraftSlotHandle, text: string): void {
@@ -911,9 +1205,8 @@ export class Composer {
     }
 
     /**
-     * Recover text and/or attachments into the originating session `key` without overwriting newer typing (finding 5).
-     * When `replaceAttachments` is true (e.g. queued/held edit), binds to the edit's complete attachment list when the
-     * draft has not been modified since `expectedRevision`, or merges when newer attachments were added.
+     * Recover text and/or attachments into the originating session `key` without overwriting any non-empty draft
+     * (findings 1 & 5).
      */
     recoverDraft(
         key: string,
@@ -925,18 +1218,33 @@ export class Composer {
         expectedRevision?: number,
     ): void {
         const slot = this.#getOrCreateSlot(key);
-        const unchanged = expectedRevision !== undefined && slot.revision === expectedRevision;
         const currentText = slot.editor.getText();
+        const cleanText =
+            recovered.text === undefined ? undefined : sanitizeMultiline(recovered.text);
 
-        if (recovered.text !== undefined) {
+        if (
+            recovered.replaceAttachments === true &&
+            cleanText !== undefined &&
+            expectedRevision !== undefined
+        ) {
+            this.applyQueuedEdit(
+                slot,
+                { text: cleanText, attachments: recovered.attachments ?? [] },
+                expectedRevision,
+            );
+
+            return;
+        }
+
+        if (cleanText !== undefined) {
             let nextText: string;
 
-            if (currentText.trim() === "" || unchanged) {
-                nextText = recovered.text;
-            } else if (recovered.text.trim() === "") {
+            if (currentText.trim() === "") {
+                nextText = cleanText;
+            } else if (cleanText.trim() === "") {
                 nextText = currentText;
             } else {
-                nextText = `${recovered.text}\n\n${currentText}`;
+                nextText = `${cleanText}\n\n${currentText}`;
             }
 
             this.#suppressRevision = true;
@@ -949,10 +1257,7 @@ export class Composer {
         }
 
         if (recovered.attachments !== undefined) {
-            if (
-                recovered.replaceAttachments === true &&
-                (unchanged || slot.attachments.length === 0)
-            ) {
+            if (recovered.replaceAttachments === true && slot.attachments.length === 0) {
                 slot.attachments = [...recovered.attachments];
             } else {
                 const seen = new Set(slot.attachments.map((file) => `${file.id}\0${file.path}`));
@@ -965,115 +1270,24 @@ export class Composer {
             }
         }
 
-        if (key === this.#activeKey) {
+        if (slot === this.#activeSlot) {
             this.#refreshChips();
         }
     }
 
     #refreshChips(): void {
         const slot = this.#active;
-        const items: IndentedStrip["items"] = [];
 
-        if (slot.sending) {
-            items.push({
-                firstPrefix: "  ",
-                contPrefix: "  ",
-                text: `${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`,
-            });
-        }
-
-        if (slot.pendingRetries.length > 0) {
-            for (const op of slot.pendingRetries) {
-                const rawLabel =
-                    op.kind === "shell" || op.kind === "extension"
-                        ? op.rawInput
-                        : op.text !== ""
-                          ? op.text
-                          : `(${op.attachments.length} attachment${op.attachments.length === 1 ? "" : "s"})`;
-                const preview = sanitizeLine(rawLabel.replace(/\s+/g, " "));
-                const kindTag =
-                    op.kind === "shell"
-                        ? "failed shell"
-                        : op.kind === "extension"
-                          ? "failed cmd"
-                          : "failed send";
-                const attSuffix =
-                    op.kind === "submit" && op.attachments.length > 0
-                        ? ` [+${op.attachments.length} file${op.attachments.length === 1 ? "" : "s"}]`
-                        : "";
-
-                items.push({
-                    firstPrefix: "  ",
-                    contPrefix: "    ",
-                    text: `${theme.danger(`⚠ ${kindTag}:`)} ${theme.bold(preview)}${theme.faint(`${attSuffix} (Alt+R or /retry · /retry drop)`)}`,
-                    narrowText: `${theme.danger("⚠ retry:")} ${preview} ${theme.faint("(/retry)")}`,
-                    narrowThreshold: 52,
-                });
-            }
-        }
-
-        if (slot.pendingUploads.length > 0) {
-            const names = slot.pendingUploads
-                .map((item) => theme.chip(`⏳ ${sanitizeLine(item.name)}`, "warning"))
-                .join(" ");
-
-            items.push({
-                firstPrefix: "  ",
-                contPrefix: "  ",
-                text: `${names} ${theme.faint("(uploading · Ctrl+K cancel)")}`,
-            });
-        }
-
-        if (slot.attachments.length > 0) {
-            const chips = slot.attachments
-                .map((file) => theme.chip(`📎 ${sanitizeLine(file.name)}`, "cyan"))
-                .join(" ");
-
-            items.push({
-                firstPrefix: "  ",
-                contPrefix: "  ",
-                text: `${chips} ${theme.faint("(Ctrl+K remove)")}`,
-            });
-        }
-
-        if (this.#runningShells.length > 0) {
-            for (const sh of this.#runningShells) {
-                const cmd = sanitizeLine(sh.command.replace(/\s+/g, " "));
-
-                items.push({
-                    firstPrefix: "  ",
-                    contPrefix: "    ",
-                    text: `${theme.warning("⚙ shell:")} ${theme.bold(`$ ${cmd}`)} ${theme.faint("(/stop-shell or Alt+X)")}`,
-                    narrowText: `${theme.warning("⚙ $")} ${cmd} ${theme.faint("(/stop-shell)")}`,
-                    narrowThreshold: 50,
-                });
-            }
-        }
-
-        if (this.#busy) {
-            const label =
-                slot.sendMode === "steer"
-                    ? theme.warning("steer")
-                    : slot.sendMode === "followUp"
-                      ? theme.accent("queue")
-                      : theme.danger("interrupt");
-            const hint =
-                slot.sendMode === "steer"
-                    ? "after current tool"
-                    : slot.sendMode === "followUp"
-                      ? "after Pi finishes"
-                      : "stop now, then send";
-
-            items.push({
-                firstPrefix: "  ",
-                contPrefix: "    ",
-                text: `${theme.faint("mode:")} ${label} ${theme.faint(`(${hint} · Ctrl+T)`)}`,
-                narrowText: `${theme.faint("mode:")} ${label} ${theme.faint("· Ctrl+T switch")}`,
-                narrowThreshold: 48,
-            });
-        }
-
-        this.chips.items = items;
+        this.chips.items = buildComposerStripItems({
+            attachments: slot.attachments,
+            busy: this.#busy,
+            sendMode: slot.sendMode,
+            sending: slot.sending,
+            pendingUploads: slot.pendingUploads,
+            pendingRetries: slot.pendingRetries,
+            stashedDrafts: slot.stashedDrafts,
+            runningShells: this.#runningShells,
+        });
     }
 
     setQueue(inbox: readonly Queued[], held: readonly HeldMessage[] = []): void {
@@ -1128,7 +1342,8 @@ export class Composer {
         slot.seededHistory = true;
 
         for (const text of messages) {
-            const trimmed = text.trim();
+            // Finding 1: sanitize server-originated message text before it enters editable history buffers.
+            const trimmed = sanitizeMultiline(text).trim();
 
             if (trimmed !== "" && trimmed.length <= 20_000) {
                 slot.editor.addToHistory(trimmed);
@@ -1153,7 +1368,7 @@ export class Composer {
     }
 
     addToHistory(text: string, key: string = this.#activeKey): void {
-        this.#getOrCreateSlot(key).editor.addToHistory(text);
+        this.#getOrCreateSlot(key).editor.addToHistory(sanitizeMultiline(text));
     }
 
     isShowingAutocomplete(): boolean {

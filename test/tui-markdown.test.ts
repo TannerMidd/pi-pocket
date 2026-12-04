@@ -241,6 +241,8 @@ test("Part B: focused ask card footer matches ask actions and never shows y/n al
             }),
         );
         await h.flush();
+        h.feed("\t");
+        await h.flush();
         const aprFooter = h.frame().plainLines.at(-1) ?? "";
 
         assert.match(

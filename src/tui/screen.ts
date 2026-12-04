@@ -336,6 +336,14 @@ export class Screen {
         this.#picker.onRename = (session) => this.#launchers.openRenameSession(session);
         this.#picker.onArchive = (session) => this.#launchers.openArchiveConfirm(session);
         this.#picker.onMenu = () => this.#openPickerActionMenu();
+
+        this.#picker.onSelectionVanished = () => {
+            this.tui.flash(
+                "Session list changed; press again to act on the newly highlighted session.",
+            );
+            this.tui.requestRender();
+        };
+
         this.#picker.onChange = () => this.tui.requestRender();
 
         this.#transcript.onSelectChange = (bounds) => {
@@ -447,6 +455,10 @@ export class Screen {
         this.#composer.selectSession(this.#draftKey(id));
 
         if (!sameSession) {
+            // Finding 3: drop any buffered approval/secret answers when switching sessions.
+            this.#card.clearSecrets();
+            this.#card.showAll([]);
+            this.#cardFor = undefined;
             this.#transcript.resetSessionState();
             this.#rex.reportResume(id);
         }
@@ -474,6 +486,10 @@ export class Screen {
 
         this.#mode = "picker";
         this.#pendingAnchor = undefined;
+        // Finding 3: leaving for the picker drops any buffered secret ask state on the waiting card.
+        this.#card.clearSecrets();
+        this.#card.showAll([]);
+        this.#cardFor = undefined;
         this.#picker.resetSelection();
 
         // Finding 19: always unsubscribe from the previous session's view stream, suspend seen updates,
@@ -1116,6 +1132,9 @@ export class Screen {
             }
 
             const approvals = view?.approvals ?? [];
+            const prevCardId = this.#card.approval?.id;
+            const cardWasFocused =
+                !this.overlays.open && this.tui.getFocusedComponent() === this.#card;
 
             this.#card.showAll(approvals, {
                 me: state.me,
@@ -1124,8 +1143,26 @@ export class Screen {
             });
             const waiting = this.#card.approval;
 
-            // Finding 4: announce an arriving approval without stealing focus from composer, transcript, or overlays.
-            if (waiting !== undefined && waiting.id !== this.#cardFor) {
+            // Finding 4: if the approval focused by the user disappeared or was replaced by a different ID in one
+            // view update (no intervening empty list), revoke card focus and require fresh review of the new ID.
+            if (cardWasFocused && prevCardId !== undefined && waiting?.id !== prevCardId) {
+                this.tui.setFocus(this.#composer.editor);
+                this.#cardFor = waiting?.id;
+
+                if (waiting !== undefined) {
+                    const countSuffix =
+                        approvals.length > 1 ? ` (${approvals.length} pending)` : "";
+                    const notice =
+                        waiting.form === undefined
+                            ? `Approval changed to ${sanitizeLine(waiting.tool)}${countSuffix} (Tab to review)`
+                            : `Question changed to ${sanitizeLine(waiting.form.title)}${countSuffix} (Tab to answer)`;
+
+                    this.tui.flash(notice);
+                }
+
+                this.#updateFooter();
+            } else if (waiting !== undefined && waiting.id !== this.#cardFor) {
+                // Finding 4: announce an arriving approval without stealing focus from composer, transcript, or overlays.
                 this.#cardFor = waiting.id;
                 const countSuffix = approvals.length > 1 ? ` (${approvals.length} pending)` : "";
                 const notice =

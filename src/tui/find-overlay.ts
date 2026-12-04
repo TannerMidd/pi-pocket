@@ -3,7 +3,14 @@
  * and shell/command entries case-insensitively inside our shared `ScrollableList`, and jumps directly to the
  * selected entry in the transcript.
  */
-import { type Component, type Focusable, Input, matchesKey } from "@earendil-works/pi-tui";
+import {
+    type Component,
+    type Focusable,
+    Input,
+    isKeyRelease,
+    isKeyRepeat,
+    matchesKey,
+} from "@earendil-works/pi-tui";
 import { spread, truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
@@ -87,7 +94,7 @@ export class FindOverlay implements Component, Focusable {
         });
 
         if (options.initialQuery !== undefined && options.initialQuery !== "") {
-            this.#input.setValue(options.initialQuery);
+            this.#input.setValue(sanitizeLine(options.initialQuery));
         }
 
         this.#input.focused = true;
@@ -109,10 +116,17 @@ export class FindOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const matches = this.#matches();
 
         if (matchesKey(data, "escape")) {
-            this.#onClose();
+            if (!repeat) {
+                this.#onClose();
+            }
 
             return;
         }
@@ -146,7 +160,9 @@ export class FindOverlay implements Component, Focusable {
         }
 
         if (matchesKey(data, "enter")) {
-            this.#jumpSelected();
+            if (!repeat) {
+                this.#jumpSelected();
+            }
 
             return;
         }

@@ -3,7 +3,14 @@
  * Uses the shared `ScrollableList` viewport (finding 22) and offers an explicit `o` open-session action so the person
  * can jump directly into a child subagent's session to answer its waiting approvals (finding 23).
  */
-import { type Component, type Focusable, type Markdown, matchesKey } from "@earendil-works/pi-tui";
+import {
+    type Component,
+    type Focusable,
+    isKeyRelease,
+    isKeyRepeat,
+    type Markdown,
+    matchesKey,
+} from "@earendil-works/pi-tui";
 import type { PocketTransport } from "./client.ts";
 import { renderRow } from "./entries.ts";
 import { ago, spread, truncate } from "./format.ts";
@@ -96,11 +103,18 @@ export class SubagentsOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const list = this.#getSubagents();
         const getId = (agent: SubagentSummary) => String(agent.conversationId);
 
         if (matchesKey(data, "escape") || data === "q") {
-            this.#onClose();
+            if (!repeat) {
+                this.#onClose();
+            }
 
             return;
         }
@@ -108,6 +122,10 @@ export class SubagentsOverlay implements Component, Focusable {
         if (this.#list.handleNavigation(data, list, getId)) {
             this.#onRender();
 
+            return;
+        }
+
+        if (repeat) {
             return;
         }
 

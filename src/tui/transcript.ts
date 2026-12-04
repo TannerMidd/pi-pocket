@@ -7,6 +7,8 @@
 import {
     type Component,
     type Focusable,
+    isKeyRelease,
+    isKeyRepeat,
     type Markdown,
     matchesKey,
     ScrollView,
@@ -975,6 +977,12 @@ export class TranscriptView implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
+
         if (matchesKey(data, "up") || data === "k") {
             this.selectPrev();
         } else if (matchesKey(data, "down") || data === "j") {
@@ -984,9 +992,15 @@ export class TranscriptView implements Component, Focusable {
         } else if (data === "d") {
             this.onScrollLines(10);
         } else if (data === "g") {
-            this.onScrollEdge("start");
+            if (!repeat) {
+                this.onScrollEdge("start");
+            }
         } else if (data === "G") {
-            this.onScrollEdge("end");
+            if (!repeat) {
+                this.onScrollEdge("end");
+            }
+        } else if (repeat) {
+            return;
         } else if (data === "v") {
             const row = this.selectedRow();
 

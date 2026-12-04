@@ -9,6 +9,7 @@ import {
     fuzzyFilter,
 } from "@earendil-works/pi-tui";
 import type { ExtensionCommand } from "./live.ts";
+import { sanitizeLine } from "./sanitize.ts";
 
 /** One prompt template or skill returned by `GET /api/c/:id/prompts`. */
 export interface PromptCommand {
@@ -87,6 +88,11 @@ export function builtinCommands(extensions: readonly string[] = []): SlashComman
             name: "retry",
             args: "[drop]",
             description: "Retry a failed send/shell/command unchanged (or /retry drop)",
+            source: "builtin",
+        },
+        {
+            name: "restore-draft",
+            description: "Restore a draft saved aside during queue edit",
             source: "builtin",
         },
         {
@@ -195,6 +201,13 @@ export function parseSlashCommand(
     return command === undefined ? null : { command, arg: (match[2] ?? "").trim() };
 }
 
+/** True when `text` is a bare `!` or `!!` shell prefix without a command yet (finding 6). */
+export function isIncompleteShellPrefix(text: string): boolean {
+    const trimmed = text.trim();
+
+    return trimmed === "!" || trimmed === "!!";
+}
+
 /**
  * Parse `!command` (share output with Pi: `context: true`) or `!!command` (visible to people, not sent to Pi:
  * `context: false`). Returns null if `text` does not start with `!`.
@@ -270,11 +283,16 @@ export class PocketAutocompleteProvider implements AutocompleteProvider {
                 return null;
             }
 
-            const items: AutocompleteItem[] = matched.slice(0, 14).map((cmd) => ({
-                value: cmd.name,
-                label: `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`,
-                description: cmd.description,
-            }));
+            const items: AutocompleteItem[] = matched.slice(0, 14).map((cmd) => {
+                const cleanName = sanitizeLine(cmd.name);
+                const cleanArgs = cmd.args === undefined ? "" : ` ${sanitizeLine(cmd.args)}`;
+
+                return {
+                    value: cleanName,
+                    label: `/${cleanName}${cleanArgs}`,
+                    description: sanitizeLine(cmd.description),
+                };
+            });
 
             return { items, prefix: before };
         }
@@ -299,10 +317,14 @@ export class PocketAutocompleteProvider implements AutocompleteProvider {
                 return null;
             }
 
-            const items: AutocompleteItem[] = matched.map((path) => ({
-                value: path.includes(" ") ? `@"${path}"` : `@${path}`,
-                label: path,
-            }));
+            const items: AutocompleteItem[] = matched.map((path) => {
+                const cleanPath = sanitizeLine(path);
+
+                return {
+                    value: cleanPath.includes(" ") ? `@"${cleanPath}"` : `@${cleanPath}`,
+                    label: cleanPath,
+                };
+            });
 
             return { items, prefix: mention };
         }

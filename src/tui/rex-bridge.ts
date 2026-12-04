@@ -1,5 +1,5 @@
 /**
- * Rex and terminal protocol outputs for pocket-tui: OSC 7501 program status, OSC 7502 resume command, OSC 2 terminal
+ * Rex and terminal protocol outputs for pocket-tui: OSC 7501 program status, OSC 7577 resume command, OSC 2 terminal
  * title, OSC 52 + native clipboard copy, desktop URL opening, plus pure helpers that derive status-strip and people
  * summaries from live state.
  */
@@ -99,7 +99,7 @@ export interface RexBridgeOptions {
     resumeCommand: (session: number | undefined) => ResumeCommand;
 }
 
-/** Coordinates OSC 7501 status, OSC 7502 resume, and OSC 2 terminal title outputs. */
+/** Coordinates OSC 7501 status, OSC 7577 resume, and OSC 2 terminal title outputs. */
 export class RexBridge {
     readonly #tracker = new StatusTracker();
     readonly #options: RexBridgeOptions;
@@ -120,7 +120,7 @@ export class RexBridge {
         }
     }
 
-    /** Report the current session or picker resume command (OSC 7502). */
+    /** Report the current session or picker resume command (OSC 7577). */
     reportResume(session: number | undefined): void {
         this.#options.resume.report(this.#options.resumeCommand(session));
     }

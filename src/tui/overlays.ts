@@ -6,6 +6,8 @@ import {
     type Component,
     type Focusable,
     Input,
+    isKeyRelease,
+    isKeyRepeat,
     matchesKey,
     type OverlayHandle,
     type OverlayOptions,
@@ -153,8 +155,16 @@ export class HelpOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
+
         if (matchesKey(data, "escape") || matchesKey(data, "f1") || data === "?" || data === "q") {
-            this.#onClose();
+            if (!repeat) {
+                this.#onClose();
+            }
         } else if (matchesKey(data, "down") || data === "j") {
             this.#scroll++;
         } else if (matchesKey(data, "up") || data === "k") {
@@ -238,6 +248,10 @@ export class ConfirmOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data) || isKeyRepeat(data)) {
+            return;
+        }
+
         if (data === "y" || data === "Y" || matchesKey(data, "enter")) {
             this.#onResult(true);
         } else if (data === "n" || data === "N" || matchesKey(data, "escape")) {
@@ -274,11 +288,14 @@ export class InputOverlay implements Component, Focusable {
         this.#onCancel = options.onCancel;
         this.#input = new Input({
             prompt: "> ",
-            ...(options.placeholder === undefined ? {} : { placeholder: options.placeholder }),
+            ...(options.placeholder === undefined
+                ? {}
+                : { placeholder: sanitizeLine(options.placeholder) }),
         });
 
         if (options.initialValue !== undefined) {
-            this.#input.setValue(options.initialValue);
+            // Finding 1: sanitize untrusted initial text (such as a session title) before entering the editable buffer.
+            this.#input.setValue(sanitizeLine(options.initialValue));
         }
 
         this.#input.focused = true;
@@ -287,9 +304,19 @@ export class InputOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
-        if (matchesKey(data, "escape")) {
-            this.#onCancel();
+        if (isKeyRelease(data)) {
+            return;
+        }
 
+        if (matchesKey(data, "escape")) {
+            if (!isKeyRepeat(data)) {
+                this.#onCancel();
+            }
+
+            return;
+        }
+
+        if (isKeyRepeat(data) && matchesKey(data, "enter")) {
             return;
         }
 
@@ -341,7 +368,7 @@ export class AttachOverlay implements Component, Focusable {
         });
 
         if (options.initialValue !== undefined) {
-            this.#input.setValue(options.initialValue);
+            this.#input.setValue(sanitizeLine(options.initialValue));
         }
 
         this.#input.focused = true;
@@ -360,9 +387,19 @@ export class AttachOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
-        if (matchesKey(data, "escape")) {
-            this.#onCancel();
+        if (isKeyRelease(data)) {
+            return;
+        }
 
+        if (matchesKey(data, "escape")) {
+            if (!isKeyRepeat(data)) {
+                this.#onCancel();
+            }
+
+            return;
+        }
+
+        if (isKeyRepeat(data) && matchesKey(data, "enter")) {
             return;
         }
 

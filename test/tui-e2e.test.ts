@@ -336,15 +336,15 @@ test("finding 7: second Enter while a send is pending never deletes or drops the
     }
 });
 
-test("finding 8: Folders view opens, renames, and archives the exact highlighted session ID across reorders", async () => {
+test("finding 8: Folders view opens, renames, and archives the exact highlighted session ID across reorders and vanished items", async () => {
     const h = createScreenHarness({ cols: 44, rows: 24 });
 
     try {
         h.start(undefined);
         h.emitHello();
         // Interleaved folders: #10 (A, newest), #20 (B, middle), #30 (A, oldest).
-        // In Folders mode, visual order is: Folder A [#10, #30], Folder B [#20].
-        // Index 1 in Folders mode is #30 (NOT #20!).
+        // Ungrouped recency order: [#10, #20, #30] -> index 1 is #20.
+        // Folders visual order:    [#10, #30, #20] -> index 1 is #30!
         h.emitSessions([
             { id: 10, title: "Alpha One", cwd: "/home/owner/a", createdAt: 100, updatedAt: 300 },
             { id: 20, title: "Beta Mid", cwd: "/home/owner/b", createdAt: 100, updatedAt: 200 },
@@ -363,7 +363,49 @@ test("finding 8: Folders view opens, renames, and archives the exact highlighted
             "visual cursor should be on Alpha Two (#30)",
         );
 
-        // Test live SSE reorder: bump #20 to newest; selection must stay on #30 by ID!
+        // Exercise rename, archive, and open WHILE grouped and ungrouped arrays disagree (index 1 is #30 vs #20)!
+        h.feed("\x12"); // Ctrl+R rename
+        const renameBefore = await h.flush();
+
+        assert.match(
+            renameBefore.text,
+            /Rename #30/,
+            "rename must target grouped #30, NOT ungrouped index 1 (#20)",
+        );
+        h.feed("\x1b");
+        await h.flush();
+
+        h.feed("\x18"); // Ctrl+X archive
+        const archiveBefore = await h.flush();
+
+        assert.match(
+            archiveBefore.text,
+            /#30/,
+            "archive must target grouped #30, NOT ungrouped index 1 (#20)",
+        );
+        h.feed("n");
+        await h.flush();
+
+        h.feed("\r"); // Enter open while arrays disagree!
+        await h.flush();
+        assert.equal(
+            h.live.state.session,
+            30,
+            "Enter must open grouped #30, NOT ungrouped index 1 (#20)",
+        );
+
+        // Return to picker and verify live SSE reorder preserves selection by ID.
+        h.feed("\x0f"); // Ctrl+O picker
+        await h.flush();
+        h.emitSessions([
+            { id: 10, title: "Alpha One", cwd: "/home/owner/a", createdAt: 100, updatedAt: 300 },
+            { id: 20, title: "Beta Mid", cwd: "/home/owner/b", createdAt: 100, updatedAt: 200 },
+            { id: 30, title: "Alpha Two", cwd: "/home/owner/a", createdAt: 100, updatedAt: 100 },
+        ]);
+        await h.flush();
+        h.feed("\x1b[B"); // Highlight #30 in Folders mode (still in folder mode)
+        await h.flush();
+
         h.emitSessions([
             { id: 20, title: "Beta Mid", cwd: "/home/owner/b", createdAt: 100, updatedAt: 400 },
             { id: 10, title: "Alpha One", cwd: "/home/owner/a", createdAt: 100, updatedAt: 300 },
@@ -371,30 +413,34 @@ test("finding 8: Folders view opens, renames, and archives the exact highlighted
         ]);
         await h.flush();
 
-        // Press Ctrl+R to rename -> must target #30!
-        h.feed("\x12");
-        const renameBox = await h.flush();
+        // Now remove the highlighted ID (#30) BEFORE a repaint runs, then immediately press Enter!
+        // Finding 8: action must be cancelled instead of silently opening a different session.
+        h.emitSessions([
+            { id: 20, title: "Beta Mid", cwd: "/home/owner/b", createdAt: 100, updatedAt: 400 },
+            { id: 10, title: "Alpha One", cwd: "/home/owner/a", createdAt: 100, updatedAt: 300 },
+        ]);
+        h.feed("\r"); // NO flush/render before Enter!
+        const afterVanishedEnter = await h.flush();
 
-        assert.match(
-            renameBox.text,
-            /Rename #30/,
-            "rename dialog must target highlighted session #30",
+        assert.equal(
+            h.live.state.session,
+            undefined,
+            "Enter on a vanished displayed session ID must be cancelled before repaint",
         );
-        h.feed("\x1b"); // Cancel rename
-        await h.flush();
+        assert.match(
+            afterVanishedEnter.text,
+            /Session list changed/i,
+            "cancelling action on vanished ID should inform the user",
+        );
 
-        // Press Ctrl+X to archive -> must target #30!
-        h.feed("\x18");
-        const archiveBox = await h.flush();
-
-        assert.match(archiveBox.text, /#30/, "archive confirm must target highlighted session #30");
-        h.feed("n"); // Cancel archive
-        await h.flush();
-
-        // Press Enter -> must open #30!
+        // Now that the new selection (#10) has been rendered on screen, pressing Enter opens it cleanly.
         h.feed("\r");
         await h.flush();
-        assert.equal(h.live.state.session, 30, "Enter in Folders mode must open session #30");
+        assert.equal(
+            h.live.state.session,
+            10,
+            "after repaint establishes the new highlight, Enter opens that session",
+        );
     } finally {
         h.stop();
     }

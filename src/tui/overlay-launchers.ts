@@ -22,6 +22,7 @@ import {
     type OverlayManager,
 } from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { readLocalFileBounded, resolveLocalAttachPath } from "./session-controller.ts";
 import type { Row, SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
@@ -171,7 +172,8 @@ export class OverlayLaunchers {
 
         const overlay = new InputOverlay({
             title: `Rename #${session.id}`,
-            initialValue: session.title ?? "",
+            // Finding 1: sanitize server-provided session titles before populating the editable Input buffer.
+            initialValue: sanitizeLine(session.title ?? ""),
             placeholder: "Session title",
             onSubmit: (value) => {
                 this.#host.overlays.closeTop();
@@ -348,25 +350,34 @@ export class OverlayLaunchers {
     }
 
     async #editQueued(session: number, submissionId: number): Promise<void> {
-        const draftKey = this.#host.draftKey(session);
-        const revision = this.#host.composer.draftRevision(draftKey);
+        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+        const revision = this.#host.composer.slotRevision(slot);
 
         try {
             const edited = await this.#host.live.client.editQueued(session, submissionId);
 
-            this.#host.composer.recoverDraft(
-                draftKey,
+            if (!this.#host.composer.isSlotAlive(slot)) {
+                return;
+            }
+
+            const outcome = this.#host.composer.applyQueuedEdit(
+                slot,
                 {
                     text: edited.text,
                     attachments: edited.attachments ?? [],
-                    replaceAttachments: true,
                 },
                 revision,
             );
 
             if (this.#host.live.state.session === session) {
                 this.#host.focusComposer();
-                this.#host.flash("Moved queued message into composer.");
+                this.#host.flash(
+                    outcome === "stashed-previous"
+                        ? "Loaded queued message; previous draft saved aside (/restore-draft)."
+                        : outcome === "stashed-incoming"
+                          ? "Kept your newer typing; queued message saved aside (/restore-draft)."
+                          : "Moved queued message into composer.",
+                );
             }
         } catch (error) {
             this.#host.flash((error as Error).message);
@@ -376,25 +387,34 @@ export class OverlayLaunchers {
     }
 
     async #editHeld(session: number, key: string): Promise<void> {
-        const draftKey = this.#host.draftKey(session);
-        const revision = this.#host.composer.draftRevision(draftKey);
+        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+        const revision = this.#host.composer.slotRevision(slot);
 
         try {
             const edited = await this.#host.live.client.heldAction(session, "edit", key);
 
-            this.#host.composer.recoverDraft(
-                draftKey,
+            if (!this.#host.composer.isSlotAlive(slot)) {
+                return;
+            }
+
+            const outcome = this.#host.composer.applyQueuedEdit(
+                slot,
                 {
-                    ...(edited.text === undefined ? {} : { text: edited.text }),
+                    text: edited.text ?? "",
                     attachments: edited.attachments ?? [],
-                    replaceAttachments: true,
                 },
                 revision,
             );
 
             if (this.#host.live.state.session === session) {
                 this.#host.focusComposer();
-                this.#host.flash("Moved held message into composer.");
+                this.#host.flash(
+                    outcome === "stashed-previous"
+                        ? "Loaded held message; previous draft saved aside (/restore-draft)."
+                        : outcome === "stashed-incoming"
+                          ? "Kept your newer typing; held message saved aside (/restore-draft)."
+                          : "Moved held message into composer.",
+                );
             }
         } catch (error) {
             this.#host.flash((error as Error).message);
@@ -449,7 +469,7 @@ export class OverlayLaunchers {
             return;
         }
 
-        const draftKey = this.#host.draftKey(session);
+        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
         // Finding 21: resolve relative local paths against the local launch directory, never the server workspace.
         const fullPath =
             options.alreadyResolved === true
@@ -459,7 +479,7 @@ export class OverlayLaunchers {
         const uploadId = randomUUID();
         const abort = new AbortController();
 
-        this.#host.composer.addPendingUpload(draftKey, {
+        this.#host.composer.addPendingUploadToSlot(slot, {
             id: uploadId,
             name,
             resolvedPath: fullPath,
@@ -481,18 +501,26 @@ export class OverlayLaunchers {
                 abort.signal,
             );
 
-            if (!abort.signal.aborted) {
-                this.#host.composer.addAttachmentFor(draftKey, uploaded);
-                this.#host.flash(`Attached ${uploaded.name} (${fullPath}).`);
+            if (!abort.signal.aborted && this.#host.composer.isSlotAlive(slot)) {
+                this.#host.composer.addAttachmentToSlot(slot, uploaded);
+                this.#host.flash(
+                    this.#host.live.state.session === session
+                        ? `Attached ${uploaded.name} (${fullPath}).`
+                        : `Attached ${uploaded.name} to #${session}.`,
+                );
             }
         } catch (error) {
+            if (!this.#host.composer.isSlotAlive(slot)) {
+                return;
+            }
+
             if ((error as Error).name === "AbortError" || abort.signal.aborted) {
                 this.#host.flash(`Cancelled upload of ${name}.`);
             } else {
                 this.#host.flash(`Could not attach file: ${(error as Error).message}`);
             }
         } finally {
-            this.#host.composer.removePendingUpload(draftKey, uploadId);
+            this.#host.composer.removePendingUploadFromSlot(slot, uploadId);
             this.#host.requestRender();
         }
     }

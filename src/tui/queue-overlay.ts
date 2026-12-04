@@ -3,7 +3,13 @@
  * viewport-windowed `ScrollableList` (finding 22), letting the person edit, withdraw/drop, toggle steer↔follow-up,
  * or send held messages where the server permits.
  */
-import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
+import {
+    type Component,
+    type Focusable,
+    isKeyRelease,
+    isKeyRepeat,
+    matchesKey,
+} from "@earendil-works/pi-tui";
 import { stripSenderPrefix } from "./composer.ts";
 import { truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
@@ -45,10 +51,17 @@ export class QueueOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const entries = this.#getEntries();
 
         if (matchesKey(data, "escape") || data === "q") {
-            this.#actions.onClose();
+            if (!repeat) {
+                this.#actions.onClose();
+            }
 
             return;
         }
@@ -56,6 +69,10 @@ export class QueueOverlay implements Component, Focusable {
         if (this.#list.handleNavigation(data, entries, queueEntryId)) {
             this.#actions.onRender();
 
+            return;
+        }
+
+        if (repeat) {
             return;
         }
 

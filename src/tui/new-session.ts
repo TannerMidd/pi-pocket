@@ -7,6 +7,8 @@ import {
     type Focusable,
     fuzzyFilter,
     Input,
+    isKeyRelease,
+    isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
 import type { FolderListing, PocketTransport } from "./client.ts";
@@ -192,7 +194,7 @@ export class NewSessionOverlay implements Component, Focusable {
         const picked = choices[this.#cursor];
 
         if (picked !== undefined) {
-            const shown = tilde(picked.path, this.#resolvedHome());
+            const shown = sanitizeLine(tilde(picked.path, this.#resolvedHome()));
 
             this.#input.setValue(shown.endsWith("/") ? shown : `${shown}/`);
             this.#cursor = 0;
@@ -210,10 +212,17 @@ export class NewSessionOverlay implements Component, Focusable {
     }
 
     handleInput(data: string): void {
+        if (isKeyRelease(data)) {
+            return;
+        }
+
+        const repeat = isKeyRepeat(data);
         const choices = this.#choices();
 
         if (matchesKey(data, "escape")) {
-            this.#onCancel();
+            if (!repeat) {
+                this.#onCancel();
+            }
         } else if (matchesKey(data, "up")) {
             this.#cursor = Math.max(0, this.#cursor - 1);
             this.#onRender();
@@ -221,12 +230,18 @@ export class NewSessionOverlay implements Component, Focusable {
             this.#cursor = Math.min(Math.max(0, choices.length - 1), this.#cursor + 1);
             this.#onRender();
         } else if (matchesKey(data, "tab")) {
-            this.#completePath();
+            if (!repeat) {
+                this.#completePath();
+            }
         } else if (matchesKey(data, "ctrl+w")) {
-            this.#worktree = !this.#worktree;
-            this.#onRender();
+            if (!repeat) {
+                this.#worktree = !this.#worktree;
+                this.#onRender();
+            }
         } else if (matchesKey(data, "enter")) {
-            this.#submit();
+            if (!repeat) {
+                this.#submit();
+            }
         } else {
             const before = this.#input.getValue();
 

@@ -4,7 +4,12 @@
  */
 import { randomUUID } from "node:crypto";
 import { ApiError } from "./client.ts";
-import { parseShellCommand, parseSlashCommand, type SlashCommandDef } from "./commands.ts";
+import {
+    isIncompleteShellPrefix,
+    parseShellCommand,
+    parseSlashCommand,
+    type SlashCommandDef,
+} from "./commands.ts";
 import type { Composer, DraftSlotHandle, FailedOperation, SendMode } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
 import type { Live, ModelSummary } from "./live.ts";
@@ -231,6 +236,20 @@ export class ScreenActions {
         }
 
         // Finding 6: recognize `!`/`!!` shell commands independently of attached chips, and retain chips.
+        // Also reserve bare `!` or `!!` so an incomplete shell prefix never falls through to Pi with chips!
+        if (isIncompleteShellPrefix(message)) {
+            if (slot.editor.getText().trim() === "") {
+                this.#host.composer.setSlotText(slot, text);
+            }
+
+            this.#host.flash(
+                "Enter a shell command after ! (shared with Pi) or !! (visible to people, not sent to Pi).",
+            );
+            this.#host.requestRender();
+
+            return;
+        }
+
         const shell = parseShellCommand(message);
 
         if (shell !== null) {
@@ -699,6 +718,18 @@ export class ScreenActions {
                         arg.toLowerCase() === "drop" || arg.toLowerCase() === "clear",
                     );
                     break;
+
+                case "restore-draft": {
+                    const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+                    const restored = this.#host.composer.restoreStashedDraft(slot);
+
+                    this.#host.flash(
+                        restored === undefined
+                            ? "No saved draft to restore."
+                            : `Restored ${restored.label}.`,
+                    );
+                    break;
+                }
 
                 case "view": {
                     const selected = this.#host.getSelectedRow();

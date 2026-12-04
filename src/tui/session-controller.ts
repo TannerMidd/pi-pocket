@@ -312,7 +312,16 @@ export class SessionController {
             return;
         }
 
-        if (viewNow.entries.has(targetId) || !viewNow.order.includes(targetId)) {
+        if (viewNow.entries.has(targetId)) {
+            this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+            this.#hooks.requestRender();
+
+            return;
+        }
+
+        if (!viewNow.order.includes(targetId)) {
+            // Finding 17: surface an explicit outcome when the saved reading anchor is no longer in context.
+            this.#hooks.flash("Saved reading position is no longer in this context.");
             this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
             this.#hooks.requestRender();
 
@@ -320,9 +329,11 @@ export class SessionController {
         }
 
         this.#loadingEarlierSession = sessionId;
+        const maxPages = 12;
+        let pagesLoaded = 0;
 
         try {
-            for (let pages = 0; pages < 12; pages++) {
+            for (let pages = 0; pages < maxPages; pages++) {
                 const view = this.#live.state.view;
 
                 if (
@@ -361,14 +372,29 @@ export class SessionController {
                 }
 
                 this.#live.state.view = mergeEarlierEntries(fresh, earlier);
+                pagesLoaded++;
                 this.#hooks.onViewMutated();
             }
 
+            const finalView = this.#live.state.view;
+
             if (
-                this.#live.state.view?.id === sessionId &&
+                finalView !== undefined &&
+                finalView.id === sessionId &&
                 this.#hooks.getScrollSeq() === expectedScrollSeq
             ) {
-                this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+                if (finalView.entries.has(targetId)) {
+                    this.#hooks.schedulePostLayoutAnchor(anchor, expectedScrollSeq);
+                } else {
+                    // Finding 17: stop with an explicit recoverable outcome when the target wasn't reached in budget.
+                    this.#hooks.anchorScroll(0);
+                    this.#hooks.flash(
+                        pagesLoaded > 0
+                            ? `Saved reading position is further back (loaded ${pagesLoaded} page${pagesLoaded === 1 ? "" : "s"}; PgUp to load more).`
+                            : "Could not reach saved reading position (PgUp to load earlier entries).",
+                    );
+                }
+
                 this.#hooks.requestRender();
             }
         } catch (error) {

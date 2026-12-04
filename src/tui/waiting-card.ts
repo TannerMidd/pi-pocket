@@ -245,7 +245,12 @@ type FieldAnswer = { picked: Set<number>; other: string };
  * per-user allow/decline rights, and guiding ask forms one field at a time with required-value validation.
  */
 export class WaitingCard implements Component, Focusable {
-    focused = false;
+    #focused = false;
+    /**
+     * Finding 4: when an external view update replaces the active approval ID while this card is already focused,
+     * refuse consent until the person explicitly re-focuses or switches cards to review the new ID.
+     */
+    #requiresFreshReview = false;
     approval: Approval | undefined;
     onAnswer: (approval: Approval, allow: boolean, values?: Record<string, string>) => void =
         () => {};
@@ -260,6 +265,18 @@ export class WaitingCard implements Component, Focusable {
     #typing: FieldInput | undefined;
     #pendingIds = new Set<string>();
     #validationError: string | undefined;
+
+    get focused(): boolean {
+        return this.#focused;
+    }
+
+    set focused(value: boolean) {
+        if (value && !this.#focused) {
+            this.#requiresFreshReview = false;
+        }
+
+        this.#focused = value;
+    }
 
     /** Mark whether an answer submission is currently in flight for `approvalId` (prevents double submit). */
     setPending(approvalId: string | undefined, active = true): void {
@@ -296,16 +313,35 @@ export class WaitingCard implements Component, Focusable {
         return approvalRights(this.approval, this.#context);
     }
 
-    /** Drop any buffered form answers (including secret values) immediately. */
-    clearSecrets(): void {
+    /**
+     * Drop all buffered form answers (including secret values) and rebuild an empty field 0 when an ask card
+     * remains active so a subsequent attempt stays editable (findings 3 & 40).
+     */
+    resetForm(): void {
         this.#typing?.clear();
         this.#typing = undefined;
         this.#validationError = undefined;
+        this.#field = 0;
+        this.#cursor = 0;
 
         for (const answer of this.#answers) {
             answer.other = "";
             answer.picked.clear();
         }
+
+        this.#answers = (this.approval?.form?.fields ?? []).map(() => ({
+            picked: new Set(),
+            other: "",
+        }));
+
+        if (this.approval !== undefined) {
+            this.#startField();
+        }
+    }
+
+    /** Drop any buffered form answers (including secret values) immediately. */
+    clearSecrets(): void {
+        this.resetForm();
     }
 
     /** Show a single approval (compatibility wrapper around `showAll`). */
@@ -315,11 +351,14 @@ export class WaitingCard implements Component, Focusable {
 
     /** Show all pending approvals in `approvals`, defaulting to the first actionable one (finding 23). */
     showAll(approvals: readonly Approval[], context: ApprovalContext = {}): void {
+        const prevId = this.approval?.id;
+
         this.#approvals = approvals;
         this.#context = context;
 
         if (approvals.length === 0) {
             this.#selectedId = undefined;
+            this.#requiresFreshReview = false;
             this.#activate(undefined);
 
             return;
@@ -340,16 +379,40 @@ export class WaitingCard implements Component, Focusable {
 
         this.#selectedId = target?.id;
         this.#activate(target);
+
+        // Finding 4: an external replacement of the focused approval must never inherit consent for the prior ID.
+        if (this.#focused && prevId !== undefined && this.approval?.id !== prevId) {
+            this.#requiresFreshReview = true;
+        }
     }
 
     #activate(approval: Approval | undefined): void {
         if (approval?.id === this.approval?.id) {
             this.approval = approval;
 
+            if (approval?.form !== undefined && this.#typing === undefined) {
+                const field = this.#fields[this.#field];
+
+                if (
+                    field !== undefined &&
+                    (field.choices ?? []).length === 0 &&
+                    this.currentRights.canAllow
+                ) {
+                    this.#startField();
+                }
+            }
+
             return;
         }
 
-        this.clearSecrets();
+        this.#typing?.clear();
+        this.#typing = undefined;
+
+        for (const answer of this.#answers) {
+            answer.other = "";
+            answer.picked.clear();
+        }
+
         this.approval = approval;
         this.#field = 0;
         this.#cursor = 0;
@@ -370,6 +433,7 @@ export class WaitingCard implements Component, Focusable {
         const next =
             this.#approvals[(start + delta + this.#approvals.length) % this.#approvals.length]!;
 
+        this.#requiresFreshReview = false;
         this.#selectedId = next.id;
         this.#activate(next);
         this.onSelectChange?.();
@@ -412,7 +476,8 @@ export class WaitingCard implements Component, Focusable {
                 if (choices.length > 0) {
                     this.#typing = undefined;
                 } else {
-                    this.clearSecrets();
+                    // Findings 3 & 40: cancel drops all secrets/answers and rebuilds an empty field 0 for reentry.
+                    this.resetForm();
                     this.onLeave();
                 }
             };
@@ -434,6 +499,8 @@ export class WaitingCard implements Component, Focusable {
             if (choices.length > 0) {
                 this.#typing = undefined;
             } else {
+                // Finding 3: Esc cancels the form and clears any earlier secret fields before leaving.
+                this.resetForm();
                 this.onLeave();
             }
         };
@@ -555,6 +622,15 @@ export class WaitingCard implements Component, Focusable {
             return;
         }
 
+        // Finding 4: do not accept decisions on a replacement approval until the user explicitly reviews it.
+        if (this.#requiresFreshReview) {
+            if (!repeat && matchesKey(data, "escape")) {
+                this.onLeave();
+            }
+
+            return;
+        }
+
         const rights = this.currentRights;
 
         if (approval.form === undefined) {
@@ -615,7 +691,11 @@ export class WaitingCard implements Component, Focusable {
         const answer = this.#answers[this.#field]!;
 
         if (matchesKey(data, "escape")) {
-            this.onLeave();
+            if (!repeat) {
+                // Finding 3: Esc cancels the ask form and drops any secret entered in an earlier field.
+                this.resetForm();
+                this.onLeave();
+            }
         } else if (matchesKey(data, "up") || data === "k") {
             this.#cursor = (this.#cursor + count - 1) % count;
         } else if (matchesKey(data, "down") || data === "j") {
