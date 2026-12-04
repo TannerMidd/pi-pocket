@@ -5,8 +5,10 @@
  */
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
+import { sanitizeChildEnv } from "./env.ts";
 import type { LiveState } from "./live.ts";
 import type { ResumeCommand, StatusReport } from "./rex.ts";
+import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
 import { StatusTracker } from "./status-tracker.ts";
 import type { StatusStripOptions } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
@@ -35,7 +37,7 @@ export function deriveStatusStripOptions(state: LiveState, tick: number): Status
     ).length;
     const othersTyping = state.presence
         .filter((person) => person.id !== state.me?.id && person.typing !== undefined)
-        .map((person) => person.name);
+        .map((person) => sanitizeLine(person.name));
     const typingText =
         othersTyping.length === 0 ? undefined : `${othersTyping.slice(0, 2).join(", ")} typing…`;
     const peopleCount =
@@ -57,14 +59,16 @@ export function formatPeopleSummary(state: LiveState): string {
     if (people.length === 0) {
         const viewers = state.view?.viewers ?? [];
 
-        return viewers.length === 0 ? "Only you here." : `Here: ${viewers.join(", ")}`;
+        return viewers.length === 0
+            ? "Only you here."
+            : `Here: ${viewers.map(sanitizeLine).join(", ")}`;
     }
 
     const described = people.map((person) => {
         const tag =
             person.typing !== undefined ? " (typing)" : person.away === true ? " (away)" : "";
 
-        return `${person.name}${tag}`;
+        return `${sanitizeLine(person.name)}${tag}`;
     });
 
     return `Here (${people.length}): ${described.join(", ")}`;
@@ -151,20 +155,39 @@ export function copyToClipboard(
     }
 }
 
-/** Open `url` in the desktop's browser, if it has one: a terminal on a server has none, and nothing happens. */
-export function openUrl(url: string): void {
+/**
+ * Open a validated absolute `http:` or `https:` URL in the desktop's browser with a sanitized child environment
+ * (never inheriting `PI_POCKET_TOKEN` or `OSC7577_TOKEN`). Returns true when the URL was valid and launch was attempted.
+ */
+export function openUrl(
+    url: string,
+    options: { env?: NodeJS.ProcessEnv; command?: string } = {},
+): boolean {
+    const valid = validateHttpUrl(url);
+
+    if (valid === undefined) {
+        return false;
+    }
+
     const command =
-        process.platform === "darwin"
+        options.command ??
+        (process.platform === "darwin"
             ? "open"
             : process.platform === "win32"
               ? "explorer"
-              : "xdg-open";
+              : "xdg-open");
 
     try {
-        spawn(command, [url], { detached: true, stdio: "ignore" })
+        spawn(command, [valid], {
+            detached: true,
+            stdio: "ignore",
+            env: sanitizeChildEnv(options.env ?? process.env),
+        })
             .on("error", () => {})
             .unref();
+
+        return true;
     } catch {
-        // No browser here.
+        return false;
     }
 }

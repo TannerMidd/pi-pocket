@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { fitSegments, truncate, wrapIndented } from "./format.ts";
 import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { theme } from "./theme.ts";
 
 /** Frame lines inside a clean rounded Tokyo Night border with a title and optional priority-fitted footer hints. */
@@ -26,7 +27,7 @@ export function frameBox(
 ): string[] {
     const boxWidth = Math.max(20, width);
     const inner = boxWidth - 4;
-    const shownTitle = truncate(title, Math.max(8, boxWidth - 6));
+    const shownTitle = truncate(sanitizeLine(title), Math.max(8, boxWidth - 6));
     const titlePart = ` ${shownTitle} `;
     const topFill = Math.max(0, boxWidth - 3 - visibleWidth(titlePart));
     const border = theme.faint;
@@ -235,7 +236,7 @@ export class ConfirmOverlay implements Component, Focusable {
 
     render(width: number): readonly string[] {
         const inner = Math.max(16, width - 4);
-        const body = wrapTextWithAnsi(this.#message, inner);
+        const body = wrapTextWithAnsi(sanitizeLine(this.#message), inner);
 
         return frameBox(this.#title, body, width, "y confirm · n / Esc cancel");
     }

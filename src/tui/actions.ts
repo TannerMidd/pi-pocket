@@ -66,6 +66,8 @@ export interface ScreenActionsHost {
     readonly composer: Composer;
     readonly sessions: SessionController;
     readonly launchers: OverlayLaunchers;
+    draftKey(sessionId: number): string;
+    setApprovalPending(approvalId: string | undefined): void;
     getTranscriptRows(): readonly Row[];
     clearTranscriptSelection(): void;
     scrollToEnd(): void;
@@ -80,7 +82,7 @@ export interface ScreenActionsHost {
 /** Handles message submission, shell/slash commands, run aborts, approvals, and clipboard copy. */
 export class ScreenActions {
     readonly #host: ScreenActionsHost;
-    #sending = false;
+    readonly #answering = new Set<string>();
 
     constructor(host: ScreenActionsHost) {
         this.#host = host;
@@ -110,67 +112,87 @@ export class ScreenActions {
 
     async send(text: string): Promise<void> {
         const session = this.#host.live.state.session;
+
+        if (session === undefined) {
+            return;
+        }
+
+        const draftKey = this.#host.draftKey(session);
         const message = text.trim();
         const attachments = [...this.#host.composer.attachments];
 
         if (
-            session === undefined ||
             (message === "" && attachments.length === 0) ||
-            this.#sending
+            this.#host.composer.isSending(draftKey)
         ) {
             return;
         }
 
-        // `!command` (shared with Pi) and `!!command` (private shell output).
-        const shell = attachments.length === 0 ? parseShellCommand(message) : null;
+        // Finding 6: recognize `!`/`!!` shell commands independently of attached chips, and retain chips.
+        const shell = parseShellCommand(message);
 
         if (shell !== null) {
-            this.#host.composer.addToHistory(message);
-            this.#host.composer.setText("");
+            this.#host.composer.addToHistory(message, draftKey);
+            this.#host.composer.setText("", draftKey);
+            const sentRevision = this.#host.composer.draftRevision(draftKey);
+
+            this.#host.composer.setSending(draftKey, true);
+            this.#host.requestRender();
 
             try {
                 await this.#host.live.client.runShell(session, shell.command, shell.context);
                 this.#host.flash(
                     shell.context
                         ? `Running !${shell.command}`
-                        : `Running !!${shell.command} (private)`,
+                        : `Running !!${shell.command} (visible to people, not sent to Pi)`,
                 );
             } catch (error) {
-                this.#host.composer.setText(message);
+                this.#host.composer.recoverDraft(draftKey, { text: message }, sentRevision);
                 this.#host.flash(`Shell failed: ${(error as Error).message}`);
+            } finally {
+                this.#host.composer.setSending(draftKey, false);
+                this.#host.requestRender();
             }
-
-            this.#host.requestRender();
 
             return;
         }
 
-        // Slash commands (built-in or extension commands; prompt templates/skills submit through `/submit`).
-        const parsed =
-            attachments.length === 0
-                ? parseSlashCommand(message, this.#host.sessions.slashCommands())
-                : null;
+        // Finding 6: recognize built-in/extension slash commands independently of attached chips, and retain chips.
+        const parsed = parseSlashCommand(message, this.#host.sessions.slashCommands());
 
         if (
             parsed !== null &&
             (parsed.command.source === "builtin" || parsed.command.source === "extension")
         ) {
-            this.#host.composer.addToHistory(message);
-            this.#host.composer.setText("");
-            await this.#runSlashCommand(session, parsed.command, parsed.arg);
+            this.#host.composer.addToHistory(message, draftKey);
+            this.#host.composer.setText("", draftKey);
+            const sentRevision = this.#host.composer.draftRevision(draftKey);
+
+            await this.#runSlashCommand(
+                session,
+                draftKey,
+                message,
+                sentRevision,
+                parsed.command,
+                parsed.arg,
+            );
             this.#host.requestRender();
 
             return;
         }
 
-        this.#sending = true;
-        this.#host.composer.addToHistory(message);
-        this.#host.composer.setText("");
-        this.#host.composer.clearAttachments();
+        this.#host.composer.addToHistory(message, draftKey);
+        this.#host.composer.setText("", draftKey);
+        this.#host.composer.clearAttachments(draftKey);
+        const sentRevision = this.#host.composer.draftRevision(draftKey);
+
+        this.#host.composer.setSending(draftKey, true);
         this.#host.clearTranscriptSelection();
         this.#host.scrollToEnd();
         const busy = this.#host.live.state.view?.live.busy === true;
         const mode = busy ? this.#host.composer.sendMode : undefined;
+
+        this.#host.requestRender();
 
         try {
             await this.#host.live.client.submit(session, message, undefined, {
@@ -178,17 +200,28 @@ export class ScreenActions {
                 ...(attachments.length === 0 ? {} : { attachments }),
             });
         } catch (error) {
-            // Not sent: restore text and attachments.
-            this.#host.composer.setText(message);
-            this.#host.composer.setAttachments(attachments);
+            // Finding 5: recover text and attachments strictly into the originating session's draft without
+            // overwriting newer typing or writing into another session.
+            this.#host.composer.recoverDraft(
+                draftKey,
+                { text: message, attachments },
+                sentRevision,
+            );
             this.#host.flash(`Not sent: ${(error as Error).message}`);
         } finally {
-            this.#sending = false;
+            this.#host.composer.setSending(draftKey, false);
             this.#host.requestRender();
         }
     }
 
-    async #runSlashCommand(session: number, command: SlashCommandDef, arg: string): Promise<void> {
+    async #runSlashCommand(
+        session: number,
+        draftKey: string,
+        rawInput: string,
+        sentRevision: number,
+        command: SlashCommandDef,
+        arg: string,
+    ): Promise<void> {
         const state = this.#host.live.state;
         const view = state.view;
         const launchers = this.#host.launchers;
@@ -386,6 +419,10 @@ export class ScreenActions {
                     break;
             }
         } catch (error) {
+            if (command.source === "extension") {
+                this.#host.composer.recoverDraft(draftKey, { text: rawInput }, sentRevision);
+            }
+
             this.#host.flash(`/${command.name}: ${(error as Error).message}`);
         }
     }
@@ -410,15 +447,25 @@ export class ScreenActions {
         allow: boolean,
         values?: Record<string, string>,
     ): Promise<void> {
+        if (this.#answering.has(approval.id)) {
+            return;
+        }
+
+        this.#answering.add(approval.id);
+        this.#host.setApprovalPending(approval.id);
+        this.#host.requestRender();
+
         try {
             await this.#host.live.client.answer(approval.id, allow, values);
             this.#host.flash(formatApprovalFlash(approval, allow));
+            this.#host.focusComposer();
         } catch (error) {
             this.#host.flash((error as Error).message);
+        } finally {
+            this.#answering.delete(approval.id);
+            this.#host.setApprovalPending(undefined);
+            this.#host.updateFooter();
+            this.#host.requestRender();
         }
-
-        this.#host.focusComposer();
-        this.#host.updateFooter();
-        this.#host.requestRender();
     }
 }

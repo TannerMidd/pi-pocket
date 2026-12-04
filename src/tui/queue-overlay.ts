@@ -6,6 +6,7 @@ import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-t
 import { stripSenderPrefix } from "./composer.ts";
 import { truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
 
@@ -108,20 +109,22 @@ export class QueueOverlay implements Component, Focusable {
             const prefix = here ? theme.accent("›") : " ";
 
             if (entry.kind === "queued") {
-                const mode = entry.item.mode ?? "queued";
+                const mode = sanitizeLine(entry.item.mode ?? "queued");
                 const tag =
                     mode === "steer"
                         ? theme.warning("[steer]")
                         : mode === "followUp"
                           ? theme.accent("[queue]")
                           : theme.muted(`[${mode}]`);
-                const text = stripSenderPrefix(
-                    (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " "),
+                const text = sanitizeLine(
+                    stripSenderPrefix(
+                        (entry.item.label ?? entry.item.text ?? "").replace(/\s+/g, " "),
+                    ),
                 );
 
                 body.push(truncate(`${prefix} ${tag} ${here ? theme.bold(text) : text}`, inner));
             } else {
-                const text = stripSenderPrefix(entry.item.text.replace(/\s+/g, " "));
+                const text = sanitizeLine(stripSenderPrefix(entry.item.text.replace(/\s+/g, " ")));
 
                 body.push(
                     truncate(

@@ -12,6 +12,7 @@ import {
 import type { FolderListing, PocketTransport } from "./client.ts";
 import { shortFolder, tilde, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { theme } from "./theme.ts";
 
 export interface FolderChoice {
@@ -258,7 +259,7 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#top = Math.max(0, this.#top);
 
         if (this.#error !== undefined) {
-            rows.push(theme.danger(truncate(this.#error, inner)));
+            rows.push(theme.danger(truncate(sanitizeLine(this.#error), inner)));
         }
 
         if (choices.length === 0) {
@@ -282,12 +283,13 @@ export class NewSessionOverlay implements Component, Focusable {
                           : choice.group === "recent"
                             ? theme.cyan("↺")
                             : theme.muted("▸");
-                const display =
+                const display = sanitizeLine(
                     choice.group === "subdir"
-                        ? truncate(choice.label, labelMax)
+                        ? truncate(sanitizeLine(choice.label), labelMax)
                         : choice.group === "current"
-                          ? `${shortFolder(choice.path, Math.max(8, labelMax - 10), home)} (current)`
-                          : shortFolder(choice.path, labelMax, home);
+                          ? `${shortFolder(sanitizeLine(choice.path), Math.max(8, labelMax - 10), home)} (current)`
+                          : shortFolder(sanitizeLine(choice.path), labelMax, home),
+                );
                 const text = here ? theme.accent(theme.bold(display)) : display;
 
                 rows.push(truncate(`${here ? theme.accent("›") : " "} ${badge} ${text}`, inner));

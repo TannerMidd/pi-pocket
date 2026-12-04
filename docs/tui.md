@@ -24,15 +24,16 @@ Server selection order: `--url`, then `PI_POCKET_URL`, then the server from your
 
 ### Options and environment variables
 
-| Flag / env                                         | Default       | Purpose                                                                                                                                              |
-| -------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--url URL` / `PI_POCKET_URL`                      | last `login`  | Base URL of the Pi Pocket server                                                                                                                     |
-| `--session ID`, `-s ID`                            | picker        | Open session `#ID` immediately                                                                                                                       |
-| `--mouse` / `--no-mouse` / `POCKET_TUI_MOUSE=1\|0` | off (`false`) | Enable or disable terminal mouse capture for wheel scrolling. Off by default so native drag-to-select works effortlessly in Rex on macOS and iPhone. |
-| `PI_POCKET_TOKEN`                                  | saved file    | Bearer token (skips reading the credentials file)                                                                                                    |
-| `COLORTERM`                                        | auto          | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
-| `NO_COLOR`                                         | unset         | Disables all ANSI color escape codes                                                                                                                 |
-| `POCKET_TUI_STATUS=1\|0`                           | auto-detect   | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
+| Flag / env                                                  | Default       | Purpose                                                                                                                                              |
+| ----------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url URL` / `PI_POCKET_URL`                               | last `login`  | Base URL of the Pi Pocket server (HTTPS required for non-loopback hosts by default)                                                                  |
+| `--allow-insecure-http` / `PI_POCKET_ALLOW_INSECURE_HTTP=1` | off           | Allow plain `http://` to a non-loopback host (use only on a trusted private network or tunnel)                                                       |
+| `--session ID`, `-s ID`                                     | picker        | Open session `#ID` immediately                                                                                                                       |
+| `--mouse` / `--no-mouse` / `POCKET_TUI_MOUSE=1\|0`          | off (`false`) | Enable or disable terminal mouse capture for wheel scrolling. Off by default so native drag-to-select works effortlessly in Rex on macOS and iPhone. |
+| `PI_POCKET_TOKEN`                                           | saved file    | Bearer token (must be paired with `PI_POCKET_URL`; stripped from the environment at startup)                                                         |
+| `COLORTERM`                                                 | auto          | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
+| `NO_COLOR`                                                  | unset         | Disables all ANSI color escape codes                                                                                                                 |
+| `POCKET_TUI_STATUS=1\|0`                                    | auto-detect   | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
 
 ## Sign in
 
@@ -41,9 +42,9 @@ Server selection order: `--url`, then `PI_POCKET_URL`, then the server from your
 - **An invite link** (`…/join/<code>`) from Menu → Invite in the web app. `pocket-tui` asks for your name and redeems the invite once.
 - **The owner sign-in link** printed by Pi Pocket at startup (`…/login?token=…`).
 
-Nothing echoes while you paste. After verifying with `/api/me`, `pocket-tui` saves the token to `$XDG_CONFIG_HOME/pocket-tui/credentials.json` (default `~/.config/pocket-tui/credentials.json`) with mode `0600` inside a mode `0700` directory, and refuses to read the file if group or other permissions are open.
+Nothing echoes while you paste. After verifying with `/api/me`, `pocket-tui` saves the token to `$XDG_CONFIG_HOME/pocket-tui/credentials.json` (default `~/.config/pocket-tui/credentials.json`) with mode `0600` inside a verified private mode `0700` directory (on POSIX, symlinked or group/world-accessible directories and files are refused; on Windows, privacy relies on your `%USERPROFILE%` NTFS ACLs).
 
-You can pass an invite link as an argument (`pocket-tui login https://host/join/abc123`), but never pass the owner sign-in link on a command line so it stays out of shell history and process lists.
+You can pass a plain server URL or a one-time invite link (`pocket-tui login https://host/join/abc123`), but `pocket-tui login` refuses sign-in links that carry a reusable token on the command line and directs you to the hidden prompt instead.
 
 ## Screens and overlays
 
@@ -77,7 +78,7 @@ Lists the current session's folder, your server-synced favorite folders (`★`),
     - Press `Ctrl+Q` (or `/queue`) to open the **Queue overlay** to edit, withdraw, toggle steer/queue, or send held messages where the server permits.
     - Type `/` for slash-command autocomplete (built-ins, server extension commands, prompt templates, and `/skill:…` skills with descriptions).
     - Type `@` for fuzzy file-path completion relative to the session's folder (`GET /api/c/:id/files`).
-    - Prefix with `!command` to run a shell command whose output is shared with Pi, or `!!command` for private shell output.
+    - Prefix with `!command` to run a shell command whose output is shared with Pi, or `!!command` for output visible to people, not sent to Pi. Both work even when files are attached (attachments stay ready for your next message).
     - Attach local files via `Alt+A` (or `/attach <path>`); attachments upload through the web app's upload route and appear as chips (`Ctrl+K` removes the last chip when the box is empty).
     - Press `↑` in an empty composer to recall earlier messages (seeded from the current session's history).
 

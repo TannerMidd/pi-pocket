@@ -5,6 +5,7 @@
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { Line, padToWidth, shortFolder, shortModelName, spread, truncate } from "./format.ts";
 import type { LiveState } from "./live.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import type { SessionView } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -28,7 +29,8 @@ export function formatHeader(
 
     if (mode === "picker") {
         const right =
-            connection ?? (state.me === undefined ? "" : activeTheme.muted(state.me.name));
+            connection ??
+            (state.me === undefined ? "" : activeTheme.muted(sanitizeLine(state.me.name)));
         const left = ` ${activeTheme.accent(activeTheme.bold("π"))} ${activeTheme.bold("Pi Pocket")}`;
 
         return activeTheme.bar(
@@ -37,11 +39,13 @@ export function formatHeader(
     }
 
     const view: SessionView | undefined = state.view;
-    const title =
+    const title = sanitizeLine(
         view?.title ??
-        (state.missing === undefined ? `Session #${state.session ?? "?"}` : "Not found");
+            (state.missing === undefined ? `Session #${state.session ?? "?"}` : "Not found"),
+    );
     const modelRaw = view?.agent?.modelName ?? view?.agent?.model?.modelId;
-    const modelChip = modelRaw === undefined ? "" : activeTheme.accent(shortModelName(modelRaw));
+    const modelChip =
+        modelRaw === undefined ? "" : activeTheme.accent(shortModelName(sanitizeLine(modelRaw)));
     const rightText = connection ?? modelChip;
     const right = rightText === "" ? "" : `${rightText} `;
     const rightWidth = visibleWidth(right);
@@ -57,12 +61,13 @@ export function formatHeader(
     let leftWidth = visibleWidth(left);
 
     // Add git branch when it fits comfortably beside the title.
-    const branchLabel =
+    const branchLabel = sanitizeLine(
         view?.branch === null || view?.branch === undefined
             ? ""
             : "branch" in view.branch
               ? view.branch.branch
-              : view.branch.detached.slice(0, 7);
+              : view.branch.detached.slice(0, 7),
+    );
 
     if (branchLabel !== "") {
         const branchPiece = ` ${activeTheme.faint("·")} ${activeTheme.cyan(`⎇ ${truncate(branchLabel, 18)}`)}`;
@@ -78,7 +83,7 @@ export function formatHeader(
 
     if (folder !== undefined && leftBudget - leftWidth >= 10) {
         const folderMax = Math.min(28, leftBudget - leftWidth - 3);
-        const shown = shortFolder(folder, folderMax, state.server?.home);
+        const shown = shortFolder(sanitizeLine(folder), folderMax, state.server?.home);
         const folderPiece = ` ${activeTheme.faint("·")} ${activeTheme.muted(shown)}`;
 
         if (leftWidth + visibleWidth(folderPiece) <= leftBudget) {

@@ -23,6 +23,7 @@ import {
     RexBridge,
     type ScreenMode,
 } from "./rex-bridge.ts";
+import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
 import { SessionController, userHistoryMessages } from "./session-controller.ts";
 import { transcript } from "./state.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
@@ -79,6 +80,7 @@ export class Screen {
     readonly #pickerRoot: VStack;
     #mode: ScreenMode = "picker";
     #cardFor: string | undefined;
+    #lastPersonId = "";
     #spinnerTick = 0;
     #spinnerTimer: TimerHandle | undefined;
     readonly #onResize = () => {
@@ -108,7 +110,13 @@ export class Screen {
         this.tui = new TuiAltScreen(terminal, true, undefined, {
             mouse: options.mouse === true,
             wheelScrollLines: "auto",
-            openUrl: (url) => urlOpener(url),
+            openUrl: (url) => {
+                const valid = validateHttpUrl(url);
+
+                if (valid !== undefined) {
+                    urlOpener(valid);
+                }
+            },
             scrollToEndIndicator: () => theme.chip("↓ Latest · Ctrl+End", "accent"),
         });
         this.overlays = new OverlayManager(this.tui);
@@ -156,10 +164,15 @@ export class Screen {
             live: this.#live,
             overlays: this.overlays,
             composer: this.#composer,
-            focusComposer: () => this.tui.setFocus(this.#composer.editor),
+            draftKey: (id) => this.#draftKey(id),
+            focusComposer: () => {
+                if (!this.overlays.open) {
+                    this.tui.setFocus(this.#composer.editor);
+                }
+            },
             openSession: (id) => this.openSession(id),
             getTerminalRows: () => this.tui.terminal.rows,
-            flash: (msg) => this.tui.flash(msg),
+            flash: (msg) => this.tui.flash(sanitizeLine(msg)),
             requestRender: () => this.tui.requestRender(),
         });
         this.#actions = new ScreenActions({
@@ -167,13 +180,19 @@ export class Screen {
             composer: this.#composer,
             sessions: this.#sessions,
             launchers: this.#launchers,
+            draftKey: (id) => this.#draftKey(id),
+            setApprovalPending: (approvalId) => this.#card.setPending(approvalId),
             getTranscriptRows: () => this.#transcript.rows,
             clearTranscriptSelection: () => this.#transcript.clearSelection(),
             scrollToEnd: () => this.#scroll.scrollToEnd(),
-            focusComposer: () => this.tui.setFocus(this.#composer.editor),
+            focusComposer: () => {
+                if (!this.overlays.open) {
+                    this.tui.setFocus(this.#composer.editor);
+                }
+            },
             updateFooter: () => this.#updateFooter(),
             showPicker: () => this.#showPicker(),
-            flash: (msg) => this.tui.flash(msg),
+            flash: (msg) => this.tui.flash(sanitizeLine(msg)),
             requestRender: () => this.tui.requestRender(),
             copyToClipboard: (text) => {
                 if (this.#options.copyToClipboard !== undefined) {
@@ -261,7 +280,7 @@ export class Screen {
 
         this.tui.addInputListener((data) => this.#key(data));
         this.#live.onChange = () => this.#changed();
-        this.#live.onNotice = (text) => this.tui.flash(text);
+        this.#live.onNotice = (text) => this.tui.flash(sanitizeLine(text));
     }
 
     #wrapTerminalResize(base: Terminal): Terminal {
@@ -299,12 +318,17 @@ export class Screen {
         }
     }
 
+    #draftKey(sessionId: number, personId = this.#live.state.me?.id ?? ""): string {
+        return `${this.#live.client.base}\0${personId}\0${sessionId}`;
+    }
+
     openSession(id: number): void {
         const { sameSession, hasSavedScroll } = this.#sessions.prepareOpen(id);
 
+        this.#composer.selectSession(this.#draftKey(id));
+
         if (!sameSession) {
             this.#transcript.resetSessionState();
-            this.#composer.resetSession();
             this.#rex.reportResume(id);
         }
 
@@ -325,8 +349,7 @@ export class Screen {
     #showPicker(): void {
         this.#sessions.saveScrollPosition();
         this.#mode = "picker";
-        this.#picker.cursor = 0;
-        this.#picker.filter = "";
+        this.#picker.resetSelection();
 
         // Showing the list alone: the stream stops naming a session, and the resume command opens the picker.
         if (this.#live.state.session === undefined) {
@@ -492,6 +515,19 @@ export class Screen {
         const state = this.#live.state;
         const view = state.view;
 
+        const personId = state.me?.id ?? "";
+
+        if (personId !== "" && this.#lastPersonId === "" && state.session !== undefined) {
+            this.#composer.rekeySession(
+                this.#draftKey(state.session, ""),
+                this.#draftKey(state.session, personId),
+            );
+        }
+
+        if (personId !== "") {
+            this.#lastPersonId = personId;
+        }
+
         this.#header.update(this.#mode, state);
         this.#statusStrip.update(state, deriveStatusStripOptions(state, this.#spinnerTick));
         this.#updateFooter();
@@ -504,10 +540,11 @@ export class Screen {
             this.#picker.loaded = state.sessionsLoaded;
         } else {
             this.#transcript.empty =
-                state.missing ??
-                (view === undefined
-                    ? "Loading the session…"
-                    : "No messages yet. Say something below.");
+                state.missing !== undefined
+                    ? sanitizeLine(state.missing)
+                    : view === undefined
+                      ? "Loading the session…"
+                      : "No messages yet. Say something below.";
             this.#transcript.me = state.me?.name ?? "";
             this.#transcript.multiplayer = (view?.viewers.length ?? 0) > 1;
             this.#transcript.tick = this.#spinnerTick;
@@ -530,25 +567,30 @@ export class Screen {
             this.#composer.setQueue(view?.inbox ?? [], view?.held ?? []);
 
             if (view !== undefined) {
-                this.#composer.seedHistory(view.id, userHistoryMessages(view, state.me?.name));
+                this.#composer.selectSession(this.#draftKey(view.id));
+                this.#composer.seedHistory(
+                    this.#draftKey(view.id),
+                    userHistoryMessages(view, state.me?.name),
+                );
             }
 
             const waiting = view?.approvals[0];
 
             this.#card.show(waiting);
 
-            // A new call that waits takes the focus, unless the person is typing.
+            // Finding 4: announce an arriving approval without stealing focus from composer, transcript, or overlays.
             if (waiting !== undefined && waiting.id !== this.#cardFor) {
                 this.#cardFor = waiting.id;
+                const notice =
+                    waiting.form === undefined
+                        ? `Approval waiting: ${sanitizeLine(waiting.tool)} (Tab to review)`
+                        : `Question waiting: ${sanitizeLine(waiting.form.title)} (Tab to answer)`;
 
-                if (this.#composer.getText() === "") {
-                    this.tui.setFocus(this.#card);
-                    this.#updateFooter();
-                }
+                this.tui.flash(notice);
             } else if (waiting === undefined) {
                 this.#cardFor = undefined;
 
-                if (this.tui.getFocusedComponent() === this.#card) {
+                if (!this.overlays.open && this.tui.getFocusedComponent() === this.#card) {
                     this.tui.setFocus(this.#composer.editor);
                     this.#updateFooter();
                 }
@@ -573,7 +615,8 @@ export class Screen {
 
         this.overlays.closeAll();
         this.#live.stop();
-        this.tui.stop();
+        // Finding 10: preserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
+        this.tui.stop({ preserveScreen: true });
     }
 
     /** The terminal came back after a stop: report again what another program may have replaced. */

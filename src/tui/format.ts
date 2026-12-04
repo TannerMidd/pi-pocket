@@ -3,12 +3,12 @@
  */
 import {
     type Component,
-    hyperlink,
     truncateToWidth,
     visibleWidth,
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
+import { safeHyperlink, sanitizeLine } from "./sanitize.ts";
 
 /** Braille spinner frames for live work and running tool calls. */
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
@@ -226,18 +226,18 @@ export function padToWidth(line: string, width: number): string {
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/g;
 
-/** Wrap bare `http://` and `https://` URLs in OSC 8 hyperlinks, keeping trailing punctuation outside the link. */
+/**
+ * Sanitize untrusted single-line text and wrap bare `http://` and `https://` URLs in validated OSC 8 hyperlinks,
+ * keeping trailing punctuation outside the link. Never passes through pre-existing terminal escape sequences.
+ */
 export function linkifyUrls(text: string): string {
-    if (!text.includes("http://") && !text.includes("https://")) {
-        return text;
+    const clean = sanitizeLine(text);
+
+    if (!clean.includes("http://") && !clean.includes("https://")) {
+        return clean;
     }
 
-    // Leave strings that already carry OSC 8 sequences untouched.
-    if (text.includes("\x1b]8;")) {
-        return text;
-    }
-
-    return text.replace(URL_PATTERN, (raw) => {
+    return clean.replace(URL_PATTERN, (raw) => {
         let url = raw;
         let trail = "";
 
@@ -253,7 +253,7 @@ export function linkifyUrls(text: string): string {
             url = url.slice(0, -1);
         }
 
-        return `${hyperlink(url, url)}${trail}`;
+        return `${safeHyperlink(url, url)}${trail}`;
     });
 }
 

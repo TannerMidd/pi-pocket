@@ -5,6 +5,7 @@
 import { type Component, type Focusable, fuzzyMatch, matchesKey } from "@earendil-works/pi-tui";
 import { ago, shortFolder, spread, tilde, truncate } from "./format.ts";
 import { isSessionUnread, newestFirst, type SessionSummary } from "./live.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
 export type PickerGroupMode = "recent" | "folder";
@@ -222,6 +223,7 @@ export class Picker implements Component, Focusable {
     /** The rows the list has on screen. */
     height: () => number = () => 20;
     #top = 0;
+    #selectedId: number | undefined;
     onPick: (session: SessionSummary) => void = () => {};
     onBack: () => void = () => {};
     onNew: () => void = () => {};
@@ -229,65 +231,147 @@ export class Picker implements Component, Focusable {
     onArchive: (session: SessionSummary) => void = () => {};
     onChange: () => void = () => {};
 
+    /** Reset selection and filter when freshly opening the picker. */
+    resetSelection(): void {
+        this.filter = "";
+        this.cursor = 0;
+        this.#selectedId = undefined;
+        this.#top = 0;
+    }
+
+    /**
+     * Single source of truth for both displayed rows and selectable session order (finding 8).
+     * In Folders mode, `selectable` matches the grouped visual sequence rather than ungrouped recency.
+     */
+    #layout(now = Date.now()): { renderRows: RenderRow[]; selectable: SessionSummary[] } {
+        const filtered = filterSessions(this.sessions, this.filter, this.showArchived);
+        const renderRows: RenderRow[] = [];
+        const selectable: SessionSummary[] = [];
+
+        if (this.filter.trim() !== "") {
+            filtered.forEach((session, sessionIndex) => {
+                renderRows.push({ kind: "session", session, sessionIndex });
+                selectable.push(session);
+            });
+
+            return { renderRows, selectable };
+        }
+
+        const groups = groupSessions(filtered, this.groupMode, now, this.serverHome);
+        let sessionIndex = 0;
+
+        for (const group of groups) {
+            renderRows.push({
+                kind: "heading",
+                label: group.label,
+                count: group.sessions.length,
+            });
+
+            for (const session of group.sessions) {
+                renderRows.push({ kind: "session", session, sessionIndex: sessionIndex++ });
+                selectable.push(session);
+            }
+        }
+
+        return { renderRows, selectable };
+    }
+
+    /** Reconcile `cursor` with `#selectedId` so SSE reorders never shift the highlight to another session. */
+    #syncSelection(selectable: readonly SessionSummary[]): SessionSummary | undefined {
+        if (selectable.length === 0) {
+            this.cursor = 0;
+            this.#selectedId = undefined;
+
+            return undefined;
+        }
+
+        if (this.#selectedId !== undefined) {
+            const byId = selectable.findIndex((session) => session.id === this.#selectedId);
+
+            if (byId >= 0) {
+                this.cursor = byId;
+
+                return selectable[byId];
+            }
+        }
+
+        this.cursor = Math.max(0, Math.min(this.cursor, selectable.length - 1));
+        const chosen = selectable[this.cursor];
+
+        this.#selectedId = chosen?.id;
+
+        return chosen;
+    }
+
+    #moveTo(index: number, selectable: readonly SessionSummary[]): void {
+        if (selectable.length === 0) {
+            this.cursor = 0;
+            this.#selectedId = undefined;
+
+            return;
+        }
+
+        this.cursor = Math.max(0, Math.min(selectable.length - 1, index));
+        this.#selectedId = selectable[this.cursor]?.id;
+    }
+
     shown(): SessionSummary[] {
-        return filterSessions(this.sessions, this.filter, this.showArchived);
+        return this.#layout().selectable;
     }
 
     selectedSession(): SessionSummary | undefined {
-        const shown = this.shown();
+        const { selectable } = this.#layout();
 
-        return shown[Math.min(this.cursor, Math.max(0, shown.length - 1))];
+        return this.#syncSelection(selectable);
     }
 
     handleInput(data: string): void {
-        const shown = this.shown();
+        const { selectable } = this.#layout();
+        const current = this.#syncSelection(selectable);
 
         if (matchesKey(data, "up")) {
-            this.cursor = Math.max(0, this.cursor - 1);
+            this.#moveTo(this.cursor - 1, selectable);
             this.onChange();
         } else if (matchesKey(data, "down")) {
-            this.cursor = Math.min(Math.max(0, shown.length - 1), this.cursor + 1);
+            this.#moveTo(this.cursor + 1, selectable);
             this.onChange();
         } else if (matchesKey(data, "pageUp")) {
-            this.cursor = Math.max(0, this.cursor - 10);
+            this.#moveTo(this.cursor - 10, selectable);
             this.onChange();
         } else if (matchesKey(data, "pageDown")) {
-            this.cursor = Math.min(Math.max(0, shown.length - 1), this.cursor + 10);
+            this.#moveTo(this.cursor + 10, selectable);
             this.onChange();
         } else if (matchesKey(data, "enter")) {
-            const session = shown[this.cursor];
-
-            if (session !== undefined) {
-                this.onPick(session);
+            if (current !== undefined) {
+                this.onPick(current);
             }
         } else if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
             this.groupMode = this.groupMode === "recent" ? "folder" : "recent";
             this.cursor = 0;
+            this.#selectedId = undefined;
             this.#top = 0;
             this.onChange();
         } else if (matchesKey(data, "ctrl+a")) {
             this.showArchived = !this.showArchived;
             this.cursor = 0;
+            this.#selectedId = undefined;
             this.#top = 0;
             this.onChange();
         } else if (matchesKey(data, "ctrl+n")) {
             this.onNew();
         } else if (matchesKey(data, "ctrl+r") || matchesKey(data, "f2")) {
-            const session = shown[this.cursor];
-
-            if (session !== undefined) {
-                this.onRename(session);
+            if (current !== undefined) {
+                this.onRename(current);
             }
         } else if (matchesKey(data, "ctrl+x")) {
-            const session = shown[this.cursor];
-
-            if (session !== undefined) {
-                this.onArchive(session);
+            if (current !== undefined) {
+                this.onArchive(current);
             }
         } else if (matchesKey(data, "escape")) {
             if (this.filter !== "") {
                 this.filter = "";
                 this.cursor = 0;
+                this.#selectedId = undefined;
                 this.onChange();
             } else {
                 this.onBack();
@@ -295,10 +379,12 @@ export class Picker implements Component, Focusable {
         } else if (matchesKey(data, "backspace")) {
             this.filter = this.filter.slice(0, -1);
             this.cursor = 0;
+            this.#selectedId = undefined;
             this.onChange();
         } else if (data.length === 1 && data >= " " && data !== "\x7f") {
             this.filter += data;
             this.cursor = 0;
+            this.#selectedId = undefined;
             this.onChange();
         }
     }
@@ -306,7 +392,8 @@ export class Picker implements Component, Focusable {
     invalidate(): void {}
 
     render(width: number): readonly string[] {
-        const shown = this.shown();
+        const now = Date.now();
+        const { renderRows, selectable } = this.#layout(now);
         const recentTab =
             this.groupMode === "recent"
                 ? theme.accent(theme.bold("Recent"))
@@ -319,14 +406,14 @@ export class Picker implements Component, Focusable {
             ? ` ${theme.faint("·")} ${theme.warning("archived")}`
             : "";
         const tabs = `${recentTab} ${theme.faint("/")} ${folderTab}${archivedTag}`;
-        const filterLine = `  ${theme.muted("Filter:")} ${this.filter}${this.focused ? theme.inverse(" ") : ""}`;
+        const filterLine = `  ${theme.muted("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? theme.inverse(" ") : ""}`;
         const lines = ["", spread(filterLine, `${tabs} `, width), ""];
 
         if (!this.loaded) {
             return [...lines, theme.muted("  Loading sessions…")];
         }
 
-        if (shown.length === 0) {
+        if (selectable.length === 0) {
             return [
                 ...lines,
                 theme.muted(
@@ -337,31 +424,7 @@ export class Picker implements Component, Focusable {
             ];
         }
 
-        const now = Date.now();
-        const renderRows: RenderRow[] = [];
-
-        if (this.filter.trim() !== "") {
-            shown.forEach((session, sessionIndex) => {
-                renderRows.push({ kind: "session", session, sessionIndex });
-            });
-        } else {
-            const groups = groupSessions(shown, this.groupMode, now, this.serverHome);
-            let sessionIndex = 0;
-
-            for (const group of groups) {
-                renderRows.push({
-                    kind: "heading",
-                    label: group.label,
-                    count: group.sessions.length,
-                });
-
-                for (const session of group.sessions) {
-                    renderRows.push({ kind: "session", session, sessionIndex: sessionIndex++ });
-                }
-            }
-        }
-
-        this.cursor = Math.min(this.cursor, shown.length - 1);
+        this.#syncSelection(selectable);
         const cursorRow = renderRows.findIndex(
             (row) => row.kind === "session" && row.sessionIndex === this.cursor,
         );
@@ -385,14 +448,15 @@ export class Picker implements Component, Focusable {
         for (const row of renderRows.slice(this.#top, this.#top + visibleRows)) {
             if (row.kind === "heading") {
                 const countPart = `(${row.count})`;
-                const labelText =
+                const labelText = sanitizeLine(
                     this.groupMode === "folder"
                         ? shortFolder(
                               row.label,
                               Math.max(12, width - countPart.length - 4),
                               this.serverHome,
                           )
-                        : row.label;
+                        : row.label,
+                );
                 const heading = `  ${theme.accent(theme.bold(labelText))} ${theme.faint(countPart)}`;
 
                 lines.push(truncate(heading, width));
@@ -404,7 +468,7 @@ export class Picker implements Component, Focusable {
             const unread = isSessionUnread(session, this.seenAt, this.sinceServer);
             const visual = sessionVisualState(session, unread);
             const mark = styledIcon(visual.state, visual.icon, theme);
-            const title = session.title ?? "New session";
+            const title = sanitizeLine(session.title ?? "New session");
             const idPart = width >= 54 ? `${theme.faint(`#${session.id}`.padEnd(5))} ` : "";
             const left = `${here ? theme.accent("›") : " "} ${mark} ${idPart}${here ? theme.bold(title) : title}`;
             const timePart = ago(session.updatedAt, now).padStart(3);
@@ -416,7 +480,7 @@ export class Picker implements Component, Focusable {
                 this.groupMode === "folder" && this.filter.trim() === ""
                     ? ""
                     : width >= 52
-                      ? `${theme.muted(shortFolder(session.cwd, width >= 90 ? 28 : 16, this.serverHome))}  `
+                      ? `${theme.muted(shortFolder(sanitizeLine(session.cwd), width >= 90 ? 28 : 16, this.serverHome))}  `
                       : "";
             const right = `${statePart}${folderPart}${theme.faint(timePart)} `;
 

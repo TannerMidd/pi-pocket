@@ -1,13 +1,16 @@
 /**
  * pocket-tui: a terminal client for a Pi Pocket server, beside the web app. `bin/pocket-tui.js` runs it.
  *
- *   pocket-tui [--url URL] [--session ID]   open the session picker, or one session
- *   pocket-tui login [URL or invite link]   sign in, and save the token (mode 600)
- *   pocket-tui logout [--url URL]           forget the saved token
+ *   pocket-tui [--url URL] [--session ID] [--allow-insecure-http]   open the session picker, or one session
+ *   pocket-tui login [URL or invite link]                           sign in, and save the token (mode 600)
+ *   pocket-tui logout [--url URL]                                   forget the saved token
  *
- * The server is `--url`, else `PI_POCKET_URL`, else the one of the last login. The token is `PI_POCKET_TOKEN`, else
- * the one saved for that server. The token is never printed, and never read from the command line.
+ * The server is `--url`, else `PI_POCKET_URL`, else the one of the last login. The token is `PI_POCKET_TOKEN` (bound
+ * to `PI_POCKET_URL`), else the one saved for that server. The token is never printed, never passed to child
+ * processes, and never read from the command line.
  */
+// Capture and delete `PI_POCKET_TOKEN` and `OSC7577_TOKEN` from `process.env` BEFORE importing any other dependency.
+import { bootstrapSecrets } from "./bootstrap-env.ts";
 import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -15,7 +18,8 @@ import { parseArgs } from "node:util";
 import { PocketClient, redeemInvite, tokenOfLoginLink } from "./client.ts";
 import { credentialsFile, forgetToken, lastServer, savedToken, saveToken } from "./credentials.ts";
 import { Live } from "./live.ts";
-import { resumeArgv, takeResumeToken } from "./rex.ts";
+import { resumeArgv } from "./rex.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { Screen } from "./screen.ts";
 import {
     detectStatusSupport,
@@ -28,12 +32,16 @@ import {
 const HELP = `pocket-tui: Pi Pocket in a terminal.
 
 Usage:
-  pocket-tui [--url URL] [--session ID] [--mouse | --no-mouse]
-  pocket-tui login [URL | INVITE-LINK]    Sign in to a server and save the sign-in.
+  pocket-tui [--url URL] [--session ID] [--mouse | --no-mouse] [--allow-insecure-http]
+  pocket-tui login [URL | INVITE-LINK] [--allow-insecure-http]
+                                          Sign in to a server and save the sign-in.
   pocket-tui logout [--url URL]           Forget the saved sign-in.
 
 The server is --url, else PI_POCKET_URL, else the server of the last login.
-The token is PI_POCKET_TOKEN, else the one that login saved (${credentialsFile()}).
+The token is PI_POCKET_TOKEN (bound to PI_POCKET_URL), else the one that login saved (${credentialsFile()}).
+
+HTTPS is required for non-loopback servers by default. Pass --allow-insecure-http (or set
+PI_POCKET_ALLOW_INSECURE_HTTP=1) only on a trusted private network or tunnel.
 
 Mouse wheel scrolling is off by default so native text selection works in Rex
 (desktop and iPhone). Pass --mouse or set POCKET_TUI_MOUSE=1 to enable it.
@@ -45,26 +53,90 @@ Ctrl+L picks model/thinking, Ctrl+N starts a session, Ctrl+O opens the picker,
 /** This program's script, as a real path: the resume command runs it again. */
 const SCRIPT = realpathSync(fileURLToPath(new URL("../../bin/pocket-tui.js", import.meta.url)));
 
+/** Redact any accidental credential tokens or query strings from diagnostic text and strip terminal escapes. */
+function safeDiagnostic(message: string): string {
+    return sanitizeLine(message)
+        .replace(/([?&]token=)[^&\s]+/gi, "$1<redacted>")
+        .replace(/(Bearer\s+)\S+/gi, "$1<redacted>");
+}
+
 function fail(message: string): never {
-    process.stderr.write(`pocket-tui: ${message}\n`);
+    process.stderr.write(`pocket-tui: ${safeDiagnostic(message)}\n`);
     process.exit(1);
 }
 
-/** A server address as a base URL, or a failure that says why it is not one. */
-function serverUrl(text: string): string {
+/** Whether `hostname` is a loopback address (`localhost`, `*.localhost`, `127.0.0.0/8`, or `::1`). */
+export function isLoopbackHost(hostname: string): boolean {
+    const lower = hostname.toLowerCase();
+
+    if (
+        lower === "localhost" ||
+        lower.endsWith(".localhost") ||
+        lower === "::1" ||
+        lower === "[::1]"
+    ) {
+        return true;
+    }
+
+    const v4 = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+
+    return v4 !== null && Number(v4[1]) <= 255 && Number(v4[2]) <= 255 && Number(v4[3]) <= 255;
+}
+
+/**
+ * Parse and validate a server address without ever echoing raw argv input in errors.
+ * Requires HTTPS for non-loopback hosts unless `allowInsecureHttp` is true.
+ */
+function serverUrl(
+    text: string,
+    options: { allowInsecureHttp?: boolean; allowAnyHttp?: boolean } = {},
+): string {
     let url: URL;
 
     try {
         url = new URL(text);
     } catch {
-        fail(`${text} is not an address. Give one such as http://127.0.0.1:8080`);
+        fail(
+            "Invalid server address. Give an https:// or loopback http:// URL (e.g. http://127.0.0.1:8080).",
+        );
     }
 
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-        fail(`${text} is not an http or https address.`);
+        fail("Server address must use https:// or http://.");
+    }
+
+    if (
+        url.protocol === "http:" &&
+        options.allowAnyHttp !== true &&
+        options.allowInsecureHttp !== true &&
+        !isLoopbackHost(url.hostname)
+    ) {
+        fail(
+            `Refusing plain http:// for non-loopback host (${url.host}). Use https://, or pass --allow-insecure-http (or PI_POCKET_ALLOW_INSECURE_HTTP=1) on a trusted private network.`,
+        );
     }
 
     return url.origin;
+}
+
+/** Whether a positional argument looks like it carries a reusable sign-in token or credentials. */
+function carriesCredentials(raw: string): boolean {
+    if (/[?&#]token=/i.test(raw)) {
+        return true;
+    }
+
+    try {
+        const parsed = new URL(raw);
+
+        return (
+            tokenOfLoginLink(parsed) !== undefined ||
+            parsed.searchParams.has("token") ||
+            parsed.username !== "" ||
+            parsed.password !== ""
+        );
+    } catch {
+        return false;
+    }
 }
 
 /** Read one line from the terminal. With `hidden`, what is typed does not show: a link or a token is a secret. */
@@ -151,7 +223,13 @@ function ask(question: string, hidden: boolean): Promise<string> {
 }
 
 /** Sign in: from an invite link, a sign-in link, or an address and a token typed with nothing shown. */
-async function login(given: string | undefined): Promise<void> {
+async function login(given: string | undefined, allowInsecureHttp: boolean): Promise<void> {
+    if (given !== undefined && carriesCredentials(given)) {
+        fail(
+            "Do not pass a sign-in link or token on the command line (it can stay in shell history). Run `pocket-tui login` and paste it at the hidden prompt.",
+        );
+    }
+
     const text =
         given ??
         (await ask(
@@ -168,10 +246,10 @@ async function login(given: string | undefined): Promise<void> {
     try {
         link = new URL(text);
     } catch {
-        fail("That is not a link.");
+        fail("That is not a valid link.");
     }
 
-    const base = serverUrl(link.origin);
+    const base = serverUrl(link.origin, { allowInsecureHttp });
     let token = tokenOfLoginLink(link);
 
     if (token === undefined && /^\/join\//.test(link.pathname)) {
@@ -202,8 +280,11 @@ async function login(given: string | undefined): Promise<void> {
     }
 
     saveToken(base, token);
+    const displayName = sanitizeLine(me.user?.name ?? "?");
+    const displayRole = sanitizeLine(me.user?.role ?? "?");
+
     process.stderr.write(
-        `Signed in to ${base} as ${me.user?.name ?? "?"} (${me.user?.role ?? "?"}). Saved in ${credentialsFile()}.\n`,
+        `Signed in to ${base} as ${displayName} (${displayRole}). Saved in ${credentialsFile()}.\n`,
     );
 }
 
@@ -211,21 +292,45 @@ async function run(
     url: string | undefined,
     session: number | undefined,
     mouse: boolean,
+    allowInsecureHttp: boolean,
 ): Promise<void> {
+    const envUrlRaw = bootstrapSecrets.pocketUrl;
+    const envToken = bootstrapSecrets.pocketToken;
     const base = serverUrl(
-        url ??
-            process.env.PI_POCKET_URL ??
-            lastServer() ??
-            fail("No server: give --url, or run pocket-tui login."),
+        url ?? envUrlRaw ?? lastServer() ?? fail("No server: give --url, or run pocket-tui login."),
+        { allowInsecureHttp },
     );
-    const token = process.env.PI_POCKET_TOKEN || savedToken(base);
 
-    if (token === undefined || token === "") {
-        fail(`No sign-in for ${base}: run pocket-tui login, or set PI_POCKET_TOKEN.`);
+    let token: string | undefined;
+
+    if (envToken !== undefined) {
+        // Bind PI_POCKET_TOKEN strictly to PI_POCKET_URL so a shell token never leaks to another --url.
+        if (envUrlRaw === undefined) {
+            fail(
+                "PI_POCKET_TOKEN requires PI_POCKET_URL to bind the token to its intended server. Set PI_POCKET_URL or unset PI_POCKET_TOKEN.",
+            );
+        }
+
+        const boundOrigin = serverUrl(envUrlRaw, { allowInsecureHttp });
+
+        if (boundOrigin !== base) {
+            fail(
+                `PI_POCKET_TOKEN is bound to ${boundOrigin}, which does not match --url (${base}). Unset PI_POCKET_TOKEN or use the matching server.`,
+            );
+        }
+
+        token = envToken;
+    } else {
+        token = savedToken(base);
     }
 
-    // Taken out of the environment at once: nothing this program starts (a browser) gets it.
-    const resumeToken = takeResumeToken();
+    if (token === undefined || token === "") {
+        fail(
+            `No sign-in for ${base}: run pocket-tui login, or set PI_POCKET_URL and PI_POCKET_TOKEN.`,
+        );
+    }
+
+    const resumeToken = bootstrapSecrets.resumeToken;
     const write = (bytes: string) => process.stdout.write(bytes);
     const status = new StatusOutput(write, await detectStatusSupport());
 
@@ -280,16 +385,34 @@ async function run(
 }
 
 async function main(): Promise<void> {
-    const { values, positionals } = parseArgs({
-        allowPositionals: true,
-        options: {
-            url: { type: "string" },
-            session: { type: "string", short: "s" },
-            mouse: { type: "boolean" },
-            "no-mouse": { type: "boolean" },
-            help: { type: "boolean", short: "h" },
-        },
-    });
+    let parsed: ReturnType<typeof parseArgs>;
+
+    try {
+        parsed = parseArgs({
+            allowPositionals: true,
+            options: {
+                url: { type: "string" },
+                session: { type: "string", short: "s" },
+                mouse: { type: "boolean" },
+                "no-mouse": { type: "boolean" },
+                "allow-insecure-http": { type: "boolean" },
+                help: { type: "boolean", short: "h" },
+            },
+        });
+    } catch {
+        // Never echo arbitrary argv tokens (which may contain pasted credential links).
+        fail("Invalid arguments. See pocket-tui --help.");
+    }
+
+    const values = parsed.values as {
+        url?: string;
+        session?: string;
+        mouse?: boolean;
+        "no-mouse"?: boolean;
+        "allow-insecure-http"?: boolean;
+        help?: boolean;
+    };
+    const positionals = parsed.positionals;
 
     if (values.help === true) {
         process.stdout.write(`${HELP}\n`);
@@ -297,23 +420,28 @@ async function main(): Promise<void> {
         return;
     }
 
+    const envAllowHttp = process.env.PI_POCKET_ALLOW_INSECURE_HTTP;
+    const allowInsecureHttp =
+        values["allow-insecure-http"] === true || envAllowHttp === "1" || envAllowHttp === "true";
+
     const [command, argument, ...rest] = positionals;
 
     if (rest.length > 0) {
-        fail(`Too many arguments. See pocket-tui --help.`);
+        fail("Too many arguments. See pocket-tui --help.");
     }
 
     if (command === "login") {
-        return login(argument);
+        return login(argument, allowInsecureHttp);
     }
 
     if (command === "logout") {
         const base = serverUrl(
             values.url ??
                 argument ??
-                process.env.PI_POCKET_URL ??
+                bootstrapSecrets.pocketUrl ??
                 lastServer() ??
                 fail("No server to forget."),
+            { allowAnyHttp: true },
         );
 
         process.stderr.write(
@@ -326,7 +454,8 @@ async function main(): Promise<void> {
     }
 
     if (command !== undefined) {
-        fail(`Unknown command ${command}. See pocket-tui --help.`);
+        // Never echo unknown positional commands (a user may have pasted a sign-in link as an argument).
+        fail("Unknown command. See pocket-tui --help.");
     }
 
     let session: number | undefined;
@@ -335,7 +464,7 @@ async function main(): Promise<void> {
         session = Number(values.session.replace(/^#/, ""));
 
         if (!Number.isSafeInteger(session) || session <= 0) {
-            fail(`${values.session} is not a session number.`);
+            fail("Invalid --session value. Give a positive session number.");
         }
     }
 
@@ -347,7 +476,7 @@ async function main(): Promise<void> {
               ? true
               : envMouse === "1" || envMouse === "true";
 
-    await run(values.url, session, mouse);
+    await run(values.url, session, mouse, allowInsecureHttp);
 }
 
 await main().catch((error: unknown) => fail((error as Error).message));

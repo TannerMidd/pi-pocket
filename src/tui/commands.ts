@@ -167,8 +167,8 @@ export function parseSlashCommand(
 }
 
 /**
- * Parse `!command` (share output with Pi: `context: true`) or `!!command` (private to people: `context: false`).
- * Returns null if `text` does not start with `!`.
+ * Parse `!command` (share output with Pi: `context: true`) or `!!command` (visible to people, not sent to Pi:
+ * `context: false`). Returns null if `text` does not start with `!`.
  */
 export function parseShellCommand(text: string): { command: string; context: boolean } | null {
     const trimmed = text.trim();

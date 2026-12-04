@@ -1,19 +1,23 @@
 /**
- * The message composer: multi-line `Editor` (Enter sends; Shift+Enter, Alt+Enter, Ctrl+J, or `\`+Enter adds a line),
- * send-mode strip while Pi runs (steer / followUp / interrupt), queued/held message strip, attachment chips, `/` + `@`
- * autocomplete, and history recall.
+ * The message composer: per-session multi-line `Editor` (isolating text, undo stack, ↑ history, attachment chips,
+ * and pending-send lock across sessions for findings 5 and 7), send-mode strip while Pi runs (steer / followUp /
+ * interrupt), queued/held message strip, attachment chips, and `/` + `@` autocomplete.
  */
 import {
     type AutocompleteProvider,
     type Component,
     Editor,
+    type Focusable,
     KeybindingsManager,
     setKeybindings,
     TUI_KEYBINDINGS,
     type TUI,
+    type TuiMouseEvent,
+    type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import type { UploadedAttachment } from "./client.ts";
 import { wrapIndented } from "./format.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
 
@@ -71,12 +75,17 @@ export function formatComposerChips(options: {
     attachments: readonly UploadedAttachment[];
     busy: boolean;
     sendMode: SendMode;
+    sending?: boolean;
 }): string[] {
     const lines: string[] = [];
 
+    if (options.sending === true) {
+        lines.push(`  ${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`);
+    }
+
     if (options.attachments.length > 0) {
         const chips = options.attachments
-            .map((file) => theme.chip(`📎 ${file.name}`, "cyan"))
+            .map((file) => theme.chip(`📎 ${sanitizeLine(file.name)}`, "cyan"))
             .join(" ");
 
         lines.push(`  ${chips} ${theme.faint("(Ctrl+K remove)")}`);
@@ -104,93 +113,376 @@ export function formatComposerChips(options: {
     return lines;
 }
 
+interface SessionDraftSlot {
+    editor: Editor;
+    attachments: UploadedAttachment[];
+    sendMode: SendMode;
+    sending: boolean;
+    revision: number;
+    seededHistory: boolean;
+}
+
+/** Stable `Component & Focusable` facade forwarding to whichever session's `Editor` is currently active. */
+export class EditorSlot implements Component, Focusable {
+    #focused = false;
+    #current: Editor;
+    onChange?: (text: string) => void;
+
+    constructor(initial: Editor) {
+        this.#current = initial;
+    }
+
+    get current(): Editor {
+        return this.#current;
+    }
+
+    get focused(): boolean {
+        return this.#focused;
+    }
+
+    set focused(value: boolean) {
+        this.#focused = value;
+        this.#current.focused = value;
+    }
+
+    get capturesViewportInput(): boolean {
+        return this.#current.capturesViewportInput;
+    }
+
+    switchTo(next: Editor): void {
+        if (this.#current === next) {
+            return;
+        }
+
+        this.#current.focused = false;
+        this.#current = next;
+        this.#current.focused = this.#focused;
+    }
+
+    render(width: number): readonly string[] {
+        return this.#current.render(width);
+    }
+
+    handleInput(data: string): void {
+        this.#current.handleInput(data);
+    }
+
+    handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+        return this.#current.handleMouse(event);
+    }
+
+    invalidate(): void {
+        this.#current.invalidate();
+    }
+}
+
+const DEFAULT_DRAFT_KEY = "__default__";
+
 export class Composer {
-    readonly editor: Editor;
+    readonly editor: EditorSlot;
     readonly queue = new IndentedStrip();
     readonly chips = new IndentedStrip();
-    #attachments: UploadedAttachment[] = [];
-    #sendMode: SendMode = "steer";
+    readonly #tui: TUI;
+    readonly #onSubmit: (text: string) => void;
+    readonly #slots = new Map<string, SessionDraftSlot>();
+    #autocompleteProvider: AutocompleteProvider | undefined;
+    #activeKey = DEFAULT_DRAFT_KEY;
     #busy = false;
-    #seededSession: number | undefined;
+    #suppressRevision = false;
 
     constructor(tui: TUI, onSubmit: (text: string) => void) {
         configureEditorKeybindings();
-        this.editor = new Editor(tui, {
+        this.#tui = tui;
+        this.#onSubmit = onSubmit;
+        const initial = this.#getOrCreateSlot(DEFAULT_DRAFT_KEY);
+
+        this.editor = new EditorSlot(initial.editor);
+    }
+
+    #getOrCreateSlot(key: string): SessionDraftSlot {
+        let slot = this.#slots.get(key);
+
+        if (slot !== undefined) {
+            return slot;
+        }
+
+        const editor = new Editor(this.#tui, {
             borderColor: theme.faint,
             selectList: theme.select,
         });
-        this.editor.onSubmit = onSubmit;
+
+        if (this.#autocompleteProvider !== undefined) {
+            editor.setAutocompleteProvider(this.#autocompleteProvider);
+        }
+
+        slot = {
+            editor,
+            attachments: [],
+            sendMode: "steer",
+            sending: false,
+            revision: 0,
+            seededHistory: false,
+        };
+
+        const capturedSlot = slot;
+
+        editor.onSubmit = (text) => this.#onSubmit(text);
+
+        editor.onChange = (text) => {
+            if (!this.#suppressRevision) {
+                capturedSlot.revision++;
+            }
+
+            if (key === this.#activeKey) {
+                this.editor.onChange?.(text);
+            }
+        };
+
+        this.#slots.set(key, slot);
+
+        return slot;
+    }
+
+    get #active(): SessionDraftSlot {
+        return this.#getOrCreateSlot(this.#activeKey);
+    }
+
+    get activeKey(): string {
+        return this.#activeKey;
+    }
+
+    /** Switch composer state (editor, undo stack, ↑ history, chips, and send lock) to `key`. */
+    selectSession(key: string): void {
+        if (this.#activeKey === key) {
+            return;
+        }
+
+        this.#activeKey = key;
+        const slot = this.#getOrCreateSlot(key);
+
+        this.editor.switchTo(slot.editor);
+        this.#refreshChips();
+    }
+
+    /**
+     * If a session opened before `hello` provided the person's id, re-key its temporary slot so edits aren't lost
+     * when the person id arrives.
+     */
+    rekeySession(oldKey: string, newKey: string): void {
+        if (oldKey === newKey) {
+            return;
+        }
+
+        const existingOld = this.#slots.get(oldKey);
+
+        if (existingOld === undefined || this.#slots.has(newKey)) {
+            if (this.#activeKey === oldKey) {
+                this.selectSession(newKey);
+            }
+
+            return;
+        }
+
+        this.#slots.delete(oldKey);
+        this.#slots.set(newKey, existingOld);
+
+        if (this.#activeKey === oldKey) {
+            this.#activeKey = newKey;
+        }
     }
 
     setAutocompleteProvider(provider: AutocompleteProvider): void {
-        this.editor.setAutocompleteProvider(provider);
+        this.#autocompleteProvider = provider;
+
+        for (const slot of this.#slots.values()) {
+            slot.editor.setAutocompleteProvider(provider);
+        }
     }
 
     get sendMode(): SendMode {
-        return this.#sendMode;
+        return this.#active.sendMode;
     }
 
     cycleSendMode(): SendMode {
-        const next = SEND_MODES[(SEND_MODES.indexOf(this.#sendMode) + 1) % SEND_MODES.length]!;
+        const slot = this.#active;
+        const next = SEND_MODES[(SEND_MODES.indexOf(slot.sendMode) + 1) % SEND_MODES.length]!;
 
-        this.#sendMode = next;
+        slot.sendMode = next;
         this.#refreshChips();
 
         return next;
     }
 
     setBusy(busy: boolean): void {
-        if (!busy && this.#sendMode === "interrupt") {
+        const slot = this.#active;
+
+        if (!busy && slot.sendMode === "interrupt") {
             // Interrupt is only for the active run; return to steer when idle (as in web/composer.js).
-            this.#sendMode = "steer";
+            slot.sendMode = "steer";
         }
 
         this.#busy = busy;
         this.#refreshChips();
     }
 
+    draftRevision(key: string = this.#activeKey): number {
+        return this.#getOrCreateSlot(key).revision;
+    }
+
+    isSending(key: string = this.#activeKey): boolean {
+        return this.#getOrCreateSlot(key).sending;
+    }
+
+    /** Lock or unlock submission for a specific session (finding 7: rejects Enter before Editor clears text). */
+    setSending(key: string, sending: boolean): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        slot.sending = sending;
+        slot.editor.disableSubmit = sending;
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
+    }
+
     get attachments(): readonly UploadedAttachment[] {
-        return this.#attachments;
+        return this.#active.attachments;
     }
 
     addAttachment(attachment: UploadedAttachment): void {
-        this.#attachments = [...this.#attachments, attachment];
-        this.#refreshChips();
+        this.addAttachmentFor(this.#activeKey, attachment);
     }
 
-    setAttachments(attachments: readonly UploadedAttachment[]): void {
-        this.#attachments = [...attachments];
-        this.#refreshChips();
+    /** Attach a file specifically to session `key` (finding 5: late uploads never leak to another session). */
+    addAttachmentFor(key: string, attachment: UploadedAttachment): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        slot.attachments = [...slot.attachments, attachment];
+        slot.revision++;
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
+    }
+
+    setAttachments(
+        attachments: readonly UploadedAttachment[],
+        key: string = this.#activeKey,
+    ): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        slot.attachments = [...attachments];
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
     }
 
     removeLastAttachment(): UploadedAttachment | undefined {
-        if (this.#attachments.length === 0) {
+        const slot = this.#active;
+
+        if (slot.attachments.length === 0) {
             return undefined;
         }
 
-        const removed = this.#attachments.at(-1);
+        const removed = slot.attachments.at(-1);
 
-        this.#attachments = this.#attachments.slice(0, -1);
+        slot.attachments = slot.attachments.slice(0, -1);
+        slot.revision++;
         this.#refreshChips();
 
         return removed;
     }
 
-    clearAttachments(): void {
-        if (this.#attachments.length === 0) {
+    clearAttachments(key: string = this.#activeKey): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        if (slot.attachments.length === 0) {
             return;
         }
 
-        this.#attachments = [];
-        this.#refreshChips();
+        slot.attachments = [];
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
+    }
+
+    /**
+     * Recover text and/or attachments into the originating session `key` without overwriting newer typing (finding 5).
+     * When `replaceAttachments` is true (e.g. queued/held edit), binds to the edit's complete attachment list when the
+     * draft has not been modified since `expectedRevision`, or merges when newer attachments were added.
+     */
+    recoverDraft(
+        key: string,
+        recovered: {
+            text?: string;
+            attachments?: readonly UploadedAttachment[];
+            replaceAttachments?: boolean;
+        },
+        expectedRevision?: number,
+    ): void {
+        const slot = this.#getOrCreateSlot(key);
+        const unchanged = expectedRevision !== undefined && slot.revision === expectedRevision;
+        const currentText = slot.editor.getText();
+
+        if (recovered.text !== undefined) {
+            let nextText: string;
+
+            if (currentText.trim() === "" || unchanged) {
+                nextText = recovered.text;
+            } else if (recovered.text.trim() === "") {
+                nextText = currentText;
+            } else {
+                nextText = `${recovered.text}\n\n${currentText}`;
+            }
+
+            this.#suppressRevision = true;
+
+            try {
+                slot.editor.setText(nextText);
+            } finally {
+                this.#suppressRevision = false;
+            }
+        }
+
+        if (recovered.attachments !== undefined) {
+            if (
+                recovered.replaceAttachments === true &&
+                (unchanged || slot.attachments.length === 0)
+            ) {
+                slot.attachments = [...recovered.attachments];
+            } else {
+                const seen = new Set(slot.attachments.map((file) => `${file.id}\0${file.path}`));
+                const merged = [
+                    ...recovered.attachments.filter((f) => !seen.has(`${f.id}\0${f.path}`)),
+                    ...slot.attachments,
+                ];
+
+                slot.attachments = merged;
+            }
+        }
+
+        if (key === this.#activeKey) {
+            this.#refreshChips();
+        }
     }
 
     #refreshChips(): void {
+        const slot = this.#active;
         const items: IndentedStrip["items"] = [];
 
-        if (this.#attachments.length > 0) {
-            const chips = this.#attachments
-                .map((file) => theme.chip(`📎 ${file.name}`, "cyan"))
+        if (slot.sending) {
+            items.push({
+                firstPrefix: "  ",
+                contPrefix: "  ",
+                text: `${theme.warning("Sending…")} ${theme.faint("(draft stays editable)")}`,
+            });
+        }
+
+        if (slot.attachments.length > 0) {
+            const chips = slot.attachments
+                .map((file) => theme.chip(`📎 ${sanitizeLine(file.name)}`, "cyan"))
                 .join(" ");
 
             items.push({
@@ -202,15 +494,15 @@ export class Composer {
 
         if (this.#busy) {
             const label =
-                this.#sendMode === "steer"
+                slot.sendMode === "steer"
                     ? theme.warning("steer")
-                    : this.#sendMode === "followUp"
+                    : slot.sendMode === "followUp"
                       ? theme.accent("queue")
                       : theme.danger("interrupt");
             const hint =
-                this.#sendMode === "steer"
+                slot.sendMode === "steer"
                     ? "after current tool"
-                    : this.#sendMode === "followUp"
+                    : slot.sendMode === "followUp"
                       ? "after Pi finishes"
                       : "stop now, then send";
 
@@ -236,12 +528,12 @@ export class Composer {
                     ? theme.warning("steer")
                     : item.mode === "followUp"
                       ? theme.accent("queue")
-                      : theme.muted(item.mode ?? "queued");
+                      : theme.muted(sanitizeLine(item.mode ?? "queued"));
             const raw =
                 item.label !== undefined
                     ? `${item.label}${item.summary ? ` · ${item.summary}` : ""}`
                     : (item.text ?? "").split("\n")[0]!;
-            const text = stripSenderPrefix(raw);
+            const text = sanitizeLine(stripSenderPrefix(raw));
 
             items.push({
                 firstPrefix: `  ${theme.faint("↳")} `,
@@ -251,7 +543,7 @@ export class Composer {
         }
 
         for (const item of held) {
-            const text = stripSenderPrefix(item.text.split("\n")[0] ?? "");
+            const text = sanitizeLine(stripSenderPrefix(item.text.split("\n")[0] ?? ""));
 
             items.push({
                 firstPrefix: `  ${theme.faint("↳")} `,
@@ -268,40 +560,45 @@ export class Composer {
     }
 
     /** Seed ↑ history once per session from the person's earlier messages in that session. */
-    seedHistory(sessionId: number, messages: readonly string[]): void {
-        if (this.#seededSession === sessionId) {
+    seedHistory(key: string, messages: readonly string[]): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        if (slot.seededHistory) {
             return;
         }
 
-        this.#seededSession = sessionId;
+        slot.seededHistory = true;
 
         for (const text of messages) {
             const trimmed = text.trim();
 
             if (trimmed !== "" && trimmed.length <= 20_000) {
-                this.editor.addToHistory(trimmed);
+                slot.editor.addToHistory(trimmed);
             }
         }
     }
 
-    resetSession(): void {
-        this.#seededSession = undefined;
-        this.clearAttachments();
+    getText(key: string = this.#activeKey): string {
+        return this.#getOrCreateSlot(key).editor.getText();
     }
 
-    getText(): string {
-        return this.editor.getText();
+    setText(text: string, key: string = this.#activeKey): void {
+        const slot = this.#getOrCreateSlot(key);
+
+        this.#suppressRevision = true;
+
+        try {
+            slot.editor.setText(text);
+        } finally {
+            this.#suppressRevision = false;
+        }
     }
 
-    setText(text: string): void {
-        this.editor.setText(text);
-    }
-
-    addToHistory(text: string): void {
-        this.editor.addToHistory(text);
+    addToHistory(text: string, key: string = this.#activeKey): void {
+        this.#getOrCreateSlot(key).editor.addToHistory(text);
     }
 
     isShowingAutocomplete(): boolean {
-        return this.editor.isShowingAutocomplete();
+        return this.#active.editor.isShowingAutocomplete();
     }
 }

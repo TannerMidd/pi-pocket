@@ -11,6 +11,7 @@ import {
 import type { BackgroundTask, PocketTransport } from "./client.ts";
 import { formatDuration, spread, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
+import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import { theme } from "./theme.ts";
 
 export class BackgroundOverlay implements Component, Focusable {
@@ -141,7 +142,7 @@ export class BackgroundOverlay implements Component, Focusable {
         if (this.#error !== undefined) {
             return frameBox(
                 "Background tasks",
-                [theme.danger(this.#error)],
+                [theme.danger(sanitizeLine(this.#error))],
                 width,
                 "r retry · Esc close",
             );
@@ -174,15 +175,15 @@ export class BackgroundOverlay implements Component, Focusable {
                 ? theme.warning("running")
                 : task.code !== null && task.code !== 0
                   ? theme.danger(`exit ${task.code}`)
-                  : theme.muted(task.outcome ?? task.status);
-            const cmd = task.command.replace(/\s+/g, " ");
+                  : theme.muted(sanitizeLine(task.outcome ?? task.status));
+            const cmd = sanitizeLine(task.command.replace(/\s+/g, " "));
             const left = `${here ? theme.accent("›") : " "} ${mark} ${here ? theme.bold(cmd) : cmd}`;
             const right = `${state}${dur ? ` ${theme.faint(dur)}` : ""}`;
 
             body.push(spread(left, right, inner));
 
             if (this.#expandedId === task.id) {
-                const wrapped = this.#outputText
+                const wrapped = sanitizeMultiline(this.#outputText)
                     .split("\n")
                     .slice(-10)
                     .flatMap((line) => wrapTextWithAnsi(line, Math.max(10, inner - 6)));

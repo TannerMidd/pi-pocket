@@ -8,6 +8,7 @@ import { renderRow } from "./entries.ts";
 import { ago, spread, truncate } from "./format.ts";
 import { Live } from "./live.ts";
 import { frameBox } from "./overlays.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { type SubagentSummary, transcript } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -130,10 +131,11 @@ export class SubagentsOverlay implements Component, Focusable {
             const here = idx === this.#cursor;
             const st = subagentState(agent);
             const mark = styledSubagentState(st.kind, st.icon, theme);
-            const name = here ? theme.accent(theme.bold(agent.name)) : theme.bold(agent.name);
+            const safeName = sanitizeLine(agent.name);
+            const name = here ? theme.accent(theme.bold(safeName)) : theme.bold(safeName);
             const model =
                 agent.runsOn !== undefined && inner >= 46
-                    ? ` ${theme.faint(agent.runsOn.name)}`
+                    ? ` ${theme.faint(sanitizeLine(agent.runsOn.name))}`
                     : "";
             const stateLabel = styledSubagentState(st.kind, st.label, theme);
             const when =
@@ -150,11 +152,11 @@ export class SubagentsOverlay implements Component, Focusable {
             );
 
             if (agent.asked !== undefined && agent.asked.trim() !== "") {
-                const summary = agent.asked.replace(/\s+/g, " ").trim();
+                const summary = sanitizeLine(agent.asked.replace(/\s+/g, " ").trim());
 
                 body.push(truncate(`    ${theme.muted(summary)}`, inner));
             } else if (agent.error !== undefined && agent.error !== "") {
-                body.push(truncate(`    ${theme.danger(agent.error)}`, inner));
+                body.push(truncate(`    ${theme.danger(sanitizeLine(agent.error))}`, inner));
             }
         });
 
@@ -236,10 +238,10 @@ export class SubagentTranscriptOverlay implements Component, Focusable {
         const maxVisible = 20;
 
         if (view === undefined) {
-            const msg = this.#live.state.missing ?? "Loading subagent transcript…";
+            const msg = sanitizeLine(this.#live.state.missing ?? "Loading subagent transcript…");
 
             return frameBox(
-                `Subagent: ${this.#agent.name} (read-only)`,
+                `Subagent: ${sanitizeLine(this.#agent.name)} (read-only)`,
                 [theme.muted(msg)],
                 width,
                 "Esc back",

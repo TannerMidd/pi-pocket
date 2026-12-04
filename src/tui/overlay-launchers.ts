@@ -21,6 +21,7 @@ export interface OverlayHost {
     readonly live: Live;
     readonly overlays: OverlayManager;
     readonly composer: Composer;
+    draftKey(sessionId: number): string;
     focusComposer(): void;
     openSession(id: number): void;
     getTerminalRows(): number;
@@ -267,17 +268,26 @@ export class OverlayLaunchers {
     }
 
     async #editQueued(session: number, submissionId: number): Promise<void> {
+        const draftKey = this.#host.draftKey(session);
+        const revision = this.#host.composer.draftRevision(draftKey);
+
         try {
             const edited = await this.#host.live.client.editQueued(session, submissionId);
 
-            this.#host.composer.setText(edited.text);
+            this.#host.composer.recoverDraft(
+                draftKey,
+                {
+                    text: edited.text,
+                    attachments: edited.attachments ?? [],
+                    replaceAttachments: true,
+                },
+                revision,
+            );
 
-            if (edited.attachments !== undefined && edited.attachments.length > 0) {
-                this.#host.composer.setAttachments(edited.attachments);
+            if (this.#host.live.state.session === session) {
+                this.#host.focusComposer();
+                this.#host.flash("Moved queued message into composer.");
             }
-
-            this.#host.focusComposer();
-            this.#host.flash("Moved queued message into composer.");
         } catch (error) {
             this.#host.flash((error as Error).message);
         }
@@ -286,19 +296,26 @@ export class OverlayLaunchers {
     }
 
     async #editHeld(session: number, key: string): Promise<void> {
+        const draftKey = this.#host.draftKey(session);
+        const revision = this.#host.composer.draftRevision(draftKey);
+
         try {
             const edited = await this.#host.live.client.heldAction(session, "edit", key);
 
-            if (edited.text !== undefined) {
-                this.#host.composer.setText(edited.text);
-            }
+            this.#host.composer.recoverDraft(
+                draftKey,
+                {
+                    ...(edited.text === undefined ? {} : { text: edited.text }),
+                    attachments: edited.attachments ?? [],
+                    replaceAttachments: true,
+                },
+                revision,
+            );
 
-            if (edited.attachments !== undefined && edited.attachments.length > 0) {
-                this.#host.composer.setAttachments(edited.attachments);
+            if (this.#host.live.state.session === session) {
+                this.#host.focusComposer();
+                this.#host.flash("Moved held message into composer.");
             }
-
-            this.#host.focusComposer();
-            this.#host.flash("Moved held message into composer.");
         } catch (error) {
             this.#host.flash((error as Error).message);
         }
@@ -347,6 +364,7 @@ export class OverlayLaunchers {
             return;
         }
 
+        const draftKey = this.#host.draftKey(session);
         const cwd =
             this.#host.live.state.view?.agent?.cwd ??
             this.#host.live.state.view?.cwd ??
@@ -361,7 +379,7 @@ export class OverlayLaunchers {
                 bytes,
             );
 
-            this.#host.composer.addAttachment(uploaded);
+            this.#host.composer.addAttachmentFor(draftKey, uploaded);
             this.#host.flash(`Attached ${uploaded.name}.`);
         } catch (error) {
             this.#host.flash(`Could not attach file: ${(error as Error).message}`);

@@ -1,14 +1,24 @@
 /**
  * pocket-tui's sign-ins: one token for each server, in a file only its owner can read (mode 600), in a folder only its
  * owner can open (mode 700). `login` writes it; each run reads it when `PI_POCKET_TOKEN` is not set.
+ *
+ * On POSIX, both the destination directory and credentials file are verified for private ownership, private mode bits,
+ * and non-symlink status before reading or writing, and writes use an unpredictable temp file created exclusively with
+ * mode 0600 and atomically renamed into place. On Windows, POSIX mode bits do not apply; privacy relies on the user's
+ * `%USERPROFILE%` / `XDG_CONFIG_HOME` NTFS ACLs.
  */
+import { randomBytes } from "node:crypto";
 import {
-    chmodSync,
+    closeSync,
+    constants,
     existsSync,
+    fsyncSync,
+    lstatSync,
     mkdirSync,
+    openSync,
     readFileSync,
     renameSync,
-    statSync,
+    unlinkSync,
     writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -28,15 +38,67 @@ export function serverKey(url: string): string {
 
 type Saved = { servers: Record<string, { token: string; savedAt: number }>; last?: string };
 
+/** Verify that `dir` is a private, non-symlink directory owned by the current user (POSIX). */
+function verifyPrivateDir(dir: string): void {
+    const stat = lstatSync(dir);
+
+    if (stat.isSymbolicLink()) {
+        throw new Error(`Refusing to use symlinked credentials directory: ${dir}`);
+    }
+
+    if (!stat.isDirectory()) {
+        throw new Error(`Credentials directory path is not a directory: ${dir}`);
+    }
+
+    if (process.platform === "win32") {
+        return;
+    }
+
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+        throw new Error(`Credentials directory ${dir} is not owned by the current user.`);
+    }
+
+    if ((stat.mode & 0o077) !== 0) {
+        throw new Error(
+            `Credentials directory ${dir} is accessible by group or others. Run: chmod 700 ${dir}`,
+        );
+    }
+}
+
+/** Verify that an existing credentials file is a private, non-symlink regular file owned by the current user (POSIX). */
+function verifyPrivateFile(file: string): void {
+    const stat = lstatSync(file);
+
+    if (stat.isSymbolicLink()) {
+        throw new Error(`Refusing to use symlinked credentials file: ${file}`);
+    }
+
+    if (!stat.isFile()) {
+        throw new Error(`Credentials path is not a regular file: ${file}`);
+    }
+
+    if (process.platform === "win32") {
+        return;
+    }
+
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+        throw new Error(`Credentials file ${file} is not owned by the current user.`);
+    }
+
+    if ((stat.mode & 0o077) !== 0) {
+        throw new Error(`${file} can be read by others. Run: chmod 600 ${file}`);
+    }
+}
+
 function read(file: string): Saved {
+    const dir = dirname(file);
+
     if (!existsSync(file)) {
         return { servers: {} };
     }
 
-    // Anyone else who can read it has the sign-in: refuse to use it until that is fixed.
-    if (process.platform !== "win32" && (statSync(file).mode & 0o077) !== 0) {
-        throw new Error(`${file} can be read by others. Run: chmod 600 ${file}`);
-    }
+    verifyPrivateDir(dir);
+    verifyPrivateFile(file);
 
     const data = JSON.parse(readFileSync(file, "utf8")) as Partial<Saved>;
 
@@ -44,13 +106,56 @@ function read(file: string): Saved {
 }
 
 function write(file: string, data: Saved): void {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const temporary = `${file}.${process.pid}.tmp`;
+    const dir = dirname(file);
 
-    // Made with mode 600 from the start, so the token is never in a file others can read, even for a moment.
-    writeFileSync(temporary, `${JSON.stringify(data, null, 4)}\n`, { mode: 0o600 });
-    chmodSync(temporary, 0o600);
-    renameSync(temporary, file);
+    if (!existsSync(dir)) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+
+    verifyPrivateDir(dir);
+
+    if (existsSync(file)) {
+        verifyPrivateFile(file);
+    }
+
+    const temporary = join(
+        dir,
+        `.credentials.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+    );
+    const payload = `${JSON.stringify(data, null, 4)}\n`;
+    const flags =
+        constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+    let fd: number | undefined;
+
+    try {
+        // Exclusive creation with mode 0600 guarantees the secret is never written into a pre-existing or shared file.
+        fd = openSync(temporary, flags, 0o600);
+        writeFileSync(fd, payload, "utf8");
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = undefined;
+        renameSync(temporary, file);
+    } catch (error) {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close.
+            }
+        }
+
+        try {
+            unlinkSync(temporary);
+        } catch {
+            // Best-effort temp cleanup.
+        }
+
+        throw error;
+    }
 }
 
 /** The token saved for `url`, if any. */
@@ -65,6 +170,12 @@ export function lastServer(file = credentialsFile()): string | undefined {
 
 /** Save `token` for `url`, which becomes the server a run uses when none is named. */
 export function saveToken(url: string, token: string, file = credentialsFile()): void {
+    const dir = dirname(file);
+
+    if (existsSync(dir)) {
+        verifyPrivateDir(dir);
+    }
+
     const data = read(file);
     const key = serverKey(url);
 

@@ -2,10 +2,11 @@
  * Status strip (session telemetry: spinner/run state, model, thinking, context %, cost, people, queued) and compact
  * context-aware key footer (reads from `keys.ts`).
  */
-import { type Component, hyperlink, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
 import { footerHints, type KeyContext } from "./keys.ts";
 import type { LiveState } from "./live.ts";
+import { safeHyperlink, sanitizeLine } from "./sanitize.ts";
 import { sessionLink } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -33,7 +34,9 @@ export function formatStatusStrip(
         }
 
         if (state.connection === "closed") {
-            return ` ${t.danger(`● offline${state.error ? ` · ${state.error}` : ""}`)}`;
+            const err = state.error ? ` · ${sanitizeLine(state.error)}` : "";
+
+            return ` ${t.danger(`● offline${err}`)}`;
         }
 
         if (state.missing !== undefined) {
@@ -57,12 +60,12 @@ export function formatStatusStrip(
                 : t.magenta("? question waiting"),
         );
     } else if (view.live.limit !== undefined) {
-        segments.push(t.warning(`◐ ${view.live.limit.provider} limit`));
+        segments.push(t.warning(`◐ ${sanitizeLine(view.live.limit.provider)} limit`));
     } else if (view.live.generation?.retry !== undefined) {
         segments.push(t.danger(`${spinnerFrame(options.tick)} retrying`));
     } else if (view.live.busy) {
         const running = (view.live.tools ?? []).find((slot) => slot.status !== "done");
-        const verb = running === undefined ? "working" : running.name;
+        const verb = running === undefined ? "working" : sanitizeLine(running.name);
 
         segments.push(t.accent(`${spinnerFrame(options.tick)} ${verb}`));
     } else {
@@ -81,10 +84,10 @@ export function formatStatusStrip(
             view.agent?.reasoning === true &&
             view.agent.thinkingLevel !== "" &&
             view.agent.thinkingLevel !== "off"
-                ? ` ${t.magenta(view.agent.thinkingLevel)}`
+                ? ` ${t.magenta(sanitizeLine(view.agent.thinkingLevel))}`
                 : "";
 
-        segments.push(`${t.muted(shortModelName(modelRaw))}${thinking}`);
+        segments.push(`${t.muted(shortModelName(sanitizeLine(modelRaw)))}${thinking}`);
     }
 
     // 3. Context %.
@@ -124,7 +127,7 @@ export function formatStatusStrip(
     const peopleCount = options.peopleCount ?? view.viewers.length;
 
     if (options.typingText !== undefined && options.typingText !== "") {
-        segments.push(t.muted(options.typingText));
+        segments.push(t.muted(sanitizeLine(options.typingText)));
     } else if (peopleCount > 1) {
         segments.push(t.muted(`${peopleCount} here`));
     }
@@ -162,10 +165,9 @@ export function formatFooter(
     },
 ): string {
     const t = options.activeTheme ?? theme;
+    const cleanWebUrl = options.webUrl === undefined ? "" : sanitizeLine(options.webUrl);
     const webLink =
-        options.webUrl === undefined || options.webUrl === ""
-            ? ""
-            : t.muted(`web: ${hyperlink(options.webUrl, options.webUrl)}`);
+        cleanWebUrl === "" ? "" : t.muted(`web: ${safeHyperlink(cleanWebUrl, cleanWebUrl)}`);
     const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
     const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
     const hints = footerHints(context, {

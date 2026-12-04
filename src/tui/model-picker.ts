@@ -14,6 +14,7 @@ import {
 import { formatTokens, spread, truncate } from "./format.ts";
 import type { ModelSummary } from "./live.ts";
 import { frameBox } from "./overlays.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import { theme } from "./theme.ts";
 
 export interface ModelGroup {
@@ -263,7 +264,7 @@ export class ModelPickerOverlay implements Component, Focusable {
         } else {
             for (const row of rows.slice(this.#top, this.#top + maxRows)) {
                 if (row.kind === "provider") {
-                    body.push(theme.cyan(theme.bold(row.provider)));
+                    body.push(theme.cyan(theme.bold(sanitizeLine(row.provider))));
                     continue;
                 }
 
@@ -275,7 +276,8 @@ export class ModelPickerOverlay implements Component, Focusable {
                     model.id === this.#currentModel.modelId;
                 const check = isCurrent ? theme.success("✓") : " ";
                 const warn = model.signIn ? ` ${theme.warning("(sign-in)")}` : "";
-                const label = here ? theme.accent(theme.bold(model.name)) : model.name;
+                const safeName = sanitizeLine(model.name);
+                const label = here ? theme.accent(theme.bold(safeName)) : safeName;
                 const left = `${here ? theme.accent("›") : " "} ${check} ${label}${warn}`;
                 const right =
                     inner >= 44 && model.contextWindow > 0

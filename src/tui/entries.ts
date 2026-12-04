@@ -3,7 +3,7 @@
  * (with syntax-highlighted code blocks), foldable thinking rows, compact expandable tool calls with spinner and
  * duration, quiet timestamps, notices, errors, and web link-outs.
  */
-import { hyperlink, Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Markdown, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
     formatDuration,
     formatTime,
@@ -13,6 +13,7 @@ import {
     truncate,
     wrapIndented,
 } from "./format.ts";
+import { filterOsc8Links, safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { CallState, Row } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -71,13 +72,14 @@ export function renderUserRow(
     const contentWidth = Math.max(12, width - 1);
     const bar = isOther ? t.magenta("┃") : t.accent("┃");
     const inner = Math.max(10, contentWidth - 5);
-    const wrapped = row.text
+    const wrapped = sanitizeMultiline(row.text)
         .split("\n")
         .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
+    const safeFrom = row.from === undefined ? undefined : sanitizeLine(row.from);
     const whoLabel = isOther
-        ? t.magenta(t.bold(row.from!))
-        : options.multiplayer && row.from !== undefined && row.from !== ""
-          ? t.accent(t.bold(row.from))
+        ? t.magenta(t.bold(safeFrom!))
+        : options.multiplayer && safeFrom !== undefined && safeFrom !== ""
+          ? t.accent(t.bold(safeFrom))
           : "";
     const stamp = timeStamp(row.at, contentWidth, t);
     const lines: string[] = [""];
@@ -116,17 +118,18 @@ export function renderAssistantRow(
     options: Pick<EntryRenderOptions, "markdownCache" | "selected" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
+    const safeText = sanitizeMultiline(row.text);
     let markdown = options.markdownCache.get(row.key);
 
     if (markdown === undefined) {
-        markdown = new Markdown(row.text, 2, 0, t.markdown);
+        markdown = new Markdown(safeText, 2, 0, t.markdown);
         options.markdownCache.set(row.key, markdown);
     } else {
-        markdown.setText(row.text);
+        markdown.setText(safeText);
     }
 
     const contentWidth = Math.max(12, width - 1);
-    const rendered = [...markdown.render(contentWidth)];
+    const rendered = markdown.render(contentWidth).map(filterOsc8Links);
 
     if (!row.live && row.at !== undefined && contentWidth >= 54 && rendered.length > 0) {
         const stamp = t.faint(formatTime(row.at));
@@ -170,7 +173,7 @@ export function renderThinkingRow(
     }
 
     const lines = [header];
-    const bodyText = row.text.trim();
+    const bodyText = sanitizeMultiline(row.text).trim();
 
     if (bodyText === "") {
         lines.push(t.muted(t.italic(row.redacted ? "    (redacted)" : "    (loading…)")));
@@ -197,10 +200,11 @@ export function renderThinkingRow(
 
 /** Render a web-app link-out line under a web-only tool call or media item. */
 export function renderLinkOut(url: string, width: number, activeTheme: TuiTheme = theme): string[] {
+    const cleanUrl = sanitizeLine(url);
     const label = "    ↗ web:";
-    const link = hyperlink(url, url);
+    const link = safeHyperlink(cleanUrl, cleanUrl);
 
-    if (label.length + 1 + url.length <= width) {
+    if (label.length + 1 + cleanUrl.length <= width) {
         return [activeTheme.muted(`${label} ${activeTheme.accent(link)}`)];
     }
 
@@ -245,8 +249,10 @@ export function renderCallRow(
     const t = options.activeTheme ?? theme;
     const [mark, color, stateWord] = callIcon(row.state, options.tick, t);
     const chevron = options.expanded ? "▾" : "▸";
-    const summary = row.summary === "" ? "" : ` ${t.muted(row.summary)}`;
-    const head = `  ${t.faint(chevron)} ${color(mark)} ${t.bold(row.name)}${summary}`;
+    const safeName = sanitizeLine(row.name);
+    const safeSummary = sanitizeLine(row.summary);
+    const summary = safeSummary === "" ? "" : ` ${t.muted(safeSummary)}`;
+    const head = `  ${t.faint(chevron)} ${color(mark)} ${t.bold(safeName)}${summary}`;
     const duration =
         row.durationMs !== undefined && row.durationMs > 0
             ? t.faint(formatDuration(row.durationMs))
@@ -270,7 +276,10 @@ export function renderCallRow(
             lines.push(`${rail}${t.muted(t.bold("args"))}`);
 
             for (const [key, value] of entries) {
-                const raw = typeof value === "string" ? value : JSON.stringify(value);
+                const safeKey = sanitizeLine(key);
+                const raw = sanitizeMultiline(
+                    typeof value === "string" ? value : JSON.stringify(value),
+                );
                 const clippedLen = row.argsClipped?.[key];
                 const shown =
                     raw.length > MAX_ARG_VALUE_CHARS
@@ -280,7 +289,7 @@ export function renderCallRow(
                     clippedLen !== undefined && clippedLen > raw.length
                         ? ` (${clippedLen - raw.length} more chars on server)`
                         : "";
-                const full = `${t.cyan(key)}${t.faint("=")}${shown.replace(/\n/g, "↵")}${t.faint(clippedNote)}`;
+                const full = `${t.cyan(safeKey)}${t.faint("=")}${shown.replace(/\n/g, "↵")}${t.faint(clippedNote)}`;
 
                 for (const line of wrapTextWithAnsi(full, inner)) {
                     lines.push(`${rail}${line}`);
@@ -292,7 +301,7 @@ export function renderCallRow(
         if (row.result !== undefined && row.result !== "") {
             lines.push(`${rail}${t.muted(t.bold(row.state === "running" ? "output" : "result"))}`);
 
-            const rawLines = row.result.split("\n");
+            const rawLines = sanitizeMultiline(row.result).split("\n");
             const wrapped = rawLines
                 .slice(0, MAX_EXPANDED_LINES * 2)
                 .flatMap((line) => wrapTextWithAnsi(line, inner));
@@ -350,7 +359,9 @@ export function renderNoticeRow(
     if (expandable && options.expanded) {
         const inner = Math.max(10, contentWidth - 7);
         const rail = `    ${t.faint("│")} `;
-        const wrapped = row.output!.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
+        const wrapped = sanitizeMultiline(row.output!)
+            .split("\n")
+            .flatMap((line) => wrapTextWithAnsi(line, inner));
 
         for (const line of wrapped.slice(0, MAX_EXPANDED_LINES)) {
             lines.push(`${rail}${t.muted(line)}`);
@@ -373,7 +384,9 @@ export function renderErrorRow(
     const t = options.activeTheme ?? theme;
     const contentWidth = Math.max(12, width - 1);
     const inner = Math.max(10, contentWidth - 6);
-    const wrapped = wrapTextWithAnsi(linkifyUrls(row.text), inner);
+    const wrapped = sanitizeMultiline(row.text)
+        .split("\n")
+        .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
     const lines = wrapped.map((line, index) =>
         index === 0
             ? `  ${t.danger("┃ ✗")} ${t.danger(line)}`
