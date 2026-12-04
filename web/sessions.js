@@ -1120,7 +1120,7 @@ function SessionRow({
     onReview,
     onAnswer,
     onDismiss,
-    rowActions,
+    rowActions = NO_ACTIONS,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
     const [arrival] = useState(() => {
