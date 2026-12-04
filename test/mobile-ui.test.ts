@@ -799,9 +799,10 @@ test("paths with spaces in their names open the viewer", real, async () => {
         app,
         spaced,
         [
-            "The notes are in `Q2 review/Site visit.md`, the slides in `Q2 review/plan/`.",
+            "The notes are in `./Q2 review/Site visit.md`, the slides in `./Q2 review/plan/`.",
             "Also [the notes](<Q2 review/Site visit.md>).",
             "Commands stay code: `npm run build`, `/compact keep the plan`.",
+            "With paths too: `node --check web/app.js`, `git diff src/app.ts`, `/model openai/gpt-5`.",
         ].join("\n\n"),
     );
     await fresh();
@@ -826,13 +827,22 @@ test("paths with spaces in their names open the viewer", real, async () => {
         });
     `);
 
-    assert.equal(found.code["Q2 review/Site visit.md"], "Q2 review/Site visit.md");
-    assert.equal(found.code["Q2 review/plan/"], "Q2 review/plan/");
+    assert.equal(found.code["./Q2 review/Site visit.md"], "./Q2 review/Site visit.md");
+    assert.equal(found.code["./Q2 review/plan/"], "./Q2 review/plan/");
     assert.equal(found.link, "Q2 review/Site visit.md");
     assert.equal(found.code["npm run build"], null, "a command stays code");
     assert.equal(found.code["/compact keep the plan"], null, "a slash command stays code");
+
+    for (const command of [
+        "node --check web/app.js",
+        "git diff src/app.ts",
+        "/model openai/gpt-5",
+    ]) {
+        assert.equal(found.code[command], null, `${command} stays code`);
+    }
+
     await page.evaluate(
-        `document.querySelector('.reply .md code[data-path="Q2 review/Site visit.md"]').click()`,
+        `document.querySelector('.reply .md code[data-path="./Q2 review/Site visit.md"]').click()`,
     );
     await reach({ sheet: "file", layers: 1 }, "the spaced file opened");
     await until(

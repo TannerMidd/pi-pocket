@@ -735,14 +735,25 @@ const FILE_TYPES = new Set(
  * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
  * (`reports/2026/`). A name can hold single spaces (`~/Documents/Q2 review/plan/`, `notes/Site visit.md`), as many
  * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
- * with words after it (`/compact keep the plan`) stays code.
+ * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
+ * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
+ * no space unless the path starts with `~/`, `./`, or `../`.
  */
-function looksLikePath(text) {
+function looksLikePath(text, linked = false) {
     if (text.length > 300) {
         return false;
     }
 
     const spaced = text.includes(" ");
+
+    if (spaced && !linked) {
+        const first = /^(?:~|\.{1,2})\//.test(text) ? "" : text.replace(/^\//, "").split("/")[0];
+
+        if (first.includes(" ") || /(?:^| )--?\w/.test(text)) {
+            return false;
+        }
+    }
+
     // A name: no space at its start or end, and never two in a row.
     const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
     const line = "(?::\\d+(?:-\\d+)?)?";
@@ -793,7 +804,7 @@ function linkedPath(href) {
         return null;
     }
 
-    return looksLikePath(path) ? path : null;
+    return looksLikePath(path, true) ? path : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */
