@@ -722,6 +722,8 @@ document.addEventListener("pointerover", focusWindow, true);
 document.addEventListener("pointerdown", focusWindow, true);
 document.addEventListener("focusin", focusWindow, true);
 
+/** What Option+1…9 types on a Mac's US and ABC layouts. */
+const OPTION_DIGITS = ["¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -856,11 +858,15 @@ addEventListener("keydown", (event) => {
         event.target instanceof HTMLTextAreaElement &&
         event.target.matches(".composer textarea");
 
-    // In the Mac message box, take only an unshifted Option digit that names a session.
+    // In the Mac message box, take only an unshifted Option digit that names a session, and only where it types the
+    // US or ABC layout's sign (`OPTION_DIGITS`): other layouts type `#`, `@`, `[`, or `{` with it.
     if (
         digit &&
         (!altTypes ||
-            (inBox && !event.shiftKey && event.keyCode !== 229 && event.key !== "Process"))
+            (inBox &&
+                !event.shiftKey &&
+                event.keyCode !== 229 &&
+                event.key === OPTION_DIGITS[Number(digit[1]) - 1]))
     ) {
         const session = workspaceOrder()[Number(digit[1]) - 1];
 

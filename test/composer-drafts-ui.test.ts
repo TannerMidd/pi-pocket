@@ -370,6 +370,9 @@ test("Mac Option digits switch sessions without taking ordinary text", real, asy
         { key: "™", code: "Digit2", altKey: true, isComposing: true },
         { key: "™", code: "Digit2", altKey: true, keyCode: 229 },
         { key: "Process", code: "Digit2", altKey: true },
+        // Other Mac layouts type signs with Option digits: Spanish `@`, Italian `«`.
+        { key: "@", code: "Digit2", altKey: true },
+        { key: "«", code: "Digit1", altKey: true },
         { key: "ArrowDown", code: "ArrowDown", altKey: true },
     ]) {
         assert.equal(
