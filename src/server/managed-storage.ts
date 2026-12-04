@@ -27,13 +27,13 @@ function refused(): Error {
 
 /**
  * Some platforms (Android) report the change time as the birth time, which moves with each new child.
- * A device counts a birth time only after it shows one apart from the change time.
+ * A device counts a birth time only after it shows one apart from the change time. `raw` keeps the birth time as seen.
  */
-function identity(
+function observe(
     path: string,
     births: Set<bigint>,
     requirePersistent = false,
-): string | undefined {
+): { id: string; raw: string } | undefined {
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
 
     if (stat === undefined) {
@@ -55,7 +55,15 @@ function identity(
         throw new Error("Managed folder identity unavailable.");
     }
 
-    return id;
+    return { id, raw: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` };
+}
+
+function identity(
+    path: string,
+    births: Set<bigint>,
+    requirePersistent = false,
+): string | undefined {
+    return observe(path, births, requirePersistent)?.id;
 }
 
 /** Device and inode alone can be reused. Never persist an identity without a birth time. */
@@ -100,17 +108,20 @@ export class ManagedStorage {
     readonly #dataDir: string;
     readonly #ids = new Map<string, string>();
     readonly #births = new Set<bigint>();
+    /** What each pin without a birth time saw as one when it was taken. */
+    readonly #raw = new Map<string, string>();
 
     constructor(dataDir: string) {
         this.#dataDir = dataDir;
         this.canonicalDataDir = realpathSync.native(dataDir);
-        const id = identity(this.canonicalDataDir, this.#births);
+        const seen = observe(this.canonicalDataDir, this.#births);
 
-        if (!id) {
+        if (!seen) {
             throw refused();
         }
 
-        this.#ids.set(this.canonicalDataDir, id);
+        this.#ids.set(this.canonicalDataDir, seen.id);
+        this.#raw.set(this.canonicalDataDir, seen.raw);
 
         for (const store of stores) {
             const path = join(this.canonicalDataDir, store);
@@ -152,16 +163,25 @@ export class ManagedStorage {
     }
 
     #pin(path: string): void {
-        const id = identity(path, this.#births);
+        const seen = observe(path, this.#births);
 
-        if (id === undefined || (this.#ids.has(path) && !this.#matches(path, id))) {
+        if (seen === undefined) {
             throw refused();
         }
 
-        this.#ids.set(path, id);
+        if (this.#ids.has(path)) {
+            if (!this.#matches(path, seen.id)) {
+                throw refused();
+            }
+
+            return;
+        }
+
+        this.#ids.set(path, seen.id);
+        this.#raw.set(path, seen.raw);
     }
 
-    /** A pin taken before its device showed a birth time gains that birth time on its next match. */
+    /** A pin taken before its device showed a birth time gains it, when it is the one the pin saw. */
     #matches(path: string, id: string | undefined): boolean {
         const pin = this.#ids.get(path);
 
@@ -173,13 +193,24 @@ export class ManagedStorage {
             return true;
         }
 
-        if (pin.endsWith(":0") && persistent(id) && id.startsWith(pin.slice(0, -1))) {
+        if (pin.endsWith(":0") && persistent(id) && this.#raw.get(path) === id) {
             this.#ids.set(path, id);
 
             return true;
         }
 
         return false;
+    }
+
+    /** Upgrade the pins of a scope before they are read as they are. A changed folder is left to the checks. */
+    #refresh(...paths: string[]): void {
+        for (const path of paths) {
+            try {
+                this.#matches(path, identity(path, this.#births));
+            } catch {
+                // The checks that follow refuse it.
+            }
+        }
     }
 
     #verifyData(requirePersistent = false): void {
@@ -240,6 +271,8 @@ export class ManagedStorage {
             }
 
             const dataPath = this.canonicalDataDir;
+
+            this.#refresh(dataPath, join(dataPath, store), join(dataPath, store, name));
             const dataId = this.#ids.get(dataPath);
             const rootId = this.#ids.get(join(dataPath, store));
 
@@ -284,6 +317,8 @@ export class ManagedStorage {
         }
 
         const root = join(this.canonicalDataDir, store);
+
+        this.#refresh(this.canonicalDataDir, root, join(root, name));
         const pin = this.#ids.get(join(root, name));
 
         if (

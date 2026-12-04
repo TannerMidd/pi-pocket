@@ -1,6 +1,6 @@
 /** The server issues upload descriptors. Only a placed input's references can pass on to a fork. */
 import { createHash, randomUUID } from "node:crypto";
-import { constants, copyFileSync, linkSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -200,22 +200,50 @@ function linked(stage: string, target: string): boolean {
 
 /** The copy never replaces a file, and its bytes must match the receipt before it counts. */
 async function copyUpload(stage: string, target: string, size: number, sha256: string) {
-    try {
-        copyFileSync(stage, target, constants.COPYFILE_EXCL);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-            try {
-                unlinkSync(target);
-            } catch {
-                // The copy never created the file.
-            }
-        }
+    const out = await open(target, "wx", 0o600);
+    const made = await out.stat({ bigint: true }).catch(async (error: unknown) => {
+        await out.close();
 
         throw error;
-    }
+    });
 
-    if ((await fileDigest(target, target, size)) !== sha256) {
-        throw notIssued();
+    // Remove only the file this copy made.
+    const remove = () => {
+        try {
+            const found = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+
+            if (found?.dev === made.dev && found.ino === made.ino) {
+                unlinkSync(target);
+            }
+        } catch {
+            // Nothing of this copy is left to remove.
+        }
+    };
+
+    try {
+        try {
+            const source = await openNoFollow(stage);
+
+            try {
+                for await (const chunk of source.createReadStream()) {
+                    await out.write(chunk as Buffer);
+                }
+            } finally {
+                await source.close();
+            }
+
+            await out.sync();
+        } finally {
+            await out.close();
+        }
+
+        if ((await fileDigest(target, target, size)) !== sha256) {
+            throw notIssued();
+        }
+    } catch (error) {
+        remove();
+
+        throw error;
     }
 }
 
