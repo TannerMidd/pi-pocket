@@ -1,6 +1,7 @@
 // The conversation, as a column of turns: a person's message, then what Pi did (its thinking and tool calls folded
 // into one line that opens into a timeline), then Pi's reply, any approval, and the live line while Pi works.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { agyViewer } from "./agy-links.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { slotKey } from "./slots.js";
@@ -142,6 +143,11 @@ function rowDeps(entry) {
 
         if (entry.text.startsWith("[subagent ")) {
             deps.push(agentsKey(view));
+        }
+
+        // An Antigravity run's end message opens its report once the antigravity module has loaded (`agy-links.js`).
+        if (entry.text.includes("[background] Task ")) {
+            deps.push(agyViewer());
         }
 
         // A linked session's message names its session: it shows again when the session's name or access changes.

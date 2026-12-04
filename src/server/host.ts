@@ -738,6 +738,7 @@ export interface PocketHost {
         | "start"
         | "read"
         | "head"
+        | "lines"
         | "output"
         | "stop"
         | "stopJob"

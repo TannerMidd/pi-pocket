@@ -2,6 +2,7 @@
 // or another session sent for them, shown as its own card.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentCard } from "./agent-card.js";
+import { agyViewer, openAgyRun } from "./agy-links.js";
 import { parseAgentMessage } from "./agent-messages.js";
 import {
     onPresentationMode,
@@ -432,7 +433,13 @@ function AgentMessage({ entry, view, cards, attachments, fresh }) {
                     label: `Open ${card.subagent}`,
                     run: () => openSubagent(child.conversationId),
                 }
-              : undefined;
+              : card.agyRun && agyViewer()
+                ? {
+                      label: `Open the report of Antigravity run ${card.agyRun}`,
+                      text: "Open report",
+                      run: () => openAgyRun(view.conversation?.id, card.agyRun, "report"),
+                  }
+                : undefined;
 
         return html`<${AgentCard}
             key=${index}

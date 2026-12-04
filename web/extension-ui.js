@@ -2065,6 +2065,27 @@ export function browserModuleState(module) {
 }
 
 /**
+ * Whether a browser module that runs here has the sheet `sheetId`: the app opens a built-in module's own view from its
+ * cards that way (Antigravity's run viewer, `agy-links.js`). False while it loads, when it is off, or not for this person.
+ */
+export function moduleSheetReady(module, sheetId) {
+    const record = modules.get(module);
+
+    return liveRecord(record) && record.adds.sheet.has(sheetId);
+}
+
+/** Open a module's sheet for the app, as its own `pocket.openSheet` would; false when `moduleSheetReady` is not. */
+export function openModuleSheet(module, sheetId, props = {}) {
+    if (!moduleSheetReady(module, sheetId)) {
+        return false;
+    }
+
+    openExtensionSheet(module, sheetId, props);
+
+    return true;
+}
+
+/**
  * Primary UI entry points registered by a loaded browser module, for the Extensions inspector:
  * `{ kind, label, where, open }`, where `open` opens it when possible now (null when only descriptive
  * or when a panel needs an open session first).

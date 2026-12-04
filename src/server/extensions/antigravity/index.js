@@ -1,5 +1,7 @@
 // Antigravity's browser module (owner only): grouped model/thinking picker (via `agy models`), custom agents (`agy
 // agents`), guardrails, live session runs with a status-line pill, and clean transcript tool-call cards.
+import { createRunView } from "./run-view.js";
+
 export const pocketApi = 2;
 
 const CUSTOM = "__custom__";
@@ -932,16 +934,29 @@ export default function setup(pocket) {
                                             html`<span class="muted small">${run.model}</span>`
                                         }
                                     </div>
-                                    ${
-                                        active &&
-                                        html`<button
+                                    <div class="agy-row">
+                                        <button
                                             class="button small"
-                                            disabled=${stoppingId === run.id}
-                                            onClick=${() => void onStopRun(run.id)}
+                                            onClick=${() =>
+                                                pocket.openSheet("run", {
+                                                    session: runsState.session,
+                                                    id: run.id,
+                                                    focus: active ? undefined : "report",
+                                                })}
                                         >
-                                            ${stoppingId === run.id ? "Stopping…" : "Stop"}
-                                        </button>`
-                                    }
+                                            ${active ? "Watch" : "Open"}
+                                        </button>
+                                        ${
+                                            active &&
+                                            html`<button
+                                                class="button small"
+                                                disabled=${stoppingId === run.id}
+                                                onClick=${() => void onStopRun(run.id)}
+                                            >
+                                                ${stoppingId === run.id ? "Stopping…" : "Stop"}
+                                            </button>`
+                                        }
+                                    </div>
                                 </div>
                                 ${
                                     (run.activeStep || run.lastTool || run.toolCount > 0) &&
@@ -977,8 +992,27 @@ export default function setup(pocket) {
         </div>`;
     }
 
+    const RunView = createRunView(pocket);
+
+    // The run viewer: the app opens it from a run's row in Background, the tool's card, and the message when it ends.
+    function RunSheet({ session, id, focus }) {
+        const conversation = Number(session ?? currentSession);
+
+        if (!Number.isInteger(conversation) || conversation <= 0 || typeof id !== "string") {
+            return html`<p class="muted small">There is no run to show.</p>`;
+        }
+
+        return html`<${RunView}
+            key=${`${conversation}:${id}`}
+            session=${conversation}
+            id=${id}
+            focus=${focus}
+        />`;
+    }
+
     pocket.style("style.css");
     pocket.sheet({ id: "models", title: "Antigravity", component: AntigravitySheet });
+    pocket.sheet({ id: "run", title: "Antigravity run", component: RunSheet, wide: true });
     pocket.menu({
         id: "antigravity",
         label: "Antigravity",

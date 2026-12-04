@@ -384,7 +384,15 @@ export class BackgroundTasks {
     readonly #controls = new Map<string, Promise<void>>();
     readonly #launching = new Set<string>();
     /** Extensions' short end reports for their tasks, by key prefix (`summarizeEnd`). */
-    readonly #endSummaries = new Map<string, (tail: string, id: string) => string | undefined>();
+    readonly #endSummaries = new Map<
+        string,
+        (
+            tail: string,
+            id: string,
+            item: BackgroundTask,
+            conversationId: ConversationId,
+        ) => string | undefined
+    >();
     /** The durable task behind each background command; the background extension installs it. */
     readonly task: Task<WatchInput, WatchState, null, object>;
 
@@ -1227,11 +1235,16 @@ export class BackgroundTasks {
     /**
      * Report how tasks whose key starts with `prefix` end with `summarize`, from the end of their output, in place of
      * the raw tail in Pi's message (an extension's parsed summary of its own tasks). It returns undefined to keep the
-     * raw tail. Returns how to stop.
+     * raw tail. It gets the task too, as it ended, and its session. Returns how to stop.
      */
     summarizeEnd(
         prefix: string,
-        summarize: (tail: string, id: string) => string | undefined,
+        summarize: (
+            tail: string,
+            id: string,
+            item: BackgroundTask,
+            conversationId: ConversationId,
+        ) => string | undefined,
     ): () => void {
         this.#endSummaries.set(prefix, summarize);
 
@@ -1253,6 +1266,8 @@ export class BackgroundTasks {
             const summary = this.#endSummaries.get(prefix)!(
                 this.#tail(conversationId, item, SUMMARY_TAIL_CHARS).text,
                 item.id,
+                item,
+                conversationId,
             );
 
             return summary === undefined || summary.trim() === "" ? undefined : summary.trim();
@@ -2142,6 +2157,80 @@ export class BackgroundTasks {
             item: await this.#current(conversationId, item),
             text: this.#clean(conversationId, read.toString()),
         };
+    }
+
+    /**
+     * Whole lines of a task's output from byte `from` on, up to about `bytes` (more when one line is longer), for a
+     * reader that goes through all of it in order, such as Antigravity's run viewer. It moves nothing: where Pi reads
+     * next stays as it is. `from` must be a line's start that an earlier call gave as `to`, or 0. `gone` counts the
+     * bytes before `from` that a sweep removed with the oldest segments; then it starts at the next whole line.
+     */
+    async lines(
+        conversationId: ConversationId,
+        id: string,
+        from: number,
+        bytes = 1_048_576,
+    ): Promise<{ item: BackgroundTask; text: string; to: number; gone: number } | undefined> {
+        const item = await this.#stored(conversationId, id);
+
+        if (item === undefined) {
+            return undefined;
+        }
+
+        const live = item.status === "running" || item.status === "starting";
+        const settled = this.#settled(conversationId, item, this.#end(conversationId, item));
+        const start = Math.min(Math.max(0, Math.floor(from) || 0), settled);
+        // What a sweep removed is passed over at once: the read starts at the oldest segment still kept.
+        const kept = this.#segments(conversationId, item).find(
+            (segment) => segment.start + segment.size > start,
+        );
+        const first = kept === undefined ? start : Math.max(start, kept.start);
+        let size = Math.max(4096, Math.floor(bytes) || 0);
+
+        for (;;) {
+            const to = Math.min(settled, first + size);
+            const { bytes: read, began } = this.#span(conversationId, item, start, to);
+
+            if (began >= to) {
+                return {
+                    item: await this.#current(conversationId, item),
+                    text: "",
+                    to,
+                    gone: to - start,
+                };
+            }
+
+            let head = 0;
+
+            // After a sweep the bytes start in a segment's middle, so likely in a line's: from the next one on.
+            if (began > start) {
+                const line = read.indexOf(0x0a);
+
+                if (line < 0 && to < settled) {
+                    size *= 4;
+                    continue;
+                }
+
+                head = line < 0 ? read.length : line + 1;
+            }
+
+            const tail = to < settled || live ? read.lastIndexOf(0x0a) + 1 : read.length;
+
+            // One line longer than what was read: read more of it.
+            if (tail <= head && to < settled) {
+                size *= 4;
+                continue;
+            }
+
+            const end = Math.max(head, tail);
+
+            return {
+                item: await this.#current(conversationId, item),
+                text: this.#clean(conversationId, read.subarray(head, end).toString()),
+                to: began + end,
+                gone: began - start + head,
+            };
+        }
     }
 
     /**

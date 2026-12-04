@@ -13295,6 +13295,14 @@ textarea.notes {
     color: var(--muted);
 }
 
+/* An Antigravity run's row: the way to its run viewer (the antigravity module's own sheet). */
+.background-agy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+
 .background-head .icon {
     margin-top: 3px;
 }
