@@ -169,6 +169,9 @@ test("speechText reads unfinished links and HTML in linear time", () => {
         "**commit** 555c51d9 ".repeat(10_000),
         "C:\\A B ".repeat(20_000),
         "a\\_b ".repeat(20_000),
+        "Wait\\! 1\\. ".repeat(20_000),
+        `"C:\\${"Ab ".repeat(20_000)}x.txt"`,
+        "`~/My Documents` ".repeat(10_000),
     ];
 
     for (const text of hard) {
@@ -371,6 +374,54 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
     ],
     ["pipe rule line", "Done\n\n|---|:--:|\n\nNext", "Done\n\nNext"],
     ["code block", "Here:\n\n```js\nx();\n```", "Here:\n\na code block"],
+    ["escaped list number", "1\\. First item", "1. First item"],
+    ["escaped sentence ends", "Wait\\! Really\\? Yes\\.", "Wait! Really? Yes."],
+    [
+        "escaped brackets and quotes",
+        'See \\(note\\) and \\[ref\\] and \\"hi\\".',
+        'See (note) and [ref] and "hi".',
+    ],
+    ["escape in a Unix path", "Edit src/my\\_file.ts now.", "Edit my file dot T S now."],
+    [
+        "short acronyms in code",
+        "Use `LLM`, `SDK`, `MCP`, `DNS`, `JWT`.",
+        "Use LLM, SDK, MCP, DNS, JWT.",
+    ],
+    ["long capital word in code", "See `CHANGES` first.", "See changes first."],
+    [
+        "quoted Windows path with spaces",
+        'Open "C:\\Program Files\\My App\\notes.txt" now.',
+        'Open "notes dot text" now.',
+    ],
+    [
+        "one-folder path with spaces",
+        "Open `C:\\Program Files` now.",
+        "Open the program files folder now.",
+    ],
+    ["home folder with spaces", "Open `~/My Documents` now.", "Open the my documents folder now."],
+    ["file with spaces", "Run `./my script.sh` now.", "Run my script dot S H now."],
+    ["command after a path", "Run `./run.sh arg` now.", "Run run dot S H arg now."],
+    ["branch with 2 slashes", "Use `feature/a/b` now.", "Use feature slash a slash b now."],
+    [
+        "remote branch",
+        "Rebase on `origin/fix/gallery-text-breaks`.",
+        "Rebase on origin slash fix slash gallery text breaks.",
+    ],
+    [
+        "prerelease branch",
+        "It is from `origin/release/0.32.0-beta.5`.",
+        "It is from origin slash release slash 0.32.0-beta.5.",
+    ],
+    [
+        "folder with 2 slashes",
+        "Edit `src/server/extensions` now.",
+        "Edit the extensions folder now.",
+    ],
+    [
+        "prerelease version last",
+        "It is in `vendor/marked/18.1.1-beta.2`.",
+        "It is in vendor slash marked slash 18.1.1-beta.2.",
+    ],
     [
         "versions left for the server",
         "Version v0.32.0 needs 1.5 GB and #463.",

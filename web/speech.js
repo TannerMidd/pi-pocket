@@ -267,7 +267,8 @@ const spell = (word) => word.toUpperCase().split("").join(" ");
 
 /** An identifier as words: `assistantSpeak`, `pip_rules`, and `speech-paths` are "assistant speak", "pip rules", …. */
 function identifierWords(id) {
-    const screaming = !/[a-z]/.test(id);
+    // `PI_POCKET_DATA` and `CHANGELOG` are words; a short capital word alone (`LLM`, `SDK`) is an acronym.
+    const screaming = !/[a-z]/.test(id) && (/[_.-]/.test(id) || id.length >= 5);
 
     return id
         .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -332,10 +333,14 @@ const PATH_START = /^(?:~[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\]|[/\\])/;
 const pathNames = (path) =>
     path.split(/[/\\]+/).filter((part) => part !== "" && !/^(?:~|\.\.?|[A-Za-z]:)$/.test(part));
 
+/** A git remote or branch kind at the start of a ref: `origin/fix/gallery-text-breaks` is a branch, not a folder. */
+const GIT_REF =
+    /^(?:origin|upstream|feat|feature|fix|bugfix|hotfix|chore|docs|refactor|release|dependabot)\//i;
+
 /**
  * Whether a word with a slash is a path, by its form: a start from PATH_START (a root `/` with 2 names, so the slash
  * command `/compact` is not one), a trailing slash, or a file name with a known extension. In code, 2 slashes also
- * make a path, unless its last name is a version (`origin/release/0.32.0`).
+ * make a path, unless its last name is a version (`0.32.0-beta.5`) or it starts like a git ref (GIT_REF).
  */
 function isPath(word, code) {
     if (!/^(?:[A-Za-z]:)?[\w.@~+ /\\-]+$/.test(word)) {
@@ -357,7 +362,12 @@ function isPath(word, code) {
         return /^[/\\]/.test(word) ? names.length >= 2 : true;
     }
 
-    return code && names.length >= 3 && !/^v?\d+(?:\.\d+)*$/.test(last);
+    return (
+        code &&
+        names.length >= 3 &&
+        !/^v?\d+(?:\.\d+)*(?:-[\w.]+)?$/.test(last) &&
+        !GIT_REF.test(word)
+    );
 }
 
 /**
@@ -557,6 +567,9 @@ function proseWord(word, before) {
 /** A word with its Markdown escapes (`\_`, `\.`) taken out, as the lexer would have. */
 const unescaped = (word) => word.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 
+/** A Windows path's start, after an opening quote or bracket: `C:\` or `\\server`. */
+const WINDOWS_START = /^[("'‘“[]*(?:[A-Za-z]:\\|\\\\)/;
+
 /** Punctuation that ends a sentence or a clause after a word, kept as it is. */
 const TRAILING = `.,;:!?)]"'’”…`;
 
@@ -596,10 +609,12 @@ function proseText(text, prior) {
     let from = 0;
 
     for (let i = 0; i < words.length; i++) {
-        let token = words[i].text;
+        // Markdown escapes stay only in a Windows path (`C:\Users\me\.env`); elsewhere `1\.` and `Wait\!` are text.
+        const windows = WINDOWS_START.test(words[i].text);
+        let token = windows ? words[i].text : unescaped(words[i].text);
         let next = i;
 
-        if (PATH_START.test(token) && /[/\\]/.test(token)) {
+        if (PATH_START.test(token.slice(around(token)[0])) && /[/\\]/.test(token)) {
             for (let j = i + 1; j < Math.min(words.length, i + 7); j++) {
                 // A folder name after a space starts with a capital (`Program Files`, `My App`).
                 if (!/^[A-Z]/.test(words[j].text) || /[.,;:!?]$/.test(words[j - 1].text)) {
@@ -618,7 +633,7 @@ function proseText(text, prior) {
                     /[/\\]/.test(words[j].text) &&
                     fileWords(pathNames(joined.slice(lead, end)).at(-1) ?? "", true)
                 ) {
-                    token = joined;
+                    token = windows ? joined : unescaped(joined);
                     next = j;
                     break;
                 }
@@ -737,13 +752,14 @@ const CODE_SYMBOLS = /[=(){};|[\]<>`]|&&/;
 
 /** Whether a whole code span is one path with spaces: `~/My Folder/report.pdf`, `C:\Program Files\notes.txt`. */
 function spacedPath(text) {
-    const separators = text.match(/[/\\]/g)?.length ?? 0;
+    const last = pathNames(text).at(-1) ?? "";
 
     return (
         PATH_START.test(text) &&
-        separators >= 2 &&
         !/\s(?:[/\\~-]|\.\.?[/\\])/.test(text) &&
-        isPath(text, false)
+        isPath(text, false) &&
+        // It ends in a file name, or each name after a space starts with a capital (`Program Files`, `My Documents`).
+        (fileWords(last, true) !== undefined || !/\s[^A-Z]/.test(text))
     );
 }
 
