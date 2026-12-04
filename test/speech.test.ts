@@ -423,6 +423,38 @@ const TECHNICAL: [rule: string, markdown: string, spoken: string][] = [
         "It is in vendor slash marked slash 18.1.1-beta.2.",
     ],
     [
+        "inherited names in code",
+        "Call `constructor()` and `toString` now.",
+        "Call constructor and to string now.",
+    ],
+    ["inherited entity names", "Keep &toString; and &amp; here.", "Keep &toString; and & here."],
+    [
+        "command with a file argument",
+        "Run `./deploy.sh config/prod.yaml` now.",
+        "Run deploy dot S H prod dot yaml now.",
+    ],
+    [
+        "command with a capital argument",
+        "Run `./Deploy.sh Config/prod.yaml` now.",
+        "Run deploy dot S H prod dot yaml now.",
+    ],
+    [
+        "command path with an argument",
+        "Run `./deploy config/prod.yaml` now.",
+        "Run deploy prod dot yaml now.",
+    ],
+    ["command path with a flag", "Run `~/bin/tool --verbose` now.", "Run tool verbose flag now."],
+    [
+        "link label with more words",
+        "See [https://old.example.com — do not use](https://new.example.com).",
+        "See a link to old dot example dot com — do not use.",
+    ],
+    [
+        "link label that is an address",
+        "See [https://x.dev](https://y.dev).",
+        "See a link to y dot dev.",
+    ],
+    [
         "versions left for the server",
         "Version v0.32.0 needs 1.5 GB and #463.",
         "Version v0.32.0 needs 1.5 GB and #463.",

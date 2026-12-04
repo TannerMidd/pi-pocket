@@ -26,36 +26,38 @@ export function unlockSpeech() {
 }
 
 /** Entities the lexer leaves as they are, and common ones a model writes. */
-const NAMED = {
-    amp: "&",
-    lt: "<",
-    gt: ">",
-    quot: '"',
-    apos: "'",
-    nbsp: " ",
-    hellip: "…",
-    mdash: "—",
-    ndash: "–",
-    lsquo: "‘",
-    rsquo: "’",
-    ldquo: "“",
-    rdquo: "”",
-    copy: "©",
-    reg: "®",
-    trade: "™",
-    times: "×",
-    middot: "·",
-    bull: "•",
-    rarr: "→",
-    larr: "←",
-};
+const NAMED = new Map(
+    Object.entries({
+        amp: "&",
+        lt: "<",
+        gt: ">",
+        quot: '"',
+        apos: "'",
+        nbsp: " ",
+        hellip: "…",
+        mdash: "—",
+        ndash: "–",
+        lsquo: "‘",
+        rsquo: "’",
+        ldquo: "“",
+        rdquo: "”",
+        copy: "©",
+        reg: "®",
+        trade: "™",
+        times: "×",
+        middot: "·",
+        bull: "•",
+        rarr: "→",
+        larr: "←",
+    }),
+);
 
 function decodeEntities(text) {
     return text.replace(
         /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]{2,8}));/g,
         (entity, dec, hex, name) => {
             if (name !== undefined) {
-                return NAMED[name] ?? entity;
+                return NAMED.get(name) ?? entity;
             }
 
             const code = dec === undefined ? parseInt(hex, 16) : Number(dec);
@@ -179,30 +181,32 @@ const FILE_EXTENSIONS = new Set(
 );
 
 /** Extensions said as words; the rest of up to 4 letters are spelled ("T S"), longer ones read as they are. */
-const EXTENSION_WORDS = {
-    json: "JSON",
-    jsonl: "JSON L",
-    yaml: "yaml",
-    yml: "yaml",
-    toml: "toml",
-    txt: "text",
-    log: "log",
-    lock: "lock",
-    wav: "wave",
-    conf: "conf",
-    bash: "bash",
-    fish: "fish",
-    java: "java",
-    lua: "lua",
-    zip: "zip",
-    gif: "gif",
-    jpeg: "jpeg",
-    webp: "web P",
-    wasm: "wasm",
-    blend: "blend",
-    diff: "diff",
-    env: "env",
-};
+const EXTENSION_WORDS = new Map(
+    Object.entries({
+        json: "JSON",
+        jsonl: "JSON L",
+        yaml: "yaml",
+        yml: "yaml",
+        toml: "toml",
+        txt: "text",
+        log: "log",
+        lock: "lock",
+        wav: "wave",
+        conf: "conf",
+        bash: "bash",
+        fish: "fish",
+        java: "java",
+        lua: "lua",
+        zip: "zip",
+        gif: "gif",
+        jpeg: "jpeg",
+        webp: "web P",
+        wasm: "wasm",
+        blend: "blend",
+        diff: "diff",
+        env: "env",
+    }),
+);
 
 /** Dot files said as files (`.env` is "dot env"); another dot name (`.pi-pocket`, `.config`) is a folder. */
 const DOTFILES = new Set(
@@ -224,40 +228,42 @@ const JS_NAMES = new Set(
  * ("ID" as "id"). An all-capital word not here is said as a word in a `SCREAMING_CASE` name (`PI_POCKET_DATA` is "pi
  * pocket data", not "pay pocket data").
  */
-const ACRONYMS = {
-    api: "API",
-    url: "URL",
-    uri: "URI",
-    http: "HTTP",
-    https: "HTTPS",
-    json: "JSON",
-    html: "HTML",
-    css: "CSS",
-    sql: "SQL",
-    ssh: "SSH",
-    cli: "CLI",
-    tts: "TTS",
-    stt: "STT",
-    cpu: "CPU",
-    gpu: "GPU",
-    tls: "TLS",
-    pid: "PID",
-    uuid: "UUID",
-    xml: "XML",
-    id: "I D",
-    ui: "U I",
-    ip: "I P",
-    pr: "P R",
-    os: "O S",
-    db: "D B",
-    ai: "A I",
-    js: "J S",
-    ts: "T S",
-    npm: "N P M",
-    readme: "read me",
-    changelog: "change log",
-    todo: "to do",
-};
+const ACRONYMS = new Map(
+    Object.entries({
+        api: "API",
+        url: "URL",
+        uri: "URI",
+        http: "HTTP",
+        https: "HTTPS",
+        json: "JSON",
+        html: "HTML",
+        css: "CSS",
+        sql: "SQL",
+        ssh: "SSH",
+        cli: "CLI",
+        tts: "TTS",
+        stt: "STT",
+        cpu: "CPU",
+        gpu: "GPU",
+        tls: "TLS",
+        pid: "PID",
+        uuid: "UUID",
+        xml: "XML",
+        id: "I D",
+        ui: "U I",
+        ip: "I P",
+        pr: "P R",
+        os: "O S",
+        db: "D B",
+        ai: "A I",
+        js: "J S",
+        ts: "T S",
+        npm: "N P M",
+        readme: "read me",
+        changelog: "change log",
+        todo: "to do",
+    }),
+);
 
 /** Command words said letter by letter in code spans; the first three also in prose. */
 const LETTERED = new Set("npm npx pnpm gh ci cd ls rm mv cp pwd ssh tsc jq rg nvm".split(" "));
@@ -278,8 +284,8 @@ function identifierWords(id) {
         .map((word) => {
             const lower = word.toLowerCase();
 
-            if (ACRONYMS[lower] !== undefined) {
-                return ACRONYMS[lower];
+            if (ACRONYMS.has(lower)) {
+                return ACRONYMS.get(lower);
             }
 
             return screaming || /^[A-Z][a-z]/.test(word) ? lower : word;
@@ -290,7 +296,7 @@ function identifierWords(id) {
 function extensionWords(ext) {
     const lower = ext.toLowerCase();
 
-    return EXTENSION_WORDS[lower] ?? (lower.length <= 4 ? spell(lower) : lower);
+    return EXTENSION_WORDS.get(lower) ?? (lower.length <= 4 ? spell(lower) : lower);
 }
 
 /**
@@ -753,9 +759,18 @@ const CODE_SYMBOLS = /[=(){};|[\]<>`]|&&/;
 /** Whether a whole code span is one path with spaces: `~/My Folder/report.pdf`, `C:\Program Files\notes.txt`. */
 function spacedPath(text) {
     const last = pathNames(text).at(-1) ?? "";
+    // Before the last separator, a name after a space starts with a capital, and no name with a file extension is
+    // followed by a space: `./deploy.sh config/prod.yaml` is a command and its argument, not one path.
+    const folders = text.slice(0, Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")));
+    const command = folders
+        .split(" ")
+        .slice(0, -1)
+        .some((word) => fileWords(pathNames(word).at(-1) ?? "", true) !== undefined);
 
     return (
         PATH_START.test(text) &&
+        !command &&
+        !/\s[^A-Z]/.test(folders) &&
         !/\s(?:[/\\~-]|\.\.?[/\\])/.test(text) &&
         isPath(text, false) &&
         // It ends in a file name, or each name after a space starts with a capital (`Program Files`, `My Documents`).
@@ -794,8 +809,16 @@ function codeText(raw, before) {
 
     return text
         .split(" ")
-        .map((word) => {
-            const said = codeWord(word, context) ?? word;
+        .map((word, at) => {
+            // A command run by its path (`./deploy`, `~/bin/tool`) is its name, not "the deploy folder".
+            const command =
+                at === 0 && !/[/\\]$/.test(word) && /[/\\]/.test(word) && isPath(word, true)
+                    ? pathNames(word).at(-1)
+                    : undefined;
+            const said =
+                (command !== undefined && fileWords(command, false) === undefined
+                    ? identifierWords(command)
+                    : codeWord(word, context)) ?? word;
 
             context = tail(`${context} ${said}`);
 
@@ -804,9 +827,11 @@ function codeText(raw, before) {
         .join(" ");
 }
 
-/** Whether a link's label is only its address, as an autolink's is. */
+/** Whether a link's label is only an address, as an autolink's is; a label with more words is read as words. */
 const bareLink = (token) =>
-    token.text === token.href || URL_START.test(token.text ?? "") || token.text === token.raw;
+    token.text === token.href ||
+    token.text === token.raw ||
+    (URL_START.test(token.text ?? "") && !/\s/.test((token.text ?? "").trim()));
 
 /** Inline tokens as words; `prior` is what came before them, for the rules that look back. */
 function inline(tokens, prior = "") {
