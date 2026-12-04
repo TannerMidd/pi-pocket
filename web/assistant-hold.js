@@ -57,7 +57,7 @@ function suppressNextClick() {
 
 /**
  * Begin tracking a touch-only press-and-hold gesture from `event` (`pointerdown`). Mouse and pen pointers are
- * ignored completely so desktop behaviour stays unchanged. Returns a cleanup handle that cancels a pre-threshold
+ * ignored, so desktop behaviour stays as it is. Returns a cleanup handle that cancels a pre-threshold
  * timer if the component unmounts before listening starts (an already-listening gesture stays tracked on `window`
  * until the finger lifts or drags away).
  */

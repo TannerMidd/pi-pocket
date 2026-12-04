@@ -13,7 +13,6 @@ export function setSpeeches(list) {
 /** The active speech provider, `{ label, speak, prepare?, unlock? }`, or undefined when none is registered. */
 export const speechProvider = () => provided()[0];
 
-/** Whether a browser module currently provides speech output. */
 export const speechAvailable = () => speechProvider() !== undefined;
 
 /** Unlock Web Audio playback inside a user gesture when the active speech provider supports it. */

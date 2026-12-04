@@ -171,7 +171,7 @@ function AssistantOverlay({ snap, leaving }) {
         answerAnnouncement,
     } = snap;
 
-    // Trigger CSS entry transitions on the next animation frame so the stage fades in cleanly behind the receding app.
+    // The entry transitions start on the next frame, so the stage fades in behind the receding app.
     useEffect(() => {
         if (entered) {
             return undefined;
@@ -182,7 +182,7 @@ function AssistantOverlay({ snap, leaving }) {
         return () => cancelAnimationFrame(frame);
     }, [entered]);
 
-    // Move focus into the overlay on open, and restore it cleanly on close.
+    // Focus moves into the overlay on open, and back on close.
     useLayoutEffect(() => {
         const target =
             phase === "no-hush"
@@ -210,8 +210,8 @@ function AssistantOverlay({ snap, leaving }) {
         };
     }, [snap.openSeq]);
 
-    // Move focus appropriately on phase transitions: Retry on send error, or back to the stage when a keyboard
-    // shortcut starts listening (so the mic button does not keep a stale focus ring from the ready state).
+    // Focus follows the phase: Retry on a send error, and back to the stage when a keyboard shortcut starts
+    // listening (so the mic button does not keep a stale focus ring from the ready state).
     useLayoutEffect(() => {
         if (phase === "error") {
             const active = document.activeElement;
@@ -343,7 +343,7 @@ function AssistantOverlay({ snap, leaving }) {
             try {
                 event.currentTarget.releasePointerCapture?.(event.pointerId);
             } catch {
-                // Ignore if capture was already released.
+                // Already released.
             }
 
             cancelHold("pointer");

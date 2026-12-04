@@ -141,7 +141,6 @@ export function followTurn(
                 await once();
             }
         } finally {
-            // Over (the turn ended, it was stopped, or closed): nothing more to poll for.
             detach();
         }
     };

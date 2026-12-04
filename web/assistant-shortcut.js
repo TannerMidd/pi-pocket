@@ -11,7 +11,6 @@ const platform = () => nav()?.userAgentData?.platform || nav()?.platform || "";
 /** Whether this is an Apple device, where Option is Alt and Cmd is Meta. */
 export const onApple = () => /mac|iphone|ipad|ios/i.test(platform());
 
-/** Whether this is Windows. */
 export const onWindows = () => /^win/i.test(platform());
 
 /**

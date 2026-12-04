@@ -18,7 +18,7 @@ import { prefs } from "./theme.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import { dictationErrorText, moduleDictationAvailable, startModuleDictation } from "./voice.js";
 
-/** Maximum continuous hold-to-talk duration before auto-releasing and sending. */
+/** A hold this long ends by itself, and its words are sent. */
 const MAX_HOLD_MS = 60_000;
 /** The most characters of PiP's answer said aloud. */
 const SPEECH_CHARS = 2000;
@@ -32,31 +32,23 @@ const state = {
     phase: "closed",
     /** Incremented each time the overlay opens from closed, for fresh focus management. */
     openSeq: 0,
-    /** Incremented when a new voice turn begins, so word entrance animations reset cleanly between turns. */
+    /** Incremented when a new voice turn begins, so the words' entrance animations start again. */
     turnId: 0,
     /** Element that held focus before Assistant mode opened. */
     returnTo: null,
-    /** Live settled transcript words while listening/transcribing. */
     settled: "",
-    /** Live interim transcript words while listening. */
     interim: "",
-    /** Last sent (or failed-to-send) user prompt. */
     prompt: "",
-    /** PiP's answer markdown (streaming or complete). */
+    /** PiP's answer, as Markdown. */
     answer: "",
-    /** Whether PiP is still streaming the answer. */
     streaming: false,
-    /** Compact status while PiP runs tools or thinks. */
     activity: "",
     /** Quiet summary of what PiP did once the answer arrives (e.g. "Read git log · 2.4 s"). */
     activityDone: "",
-    /** Error message if sending or PiP's reply failed. */
     error: null,
-    /** True if PiP's reply was stopped. */
     aborted: false,
     /** True while a prompt is on its way to the server, between dictation end and its first snapshot. */
     sending: false,
-    /** Approvals this turn's run waits for. */
     approvals: [],
     /** PiP's conversation id for Markdown links and images. */
     pipId: null,
@@ -228,7 +220,6 @@ function setOutputLevel(next, active) {
     }
 }
 
-/** Current immutable state snapshot for the view. */
 export const getAssistantState = () => lastSnapshot;
 
 /** Current normalized voice level (0..1) while listening. */
@@ -331,16 +322,14 @@ function openOverlayBase() {
     }
 }
 
-/** Whether Assistant mode's overlay is currently open. */
 export const isAssistantOpen = () => state.phase !== "closed";
 
-/** Whether Assistant mode is enabled in App settings and PiP is available. */
 export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
 
 const NO_HUSH =
     "Local dictation needed. Assistant mode listens with Hush, set up in Pocket Models.";
 
-/** Close Assistant mode cleanly at any step. Cancels listening without sending; stops speech; PiP keeps working. */
+/** Close Assistant mode at any step: listening ends without sending, speech stops, and PiP keeps working. */
 export function closeAssistant() {
     if (state.phase === "closed") {
         return;
@@ -585,8 +574,6 @@ export function retrySend() {
     void sendTurn(pending, { retrying: true });
 }
 
-// ─── Speech ──────────────────────────────────────────────────────────────────
-
 /** What assistant mode says at once, before PiP has written a word: a model can take many seconds to start. */
 const INSTANT_ACKNOWLEDGEMENTS = [
     "One moment.",
@@ -750,8 +737,6 @@ export function replaySpokenReply() {
     speech.say(text, "pip");
     turnChanged();
 }
-
-// ─── The turn ────────────────────────────────────────────────────────────────
 
 async function sendTurn(request, { retrying = false } = {}) {
     endTurn();
@@ -1046,8 +1031,6 @@ if (typeof document !== "undefined") {
         syncWakeLock();
     });
 }
-
-// ─── Global keyboard hooks (called by app.js) ────────────────────────────────
 
 /** The `event.code` of the shortcut's main key while it is down after a press the shortcut took, else null. */
 let pressedCode = null;

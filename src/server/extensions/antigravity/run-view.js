@@ -1,6 +1,6 @@
 // Antigravity's run viewer (owner only): a run drawn the way agy draws itself, a "virtual agy TUI". It asks the
 // `runs/:session/:id/steps` route for the steps changed since the revision it holds, once a second while the run works,
-// and draws Neon's text, thinking, tool calls with their arguments and results, the plan, tokens, and the agy-report.
+// and draws the agent's text, thinking, tool calls with their arguments and results, the plan, tokens, and the agy-report.
 
 /** How many of a long run's last steps the first look shows; the rest wait behind a line that loads them. */
 const TAIL = 300;
