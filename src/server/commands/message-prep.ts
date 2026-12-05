@@ -331,7 +331,13 @@ export class MessagePrep {
                     app.notice("error", `No answer (${result.reason})${detail}`, id);
                 }
             },
-            (error: unknown) => app.notice("error", describe(error), id),
+            (error: unknown) => {
+                if (app.isClosingError(error)) {
+                    return;
+                }
+
+                app.notice("error", describe(error), id);
+            },
         );
     }
 }

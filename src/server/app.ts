@@ -560,6 +560,8 @@ export class PocketApp {
     readonly #parents = new Map<ConversationId, ConversationId>();
     /** Each conversation's subagents, and those with a report on its way to it: for the board and the session list. */
     readonly #subagents = new Map<ConversationId, SubagentsOf>();
+    /** Linked-session parent id → direct child session ids, kept in sync with `#sessions` for O(team) family lookups. */
+    readonly #linkedChildren = new Map<number, Set<number>>();
     #sessions: Record<string, SessionMeta> = {};
     /** Removed conversations and the only background folders their watches or sweeper may still use. */
     #removed = new Map<string, ManagedFolderProof | undefined>();
@@ -1166,7 +1168,13 @@ export class PocketApp {
                     await tx.doc(ArtifactsDoc, conversation.id);
                     await tx.doc(SubagentsDoc, conversation.id);
                 },
-                onReport: (report) => this.notice("warning", describe(report.error)),
+                onReport: (report) => {
+                    if (this.isClosingError(report.error)) {
+                        return;
+                    }
+
+                    this.notice("warning", describe(report.error));
+                },
             },
             context,
         );
@@ -1276,6 +1284,7 @@ export class PocketApp {
         this.#restoredThrough = Number(newest.items[0]?.id ?? 0);
         this.#noteRemoved((await this.harness.snapshot(DeletedDoc, context))?.items);
         this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
+        this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
         let cursor: Cursor | undefined;
@@ -1292,7 +1301,7 @@ export class PocketApp {
 
                 if (live?.run !== undefined) {
                     this.#busy.set(id, live.run.taskId);
-                    const started = await this.#entryTime(live.run.first);
+                    const started = await this.#storageEntryTime(storage, live.run.first);
 
                     if (started !== undefined) {
                         this.#runAt.set(id, started);
@@ -1675,6 +1684,7 @@ export class PocketApp {
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
             };
+            this.#rebuildLinkedChildren();
             sessionsChanged = true;
             this.#sessionEvents(before, this.#sessions);
 
@@ -3147,6 +3157,152 @@ export class PocketApp {
         });
     }
 
+    /** Whether an error is an expected shutdown refusal while this app is closing. */
+    isClosingError(error: unknown): boolean {
+        return (
+            this.#closing !== undefined && /(?:Harness|Session) is closed\b/.test(describe(error))
+        );
+    }
+
+    /** When a busy conversation's run started, if known in memory. */
+    runAt(id: ConversationId): number | undefined {
+        return this.#busy.has(id) ? this.#runAt.get(id) : undefined;
+    }
+
+    /** How many messages wait in a conversation's inbox, from memory. */
+    inboxCount(id: ConversationId): number {
+        return this.#inbox.get(id) ?? 0;
+    }
+
+    /** How many background commands run in a conversation, from memory. */
+    backgroundCount(id: ConversationId): number {
+        return this.#background.get(id) ?? 0;
+    }
+
+    /** Whether a session (or any of its subagents) currently waits on a tool approval. */
+    waitingForApproval(id: ConversationId): boolean {
+        for (const approval of this.approvals.all()) {
+            if (this.rootOf(approval.conversationId) === id) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A subagent's name and stall record from the in-memory subagents index, in O(1) without reading storage. */
+    subagentInfo(
+        conversationId: ConversationId,
+    ): { name: string; stall?: { since: number; told?: boolean } } | undefined {
+        const parent = this.#parents.get(conversationId);
+
+        if (parent === undefined) {
+            return undefined;
+        }
+
+        const agents = this.#subagents.get(parent)?.agents;
+
+        if (agents === undefined) {
+            return undefined;
+        }
+
+        for (const [name, record] of Object.entries(agents)) {
+            if (record.conversationId === conversationId) {
+                return { name, ...(record.stall === undefined ? {} : { stall: record.stall }) };
+            }
+        }
+
+        return undefined;
+    }
+
+    /** Visible session ids in the same linked-session family as `source`, walked in O(team size). */
+    linkedFamilyIds(source: ConversationId, user: User): number[] {
+        const start = Number(source);
+        const startMeta = this.#sessions[String(start)];
+
+        if (
+            startMeta === undefined ||
+            startMeta.pip !== undefined ||
+            (user.sessions !== undefined && !user.sessions.includes(String(start)))
+        ) {
+            return [];
+        }
+
+        const visible = (id: number): boolean => {
+            const key = String(id);
+            const meta = this.#sessions[key];
+
+            return (
+                meta !== undefined &&
+                meta.pip === undefined &&
+                (user.sessions === undefined || user.sessions.includes(key))
+            );
+        };
+
+        const found = new Set<number>([start]);
+        const queue: number[] = [start];
+
+        for (let at = 0; at < queue.length; at++) {
+            const current = queue[at]!;
+            const origin = this.#sessions[String(current)]?.linkedFrom?.id;
+
+            if (origin !== undefined && !found.has(origin) && visible(origin)) {
+                found.add(origin);
+                queue.push(origin);
+            }
+
+            const children = this.#linkedChildren.get(current);
+
+            if (children !== undefined) {
+                for (const child of children) {
+                    if (!found.has(child) && visible(child)) {
+                        found.add(child);
+                        queue.push(child);
+                    }
+                }
+            }
+        }
+
+        return [...found];
+    }
+
+    #rebuildLinkedChildren(): void {
+        this.#linkedChildren.clear();
+
+        for (const [key, meta] of Object.entries(this.#sessions)) {
+            if (meta.pip !== undefined || meta.linkedFrom === undefined) {
+                continue;
+            }
+
+            const parent = meta.linkedFrom.id;
+            let children = this.#linkedChildren.get(parent);
+
+            if (children === undefined) {
+                children = new Set<number>();
+                this.#linkedChildren.set(parent, children);
+            }
+
+            children.add(Number(key));
+        }
+    }
+
+    /** When an entry was written, read directly from `storage` during startup recovery without a commit. */
+    async #storageEntryTime(
+        storage: Storage,
+        entry: EntryId | undefined,
+    ): Promise<number | undefined> {
+        if (entry === undefined) {
+            return undefined;
+        }
+
+        const at = await storage.entry(entry, context).then(
+            (record) => (record?.entry.model?.[0] as { timestamp?: number } | undefined)?.timestamp,
+            () => undefined,
+        );
+
+        return typeof at === "number" && Number.isFinite(at) ? at : undefined;
+    }
+
     /** When an entry was written, from its first model message; undefined when unknown. */
     async #entryTime(entry: EntryId | undefined): Promise<number | undefined> {
         if (entry === undefined) {
@@ -3842,10 +3998,7 @@ export class PocketApp {
         const taken =
             stop === undefined || record?.entry === undefined
                 ? undefined
-                : (
-                      (await this.harness.commit((tx) => tx.entry(record.entry!), context))
-                          ?.model?.[0] as { timestamp?: number } | undefined
-                  )?.timestamp;
+                : await this.#storageEntryTime(storage, record.entry);
 
         if (
             stop !== undefined &&

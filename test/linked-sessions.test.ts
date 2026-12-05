@@ -1904,3 +1904,63 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
     assert.equal(listener!({ conversationId: 2, session: 3, outcome: "done" }), undefined);
     assert.equal(notices.length, 4, "each report that went tried the store, and said so");
 });
+
+test("recordOf mutates items in place until full and prunes expired or oldest entries", async () => {
+    const { recordOf } = await import("../src/server/linked-sessions.ts");
+    const items: Record<string, { at: number }> = { a: { at: 100 } };
+    const calls = { items };
+
+    recordOf(calls, "b", 200);
+    assert.equal(calls.items, items, "under the cap, items is mutated in place");
+    assert.equal(calls.items.b?.at, 200);
+
+    // Fill to the 1,000 cap with one expired entry and verify pruning drops expired first.
+    const now = 40 * 24 * 60 * 60 * 1000;
+
+    for (let i = 0; i < 998; i++) {
+        recordOf(calls, `k${i}`, now - 1000 + i);
+    }
+
+    assert.equal(Object.keys(calls.items).length, 1000);
+    recordOf(calls, "overflow", now);
+    assert.equal(calls.items.a, undefined, "expired entry dropped");
+    assert.equal(calls.items.b, undefined, "expired entry dropped");
+    assert.equal(calls.items.overflow?.at, now);
+    assert.ok(Object.keys(calls.items).length <= 1000);
+});
+
+test("closing suppresses expected Harness is closed error notices during shutdown", async () => {
+    const dataDir = join(root, "closing-notices-data");
+    const waiting = scriptedModel((_request, options) => {
+        const signal = options!.signal!;
+
+        signal.throwIfAborted();
+
+        return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+    });
+    const local = await openApp(waiting, dataDir);
+    const errors: string[] = [];
+    const origNotice = local.notice.bind(local);
+
+    local.notice = (level, text, id) => {
+        if (level === "error") {
+            errors.push(text);
+        }
+
+        return origNotice(level, text, id);
+    };
+
+    try {
+        const id = await newSession(local);
+
+        await local.commands.submit(id, owner(local), { text: "hang", requestId: "hang-1" });
+        await until(() => local.isBusy(id), "busy before close");
+    } finally {
+        await local.close();
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(errors, [], "no Harness is closed error notices emitted on close");
+});

@@ -275,7 +275,7 @@ const Stalls = defineDoc<{
     scope: "conversation",
     history: "latest",
     fork: "initial",
-    checkpointWhen: () => false,
+    checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 64,
     initial: () => ({ spells: {}, stops: {} }),
 });
 
@@ -368,11 +368,26 @@ function stallWatchFor(
 
                 await runtime.commit(async (tx) => {
                     const state = await tx.doc(Stalls, lead);
+                    const busySet = new Set(busy.map((each) => each.address));
 
-                    // One that ended its run may be stopped again when it next stalls.
+                    // One that ended its run may be stopped again when it next stalls, and drops its old spell.
                     for (const address of Object.keys(state.stops)) {
-                        if (!busy.some((each) => each.address === address)) {
+                        if (!busySet.has(address)) {
                             delete state.stops[address];
+                        }
+                    }
+
+                    for (const address of Object.keys(state.spells)) {
+                        if (!busySet.has(address)) {
+                            delete state.spells[address];
+                        }
+                    }
+
+                    if (state.sent !== undefined) {
+                        for (const address of Object.keys(state.sent)) {
+                            if (!busySet.has(address) && at - state.sent[address]! >= 3_600_000) {
+                                delete state.sent[address];
+                            }
                         }
                     }
 
@@ -791,7 +806,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             const live = task !== undefined && task.state.status !== "terminal";
 
             if (to !== undefined) {
-                state.sent = { ...state.sent, [to]: Date.now() };
+                (state.sent ??= {})[to] = Date.now();
             }
 
             if (!live) {

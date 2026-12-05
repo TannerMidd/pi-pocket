@@ -108,7 +108,7 @@ type CallOutcome =
     | { compaction: { status: "started" | "running"; taskId: number } };
 type CallRecord = { conversationId?: number; by?: string; at: number; result?: CallOutcome };
 
-/** The record of call `token` in `calls`, made when there is none, the oldest pruned to make room. */
+/** The record of call `token` in `calls`, made when there is none, the oldest pruned only when full. */
 export function recordOf(
     calls: { items: Record<string, CallRecord> },
     token: string,
@@ -120,12 +120,26 @@ export function recordOf(
         return known;
     }
 
-    const kept = Object.entries(calls.items)
-        .filter(([, record]) => now - record.at < KEEP_CALLS_MS)
-        .sort(([, a], [, b]) => a.at - b.at)
-        .slice(-(KEEP_CALLS - 1));
+    const keys = Object.keys(calls.items);
 
-    calls.items = Object.fromEntries(kept);
+    if (keys.length >= KEEP_CALLS) {
+        for (const key of keys) {
+            if (now - calls.items[key]!.at >= KEEP_CALLS_MS) {
+                delete calls.items[key];
+            }
+        }
+
+        const remaining = Object.keys(calls.items);
+
+        if (remaining.length >= KEEP_CALLS) {
+            remaining.sort((a, b) => calls.items[a]!.at - calls.items[b]!.at);
+
+            for (let i = 0; i <= remaining.length - KEEP_CALLS; i++) {
+                delete calls.items[remaining[i]!];
+            }
+        }
+    }
+
     calls.items[token] = { at: now };
 
     return calls.items[token];
@@ -972,6 +986,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         error: unknown,
         end?: RunEnd,
     ): void {
+        if (this.#app.isClosingError?.(error)) {
+            return;
+        }
+
         const what = outcome === "done" ? "finished" : outcome;
 
         if ((error as { status?: unknown } | null)?.status !== 409 || end === undefined) {
@@ -1126,10 +1144,11 @@ export class LinkedSessions implements LinkedSessionsApi {
         actor?: RequestActor,
     ): Promise<Map<number, string>> {
         const app = this.#app;
+        const wanted = new Set(targets);
         const find = (peers: Record<string, number>) =>
             new Map(
                 Object.entries(peers)
-                    .filter(([, id]) => targets.includes(id))
+                    .filter(([, id]) => wanted.has(id))
                     .map(([address, id]) => [id, address]),
             );
         const known = find(
@@ -1322,7 +1341,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const user = this.#person(source);
 
-        if (!this.#family(source, user).some((each) => each.id === Number(last.id))) {
+        if (!this.#inFamily(source, Number(last.id), user)) {
             return undefined;
         }
 
@@ -1439,22 +1458,9 @@ export class LinkedSessions implements LinkedSessionsApi {
     ): Promise<Partial<LinkedSession>> {
         const app = this.#app;
         const stopped = app.runStop(id);
-        const queued = ((await app.harness.snapshot(InboxDoc, id, context))?.items ?? []).filter(
-            (item) => item.mode !== "write",
-        ).length;
+        const queued = app.inboxCount(id);
         const live = each.busy === true ? await app.harness.snapshot(LiveDoc, id, context) : null;
-        const first = live?.run?.first;
-        const since =
-            first === undefined
-                ? undefined
-                : await app.harness.commit(
-                      async (tx) =>
-                          (
-                              (await tx.entry(first))?.model?.[0] as
-                                  { timestamp?: number } | undefined
-                          )?.timestamp,
-                      context,
-                  );
+        const since = each.busy === true ? app.runAt(id) : undefined;
 
         return {
             ...(stopped === undefined ? {} : { stopped }),
@@ -1466,8 +1472,42 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
     }
 
+    #inFamily(source: ConversationId, target: number, user: User): boolean {
+        if (typeof this.#app.linkedFamilyIds === "function") {
+            return this.#app.linkedFamilyIds(source, user).includes(target);
+        }
+
+        return this.#family(source, user).some((each) => each.id === target);
+    }
+
     #family(source: ConversationId, user: User) {
-        const sessions = this.#app.sessions(user);
+        const app = this.#app;
+
+        if (typeof app.linkedFamilyIds === "function") {
+            return app
+                .linkedFamilyIds(source, user)
+                .map((id) => {
+                    const conversationId = id as unknown as ConversationId;
+                    const meta = app.sessionMeta(conversationId);
+                    const jobs = app.backgroundCount(conversationId);
+
+                    return {
+                        id,
+                        title: meta?.title ?? "New session",
+                        cwd: meta?.cwd,
+                        busy: app.isBusy(conversationId),
+                        archived: meta?.archived === true,
+                        failed: app.runFailure(conversationId),
+                        waiting: app.waitingForApproval(conversationId) ? true : undefined,
+                        jobs: jobs === 0 ? undefined : jobs,
+                        updatedAt: meta?.updatedAt ?? 0,
+                    };
+                })
+                .sort((a, b) => b.updatedAt - a.updatedAt)
+                .map(({ updatedAt: _updatedAt, ...rest }) => rest);
+        }
+
+        const sessions = app.sessions(user);
         const found = new Set([Number(source)]);
         let changed = true;
 
@@ -1900,7 +1940,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         app.requireSteer(user);
 
-        if (!this.#family(source, user).some((each) => each.id === target)) {
+        if (!this.#inFamily(source, target, user)) {
             throw new HttpError(
                 404,
                 "That session is not linked here, or not shared with the person Pi works for.",
@@ -2275,7 +2315,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         app.requireSteer(user);
 
-        if (!this.#family(source, user).some((each) => each.id === target)) {
+        if (!this.#inFamily(source, target, user)) {
             throw new HttpError(
                 404,
                 "That session is not linked here, or not shared with the person Pi works for.",
