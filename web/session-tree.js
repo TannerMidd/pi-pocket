@@ -338,6 +338,10 @@ export function shortcutsMore(overflow, index, pins) {
         overflow.map((s) => {
             let node = index.nodes.get(s.id);
 
+            if (!node) {
+                return s;
+            }
+
             while (node.parent) {
                 node = node.parent;
             }
