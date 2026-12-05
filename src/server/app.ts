@@ -552,6 +552,8 @@ export class PocketApp {
     readonly #cards = new Map<ConversationId, { title: string; at: number }>();
     /** How many messages wait in each conversation's queue, for a lead's Team bar. */
     readonly #inbox = new Map<ConversationId, number>();
+    /** Volatile live step reported by `team step` (kept in memory and cleared on run end, zero `SessionsDoc` writes). */
+    readonly #steps = new Map<ConversationId, NonNullable<SessionMeta["step"]>>();
     readonly #agents = new Map<ConversationId, AgentState>();
 
     /** The newest chat message (not activity) of each conversation, for unread dots in the session list. */
@@ -574,6 +576,10 @@ export class PocketApp {
     #removedForks = new Map<string, SessionMeta["forkedFrom"]>();
     #sessionsTimer: NodeJS.Timeout | undefined;
     #usageTimer: NodeJS.Timeout | undefined;
+    #pipTuneTimer: NodeJS.Timeout | undefined;
+    #seenPruneTimer: NodeJS.Timeout | undefined;
+    #moveUpTimer: NodeJS.Timeout | undefined;
+    readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
@@ -1122,14 +1128,27 @@ export class PocketApp {
                 // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
                 notify: (level, message) => this.ownerNotice(level, message),
                 // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
-                // harness opens, the start's own tune does it.
+                // harness opens, the start's own tune does it. Debounced so bursty module edits tune once.
                 pipChanged: () => {
-                    if (this.#pipTuned) {
-                        void this.pip
-                            .tuneAll((line) => this.#log(line))
-                            .catch((error: unknown) =>
-                                this.#log(`PiP's extensions not updated: ${describe(error)}`),
-                            );
+                    if (this.#pipTuned && this.#closing === undefined) {
+                        clearTimeout(this.#pipTuneTimer);
+                        this.#pipTuneTimer = setTimeout(() => {
+                            this.#pipTuneTimer = undefined;
+
+                            if (this.#closing !== undefined) {
+                                return;
+                            }
+
+                            void this.pip
+                                .tuneAll((line) => this.#log(line))
+                                .catch((error: unknown) => {
+                                    if (!this.isClosingError(error)) {
+                                        this.#log(
+                                            `PiP's extensions not updated: ${describe(error)}`,
+                                        );
+                                    }
+                                });
+                        }, 200);
                     }
                 },
             },
@@ -1264,6 +1283,8 @@ export class PocketApp {
         await this.#cancelRevoked(conversations);
         this.harness.resume();
         this.surfacePending.resume();
+        this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
+        this.#seenPruneTimer.unref();
         void this.linkedSessions
             .sweep()
             .catch((error: unknown) =>
@@ -1505,21 +1526,66 @@ export class PocketApp {
     /**
      * Pi started work in session `id` at `at`: it moves up the list, as a message sent there does, whatever started it
      * (a scheduled message, a subagent's report, a message sent again after a restart). One moved up since `at` (a
-     * message through `Commands.submit` moves it too) is left as it is. A commit listener may not commit, so this commits
-     * after it.
+     * message through `Commands.submit` moves it too) is left as it is. Coalesced across bursts so parallel worker
+     * starts/resumes share one `SessionsDoc` commit (or zero when `Commands.submit` already moved them up).
      */
     #movedUp(id: ConversationId, at: number): void {
-        setImmediate(() => {
-            this.harness
-                .commit(async (tx) => {
-                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+        if (this.#closing !== undefined) {
+            return;
+        }
 
-                    if (meta !== undefined && meta.updatedAt < at) {
-                        meta.updatedAt = Date.now();
+        const prev = this.#pendingMoveUp.get(id) ?? 0;
+
+        if (at > prev) {
+            this.#pendingMoveUp.set(id, at);
+        }
+
+        if (this.#moveUpTimer !== undefined) {
+            return;
+        }
+
+        this.#moveUpTimer = setTimeout(() => {
+            this.#moveUpTimer = undefined;
+
+            if (this.#closing !== undefined || this.#pendingMoveUp.size === 0) {
+                this.#pendingMoveUp.clear();
+
+                return;
+            }
+
+            const batch = [...this.#pendingMoveUp];
+
+            this.#pendingMoveUp.clear();
+
+            const needed = batch.filter(([cid, when]) => {
+                const meta = this.#sessions[String(cid)];
+
+                return meta !== undefined && meta.updatedAt < when;
+            });
+
+            if (needed.length === 0) {
+                return;
+            }
+
+            void this.harness
+                .commit(async (tx) => {
+                    const items = (await tx.doc(SessionsDoc)).items;
+                    const now = Date.now();
+
+                    for (const [cid, when] of needed) {
+                        const meta = items[String(cid)];
+
+                        if (meta !== undefined && meta.updatedAt < when) {
+                            meta.updatedAt = now;
+                        }
                     }
                 }, context)
-                .catch((error: unknown) => this.log(`session not moved up: ${describe(error)}`));
-        });
+                .catch((error: unknown) => {
+                    if (!this.isClosingError(error)) {
+                        this.log(`session not moved up: ${describe(error)}`);
+                    }
+                });
+        }, 100);
     }
 
     /** A document changed: the views that show it update. True when the session list changed too. */
@@ -1633,7 +1699,8 @@ export class PocketApp {
                 }
 
                 if (busy) {
-                    // A new run starts over: whether it fails, or why it stops, is its own to say.
+                    // A new run starts over: whether it fails, why it stops, and its live step are its own to say.
+                    this.#steps.delete(id);
                     this.#failed.delete(id);
                     this.#stopped.delete(id);
                     this.#storeRunFailure(id, undefined, this.now());
@@ -1689,6 +1756,16 @@ export class PocketApp {
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
             };
+
+            for (const key of Object.keys(before)) {
+                if (!Object.hasOwn(this.#sessions, key)) {
+                    const num = Number(key);
+
+                    this.#steps.delete(num as unknown as ConversationId);
+                    this.seen.forgetSession(num);
+                }
+            }
+
             this.#rebuildLinkedChildren();
             sessionsChanged = true;
             this.#sessionEvents(before, this.#sessions);
@@ -3679,6 +3756,17 @@ export class PocketApp {
         return asks;
     }
 
+    /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
+    setStep(id: ConversationId, step: SessionMeta["step"]): void {
+        if (step === undefined) {
+            this.#steps.delete(id);
+        } else {
+            this.#steps.set(id, step);
+        }
+
+        this.#scheduleSessions();
+    }
+
     /** The session list, with who is in each session and its newest chat message. Scoped people see only theirs. */
     sessions(user?: User) {
         const waiting = new Set(
@@ -3746,8 +3834,9 @@ export class PocketApp {
                     : undefined;
                 const stopped = this.runStop(Number(id) as unknown as ConversationId);
                 const queued = this.#inbox.get(Number(id) as unknown as ConversationId);
+                const step = this.#steps.get(Number(id) as unknown as ConversationId) ?? meta.step;
                 // Which of Pi's sessions it continues is the owner's to know (the Pi sessions sheet), not the list's.
-                const { fromPi: _fromPi, linkedFrom, ...shown } = meta;
+                const { fromPi: _fromPi, linkedFrom, step: _step, ...shown } = meta;
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
                     linkedFrom === undefined ? undefined : this.#sessions[String(linkedFrom.id)];
@@ -3768,6 +3857,7 @@ export class PocketApp {
                     id: Number(id),
                     ...shown,
                     ...linkage,
+                    ...(step === undefined ? {} : { step }),
                     busy,
                     waiting: waiting.has(id) || card !== undefined,
                     ...(card === undefined ? {} : { card }),
@@ -4611,6 +4701,10 @@ export class PocketApp {
         this.#closing ??= (async () => {
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
+            clearTimeout(this.#pipTuneTimer);
+            clearTimeout(this.#moveUpTimer);
+            this.#pendingMoveUp.clear();
+            clearInterval(this.#seenPruneTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();

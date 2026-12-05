@@ -44,6 +44,7 @@ import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./mode
 import { snippet } from "./projection.ts";
 import { requestFor } from "./requests.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
+import { worktreeReportFacts } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -989,6 +990,25 @@ export class LinkedSessions implements LinkedSessionsApi {
                   ? (end.failure ?? "its run failed")
                   : `its run was stopped${await this.#jobsLine(id)}`;
         const worktree = app.sessionMeta(id)?.worktree;
+        let worktreeNote =
+            worktree === undefined
+                ? undefined
+                : `Its work is on branch ${worktree.branch} in ${worktree.path}.`;
+
+        if (worktree !== undefined && end.outcome === "done") {
+            const facts = await worktreeReportFacts(worktree);
+
+            if (facts !== undefined) {
+                for (const file of facts.files) {
+                    this.#recordChanged(id, join(worktree.path, file));
+                }
+
+                if (facts.mergeNote !== undefined) {
+                    worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
+                }
+            }
+        }
+
         const label =
             end.outcome === "done" && answer?.stopReason === "stop" && end.answer !== undefined
                 ? await app.classifyRunOutcome(id, end.answer, text)
@@ -1006,9 +1026,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined,
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
-            worktree === undefined
-                ? undefined
-                : `Its work is on branch ${worktree.branch} in ${worktree.path}.`,
+            worktreeNote,
         );
         this.#owed.delete(owed);
     }
@@ -1386,9 +1404,28 @@ export class LinkedSessions implements LinkedSessionsApi {
         };
     }
 
+    /** Record that `source` changed `path` (for committed worktree files, including `bash` edits) without consuming `#noted`. */
+    #recordChanged(source: ConversationId, path: string): void {
+        const app = this.#app;
+        const meta = app.sessionMeta(source);
+        const cwd = app.cwdOf(source);
+
+        if (meta === undefined || app.workspaceScheme(cwd) !== undefined) {
+            return;
+        }
+
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const now = app.now();
+
+        this.#changes.delete(key);
+        this.#changes.set(key, { id: source, at: now });
+        trim(this.#changes, now);
+    }
+
     /**
      * Store the step that `source` says it is at, as one line of `MAX_STEP` characters at most, with `eta`, the minutes
-     * left when it knows them, as a time. It is no message: no session is woken. The session list carries it.
+     * left when it knows them, as a time. Kept in volatile memory on `PocketApp` (cleared on run end) so `team step`
+     * never bloats or rewrites `SessionsDoc`.
      */
     async step(source: ConversationId, request: { text: string; eta?: number }): Promise<void> {
         const app = this.#app;
@@ -1419,21 +1456,19 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(source)];
+        const meta = app.sessionMeta(source);
 
-            if (meta === undefined || meta.pip !== undefined) {
-                throw new HttpError(404, "Only a session in the list has a step.");
-            }
+        if (meta === undefined || meta.pip !== undefined) {
+            throw new HttpError(404, "Only a session in the list has a step.");
+        }
 
-            const at = app.now();
+        const at = app.now();
 
-            meta.step = {
-                text,
-                at,
-                ...(eta === undefined ? {} : { eta: at + Math.round(eta * 60_000) }),
-            };
-        }, context);
+        app.setStep(source, {
+            text,
+            at,
+            ...(eta === undefined ? {} : { eta: at + Math.round(eta * 60_000) }),
+        });
     }
 
     /** What `source` is in a team, for its prompt (`LinkedSessionsApi.role`). */

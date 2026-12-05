@@ -214,3 +214,30 @@ test("a request that is not a list of looks is refused, and a look that is not w
         assert.deepEqual(seen(tab), [{ [Number(id)]: ended }], "the whole look still counts");
     });
 });
+
+test("forgetSession and prune drop stale seen entries for removed or re-run sessions", async () => {
+    const me = owner(app);
+    const first = await finished();
+    const second = await finished();
+
+    app.seen.add(me, [
+        { id: Number(first.id), at: first.ended },
+        { id: Number(second.id), at: second.ended },
+    ]);
+    app.seen.forgetSession(Number(first.id));
+    await run(second.id);
+    app.seen.prune();
+
+    const tab = fakeTab(undefined, me);
+
+    await app.attach(tab.client);
+
+    try {
+        const looks = (seen(tab).at(-1) as Record<number, number> | undefined) ?? {};
+
+        assert.equal(looks[Number(first.id)], undefined, "forgotten session look was dropped");
+        assert.equal(looks[Number(second.id)], undefined, "stale re-run look was pruned");
+    } finally {
+        app.detach(tab.client);
+    }
+});

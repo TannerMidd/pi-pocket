@@ -2163,3 +2163,28 @@ test("replaying send with interrupt after submission does not cancel the replace
         await local.close();
     }
 });
+
+test("step stays in volatile memory without writing SessionsDoc and clears when the next run starts", async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "hello");
+    await app.linkedSessions.step(id, { text: "Indexing workspace", eta: 3 });
+    assert.equal(
+        app.sessions().find((each) => each.id === Number(id))?.step?.text,
+        "Indexing workspace",
+    );
+    assert.equal(
+        app.sessionMeta(id)?.step,
+        undefined,
+        "volatile step does not mutate stored SessionsDoc",
+    );
+
+    // Starting another turn clears the previous volatile step automatically.
+    await say(app, id, "next turn");
+    await until(() => !app.isBusy(id), "turn ended");
+    assert.equal(
+        app.sessions().find((each) => each.id === Number(id))?.step,
+        undefined,
+        "step clears automatically when the next run starts",
+    );
+});

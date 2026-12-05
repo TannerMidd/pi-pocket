@@ -101,8 +101,6 @@ const TELL_CHARS = 3000;
 const SUMMARY_TAIL_CHARS = 200_000;
 /** How long a message waits, in a session that is idle, for the tasks that end a moment after its own. */
 const GATHER_MS = 2_000;
-/** How long a message that a spend limit holds waits before it looks again, unless a limit changes or a run starts. */
-const HOLD_MS = 30_000;
 /** How much of a task's output one look in Background shows, and at most how much it asks for. */
 const WATCH_CHARS = 20_000;
 const WATCH_CHARS_MAX = 200_000;
@@ -124,7 +122,7 @@ const TURN =
     'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do ' +
     'read -r n < "$turn.turns" && [[ $n =~ ^[1-9][0-9]*$ ]] && turns=$n; flock -n -E 75 9; taken=$?; ' +
     'if [ $taken = 0 ]; then held=0; for f in "$turn".*.lock; do [ "$f" = "$turn.$i.lock" ] || { flock -n -E 75 8 8>>"$f"; [ $? != 75 ] || held=$((held + 1)); }; done; ' +
-    'if [ $held -ge $turns ]; then exec 9>&-; taken=75; else printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; fi; ' +
+    'if [ $held -ge $turns ]; then exec 9>&-; taken=75; else printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.holder.$$" && mv -f "$turn.$i.holder.$$" "$turn.$i.holder"; fi; fi; ' +
     '[ $taken = 75 ] || break; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
 
 /**
@@ -695,9 +693,18 @@ export class BackgroundTasks {
 
         try {
             const folder = this.#app.managedStorage.root("background");
+            const entries = readdirSync(folder);
+            const names = new Set(entries);
 
-            for (const name of readdirSync(folder)) {
-                if (!/^heavy\.\d+\.lock$/.test(name)) {
+            for (const name of entries) {
+                const match = /^heavy\.(\d+)\.(holder|lock)$/.exec(name);
+
+                if (match === null) {
+                    continue;
+                }
+
+                // Prefer the atomically replaced `.holder` file; fall back to legacy `.lock` content when absent.
+                if (match[2] === "lock" && names.has(`heavy.${match[1]}.holder`)) {
                     continue;
                 }
 
@@ -1308,6 +1315,7 @@ export class BackgroundTasks {
 
             let requestId = "";
             let held = false;
+            let heldFor: string | undefined;
 
             sent = [];
             unasked = [];
@@ -1361,6 +1369,7 @@ export class BackgroundTasks {
                 // batch: a limit may have come since it was saved.
                 if (app.spend.heldBack(conversationId, own.requestedBy) !== undefined) {
                     held = true;
+                    heldFor = own.requestedBy;
 
                     return undefined;
                 }
@@ -1394,6 +1403,7 @@ export class BackgroundTasks {
                     } else {
                         // A limit or a lost right to steer since the batch was chosen: the next look sorts it out.
                         held = true;
+                        heldFor = sent[0]?.requestedBy;
                     }
 
                     return undefined;
@@ -1404,7 +1414,7 @@ export class BackgroundTasks {
                 break;
             }
 
-            await this.#untilAskable(conversationId, signal);
+            await this.#untilAskable(conversationId, heldFor, signal);
         }
 
         // Marked once the message is sent: a crash between the two sends the saved batch again under its id, and Pi
@@ -1428,10 +1438,14 @@ export class BackgroundTasks {
     }
 
     /**
-     * Wait while a spend limit holds a message back: until the owner changes a limit, a run starts in the session (it
-     * can take work again), or `HOLD_MS` passes.
+     * Wait while a spend limit holds a message back: purely event-driven until the owner changes a limit or a run
+     * starts in the session (no periodic polling commits).
      */
-    async #untilAskable(conversationId: ConversationId, signal?: AbortSignal): Promise<void> {
+    async #untilAskable(
+        conversationId: ConversationId,
+        requestedBy: string | undefined,
+        signal?: AbortSignal,
+    ): Promise<void> {
         signal?.throwIfAborted();
 
         const woken = new AbortController();
@@ -1443,10 +1457,27 @@ export class BackgroundTasks {
         });
 
         try {
-            await wait(
-                HOLD_MS,
-                signal === undefined ? woken.signal : AbortSignal.any([signal, woken.signal]),
-            );
+            // Re-check after subscribing so a limit change or revocation between the commit and subscribe never stalls.
+            if (
+                requestedBy === undefined ||
+                this.#app.steeringUser(conversationId, requestedBy) === undefined ||
+                this.#app.spend.heldBack(conversationId, requestedBy) === undefined
+            ) {
+                return;
+            }
+
+            const wake =
+                signal === undefined ? woken.signal : AbortSignal.any([signal, woken.signal]);
+
+            await new Promise<void>((resolve) => {
+                if (wake.aborted) {
+                    resolve();
+
+                    return;
+                }
+
+                wake.addEventListener("abort", () => resolve(), { once: true });
+            });
         } finally {
             offLimits();
             offRun();
