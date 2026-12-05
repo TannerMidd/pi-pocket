@@ -172,7 +172,7 @@ export interface LinkedSessionsApi {
     changed?(
         source: ConversationId,
         path: string,
-    ): Promise<{ address: string; title: string; at: number } | undefined>;
+    ): Promise<{ address: string; title?: string; at: number } | undefined>;
     /**
      * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0

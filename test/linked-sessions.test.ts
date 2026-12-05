@@ -1364,6 +1364,29 @@ test("a team member that changes a file another changed gets a note once; one ou
     assert.equal(await app.linkedSessions.changed(other, "src/main.ts"), undefined);
     // A worktree of the same repository: the path from the repository's top matches.
     assert.equal((await app.linkedSessions.changed(tree.session, "src/main.ts"))?.title, "Second");
+
+    // The same path in another repository, or the same name in another folder outside any, is another file.
+    const elsewhere = repository("same-file-other-repo");
+    const loose = join(root, "same-file-loose");
+
+    mkdirSync(join(loose, "a"), { recursive: true });
+    mkdirSync(join(loose, "b"), { recursive: true });
+    assert.equal(
+        await app.linkedSessions.changed(first.session, join(elsewhere, "src", "main.ts")),
+        undefined,
+    );
+    assert.equal(
+        await app.linkedSessions.changed(first.session, join(loose, "a", "x.ts")),
+        undefined,
+    );
+    assert.equal(
+        await app.linkedSessions.changed(second.session, join(loose, "b", "x.ts")),
+        undefined,
+    );
+    assert.equal(
+        (await app.linkedSessions.changed(second.session, join(loose, "a", "x.ts")))?.title,
+        "First",
+    );
 });
 
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {

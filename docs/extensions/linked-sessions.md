@@ -72,7 +72,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 
 ## The same-file note
 
-`changed(source, path)` (since 0.33.0) records that `source` changed the file at `path` with `edit` or `write`. It returns the other member of its team that changed the same file in the last hour, as `{ address, title, at }`, once for each file and pair, and only one that the person Pi works for sees. Paths count from the top folder of their git repository, so two worktrees of one repository match. Agent Teams calls it after each `edit` and `write`, and adds one line to the tool's result. It is kept in memory: a restart forgets older changes, and changes made with `bash` are not seen.
+`changed(source, path)` (since 0.33.0) records that `source` changed the file at `path` with `edit` or `write`. It returns the other member of its team that changed the same file in the last hour, as `{ address, title?, at }`, once for each file and pair, and only one in the family that the person Pi works for sees. The title comes only when everyone who sees the source sees that session too. A file in a git repository counts by its repository and its path from the top folder, so two worktrees of one repository match and two repositories do not; a file outside any counts by its real path. Agent Teams calls it after each `edit` and `write`, and adds one line to the tool's result. It is kept in memory: a restart forgets older changes, and changes made with `bash` are not seen.
 
 ## Archive a session
 

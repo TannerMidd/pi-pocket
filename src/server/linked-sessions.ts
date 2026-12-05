@@ -3,8 +3,8 @@
  * at the target's next pause, and each one's final answer carried back to the session that started it.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -155,31 +155,82 @@ type RunEnd = {
 const CHANGED_MS = 60 * 60 * 1000;
 const KEEP_CHANGES = 2000;
 
-/** The top folder of the git repository that `folder` is in (a worktree's own), or `folder` when it is in none. */
-const tops = new Map<string, string>();
+/** Each folder's repository, for the same-file note: its main `.git` folder and its top folder, or none. */
+const places = new Map<string, { repo?: string; top: string }>();
 
-function topOf(folder: string): string {
-    const known = tops.get(folder);
+/** The main `.git` folder of a repository: `.git` itself, or the one a worktree's `.git` file points into. */
+function repoOf(dotGit: string): string {
+    try {
+        if (statSync(dotGit).isDirectory()) {
+            return dotGit;
+        }
 
-    if (known !== undefined) {
-        return known;
+        const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+        const dir = target === undefined ? dotGit : resolve(dirname(dotGit), target);
+
+        return basename(dirname(dir)) === "worktrees" ? dirname(dirname(dir)) : dir;
+    } catch {
+        return dotGit;
+    }
+}
+
+/**
+ * Where a file is, for the same-file note: its repository and its path from that repository's top, so two worktrees of
+ * one repository match; or its own real path when it is in none.
+ */
+function placeOf(file: string): string {
+    let folder = dirname(file);
+
+    try {
+        folder = realpathSync.native(folder);
+    } catch {
+        // A folder that is not there yet: its path as given.
     }
 
-    let at = folder;
+    let place = places.get(folder);
 
-    while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
-        at = dirname(at);
+    if (place === undefined) {
+        let at = folder;
+
+        while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
+            at = dirname(at);
+        }
+
+        place = existsSync(join(at, ".git"))
+            ? { repo: repoOf(join(at, ".git")), top: at }
+            : { top: folder };
+
+        if (places.size >= KEEP_CHANGES) {
+            places.clear();
+        }
+
+        places.set(folder, place);
     }
 
-    const top = existsSync(join(at, ".git")) ? at : folder;
+    const real = join(folder, basename(file));
 
-    if (tops.size >= KEEP_CHANGES) {
-        tops.clear();
+    return place.repo === undefined ? real : `${place.repo}:${relative(place.top, real)}`;
+}
+
+/** Keep `map` (oldest first) under `KEEP_CHANGES`: what is older than an hour goes first, then the oldest. */
+function trim(map: Map<string, { at: number }>, now: number): void {
+    if (map.size < KEEP_CHANGES) {
+        return;
     }
 
-    tops.set(folder, top);
+    for (const [key, each] of map) {
+        if (now - each.at > CHANGED_MS) {
+            map.delete(key);
+        }
+    }
 
-    return top;
+    for (const key of map.keys()) {
+        if (map.size < KEEP_CHANGES) {
+            break;
+        }
+
+        map.delete(key);
+    }
 }
 
 /** Entries that hold a message to Pi. */
@@ -327,7 +378,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Who in each team last changed each file with `edit` or `write`, by team and path from the repository's top. */
     readonly #changes = new Map<string, { id: ConversationId; at: number }>();
     /** The same-file notes given, one for each file and pair. */
-    readonly #noted = new Set<string>();
+    readonly #noted = new Map<string, { at: number }>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -1176,13 +1227,14 @@ export class LinkedSessions implements LinkedSessionsApi {
     /**
      * Note that `source` changed the file at `path` with `edit` or `write`. Returns the other member of its team that
      * changed the same file in the last hour, by `source`'s address for it: once for each file and pair, and only one
-     * that the person Pi works for sees. Paths count from the top folder of their repository, so two worktrees of one
-     * repository match. Kept in memory: a restart forgets older changes.
+     * that the person Pi works for sees in this family; its title only when all who see `source` see it too. Paths count
+     * from the top folder of their repository, so two worktrees of one repository match. Kept in memory: a restart
+     * forgets older changes.
      */
     async changed(
         source: ConversationId,
         path: string,
-    ): Promise<{ address: string; title: string; at: number } | undefined> {
+    ): Promise<{ address: string; title?: string; at: number } | undefined> {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const cwd = app.cwdOf(source);
@@ -1191,22 +1243,15 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        const file = resolve(cwd, path);
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${relative(topOf(dirname(file)), file)}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
         const now = app.now();
         const last = this.#changes.get(key);
 
-        if (this.#changes.size >= KEEP_CHANGES) {
-            for (const [each, change] of this.#changes) {
-                if (now - change.at > CHANGED_MS) {
-                    this.#changes.delete(each);
-                }
-            }
-
-            this.#noted.clear();
-        }
-
+        // Newest last, so `trim` drops the oldest first.
+        this.#changes.delete(key);
         this.#changes.set(key, { id: source, at: now });
+        trim(this.#changes, now);
+        trim(this.#noted, now);
 
         const pair = `${key}:${String(source)}:${String(last?.id)}`;
 
@@ -1214,17 +1259,26 @@ export class LinkedSessions implements LinkedSessionsApi {
             last === undefined ||
             last.id === source ||
             now - last.at > CHANGED_MS ||
-            this.#noted.has(pair) ||
-            !app.canSee(this.#person(source), last.id)
+            this.#noted.has(pair)
         ) {
             return undefined;
         }
 
-        this.#noted.add(pair);
+        const user = this.#person(source);
+
+        if (!this.#family(source, user).some((each) => each.id === Number(last.id))) {
+            return undefined;
+        }
+
+        this.#noted.set(pair, { at: now });
+
+        const shared = app.config.users
+            .filter((each) => app.canSee(each, source))
+            .every((each) => app.canSee(each, last.id));
 
         return {
             address: await this.#address(source, Number(last.id)),
-            title: app.sessionMeta(last.id)?.title ?? "New session",
+            ...(shared ? { title: app.sessionMeta(last.id)?.title ?? "New session" } : {}),
             at: last.at,
         };
     }
@@ -1589,6 +1643,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (problem !== undefined) {
             throw new HttpError(400, `The model ${spec} cannot be used now: ${problem}.`);
+        }
+
+        // A remote workspace or a sandbox has no worktree: refused before its folder is looked up.
+        if (
+            request.worktree === true &&
+            app.workspaceScheme(request.cwd?.trim() || (agent.cwd ?? app.cwdOf(source))) !==
+                undefined
+        ) {
+            throw new HttpError(400, "Remote workspaces and sandboxes do not support worktrees.");
         }
 
         const folder = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));

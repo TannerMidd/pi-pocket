@@ -1039,7 +1039,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 (call.name !== "edit" && call.name !== "write") ||
                 result.isError === true ||
                 typeof path !== "string" ||
-                result.output === undefined ||
                 typeof linked.changed !== "function"
             ) {
                 return undefined;
@@ -1047,7 +1046,8 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
             const other = await linked.changed(api.conversationId, path).catch(() => undefined);
 
-            if (other === undefined) {
+            // A result with no output of its own shows its tool's text: a line added here would replace that.
+            if (other === undefined || result.output === undefined) {
                 return undefined;
             }
 
@@ -1059,7 +1059,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     ...result.output,
                     {
                         type: "text" as const,
-                        text: `\nNote: linked session ${other.address} (${text.quoted(other.title)}) also changed this file ${String(ago)} min ago. Agree with it (team send) before you change more, or tell your lead.`,
+                        text: `\nNote: linked session ${other.address}${other.title === undefined ? "" : ` (${text.quoted(other.title)})`} also changed this file ${String(ago)} min ago. Agree with it (team send) before you change more, or tell your lead.`,
                     },
                 ],
             };
