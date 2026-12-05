@@ -1213,6 +1213,125 @@ test("after a restart, a run stopped with no known cause is reported as stopped,
     }
 });
 
+test("the startup report sweep does not resume the harness before open finishes or before revoked work is cancelled", async () => {
+    const dataDir = join(root, "sweep-order-data");
+    const finished = /Linked session \S+ finished its run/;
+    const count = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && finished.test(text))
+            .length;
+    const pending = new Set<string>();
+    const waiting = scriptedModel(async (request, options) => {
+        const { text } = lastText(request as never);
+
+        if (!text.endsWith("pending")) {
+            return fauxAssistantMessage([fauxText("Done.")]);
+        }
+
+        const signal = options!.signal!;
+
+        pending.add(text);
+        signal.throwIfAborted();
+
+        return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+    });
+    const first = await openApp(waiting, dataDir);
+    let origin: ConversationId;
+    let revokedSubmission: number;
+    let ownerSubmission: number;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        await first.linkedSessions.reports(origin, { take: false }, "off");
+        const { session } = await first.linkedSessions.start(
+            origin,
+            { message: "missed work" },
+            "work",
+        );
+
+        await until(() => first.endedAt(session) !== undefined, "the worker's answer");
+        await first.linkedSessions.reports(origin, { take: true }, "on");
+
+        // Extra sessions ensure startup's revocation scan yields across commits, as a busy server does.
+        for (let i = 0; i < 20; i++) {
+            await newSession(first);
+        }
+
+        const revoked = first.config.addUser("Lee", "guest").user;
+        const revokedSession = await newSession(first);
+        const ownerSession = await newSession(first);
+
+        revokedSubmission = Number(
+            (
+                await first.commands.submit(revokedSession, revoked, {
+                    text: "revoked pending",
+                    requestId: "revoked-run",
+                })
+            ).submissionId,
+        );
+        ownerSubmission = Number(
+            (
+                await first.commands.submit(ownerSession, owner(first), {
+                    text: "owner pending",
+                    requestId: "owner-run",
+                })
+            ).submissionId,
+        );
+        await until(() => pending.size === 2, "both runs to be pending");
+        first.config.updateUser(revoked.id, { role: "viewer" });
+    } finally {
+        await first.close();
+    }
+
+    let opened = false;
+    const beforeOpen: string[] = [];
+    const seenCalls: string[] = [];
+    const second = await openApp(
+        scriptedModel((request) => {
+            const { text } = lastText(request as never);
+
+            seenCalls.push(text);
+
+            if (!opened) {
+                beforeOpen.push(text);
+            }
+
+            return fauxAssistantMessage([fauxText("Done.")]);
+        }),
+        dataDir,
+    );
+
+    opened = true;
+
+    try {
+        assert.deepEqual(beforeOpen, [], "no run resumes before PocketApp.open finishes");
+        await until(
+            async () => (await count(second, origin!)) === 1,
+            "the swept report after open",
+        );
+        const revokedRecord = await (await second.harness.submission(
+            revokedSubmission! as never,
+            context,
+        ))!.wait(context);
+        const ownerRecord = await (await second.harness.submission(
+            ownerSubmission! as never,
+            context,
+        ))!.wait(context);
+
+        assert.equal(revokedRecord.status, "unanswered");
+        assert.equal(revokedRecord.reason, "aborted");
+        assert.equal(ownerRecord.status, "done");
+        assert.ok(
+            !seenCalls.some((text) => text.includes("revoked pending")),
+            "the revoked guest's run never reached the model",
+        );
+    } finally {
+        await second.close();
+    }
+});
+
 test("a lead past its spend limit gets the report once the limit is raised", async () => {
     const isolated = await openApp(
         scriptedModel((request) =>

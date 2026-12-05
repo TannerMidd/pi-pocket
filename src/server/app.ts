@@ -120,7 +120,7 @@ import { Updates } from "./updates.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
-import { compactionReader } from "./compaction.ts";
+import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
 import { workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
@@ -590,6 +590,9 @@ export class PocketApp {
         refreshClients: (to) => this.#refreshClients(to),
         log: (line) => this.#log(line),
     };
+    /** Known models cached briefly for Pi Durable's frequent settings reads (`#harnessSettings`). */
+    #modelCache:
+        { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
     /**
      * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
      * Pi's runtime, and removing it puts back the one before.
@@ -855,6 +858,8 @@ export class PocketApp {
 
     /** Pi refreshes a provider locally once it changes: tabs get the models it has then, and sessions their state. */
     #modelProviderChanged(provider: string): void {
+        this.#modelCache = undefined;
+
         if (this.#closing !== undefined) {
             return;
         }
@@ -1246,6 +1251,11 @@ export class PocketApp {
         await this.#cancelRevoked(conversations);
         this.harness.resume();
         this.surfacePending.resume();
+        void this.linkedSessions
+            .sweep()
+            .catch((error: unknown) =>
+                this.#log(`linked session reports not swept: ${describe(error)}`),
+            );
         void this.sessionCleanup
             .resume()
             .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`));
@@ -1349,11 +1359,18 @@ export class PocketApp {
         const abortedNow = new Set<ConversationId>();
         // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
         const settledNow = new Map<ConversationId, Set<number>>();
+        const entryTimes = new Map<EntryId, number>();
         const touched = new Set<ConversationId>();
 
         for (const change of publication.changes) {
             if (change.type === "entry") {
                 touched.add(change.value.conversationId);
+                const at = (change.value.model?.[0] as { timestamp?: number } | undefined)
+                    ?.timestamp;
+
+                if (typeof at === "number" && Number.isFinite(at)) {
+                    entryTimes.set(change.value.id, at);
+                }
             } else if (change.type === "document" && change.conversationId !== undefined) {
                 touched.add(change.conversationId);
             }
@@ -1422,7 +1439,9 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "document") {
-                if (this.#documentCommitted(change, failedNow, abortedNow, settledNow)) {
+                if (
+                    this.#documentCommitted(change, failedNow, abortedNow, settledNow, entryTimes)
+                ) {
                     sessionsChanged = true;
                 }
             } else if (change.type === "submission") {
@@ -1495,6 +1514,7 @@ export class PocketApp {
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
         settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
+        entryTimes: ReadonlyMap<EntryId, number>,
     ): boolean {
         const kind = change.record.kind;
         const id = change.conversationId;
@@ -1541,7 +1561,7 @@ export class PocketApp {
                     this.#runAt.set(id, Date.now());
                 }
 
-                this.#readRunStart(id, run);
+                this.#readRunStart(id, run, entryTimes);
             } else {
                 this.#busy.delete(id);
                 this.#runAt.delete(id);
@@ -1765,12 +1785,30 @@ export class PocketApp {
 
         const registry = () => this.#registry;
         const stream = () => this.streamSettings();
+
+        const knownModels = (): readonly ReserveModel[] => {
+            const now = Date.now();
+            const providers = safe(() => this.models.getProviders()) ?? [];
+            const cached = this.#modelCache;
+
+            if (
+                cached === undefined ||
+                now - cached.at >= 5_000 ||
+                providers.length !== cached.providers.length ||
+                providers.some((provider, index) => provider !== cached.providers[index])
+            ) {
+                this.#modelCache = {
+                    models: safe(() => this.models.getModels()) ?? [],
+                    providers,
+                    at: now,
+                };
+            }
+
+            return this.#modelCache!.models;
+        };
+
         // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`).
-        const compaction = compactionReader(
-            settings,
-            (line) => this.#log(line),
-            () => safe(() => this.models.getModels()) ?? [],
-        );
+        const compaction = compactionReader(settings, (line) => this.#log(line), knownModels);
 
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
@@ -3069,7 +3107,11 @@ export class PocketApp {
      * Take a run's start from its first entry, once it has one: the time a restart reads back too. Until then, the moment
      * this server saw it start stands.
      */
-    #readRunStart(id: ConversationId, run: NonNullable<LiveState["run"]>): void {
+    #readRunStart(
+        id: ConversationId,
+        run: NonNullable<LiveState["run"]>,
+        entryTimes: ReadonlyMap<EntryId, number>,
+    ): void {
         const first = run.first;
 
         if (first === undefined || this.#runFirst.get(id) === first) {
@@ -3077,6 +3119,14 @@ export class PocketApp {
         }
 
         this.#runFirst.set(id, first);
+        const committedAt = entryTimes.get(first);
+
+        if (committedAt !== undefined) {
+            this.#runAt.set(id, committedAt);
+
+            return;
+        }
+
         // After the commit that called it: no commit starts while one is published.
         setImmediate(() => {
             if (this.#closing !== undefined) {
