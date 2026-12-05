@@ -575,6 +575,60 @@ test("the Accurate tier downloads beside Lite, and dictation then runs on Parake
     }
 });
 
+test("a dictation open when the owner switches tiers goes on to its end; a failed download says so", async () => {
+    const settled = async () => {
+        for (let tries = 0; tries < 400; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("setup did not end");
+    };
+
+    const encoder = accurate["encoder-model.int4.onnx"]!;
+
+    fakeEngine(hush);
+    delete accurate["encoder-model.int4.onnx"];
+
+    try {
+        const first = await call("Gale", "listen", "POST", { pcm: pcm(1, true) });
+        const stream = first.data.stream as string;
+
+        assert.equal(first.status, 200);
+        await app.setExtensionSettings(owner(app), "hush", { tier: "accurate" });
+
+        const failed = await settled();
+
+        assert.equal(failed.state, "failed");
+        assert.equal(failed.tier, "accurate");
+        assert.match(String(failed.detail), /encoder-model\.int4\.onnx: the download answered 404/);
+
+        const rest = await call("Gale", "listen", "POST", {
+            stream,
+            pcm: pcm(1, false),
+            end: true,
+        });
+
+        assert.equal(rest.status, 200, JSON.stringify(rest.data));
+        assert.deepEqual(rest.data.final, ["zyzzyva"], "the open dictation ends on Lite");
+        assert.equal(
+            (await call("Gale", "listen", "POST", { pcm: pcm(0.5, true) })).status,
+            409,
+            "a new one waits for the Accurate model",
+        );
+    } finally {
+        accurate["encoder-model.int4.onnx"] = encoder;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite" });
+    }
+
+    assert.equal((await settled()).state, "ready");
+});
+
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
     const req = createRequire(import.meta.url);
     const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {
