@@ -229,6 +229,9 @@ function outcome({ call, result, details, status }) {
                 ? { text: plural(details.calls.length, "call"), tone: "" }
                 : null;
 
+        case "team":
+            return teamOutcome(args, details);
+
         case "subagent": {
             const agent = store.state.view.subagents?.find((each) => each.name === args.name);
 
@@ -251,6 +254,51 @@ function outcome({ call, result, details, status }) {
         default:
             return null;
     }
+}
+
+/** What a team call did, from its result's `details` (`extensions/agent-teams.ts`): an older result has none. */
+function teamOutcome(args, details) {
+    if (details === undefined || details === null || typeof details !== "object") {
+        return null;
+    }
+
+    if (args.action === "list" && typeof details.count === "number") {
+        return { text: plural(details.count, "session"), tone: "" };
+    }
+
+    if (args.action === "step" && typeof details.eta === "number") {
+        return { text: `~${details.eta} min`, tone: "" };
+    }
+
+    if (args.action !== "stop") {
+        return null;
+    }
+
+    const parts = [
+        details.busy === false ? "was idle" : "",
+        details.withdrawn > 0 ? `withdrew ${details.withdrawn}` : "",
+        details.jobs > 0 ? plural(details.jobs, "job") : "",
+        details.kept === true ? "jobs kept" : "",
+    ].filter(Boolean);
+
+    return { text: parts.length === 0 ? "stopped" : parts.join(" · "), tone: "" };
+}
+
+/**
+ * The title of the session a team call is about, by its address (`to`, or a start's result), only when this person may
+ * see that session: the view maps an address to a session for them alone (`linkedPeers`). A start names its title already.
+ */
+function teamTarget(args, details) {
+    if (args.action === "start" && typeof args.title === "string" && args.title.trim() !== "") {
+        return undefined;
+    }
+
+    const address = typeof args.to === "string" ? args.to : details?.address;
+    const id = typeof address === "string" ? store.state.view.linkedPeers?.[address] : undefined;
+
+    return id === undefined
+        ? undefined
+        : store.state.sessions.find((session) => session.id === Number(id))?.title;
 }
 
 /** A call's state for themes (`data-state`), by its status: documented names that stay when the statuses change. */
@@ -651,7 +699,11 @@ function ToolStep({
             ? (details?.conversationId ??
               view.subagents.find((agent) => agent.name === args.name)?.conversationId)
             : undefined;
-    const { label, subject } = stepWords(call);
+    const words = stepWords(call);
+    const { label } = words;
+    // A team call names the session it is about by its title, when this person's list has it.
+    const target = call.name === "team" ? teamTarget(args, details) : undefined;
+    const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
     const said = outcome({
         call: full?.call ?? call,

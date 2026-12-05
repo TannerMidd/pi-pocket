@@ -714,6 +714,17 @@ export class BackgroundTasks {
         return turns;
     }
 
+    /** Whether a task holds one of the heavy turns now: it is a heavy task, at work. For Running now. */
+    holdsTurn(conversationId: ConversationId, item: BackgroundTask): boolean {
+        return (
+            item.status === "running" &&
+            !this.#queued(conversationId, item) &&
+            this.#turns().some(
+                (turn) => turn.conversationId === conversationId && turn.id === item.id,
+            )
+        );
+    }
+
     /**
      * The heavy tasks that have their turn now, the oldest first. What `source` is told goes to all who see it: a
      * session's title shows only when `viewer` and all of them may see that session too.
