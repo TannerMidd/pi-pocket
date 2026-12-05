@@ -8,6 +8,7 @@ import {
     newSession,
     openApp,
     owner,
+    recordCost,
     root,
     say as sayIn,
     scriptedModel,
@@ -1648,6 +1649,15 @@ test("tasks that end while their message is gathered stay until it goes", { skip
     }
 });
 
+test("a wait on a signal that aborted already ends at once", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+
+    controller.abort();
+    await wait(10_000, controller.signal);
+    assert.ok(Date.now() - started < 1000);
+});
+
 test("waiting leaves no listener on the signal", async () => {
     const controller = new AbortController();
 
@@ -1711,19 +1721,60 @@ test(
     },
 );
 
-test("a silent task at work on the CPU outlives its quiet limit", { skip }, async () => {
+test(
+    "a silent task at work on the CPU outlives its quiet limit, also in a group of its own",
+    { skip },
+    async () => {
+        const id = await session();
+        const busy = "end=$((SECONDS + 3)); while [ $SECONDS -lt $end ]; do :; done";
+
+        // `timeout` runs its command in a process group of its own.
+        for (const command of [busy, `timeout 20 bash -c '${busy}'`]) {
+            await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command,
+                quietMinutes: 0.01,
+                notify: false,
+            });
+        }
+
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "their ends",
+            15_000,
+        );
+        assert.deepEqual(
+            (await items(id)).map((item) => [item.status, item.code]),
+            [
+                ["exited", 0],
+                ["exited", 0],
+            ],
+        );
+    },
+);
+
+test("a task that ends past a spend limit is told once the limit is raised", { skip }, async () => {
     const id = await session();
 
-    await app.background.start(id, {
-        requestedBy: owner(app).id,
-        command: "end=$((SECONDS + 3)); while [ $SECONDS -lt $end ]; do :; done",
-        quietMinutes: 0.01,
-        notify: false,
-    });
+    await app.spend.setSessionBudget(owner(app), id, 1);
+    await recordCost(app, id, 2);
 
-    await until(async () => (await one(id)).status !== "running", "its end", 15_000);
-    assert.equal((await one(id)).status, "exited");
-    assert.equal((await one(id)).code, 0);
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo done-while-held",
+    });
+    const told = async () =>
+        (await userTexts(id)).some((text) => text.includes(`Task ${item.id} exited`));
+
+    await until(async () => (await one(id)).status === "exited", "its end");
+    // Past the message's gathering moment: it waits, untold, and wakes no turn.
+    await wait(3000);
+    assert.equal(await told(), false);
+    assert.equal((await one(id)).toldAt, undefined);
+    assert.equal((await one(id)).untold, true);
+    await app.spend.setSessionBudget(owner(app), id, null);
+    await until(told, "Pi's message once the limit is raised");
+    await until(async () => (await one(id)).toldAt !== undefined, "it to be marked told");
 });
 
 /** A heavy task's marker and lock files. */

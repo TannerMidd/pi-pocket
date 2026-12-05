@@ -274,13 +274,14 @@ test(
     },
 );
 
-test("a group's CPU time adds its members' own and their reaped children's, in seconds", async (t) => {
+test("a task's CPU time adds its group's and its descendants' own and reaped children's, in seconds", async (t) => {
     const { write, task, backend } = fixture(t);
 
-    const stat = (pid: number, times: number[], group = 101, start = 12) => {
+    const stat = (pid: number, times: number[], group = 101, parent = 101, start = 12) => {
         const fields = Array<string>(22).fill("0");
 
         fields[0] = "S";
+        fields[1] = String(parent);
         fields[2] = String(group);
         fields[3] = "101";
         fields[17] = "1";
@@ -290,10 +291,13 @@ test("a group's CPU time adds its members' own and their reaped children's, in s
         write(`${pid}/stat`, `${pid} (fixture) ${fields.join(" ")}\n`);
     };
 
-    stat(101, [100, 50, 0, 0], 101, task.startTicks);
+    stat(101, [100, 50, 0, 0], 101, 1, task.startTicks);
     stat(102, [30, 20, 40, 10]);
-    stat(103, [500, 0, 0, 0], 999);
-    assert.equal(await backend.cpu(task), 2.5, "another group's process does not count");
-    stat(101, [100, 50, 0, 0], 101, 99);
+    // A command in a group of its own, as `timeout` makes, and its child.
+    stat(104, [200, 0, 0, 0], 104, 102);
+    stat(105, [50, 0, 0, 0], 104, 104);
+    stat(103, [500, 0, 0, 0], 999, 1);
+    assert.equal(await backend.cpu(task), 5, "a process that is not the task's does not count");
+    stat(101, [100, 50, 0, 0], 101, 1, 99);
     assert.equal(await backend.cpu(task), undefined, "a group whose leader is not the task's");
 });
