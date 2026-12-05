@@ -7,12 +7,15 @@
  * straight from the model folder; older un-optimized bundles cache their optimized graphs and tokenizer table in the
  * cache folder once per machine.
  *
- * Requests: `{ id, op: "open", stream, bias }` (`bias: false` decodes without the term bias of `terms.json`),
- * `{ id, op: "audio", stream, pcm }` (16 kHz mono signed 16-bit PCM, base64), `{ id, op: "close", stream }`.
+ * Requests: `{ id, op: "open", stream, bias, beam }` (`bias: false` decodes without the term bias of `terms.json`,
+ * `beam: false` decodes settled phrases greedily, as partials always are), `{ id, op: "audio", stream, pcm }` (16 kHz mono signed 16-bit PCM, base64), `{ id, op: "close", stream }`.
  * Answers: `{ id, final: string[], partial: string }`, or `{ id, error }`. The first line out is `{ ready: true }` once
  * the model is loaded, or `{ fatal }`.
  *
  * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
+ *
+ * A bundle whose `manifest.json` says `arch: "nemo-tdt"` (Hush's Accurate tier, NVIDIA Parakeet TDT) is recognised by
+ * `tdt.cjs` instead, with the same voice detector, streams, and requests, and its own term bias of `terms.json`.
  *
  * Usage: node engine.cjs <runtime folder> <model folder> [cache folder]
  * The cache folder is `cache` beside the model folder when not given: Hush's setup and updates replace only the model
@@ -75,6 +78,13 @@ const TERM_BIAS = Object.freeze({
     confusableWindow: 1.5,
 });
 
+/**
+ * Beam search for a settled phrase (partials stay greedy): `width` hypotheses, each decoded one after another with
+ * batch 1, and the one whose summed log-probability divided by its length to the power `lengthPenalty` is highest
+ * wins. The term bias adds its bonuses to the log-probabilities of the tokens it lifts (`expand`).
+ */
+const FINAL_BEAM = Object.freeze({ width: 3, lengthPenalty: 1.0 });
+
 /** The level of the graph optimization each model gets once, before it is cached: it emits only portable CPU ops. */
 const CACHE_OPTIMIZATION = "extended";
 /** The form of the tokenizer's cached table: a change of it makes the table again. */
@@ -89,6 +99,8 @@ const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 let ort;
 let vadSession;
 let encoderSession;
+/** The Accurate tier's model (`tdt.cjs`), for a bundle whose manifest says `arch: "nemo-tdt"`: it then recognises. */
+let tdt;
 let decoderSession;
 let tokenizer;
 /** The term bias of `terms.json`, from `loadTermBias`: a dictation opened with `bias: false` goes without. */
@@ -483,6 +495,124 @@ function continues(bias, logits, ahead) {
     return false;
 }
 
+/**
+ * For beam search: each token the term bias lifts after `tokens`, as `Map<id, { bonus, ahead }>`. As in `biasPick`, a
+ * token counts only within its window of the best logit and when its bonus lifts it above the best; a token that is
+ * both a start and a continuation keeps the larger bonus. `ahead` holds the trie nodes that continue a start (for the
+ * lookahead at the next step), and is empty for a continuation.
+ */
+function biasBonuses(bias, logits, bestVal, tokens) {
+    const { root } = bias;
+    const n = tokens.length;
+    const out = new Map();
+
+    const consider = (candidate, node, value, ahead) => {
+        const logit = logits[candidate];
+
+        if (
+            logit >= bestVal - (node.plain ? bias.window : bias.confusableWindow) &&
+            logit + value > bestVal &&
+            value > (out.get(candidate)?.bonus ?? 0)
+        ) {
+            out.set(candidate, { bonus: value, ahead });
+        }
+    };
+
+    for (const candidate of bias.starts) {
+        const node = root.get(candidate);
+
+        consider(candidate, node, bias.start, node.next);
+    }
+
+    for (let from = Math.max(0, n - bias.depth); from < n; from++) {
+        let children = root;
+
+        for (let at = from; at < n && children !== undefined; at++) {
+            children = children.get(tokens[at])?.next;
+        }
+
+        for (const [candidate, node] of children ?? NO_NODES) {
+            consider(candidate, node, bias.continue, NO_NODES);
+        }
+    }
+
+    return out;
+}
+
+/**
+ * One beam-search step of `hypothesis` (`{ tokens, score, ahead, bonus }`) from its logits: its candidates
+ * `{ id, score, ahead, bonus }`, for its best `k` tokens and the tokens the term bias lifts. A lifted token's
+ * log-probability gets its bonus, up to 0, so the score stays at most 0 and the score over the length compares
+ * hypotheses fairly; the other tokens keep their own. A hypothesis that ends in a term's start carries what the start's
+ * bonus added (`bonus`) and the trie nodes that continue it (`ahead`): a child that does not continue the term, close
+ * to the best as the lookahead of `continues` asks, gives that back, so its score is the model's own again.
+ */
+function expand(bias, hypothesis, logits, k) {
+    const ids = new Int32Array(k).fill(-1);
+    const values = new Float64Array(k).fill(-Infinity);
+
+    for (let i = 0; i < logits.length; i++) {
+        const value = logits[i];
+
+        if (value > values[k - 1]) {
+            let at = k - 1;
+
+            while (at > 0 && value > values[at - 1]) {
+                values[at] = values[at - 1];
+                ids[at] = ids[at - 1];
+                at--;
+            }
+
+            values[at] = value;
+            ids[at] = i;
+        }
+    }
+
+    const best = values[0];
+    let sum = 0;
+
+    for (let i = 0; i < logits.length; i++) {
+        sum += Math.exp(logits[i] - best);
+    }
+
+    const logZ = best + Math.log(sum);
+    const lifted = bias ? biasBonuses(bias, logits, best, hypothesis.tokens) : new Map();
+    const candidates = [];
+
+    const add = (id) => {
+        const lift = lifted.get(id);
+        const raw = logits[id] - logZ;
+        const logProb = lift === undefined ? raw : Math.min(0, raw + lift.bonus);
+        const node = hypothesis.ahead.get(id);
+        const continued =
+            node !== undefined &&
+            logits[id] >=
+                best - Math.min(bias.lookahead, node.plain ? Infinity : bias.confusableWindow);
+        const start = lift !== undefined && lift.ahead.size > 0;
+
+        candidates.push({
+            id,
+            score:
+                hypothesis.score +
+                logProb -
+                (hypothesis.ahead.size > 0 && !continued ? hypothesis.bonus : 0),
+            ahead: start ? lift.ahead : NO_NODES,
+            bonus: start ? logProb - raw : 0,
+        });
+        lifted.delete(id);
+    };
+
+    for (let j = 0; j < k && ids[j] >= 0; j++) {
+        add(ids[j]);
+    }
+
+    for (const id of [...lifted.keys()]) {
+        add(id);
+    }
+
+    return candidates;
+}
+
 /** Dispose each tensor of a decoder step's output. */
 function disposeStep(out) {
     for (const tensor of Object.values(out)) {
@@ -534,8 +664,213 @@ function readDecoderShape(session) {
     noHiddenTensor = new ort.Tensor("float32", new Float32Array(0), [1, 0, numHeads * headDim]);
 }
 
-/** Recognise one phrase; `bias` (from `createBias`) boosts the terms it holds, and none decodes greedily. */
-async function recognise(samples, bias) {
+/**
+ * Beam search over the decoder for the encoder's output `encOut` (`FINAL_BEAM`), on the slim graph or the legacy
+ * merged one: each hypothesis runs its own step after its parent's keys and values, with batch 1, and gives its
+ * candidates (`expand`). The end token counts only among the best `width` candidates of a step, and the search stops
+ * once `width` hypotheses ended. A hypothesis that ends on a term's start it never continued gives back its bonus.
+ * Returns the tokens of the best, or none when the end is the best first token.
+ */
+async function decodeBeam(encOut, maxTokens, bias, { width, lengthPenalty }) {
+    const emptyKv = new ort.Tensor("float32", new Float32Array(0), [1, numHeads, 0, headDim]);
+    /** The encoder's keys and values, the same for every hypothesis: on the legacy graph, from its first step. */
+    const encoderKv = {};
+    let hidden = encoderEmitsKv ? undefined : encOut.last_hidden_state;
+    /** The outputs of the steps that hypotheses still read: `{ out, users }`. */
+    const live = new Set();
+
+    for (let i = 0; i < numLayers; i++) {
+        encoderKv[`past_key_values.${i}.encoder.key`] = encoderEmitsKv
+            ? encOut[`encoder_kv.${i}.key`]
+            : emptyKv;
+        encoderKv[`past_key_values.${i}.encoder.value`] = encoderEmitsKv
+            ? encOut[`encoder_kv.${i}.value`]
+            : emptyKv;
+    }
+
+    /** One decoder step: `id` after the decoder's keys and values of `from` (a step's outputs), or after none. */
+    const run = async (id, from) => {
+        const inputIds = new ort.Tensor("int64", BigInt64Array.from([BigInt(id)]), [1, 1]);
+        const feeds = { input_ids: inputIds, ...encoderKv };
+
+        for (let i = 0; i < numLayers; i++) {
+            feeds[`past_key_values.${i}.decoder.key`] =
+                from?.[`present.${i}.decoder.key`] ?? emptyKv;
+            feeds[`past_key_values.${i}.decoder.value`] =
+                from?.[`present.${i}.decoder.value`] ?? emptyKv;
+        }
+
+        try {
+            if (encoderEmitsKv) {
+                return await decoderSession.run(feeds);
+            }
+
+            if (hidden === undefined) {
+                feeds.encoder_hidden_states = noHiddenTensor;
+                feeds.use_cache_branch = trueTensor;
+
+                return await decoderSession.run(feeds, laterStepFetches);
+            }
+
+            feeds.encoder_hidden_states = hidden;
+            feeds.use_cache_branch = falseTensor;
+
+            const out = await decoderSession.run(feeds);
+
+            dispose(hidden);
+            hidden = undefined;
+
+            for (let i = 0; i < numLayers; i++) {
+                for (const part of ["key", "value"]) {
+                    encoderKv[`past_key_values.${i}.encoder.${part}`] =
+                        out[`present.${i}.encoder.${part}`];
+                    delete out[`present.${i}.encoder.${part}`];
+                }
+            }
+
+            return out;
+        } finally {
+            dispose(inputIds);
+        }
+    };
+
+    const release = (step) => {
+        step.users -= 1;
+
+        if (step.users <= 0 && live.delete(step)) {
+            disposeStep(step.out);
+        }
+    };
+
+    const norm = (score, length) => score / Math.pow(Math.max(1, length), lengthPenalty);
+    const finished = [];
+    /** Each hypothesis: its tokens, score, the step it continues from, and a start bonus its next step checks. */
+    let active = [{ tokens: [], score: 0, from: undefined, ahead: NO_NODES, bonus: 0 }];
+
+    try {
+        for (let step = 0; step < maxTokens && active.length > 0; step++) {
+            const candidates = [];
+
+            for (const hypothesis of active) {
+                const out = await run(
+                    hypothesis.tokens.at(-1) ?? BOS_TOKEN_ID,
+                    hypothesis.from?.out,
+                );
+                const made = { out, users: 0 };
+
+                live.add(made);
+
+                for (const candidate of expand(bias, hypothesis, out.logits.data, 2 * width)) {
+                    candidates.push({ ...candidate, hypothesis, made });
+                }
+
+                // The step stays for the hypotheses that continue it: only its keys and values.
+                dispose(out.logits);
+                delete out.logits;
+            }
+
+            candidates.sort((a, b) => b.score - a.score);
+
+            // The end as the best first token is a phrase with no words, as in greedy decoding: on babble or noise,
+            // the other branches find a sure-sounding sentence that loops.
+            if (step === 0 && candidates[0]?.id === EOS_TOKEN_ID) {
+                return [];
+            }
+
+            const next = [];
+
+            for (let rank = 0; rank < candidates.length && next.length < width; rank++) {
+                const candidate = candidates[rank];
+                const { tokens } = candidate.hypothesis;
+
+                if (candidate.id === EOS_TOKEN_ID) {
+                    if (rank < width) {
+                        finished.push({ tokens, score: norm(candidate.score, tokens.length + 1) });
+                    }
+
+                    continue;
+                }
+
+                const grown = [...tokens, candidate.id];
+                const trim = hasRepetitionLoop(grown);
+
+                if (trim > 0) {
+                    grown.length -= trim;
+                    finished.push({
+                        tokens: grown,
+                        score: norm(candidate.score - candidate.bonus, step + 1),
+                    });
+
+                    continue;
+                }
+
+                candidate.made.users += 1;
+                next.push({
+                    tokens: grown,
+                    score: candidate.score,
+                    from: candidate.made,
+                    ahead: candidate.ahead,
+                    bonus: candidate.bonus,
+                });
+            }
+
+            for (const hypothesis of active) {
+                if (hypothesis.from !== undefined) {
+                    release(hypothesis.from);
+                }
+            }
+
+            for (const made of [...live]) {
+                if (made.users === 0) {
+                    release(made);
+                }
+            }
+
+            active = next;
+
+            if (finished.length >= width) {
+                break;
+            }
+        }
+    } finally {
+        dispose(hidden);
+
+        for (const made of live) {
+            disposeStep(made.out);
+        }
+
+        for (const tensor of Object.values(encoderKv)) {
+            if (tensor !== emptyKv) {
+                dispose(tensor);
+            }
+        }
+
+        dispose(emptyKv);
+    }
+
+    const pool =
+        finished.length > 0
+            ? finished
+            : active.map(({ tokens, score, bonus }) => ({
+                  tokens,
+                  score: norm(score - bonus, tokens.length),
+              }));
+    let winner;
+
+    for (const each of pool) {
+        if (winner === undefined || each.score > winner.score) {
+            winner = each;
+        }
+    }
+
+    return winner?.tokens ?? [];
+}
+
+/**
+ * Recognise one phrase; `bias` (from `createBias`) boosts the terms it holds, and `beam` (`FINAL_BEAM`) searches with
+ * beam search: with neither, it decodes greedily.
+ */
+async function recognise(samples, bias, beam) {
     if (samples.length < RATE / 10) {
         return "";
     }
@@ -555,6 +890,12 @@ async function recognise(samples, bias) {
         return "";
     }
 
+    if (tdt !== undefined) {
+        const heard = await tdt.recognise(samples, bias);
+
+        return bias ? everyday(bias, heard) : heard;
+    }
+
     const inputValues = new ort.Tensor("float32", samples, [1, samples.length]);
     let encOut;
 
@@ -569,6 +910,14 @@ async function recognise(samples, bias) {
         MAX_DECODE_TOKENS,
         Math.max(MIN_DECODE_TOKENS, Math.ceil((samples.length / RATE) * DECODE_TOKENS_PER_SECOND)),
     );
+
+    if (beam !== undefined && beam.width > 1) {
+        const tokens = await decodeBeam(encOut, maxTokens, bias, beam);
+        const text = tokens.length === 0 ? "" : tokenizer.decode(tokens).trim();
+
+        return bias && text !== "" ? everyday(bias, text) : text;
+    }
+
     const emptyKv = new ort.Tensor("float32", new Float32Array(0), [1, numHeads, 0, headDim]);
     const past = {};
 
@@ -1051,12 +1400,14 @@ class SileroVad {
 }
 
 /**
- * One dictation: the voice detector, the audio of the phrase still coming, from sample `offset` of the stream, and the
- * term bias it decodes with (none decodes greedily).
+ * One dictation: the voice detector, the audio of the phrase still coming, from sample `offset` of the stream, the
+ * term bias it decodes with (none decodes greedily), and the beam search of its settled phrases (none decodes them
+ * greedily too).
  */
 class Listening {
-    constructor(bias) {
+    constructor(bias, beam) {
         this.bias = bias;
+        this.beam = beam;
     }
 
     vad = new SileroVad();
@@ -1107,7 +1458,7 @@ class Listening {
 
             this.vad.pop();
 
-            const text = await recognise(segment.samples, this.bias);
+            const text = await recognise(segment.samples, this.bias, this.beam);
 
             if (text !== "") {
                 final.push(text);
@@ -1399,7 +1750,8 @@ async function init() {
         const manifest = readManifest();
         const slimGraph = manifest?.slimGraph === true;
         const needsCache =
-            manifest?.preoptimized !== true || !existsSync(join(model, "vocab.json"));
+            manifest?.preoptimized !== true ||
+            (manifest?.arch !== "nemo-tdt" && !existsSync(join(model, "vocab.json")));
         let version = "unknown";
 
         if (needsCache) {
@@ -1442,23 +1794,35 @@ async function init() {
 
         // One after another: the peaks of memory of the loads do not add up.
         vadSession = await loadModel("silero_vad.onnx", vadOptions, version, manifest);
-        encoderSession = await loadModel(
-            "encoder_model_quantized.onnx",
-            encoderOptions,
-            version,
-            manifest,
-        );
-        decoderSession = await loadModel(
-            "decoder_model_merged_quantized.onnx",
-            decoderOptions,
-            version,
-            manifest,
-        );
-        readDecoderShape(decoderSession);
-        tokenizer = loadTokenizer(manifest);
-        termBias = loadTermBias(join(__dirname, "terms.json"), tokenizer);
-        falseTensor = new ort.Tensor("bool", [false], [1]);
-        trueTensor = new ort.Tensor("bool", [true], [1]);
+
+        if (manifest?.arch === "nemo-tdt") {
+            tdt = await require("./tdt.cjs").loadTdt({
+                ort,
+                model,
+                manifest,
+                threads,
+                load: (name, options) => loadModel(name, options, version, manifest),
+            });
+            termBias = tdt.loadTermBias(join(__dirname, "terms.json"), everydayRules);
+        } else {
+            encoderSession = await loadModel(
+                "encoder_model_quantized.onnx",
+                encoderOptions,
+                version,
+                manifest,
+            );
+            decoderSession = await loadModel(
+                "decoder_model_merged_quantized.onnx",
+                decoderOptions,
+                version,
+                manifest,
+            );
+            readDecoderShape(decoderSession);
+            tokenizer = loadTokenizer(manifest);
+            termBias = loadTermBias(join(__dirname, "terms.json"), tokenizer);
+            falseTensor = new ort.Tensor("bool", [false], [1]);
+            trueTensor = new ort.Tensor("bool", [true], [1]);
+        }
     } catch (error) {
         send({ fatal: error instanceof Error ? error.message : String(error) });
         process.exit(1);
@@ -1480,7 +1844,10 @@ async function init() {
             if (request.op === "open") {
                 streams.set(
                     request.stream,
-                    new Listening(request.bias === false ? undefined : termBias),
+                    new Listening(
+                        request.bias === false ? undefined : termBias,
+                        request.beam === false ? undefined : FINAL_BEAM,
+                    ),
                 );
                 send({ id, final: [], partial: "" });
             } else if (request.op === "audio") {
@@ -1518,6 +1885,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+    biasBonuses,
+    expand,
     biasPick,
     everyday,
     continues,
