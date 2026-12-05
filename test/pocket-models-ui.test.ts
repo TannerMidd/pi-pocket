@@ -1089,6 +1089,79 @@ test(
     },
 );
 
+test(
+    "Hush's card offers Lite and Accurate with each one's size and memory, and a tap sets the owner's tier",
+    real,
+    async () => {
+        const was = enabled("hush.ts");
+        const tiers = (installed: boolean) => [
+            {
+                id: "lite",
+                label: "Lite",
+                engine: "Moonshine",
+                sizeMb: 74,
+                ramMb: 250,
+                installed: true,
+            },
+            {
+                id: "accurate",
+                label: "Accurate",
+                engine: "Parakeet",
+                sizeMb: 344,
+                ramMb: 700,
+                installed,
+            },
+        ];
+        const status = {
+            state: "ready",
+            detail: "Set up (v1.0.0). Dictation runs on this server.",
+            model: "parakeet-tdt-0.6b-v2-int4",
+            sizeMb: 344,
+            version: "1.0.0",
+            latestVersion: "1.0.0",
+            tier: "accurate",
+            tiers: tiers(true),
+        };
+        const tier = (id: string) =>
+            `${card("hush")}?.querySelector('.models-tier[data-tier="${id}"]')`;
+
+        await app.setExtensionEnabled(owner(app), "hush.ts", true);
+        await fake({ match: "/api/x/hush/status", times: null, json: status });
+        await fake({ match: "/api/extension-settings/hush", method: "PUT", times: null, json: {} });
+        await openModels();
+        await run(`await (await import("/pocket-models.js")).refreshModels()`);
+        await see(
+            `${tier("accurate")}?.getAttribute("aria-pressed") === "true"`,
+            "Accurate chosen",
+        );
+
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(${tier("lite")}.getAttribute("aria-label"))`,
+            ),
+            "Lite, on disk: Moonshine · 74 MB · about 250 MB of memory",
+        );
+        assert.match(await textOf(tier("accurate")), /Parakeet · 344 MB · about 700 MB of memory/);
+        assert.match(
+            await textOf(`${card("hush")}.querySelector(".models-facts")`),
+            /Engine ?Parakeet/i,
+        );
+        assert.match(await textOf(`${card("hush")}.querySelector(".models-credit")`), /CC-BY-4.0/);
+
+        // A card action on Hush from before may still be reading statuses: the choice waits for it.
+        await see(`${tier("lite")}?.disabled === false`, "the choice takes taps", page, 60_000);
+        await run(`${tier("lite")}.click()`);
+        await see(
+            `window.calls.some((call) => call.method === "PUT" && JSON.parse(call.body).tier === "lite")`,
+            "the tap set the tier to Lite",
+        );
+        await unfake();
+        await app.setExtensionEnabled(owner(app), "hush.ts", was);
+        await run(`await (await import("/pocket-models.js")).refreshModels()`);
+        await closeSheets();
+    },
+);
+
 test("on a touch screen every control in the sheet is a thumb's size", real, async () => {
     const small = () =>
         inPage<string[]>(`
