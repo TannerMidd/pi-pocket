@@ -27,6 +27,8 @@ const KEY_ALIASES: Readonly<Record<string, string>> = {
     return: "Enter",
     tab: "Tab",
     space: "Space",
+    pageup: "PgUp",
+    pagedown: "PgDn",
 };
 
 /** Format a pi-tui key pattern (e.g. `"alt+m"`, `"ctrl+up"`, `"f1"`) as a human-readable hint label. */

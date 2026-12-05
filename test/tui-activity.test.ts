@@ -520,9 +520,13 @@ test("open/close groups (Enter, →, ←, Alt+E), step detail on Enter, inline e
         assert.match(thoughtMatches[0]!, /thought · 3 lines/);
         // Bash step shows shortened command without `cd /tmp;` or `2>&1 | head -30`.
         assert.match(opened.text, /✓ bash grep -n 'accent' \/srv\/code\/app\/theme\.rs · 2\.4s/);
-        // Browser step shows action + target AND its `↗ web:` link inside the open group!
+        // Browser step shows action + target WITHOUT repeating `↗ web:` under steps (link stays in DetailOverlay & footer).
         assert.match(opened.text, /✓ browser navigate file:\/\/\/tmp\/hp\/shot\.html · 4\.2s/);
-        assert.match(opened.text, /↗ web: https:\/\/pocket\.example\/s\/1/);
+        assert.equal(
+            opened.plainLines.filter((l) => l.includes("↗ web:")).length,
+            0,
+            "open group steps must not print repeated ↗ web: lines",
+        );
 
         // Move down into steps: j -> thinking step, expand inline with `e`!
         h.feed("j");

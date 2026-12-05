@@ -12,7 +12,7 @@ import {
     WEB_ONLY_TOOLS,
 } from "./row-helpers.ts";
 import type { Approval } from "./state.ts";
-import { STOPPED, summarize, type TurnStep } from "./turns.ts";
+import { STOPPED, summarize, type TurnItem, type TurnStep } from "./turns.ts";
 
 export type ToolResultEntry = Extract<ClientEntry, { kind: "toolResult" }>;
 export type ActivityRow = Extract<Row, { kind: "activity" }>;
@@ -317,6 +317,139 @@ function sameStep(a: ActivityStepRow, b: ActivityStepRow): boolean {
         a.link === o.link &&
         a.args === o.args
     );
+}
+
+/**
+ * Filter empty non-live/non-partial thoughts and fold thought-only activity runs directly into the next
+ * activity group of the same turn so lone `▸ Thought` lines do not clutter a tool run.
+ */
+export function foldThoughtOnlyItems(items: readonly TurnItem[]): TurnItem[] {
+    const cleaned: TurnItem[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+
+        if (item.type !== "activity") {
+            cleaned.push(item);
+            continue;
+        }
+
+        const steps = item.steps.filter(
+            (step) =>
+                !(
+                    step.block.type === "thinking" &&
+                    !step.streaming &&
+                    step.block.partial !== true &&
+                    step.block.text.trim() === ""
+                ),
+        );
+
+        if (steps.length === 0) {
+            continue;
+        }
+
+        cleaned.push(steps.length === item.steps.length ? item : { ...item, steps });
+    }
+
+    const out: TurnItem[] = [];
+    let pendingThoughts: { steps: TurnStep[]; anchors: number[] } | undefined;
+
+    const isInvisible = (item: TurnItem): boolean => {
+        if (item.type === "mark") {
+            return true;
+        }
+
+        if (item.type === "reply") {
+            const hasWords = item.blocks.some((each) => each.block.text.trim() !== "");
+            const hasEndNotice =
+                item.end &&
+                item.entry.id !== undefined &&
+                (item.entry.stopReason === "error" ||
+                    item.entry.error !== undefined ||
+                    item.entry.stopReason === "aborted");
+
+            return !hasWords && !hasEndNotice;
+        }
+
+        return false;
+    };
+
+    const nextVisibleIndex = (from: number): number => {
+        for (let j = from; j < cleaned.length; j++) {
+            if (!isInvisible(cleaned[j]!)) {
+                return j;
+            }
+        }
+
+        return -1;
+    };
+
+    for (let i = 0; i < cleaned.length; i++) {
+        const item = cleaned[i]!;
+
+        if (
+            item.type === "activity" &&
+            item.steps.every((step) => step.block.type === "thinking")
+        ) {
+            const nextIdx = nextVisibleIndex(i + 1);
+            const nextItem = nextIdx === -1 ? undefined : cleaned[nextIdx];
+
+            if (nextItem !== undefined && nextItem.type === "activity") {
+                if (pendingThoughts === undefined) {
+                    pendingThoughts = { steps: [...item.steps], anchors: [...item.anchors] };
+                } else {
+                    pendingThoughts.steps.push(...item.steps);
+                    pendingThoughts.anchors.push(...item.anchors);
+                }
+
+                continue;
+            }
+        }
+
+        if (item.type === "activity" && pendingThoughts !== undefined) {
+            out.push({
+                ...item,
+                anchors: [...pendingThoughts.anchors, ...item.anchors],
+                steps: [...pendingThoughts.steps, ...item.steps],
+            });
+            pendingThoughts = undefined;
+            continue;
+        }
+
+        out.push(item);
+    }
+
+    return out;
+}
+
+/**
+ * Mark `showTime: false` on non-final assistant prose rows within each turn so only the last prose block
+ * of each finished turn carries a timestamp (not mid-turn progress notes). Returns the row index of the
+ * final turn's last assistant row so `transcriptParts` can suppress its timestamp in O(1) while busy.
+ */
+export function markTurnProseTimestamps(rows: Row[]): number | undefined {
+    let lastAssistantInTurn = -1;
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+
+        if (row.kind === "user") {
+            lastAssistantInTurn = -1;
+            continue;
+        }
+
+        if (row.kind === "assistant") {
+            if (lastAssistantInTurn !== -1) {
+                const prev = rows[lastAssistantInTurn] as Extract<Row, { kind: "assistant" }>;
+
+                rows[lastAssistantInTurn] = { ...prev, showTime: false };
+            }
+
+            lastAssistantInTurn = i;
+        }
+    }
+
+    return lastAssistantInTurn === -1 ? undefined : lastAssistantInTurn;
 }
 
 /** Structural comparison between two `activity` rows (including child steps) for sparse override diffing. */

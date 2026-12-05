@@ -87,6 +87,8 @@ export interface KeyRouteContext {
     scheduleLoadEarlier(): void;
     selectPrev(): void;
     selectNext(): void;
+    prevTurn?(): void;
+    nextTurn?(): void;
     toggleSelectedOrLatest(): void;
     openDetail?(): void;
     openFind?(): void;
@@ -124,6 +126,8 @@ const ACTION_DISPATCH: Readonly<Record<ScreenActionId, (ctx: KeyRouteContext) =>
     newSession: (ctx) => ctx.openNewSession(),
     selectPrev: (ctx) => ctx.selectPrev(),
     selectNext: (ctx) => ctx.selectNext(),
+    prevTurn: (ctx) => ctx.prevTurn?.(),
+    nextTurn: (ctx) => ctx.nextTurn?.(),
     toggleExpand: (ctx) => ctx.toggleSelectedOrLatest(),
     openDetail: (ctx) => ctx.openDetail?.(),
     openFind: (ctx) => ctx.openFind?.(),

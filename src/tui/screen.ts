@@ -3,7 +3,12 @@
  * together the header, transcript, waiting card, status strip, composer, context-aware footer, session picker,
  * overlays, spinner animation, key router, session controller, actions, and Rex outputs.
  */
-import { ProcessTerminal, type Terminal, TuiAltScreen, type VStack } from "@earendil-works/pi-tui";
+import {
+    ProcessTerminal,
+    type Terminal,
+    type TuiAltScreen,
+    type VStack,
+} from "@earendil-works/pi-tui";
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import type { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
@@ -25,14 +30,18 @@ import {
     RexBridge,
 } from "./rex-bridge.ts";
 import type { ScreenMode } from "./status-tracker.ts";
-import { validateHttpUrl } from "./sanitize.ts";
 import type { Scope } from "./scope.ts";
 import { createScreenControllers } from "./screen-controllers.ts";
 import {
+    applyScreenFocus,
+    createScreenAltScreen,
     createScreenCopyHandler,
     createScreenRoots,
     dispatchScreenKey,
+    isTranscriptScrolledUp,
     type ScreenRefs,
+    setAlternateScrollMode,
+    wireTerminalTheme,
     wrapTerminalResize,
 } from "./screen-helpers.ts";
 import {
@@ -47,9 +56,11 @@ import {
 import type { SessionController } from "./session-controller.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
-import { theme } from "./theme.ts";
+import { type TerminalColorScheme, theme, type TuiTheme } from "./theme.ts";
 import { PagingScrollView, type ScrollAnchor } from "./transcript-virtual.ts";
 import { TranscriptView } from "./transcript.ts";
+import { jumpBetweenTurns, resetSessionSurface, syncStickyTurn } from "./turn-jump.ts";
+import { TurnSticky } from "./turn-sticky.ts";
 import { WaitingCard } from "./waiting-card.ts";
 
 export interface ScreenOptions {
@@ -82,6 +93,10 @@ export interface ScreenOptions {
     keyOverrides?: KeyOverrides;
     /** Local launch directory for resolving relative local file attachments (defaults to process.cwd()). */
     localCwd?: string;
+    /** Optional explicit terminal color scheme (`dark` or `light`); defaults to live terminal detection. */
+    colorScheme?: TerminalColorScheme;
+    /** Optional explicit theme override (used by tests to verify dark, light, 256-color, and NO_COLOR modes). */
+    activeTheme?: TuiTheme;
 }
 
 export class Screen {
@@ -97,6 +112,7 @@ export class Screen {
     readonly #composer: Composer;
     readonly #refs: ScreenRefs;
     readonly #header = new Header();
+    readonly #turnSticky = new TurnSticky();
     readonly #transcript = new TranscriptView();
     readonly #scroll: PagingScrollView;
     readonly #card = new WaitingCard();
@@ -105,6 +121,7 @@ export class Screen {
     readonly #picker = new Picker();
     readonly #sessionRoot: VStack;
     readonly #pickerRoot: VStack;
+    readonly #startThemeProbes: () => void;
     #mode: ScreenMode = "picker";
     #previousSession: number | undefined;
     #cardFor: string | undefined;
@@ -120,6 +137,7 @@ export class Screen {
     #coalesceScheduled = false;
     readonly #onResize = () => {
         this.#header.invalidate();
+        this.#turnSticky.invalidate();
         this.#statusStrip.invalidate();
         this.#footer.invalidate();
         this.#transcript.invalidate();
@@ -154,33 +172,30 @@ export class Screen {
             nativeClipboard: options.nativeClipboard,
         });
 
-        this.tui = new TuiAltScreen(terminal, true, undefined, {
+        this.tui = createScreenAltScreen({
+            terminal,
             mouse: this.#mouse,
-            wheelScrollLines: "auto",
-            // Mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
-            copyOnSelect: effectiveClipboardPolicy !== "off",
-            copySelection: async (text) => {
-                // Supersede any earlier in-flight full-entry row copy when mouse selection copies.
-                const copyScope = this.#beginCopyScope();
-                const res = await copyScope.call(() => performCopy(text));
-
-                if (res === undefined || !res.ok) {
-                    return true;
-                }
-
-                return res.value.status === "copied" && !res.value.truncated
-                    ? true
-                    : res.value.message;
-            },
-            openUrl: (url) => {
-                const valid = validateHttpUrl(url);
-
-                if (valid !== undefined) {
-                    urlOpener(valid);
-                }
-            },
-            scrollToEndIndicator: () => "",
+            clipboardPolicy: effectiveClipboardPolicy,
+            beginCopyScope: () => this.#beginCopyScope(),
+            performCopy,
+            openUrl: urlOpener,
         });
+        const themeWiring = wireTerminalTheme({
+            tui: this.tui,
+            usesProcessTerminal: this.#usesProcessTerminal,
+            explicitTheme: options.activeTheme,
+            explicitScheme: options.colorScheme,
+            onThemeChange: (next) => {
+                this.#transcript.activeTheme = next;
+                this.#transcript.invalidate();
+                syncStickyTurn(this.#refs);
+                this.#turnSticky.invalidate();
+                this.tui.requestRender(true);
+            },
+        });
+
+        this.#transcript.activeTheme = themeWiring.initialTheme;
+        this.#startThemeProbes = themeWiring.startProbes;
         this.overlays = new OverlayManager(this.tui);
         this.#scroll = new PagingScrollView(this.#transcript, {
             follow: "end",
@@ -228,6 +243,7 @@ export class Screen {
             live: this.#live,
             rex: this.#rex,
             transcript: this.#transcript,
+            turnSticky: this.#turnSticky,
             scroll: this.#scroll,
             picker: this.#picker,
             card: this.#card,
@@ -240,11 +256,25 @@ export class Screen {
             openSession: (id) => this.openSession(id),
             showPicker: () => this.#showPicker(),
             updateFooter: () => this.#updateFooter(),
+            jumpTurn: (direction) =>
+                jumpBetweenTurns(this.#refs, direction, {
+                    selectInTranscript: this.#currentFocus() === "transcript",
+                    scheduleAnchor: (anchor, seq) => {
+                        this.#pendingAnchor = { anchor, expectedScrollSeq: seq };
+                    },
+                    onAfterJump: () => {
+                        syncStickyTurn(this.#refs);
+                        this.#refreshStatusStrip();
+                        this.#updateFooter();
+                    },
+                    onAtTop: () => setImmediate(() => this.#sessions.maybeLoadEarlier(true)),
+                }),
             quit: () => options.quit(),
         };
 
         const { sessionRoot, pickerRoot } = createScreenRoots({
             header: this.#header,
+            turnSticky: this.#turnSticky,
             scroll: this.#scroll,
             card: this.#card,
             composer: this.#composer,
@@ -264,6 +294,9 @@ export class Screen {
 
                 return pending;
             },
+            schedulePostLayoutAnchor: (anchor, expectedScrollSeq) => {
+                this.#pendingAnchor = { anchor, expectedScrollSeq };
+            },
             bumpFocusGeneration: () => {
                 this.#focusGeneration++;
             },
@@ -277,12 +310,9 @@ export class Screen {
         this.#live.onSessionScope((scope) => {
             scope.onClose(() => {
                 this.#pendingAnchor = undefined;
-                this.#card.clearSecrets();
-                this.#card.showAll([]);
                 this.#cardFor = undefined;
                 this.#replacedWaitNotice = undefined;
-                this.#transcript.resetSessionState();
-                this.#transcript.setParts([], []);
+                resetSessionSurface(this.#refs);
             });
         });
         this.#live.onAuthScope((scope) => {
@@ -311,7 +341,8 @@ export class Screen {
 
     start(session: number | undefined): void {
         this.tui.start();
-        this.#setAlternateScroll(false);
+        this.#startThemeProbes();
+        setAlternateScrollMode(this.tui.terminal, this.#mouse, false);
 
         if (this.#usesProcessTerminal) {
             process.stdout.on("resize", this.#onResize);
@@ -381,7 +412,9 @@ export class Screen {
             return "card";
         }
 
-        return focused === this.#transcript ? "transcript" : "composer";
+        return focused === this.#transcript || focused === this.#turnSticky
+            ? "transcript"
+            : "composer";
     }
 
     #focusContext(): Exclude<KeyContext, "global"> {
@@ -398,31 +431,25 @@ export class Screen {
         return focus === "transcript" ? "transcript" : "session";
     }
 
-    #isScrolledUp(): boolean {
-        if (this.#mode !== "session" || this.#scroll.isFollowingEnd) {
-            return false;
-        }
-
-        const vpHeight = Math.max(1, this.#scroll.viewportHeight);
-        const maxTop = Math.max(0, this.#transcript.lineCount - vpHeight);
-
-        return maxTop > 0 && this.#scroll.scrollTop < maxTop;
-    }
-
     #refreshStatusStrip(): void {
         const sessionsKey = effectiveActionHint("sessions", this.#options.keyOverrides);
         const modeInfo = this.#composer.statusModeInfo();
 
         this.#statusStrip.update(
             this.#live.state,
-            deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp(), {
-                cardFocused: this.#currentFocus() === "card",
-                sendMode: modeInfo.sendMode,
-                hasDraft: modeInfo.hasDraft,
-                sendModeExplicit: modeInfo.explicit,
-                replacedWaitNotice: this.#replacedWaitNotice,
-                sessionsKey,
-            }),
+            deriveStatusStripOptions(
+                this.#live.state,
+                this.#spinnerTick,
+                isTranscriptScrolledUp(this.#mode, this.#scroll, this.#transcript),
+                {
+                    cardFocused: this.#currentFocus() === "card",
+                    sendMode: modeInfo.sendMode,
+                    hasDraft: modeInfo.hasDraft,
+                    sendModeExplicit: modeInfo.explicit,
+                    replacedWaitNotice: this.#replacedWaitNotice,
+                    sessionsKey,
+                },
+            ),
         );
     }
 
@@ -454,39 +481,16 @@ export class Screen {
         return dispatchScreenKey(data, this.#refs, {
             mode: this.#mode,
             focus: this.#currentFocus(),
-            applyFocus: (next) => {
-                if (next.clearSelection) {
-                    this.#transcript.clearSelection();
-                }
-
-                if (
-                    next.selectLastRow &&
-                    this.#transcript.selectedIndex === -1 &&
-                    this.#transcript.rowCount > 0
-                ) {
-                    this.#transcript.selectIndex(this.#transcript.rowCount - 1);
-                }
-
-                this.#focusGeneration++;
-
-                if (next.target === "card") {
-                    this.#card.markReviewed();
-                    this.#replacedWaitNotice = undefined;
-                } else {
-                    this.#card.clearReviewed();
-                }
-
-                this.tui.setFocus(
-                    next.target === "card"
-                        ? this.#card
-                        : next.target === "transcript"
-                          ? this.#transcript
-                          : this.#composer.editor,
-                );
-                this.#refreshStatusStrip();
-                this.#updateFooter();
-                this.tui.requestRender();
-            },
+            applyFocus: (next) =>
+                applyScreenFocus(this.#refs, next, {
+                    bumpFocusGeneration: () => {
+                        this.#focusGeneration++;
+                    },
+                    clearReplacedWaitNotice: () => {
+                        this.#replacedWaitNotice = undefined;
+                    },
+                    refreshStatusStrip: () => this.#refreshStatusStrip(),
+                }),
         });
     }
 
@@ -575,19 +579,9 @@ export class Screen {
         this.overlays.closeAll();
         this.#live.stop();
         this.#rex.stop();
-        this.#setAlternateScroll(true);
+        setAlternateScrollMode(this.tui.terminal, this.#mouse, true);
         // PreserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
         this.tui.stop({ preserveScreen: true });
-    }
-
-    /**
-     * Without mouse capture a terminal turns the wheel into Up and Down keys on the alternate screen, which would
-     * recall earlier messages in the message box. Turn that off while this runs, and back on for the shell.
-     */
-    #setAlternateScroll(on: boolean): void {
-        if (!this.#mouse) {
-            this.tui.terminal.write(on ? "\x1b[?1007h" : "\x1b[?1007l");
-        }
     }
 
     /** The terminal came back after a stop: report again what another program may have replaced. */

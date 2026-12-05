@@ -748,7 +748,7 @@ test("finding 16: ordinary PgUp and Picker PgDn/PgUp work through real TuiAltScr
         await h.flush();
 
         // Press ordinary PgUp several times until near top (NO Ctrl+Up / selection).
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 9; i++) {
             h.feed("\x1b[5~"); // PgUp
             await h.flush();
         }

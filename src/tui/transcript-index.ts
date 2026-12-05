@@ -110,45 +110,52 @@ export class TranscriptIndex {
         return { start, end: start + (this.liveHeights[liveIdx] ?? 1) };
     }
 
-    /** Capture a stable reading anchor (entry ID + row key + intra-row line offset) for `scrollTop`. */
-    anchorAtLine(scrollTop: number): ScrollAnchor | undefined {
+    /** Locate the row index and intra-row line offset covering `line` across committed and live rows. */
+    rowAtLine(line: number): { index: number; offset: number } | undefined {
         const total = this.rowCount;
 
         if (total === 0) {
             return undefined;
         }
 
-        const clampedTop = Math.max(0, scrollTop);
-        let index: number;
-        let intraOffset: number;
+        const clamped = Math.max(0, line);
 
-        if (clampedTop < this.heights.total) {
-            const found = this.heights.rowAtLine(clampedTop);
-
-            if (found === undefined) {
-                return undefined;
-            }
-
-            index = found.index;
-            intraOffset = found.offset;
-        } else {
-            let rem = clampedTop - this.heights.total;
-
-            index = total - 1;
-            intraOffset = 0;
-
-            for (let i = 0; i < this.live.length; i++) {
-                const h = this.liveHeights[i] ?? 1;
-
-                if (rem < h) {
-                    index = this.committed.length + i;
-                    intraOffset = rem;
-                    break;
-                }
-
-                rem -= h;
-            }
+        if (clamped < this.heights.total) {
+            return this.heights.rowAtLine(clamped);
         }
+
+        let rem = clamped - this.heights.total;
+
+        for (let i = 0; i < this.live.length; i++) {
+            const h = this.liveHeights[i] ?? 1;
+
+            if (rem < h) {
+                return { index: this.committed.length + i, offset: rem };
+            }
+
+            rem -= h;
+        }
+
+        const lastIdx = total - 1;
+        const lastHeight =
+            lastIdx < this.committed.length
+                ? this.heights.heightOf(lastIdx)
+                : (this.liveHeights[lastIdx - this.committed.length] ?? 1);
+
+        return { index: lastIdx, offset: Math.max(0, lastHeight - 1) };
+    }
+
+    /** Capture a stable reading anchor (entry ID + row key + intra-row line offset) for `scrollTop`. */
+    anchorAtLine(scrollTop: number): ScrollAnchor | undefined {
+        const total = this.rowCount;
+        const found = this.rowAtLine(scrollTop);
+
+        if (found === undefined) {
+            return undefined;
+        }
+
+        let index = found.index;
+        let intraOffset = found.offset;
 
         if (this.rowAt(index)?.key === "earlier:banner" && index + 1 < total) {
             index++;

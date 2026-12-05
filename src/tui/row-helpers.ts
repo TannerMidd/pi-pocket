@@ -40,6 +40,9 @@ export type ActivityStepRow =
           link?: string;
       };
 
+/** Delivery state badge shown inside a user message band when applicable. */
+export type UserMessageStatus = "queued" | "steered" | "failed";
+
 /** One thing the transcript shows. */
 export type Row =
     | {
@@ -49,9 +52,19 @@ export type Row =
           text: string;
           from?: string;
           extra?: string;
+          status?: UserMessageStatus;
           at?: number;
       }
-    | { kind: "assistant"; key: string; entryId?: number; text: string; live: boolean; at?: number }
+    | {
+          kind: "assistant";
+          key: string;
+          entryId?: number;
+          text: string;
+          live: boolean;
+          at?: number;
+          /** True only on the last prose block of a finished turn (defaults to true when omitted). */
+          showTime?: boolean;
+      }
     | ActivityStepRow
     | {
           kind: "activity";

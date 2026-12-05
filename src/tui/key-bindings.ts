@@ -23,7 +23,9 @@ export type ScreenActionId =
     | "cycleSendMode"
     | "openAttach"
     | "stopShell"
-    | "retryFailed";
+    | "retryFailed"
+    | "prevTurn"
+    | "nextTurn";
 
 export type KeyOverrides = Partial<Record<ScreenActionId, readonly string[]>>;
 
@@ -254,6 +256,20 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         "scroll",
         "Scroll the transcript (Tab then u/d/g/G works without PgUp/Ctrl)",
     ),
+    b(
+        "session",
+        "Alt+PgUp",
+        "prev turn",
+        "Jump to the previous person's message without leaving the composer",
+        { action: "prevTurn", match: ["alt+pageUp"], allowRepeat: true },
+    ),
+    b(
+        "session",
+        "Alt+PgDn",
+        "next turn",
+        "Jump to the next person's message without leaving the composer",
+        { action: "nextTurn", match: ["alt+pageDown"], allowRepeat: true },
+    ),
     b("session", "Ctrl+Home/End", "top/end", "Jump to the start or end of the transcript"),
     b("session", "Ctrl+D", "quit", "Quit when the message box is empty"),
 
@@ -286,11 +302,14 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
             footerOrder: 4,
         },
     ),
-    b("transcript", "m", "menu", "Open session action menu (also .)", {
+    b("transcript", "[/]", "turns", "Jump to previous or next person's message", {
         footerOrder: 5,
+    }),
+    b("transcript", "m", "menu", "Open session action menu (also .)", {
+        footerOrder: 6,
         pinFooter: true,
     }),
-    b("transcript", "?", "help", "Show keyboard shortcuts", { footerOrder: 6, pinFooter: true }),
+    b("transcript", "?", "help", "Show keyboard shortcuts", { footerOrder: 7, pinFooter: true }),
     b("transcript", "Tab/Esc/i", "composer", "Return focus to the message composer"),
 
     // Waiting card: tool approval

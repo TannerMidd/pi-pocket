@@ -7,6 +7,8 @@ import type { ClientEntry, ClientToolSlot } from "../server/projection.ts";
 import {
     type ActivityRow,
     buildActivityRow,
+    foldThoughtOnlyItems,
+    markTurnProseTimestamps,
     prepareCommittedAssistant,
     prepareLiveBlocks,
     sameActivityRow,
@@ -254,6 +256,7 @@ interface CommittedProjection {
     results: Map<string, ToolResultEntry>;
     itemsState: TurnItemsState;
     mutableGroups: MutableGroupRef[];
+    trailingAssistantIndex: number | undefined;
     overrides: Map<number, Row>;
     overrideVersion: number;
 }
@@ -300,7 +303,8 @@ function getCommittedProjection(view: SessionView, base: string): CommittedProje
         timelineEntries.push(entry.kind === "assistant" ? prepareCommittedAssistant(entry) : entry);
     }
 
-    const items = itemsOf(timelineEntries, null);
+    const rawItems = itemsOf(timelineEntries, null);
+    const items = foldThoughtOnlyItems(rawItems);
 
     for (let i = 0; i < items.length; i++) {
         appendTurnItem(rows, items[i]!, {
@@ -312,9 +316,11 @@ function getCommittedProjection(view: SessionView, base: string): CommittedProje
             isLastItem: i === items.length - 1,
             streamingReply: false,
             mutableGroups,
-            openGroupKey: items.state.open,
+            openGroupKey: rawItems.state.open,
         });
     }
+
+    const trailingAssistantIndex = markTurnProseTimestamps(rows);
 
     const projection: CommittedProjection = {
         order: view.order,
@@ -322,8 +328,9 @@ function getCommittedProjection(view: SessionView, base: string): CommittedProje
         link,
         rows,
         results,
-        itemsState: items.state,
+        itemsState: rawItems.state,
         mutableGroups,
+        trailingAssistantIndex,
         overrides: new Map(),
         overrideVersion: 0,
     };
@@ -336,8 +343,8 @@ function getCommittedProjection(view: SessionView, base: string): CommittedProje
 /**
  * Project `view` into its stable committed prefix (`committed`), sparse live-group overrides (`committedOverrides`),
  * and live streaming tail (`live`).
- * Findings 20 & 52: keeps `committed` array identity stable even while an open group's live step or tool output
- * changes, so lookup maps and the height index never rebuild on live deltas.
+ * Keeps `committed` array identity stable even while an open group's live step or tool output changes,
+ * so lookup maps and the height index never rebuild on live deltas.
  */
 export function transcriptParts(
     view: SessionView,
@@ -360,7 +367,13 @@ export function transcriptParts(
         liveMessage === undefined ? [] : prepareLiveBlocks(liveMessage.blocks, view.live.busy);
     const liveItems =
         liveBlocks.length > 0
-            ? itemsOf([], { kind: "assistant", blocks: liveBlocks }, { from: cached.itemsState })
+            ? foldThoughtOnlyItems(
+                  itemsOf(
+                      [],
+                      { kind: "assistant", blocks: liveBlocks },
+                      { from: cached.itemsState },
+                  ),
+              )
             : [];
 
     let trailingContinuation: readonly TurnStep[] | undefined;
@@ -405,11 +418,10 @@ export function transcriptParts(
 
     const hasLiveAfterCommitted = live.length > 0;
     const hasPartialMessage = liveBlocks.length > 0;
+    let overridesChanged = false;
 
     // Only inspect the 0–1 committed activity groups that are open or trailing (O(1) regardless of history size).
     if (cached.mutableGroups.length > 0) {
-        let changed = false;
-
         for (const ref of cached.mutableGroups) {
             const baseSteps = hasPartialMessage
                 ? ref.rawSteps.map((step) => (step.canRun ? { ...step, canRun: false } : step))
@@ -439,13 +451,36 @@ export function transcriptParts(
                     cached.overrides.set(ref.rowIndex, nextRow);
                 }
 
-                changed = true;
+                overridesChanged = true;
             }
         }
+    }
 
-        if (changed) {
-            cached.overrideVersion++;
+    // Suppress the timestamp on the final turn's last prose block while that turn is still active.
+    if (cached.trailingAssistantIndex !== undefined) {
+        const idx = cached.trailingAssistantIndex;
+        const baseRow = cached.rows[idx] as Extract<Row, { kind: "assistant" }>;
+        const turnInProgress =
+            view.live.busy || hasLiveAfterCommitted || trailingContinuation !== undefined;
+        const desiredShowTime = turnInProgress ? false : undefined;
+        const prevRow = (cached.overrides.get(idx) ?? baseRow) as Extract<
+            Row,
+            { kind: "assistant" }
+        >;
+
+        if (prevRow.showTime !== desiredShowTime) {
+            if (desiredShowTime === baseRow.showTime) {
+                cached.overrides.delete(idx);
+            } else {
+                cached.overrides.set(idx, { ...baseRow, showTime: false });
+            }
+
+            overridesChanged = true;
         }
+    }
+
+    if (overridesChanged) {
+        cached.overrideVersion++;
     }
 
     return {

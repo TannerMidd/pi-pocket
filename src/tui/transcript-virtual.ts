@@ -28,6 +28,7 @@ export interface ViewportWindow {
  */
 export class PagingScrollView extends ScrollView {
     onScrollUp?: (userInitiated: boolean) => void;
+    onScrollChange?: () => void;
     onAfterLayout?: () => void;
     #scrollSeq = 0;
 
@@ -38,11 +39,14 @@ export class PagingScrollView extends ScrollView {
     /** Programmatically restore an anchor offset without invalidating user-scroll tracking. */
     scrollToAnchor(line: number): void {
         super.scrollTo(line, { disableFollow: true });
+        this.onScrollChange?.();
     }
 
     override scrollBy(lines: number): number {
         this.#scrollSeq++;
         const result = super.scrollBy(lines);
+
+        this.onScrollChange?.();
 
         if (lines < 0) {
             this.onScrollUp?.(true);
@@ -54,17 +58,20 @@ export class PagingScrollView extends ScrollView {
     override scrollToStart(): void {
         this.#scrollSeq++;
         super.scrollToStart();
+        this.onScrollChange?.();
         this.onScrollUp?.(true);
     }
 
     override scrollToEnd(): void {
         this.#scrollSeq++;
         super.scrollToEnd();
+        this.onScrollChange?.();
     }
 
     override scrollTo(scrollTop: number, options?: { disableFollow?: boolean }): void {
         this.#scrollSeq++;
         super.scrollTo(scrollTop, options);
+        this.onScrollChange?.();
 
         if (scrollTop <= 6 && !this.isFollowingEnd) {
             this.onScrollUp?.(true);

@@ -3,6 +3,7 @@
  */
 import { renderRow, type StreamingMarkdownCache } from "./entries.ts";
 import type { Row } from "./row-helpers.ts";
+import type { TuiTheme } from "./theme.ts";
 
 /** Whether a row can be opened/folded inline. */
 export function isExpandable(row: Row): boolean {
@@ -36,13 +37,21 @@ export function sameRowContent(a: Row, b: Row): boolean {
         case "user": {
             const o = b as Extract<Row, { kind: "user" }>;
 
-            return a.text === o.text && a.from === o.from && a.extra === o.extra && a.at === o.at;
+            return (
+                a.text === o.text &&
+                a.from === o.from &&
+                a.extra === o.extra &&
+                a.status === o.status &&
+                a.at === o.at
+            );
         }
 
         case "assistant": {
             const o = b as Extract<Row, { kind: "assistant" }>;
 
-            return a.text === o.text && a.live === o.live && a.at === o.at;
+            return (
+                a.text === o.text && a.live === o.live && a.at === o.at && a.showTime === o.showTime
+            );
         }
 
         case "thinking": {
@@ -129,7 +138,8 @@ export interface CachedRow {
     multiplayer: boolean;
     me: string;
     tick: number;
-    tightTop: boolean;
+    leadingBlank: boolean;
+    activeTheme: TuiTheme | undefined;
     lines: string[];
 }
 
@@ -153,11 +163,11 @@ export class TranscriptRowCache {
             multiplayer: boolean;
             me: string;
             tick: number;
-            tightTop?: boolean;
+            leadingBlank: boolean;
+            activeTheme?: TuiTheme;
         },
     ): CachedRow {
         const tick = isAnimatedRow(row) ? options.tick : 0;
-        const tightTop = options.tightTop === true;
         const drawn = this.#drawn.get(row.key);
 
         if (
@@ -168,7 +178,8 @@ export class TranscriptRowCache {
             drawn.multiplayer === options.multiplayer &&
             drawn.me === options.me &&
             drawn.tick === tick &&
-            drawn.tightTop === tightTop &&
+            drawn.leadingBlank === options.leadingBlank &&
+            drawn.activeTheme === options.activeTheme &&
             sameRowContent(drawn.row, row)
         ) {
             return drawn;
@@ -182,7 +193,8 @@ export class TranscriptRowCache {
             multiplayer: options.multiplayer,
             me: options.me,
             tick,
-            tightTop,
+            leadingBlank: options.leadingBlank,
+            activeTheme: options.activeTheme,
             lines: renderRow(row, width, {
                 me: options.me,
                 multiplayer: options.multiplayer,
@@ -190,7 +202,8 @@ export class TranscriptRowCache {
                 selected: options.selected,
                 expanded: options.expanded,
                 tick,
-                tightTop,
+                leadingBlank: options.leadingBlank,
+                ...(options.activeTheme === undefined ? {} : { activeTheme: options.activeTheme }),
             }),
         };
 

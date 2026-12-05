@@ -5,8 +5,9 @@
  * and supports entry selection, inline expand/fold, detail viewing, and keyboard navigation when focused.
  */
 import { type Component, type Focusable } from "@earendil-works/pi-tui";
+import { needsLeadingBlank } from "./entries.ts";
 import type { Row } from "./row-helpers.ts";
-import { theme } from "./theme.ts";
+import { theme, type TuiTheme } from "./theme.ts";
 import {
     type CachedRow,
     isAnimatedRow,
@@ -16,6 +17,8 @@ import {
 import {
     buildVirtualLineSource,
     handleTranscriptInput,
+    isSameTranscriptFrame,
+    materializeTranscriptLines,
     measureVisibleWindow,
     OpenGroupStore,
     type TranscriptFrameCache,
@@ -57,6 +60,7 @@ export class TranscriptView implements Component, Focusable {
     me = "";
     multiplayer = false;
     tick = 0;
+    activeTheme: TuiTheme | undefined;
 
     getViewport: () => ViewportWindow = () => ({
         scrollTop: 0,
@@ -71,6 +75,8 @@ export class TranscriptView implements Component, Focusable {
     onActionMenu: () => void = () => {};
     onScrollLines: (delta: number) => void = () => {};
     onScrollEdge: (edge: "start" | "end") => void = () => {};
+    onJumpTurn: (direction: "prev" | "next") => void = () => {};
+    onActivateSticky: () => void = () => {};
     onLeave: () => void = () => {};
     onHeightChange?: () => void;
 
@@ -84,6 +90,14 @@ export class TranscriptView implements Component, Focusable {
 
     rowAt(index: number): Row | undefined {
         return this.#index.rowAt(index);
+    }
+
+    rowAtLine(line: number): { index: number; offset: number } | undefined {
+        return this.#index.rowAtLine(line);
+    }
+
+    indexOfKey(key: string): number {
+        return this.#index.indexOfKey(key);
     }
 
     /** O(1) row lookup by key, falling back to hidden steps inside folded activity groups. */
@@ -169,13 +183,16 @@ export class TranscriptView implements Component, Focusable {
         return index === -1 ? undefined : this.rowAt(index);
     }
 
-    selectIndex(index: number): void {
+    selectIndex(index: number, notify = true): void {
         const total = this.rowCount;
 
         if (total === 0) {
             this.#selectedKey = undefined;
             this.#lastFrame = undefined;
-            this.onSelectChange(undefined);
+
+            if (notify) {
+                this.onSelectChange(undefined);
+            }
 
             return;
         }
@@ -184,7 +201,22 @@ export class TranscriptView implements Component, Focusable {
 
         this.#selectedKey = this.rowAt(clamped)!.key;
         this.#lastFrame = undefined;
-        this.onSelectChange(this.boundsForIndex(clamped));
+
+        if (notify) {
+            this.onSelectChange(this.boundsForIndex(clamped));
+        }
+    }
+
+    /** Pre-measure a small neighborhood around a virtualized target before scrolling to it. */
+    premeasureAround(index: number): void {
+        if (this.#layoutWidth > 0 && index >= 0 && index < this.#index.committed.length) {
+            const lo = Math.max(0, index - 6);
+            const hi = Math.min(this.#index.committed.length - 1, index + 4);
+
+            for (let i = lo; i <= hi; i++) {
+                this.#ensureCommittedRendered(i, this.#layoutWidth, false);
+            }
+        }
     }
 
     /** Select `key`, automatically opening its parent activity group if `key` is a step inside a folded group. */
@@ -206,16 +238,7 @@ export class TranscriptView implements Component, Focusable {
             }
         }
 
-        // Finding 53: pre-measure a small neighborhood around a cold virtualized target before scrolling.
-        if (this.#layoutWidth > 0 && idx < this.#index.committed.length) {
-            const lo = Math.max(0, idx - 6);
-            const hi = Math.min(this.#index.committed.length - 1, idx + 4);
-
-            for (let i = lo; i <= hi; i++) {
-                this.#ensureCommittedRendered(i, this.#layoutWidth, false);
-            }
-        }
-
+        this.premeasureAround(idx);
         this.selectIndex(idx);
 
         return true;
@@ -348,6 +371,8 @@ export class TranscriptView implements Component, Focusable {
             onActionMenu: () => this.onActionMenu(),
             onScrollLines: (delta) => this.onScrollLines(delta),
             onScrollEdge: (edge) => this.onScrollEdge(edge),
+            onJumpTurn: (direction) => this.onJumpTurn(direction),
+            onActivateSticky: () => this.onActivateSticky(),
             onLeave: () => this.onLeave(),
         });
     }
@@ -358,19 +383,12 @@ export class TranscriptView implements Component, Focusable {
         this.#lastFrame = undefined;
     }
 
-    #tightTopAt(globalIndex: number): boolean {
-        if (globalIndex <= 0) {
-            return false;
-        }
-
-        return this.#index.rowAt(globalIndex - 1)?.kind === "assistant";
-    }
-
     #renderRow(row: Row, width: number, globalIndex: number): CachedRow {
         const expanded =
             row.kind === "activity"
                 ? this.#groups.openGroups.has(row.key)
                 : this.#expanded.has(row.key);
+        const prev = globalIndex > 0 ? this.#index.rowAt(globalIndex - 1) : undefined;
 
         return this.#cache.render(row, width, {
             selected: row.key === this.#selectedKey,
@@ -378,7 +396,8 @@ export class TranscriptView implements Component, Focusable {
             multiplayer: this.multiplayer,
             me: this.me,
             tick: this.tick,
-            tightTop: this.#tightTopAt(globalIndex),
+            leadingBlank: needsLeadingBlank(prev, row),
+            ...(this.activeTheme === undefined ? {} : { activeTheme: this.activeTheme }),
         });
     }
 
@@ -446,26 +465,14 @@ export class TranscriptView implements Component, Focusable {
     }
 
     #materializeAll(width: number): string[] {
-        const out: string[] = [];
-
-        const append = (lines: readonly string[]) => {
-            for (let j = 0; j < lines.length; j++) {
-                out.push(lines[j]!);
-            }
-        };
-
-        for (let i = 0; i < this.#index.committed.length; i++) {
-            append(this.#ensureCommittedRendered(i, width, false).lines);
-        }
-
-        for (let i = 0; i < this.#index.live.length; i++) {
-            append(
+        return materializeTranscriptLines(
+            this.#index.committed.length,
+            this.#index.live.length,
+            (i) => this.#ensureCommittedRendered(i, width, false).lines,
+            (i) =>
                 this.#renderRow(this.#index.live[i]!, width, this.#index.committed.length + i)
                     .lines,
-            );
-        }
-
-        return out;
+        );
     }
 
     materializeLines(width: number): string[] {
@@ -482,8 +489,8 @@ export class TranscriptView implements Component, Focusable {
         );
     }
 
-    #storeFrame(width: number, hasAnimated: boolean, lines: readonly string[]): readonly string[] {
-        this.#lastFrame = {
+    #frameKey(width: number): Omit<TranscriptFrameCache, "hasAnimated" | "lines"> {
+        return {
             width,
             committed: this.#index.committed,
             overrideVersion: this.#index.overrideVersion,
@@ -494,9 +501,16 @@ export class TranscriptView implements Component, Focusable {
             me: this.me,
             empty: this.empty,
             tick: this.tick,
-            hasAnimated,
-            lines,
+            activeTheme: this.activeTheme,
         };
+    }
+
+    #storeFrame(
+        key: Omit<TranscriptFrameCache, "hasAnimated" | "lines">,
+        hasAnimated: boolean,
+        lines: readonly string[],
+    ): readonly string[] {
+        this.#lastFrame = { ...key, hasAnimated, lines };
 
         return lines;
     }
@@ -514,25 +528,16 @@ export class TranscriptView implements Component, Focusable {
 
     render(width: number): readonly string[] {
         const last = this.#lastFrame;
+        const key = this.#frameKey(width);
 
-        if (
-            last !== undefined &&
-            last.width === width &&
-            last.committed === this.#index.committed &&
-            last.overrideVersion === this.#index.overrideVersion &&
-            last.live === this.#index.live &&
-            last.selectedKey === this.#selectedKey &&
-            last.expandedVersion === this.#expandedVersion &&
-            last.multiplayer === this.multiplayer &&
-            last.me === this.me &&
-            last.empty === this.empty &&
-            (!last.hasAnimated || last.tick === this.tick)
-        ) {
+        if (isSameTranscriptFrame(last, key)) {
             return last.lines;
         }
 
         if (this.#index.rowCount === 0 && this.empty !== "") {
-            return this.#storeFrame(width, false, ["", theme.muted(`  ${this.empty}`)]);
+            const t = this.activeTheme ?? theme;
+
+            return this.#storeFrame(key, false, ["", t.muted(`  ${this.empty}`)]);
         }
 
         if (this.#layoutWidth !== width) {
@@ -583,7 +588,7 @@ export class TranscriptView implements Component, Focusable {
         this.#measureVisibleCommitted(width, liveTotal);
 
         return this.#storeFrame(
-            width,
+            key,
             hasAnimated,
             asReadonlyLineArray(this.#createLineSource(width)),
         );

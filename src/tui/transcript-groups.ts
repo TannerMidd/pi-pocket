@@ -4,6 +4,7 @@
  */
 import { isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
 import type { ActivityStepRow, Row } from "./row-helpers.ts";
+import type { TuiTheme } from "./theme.ts";
 import { isExpandable } from "./transcript-cache.ts";
 import type { ViewportWindow, VirtualLineSource } from "./transcript-virtual.ts";
 
@@ -126,6 +127,8 @@ export interface TranscriptInputHost {
     onActionMenu(): void;
     onScrollLines(delta: number): void;
     onScrollEdge(edge: "start" | "end"): void;
+    onJumpTurn?(direction: "prev" | "next"): void;
+    onActivateSticky?(): void;
     onLeave(): void;
 }
 
@@ -155,6 +158,12 @@ export function handleTranscriptInput(data: string, host: TranscriptInputHost): 
         return;
     }
 
+    if (data === "[" || data === "]") {
+        host.onJumpTurn?.(data === "[" ? "prev" : "next");
+
+        return;
+    }
+
     if (repeat) {
         return;
     }
@@ -180,6 +189,10 @@ export function handleTranscriptInput(data: string, host: TranscriptInputHost): 
     const row = host.selectedRow();
 
     if (row === undefined) {
+        if (matchesKey(data, "enter")) {
+            host.onActivateSticky?.();
+        }
+
         return;
     }
 
@@ -389,7 +402,55 @@ export interface TranscriptFrameCache {
     empty: string;
     tick: number;
     hasAnimated: boolean;
+    activeTheme: TuiTheme | undefined;
     lines: readonly string[];
+}
+
+/** Check whether `last` matches the current render inputs for O(1) no-op redraws. */
+export function isSameTranscriptFrame(
+    last: TranscriptFrameCache | undefined,
+    next: Omit<TranscriptFrameCache, "hasAnimated" | "lines">,
+): last is TranscriptFrameCache {
+    return (
+        last !== undefined &&
+        last.width === next.width &&
+        last.committed === next.committed &&
+        last.overrideVersion === next.overrideVersion &&
+        last.live === next.live &&
+        last.selectedKey === next.selectedKey &&
+        last.expandedVersion === next.expandedVersion &&
+        last.multiplayer === next.multiplayer &&
+        last.me === next.me &&
+        last.empty === next.empty &&
+        last.activeTheme === next.activeTheme &&
+        (!last.hasAnimated || last.tick === next.tick)
+    );
+}
+
+/** Materialize all committed and live rows sequentially without spread limits. */
+export function materializeTranscriptLines(
+    committedLength: number,
+    liveLength: number,
+    committedLines: (i: number) => readonly string[],
+    liveLines: (i: number) => readonly string[],
+): string[] {
+    const out: string[] = [];
+
+    const append = (lines: readonly string[]) => {
+        for (let j = 0; j < lines.length; j++) {
+            out.push(lines[j]!);
+        }
+    };
+
+    for (let i = 0; i < committedLength; i++) {
+        append(committedLines(i));
+    }
+
+    for (let i = 0; i < liveLength; i++) {
+        append(liveLines(i));
+    }
+
+    return out;
 }
 
 /** Build a `VirtualLineSource` adapter over `total`, `lineAt`, and `materialize`. */

@@ -7,9 +7,9 @@ import {
     isKeyRepeat,
     matchesKey,
     type Terminal,
+    TuiAltScreen,
     VStack,
 } from "@earendil-works/pi-tui";
-import type { TuiAltScreen } from "@earendil-works/pi-tui";
 import type { ScreenActions } from "./actions.ts";
 import type { Composer } from "./composer.ts";
 import type { Header } from "./header.ts";
@@ -27,11 +27,22 @@ import {
     type RexBridge,
 } from "./rex-bridge.ts";
 import type { ScreenMode } from "./status-tracker.ts";
-import { sanitizeLine } from "./sanitize.ts";
+import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
+import type { Scope } from "./scope.ts";
 import type { SessionController } from "./session-controller.ts";
 import type { StatusBar, StatusStrip } from "./status-bar.ts";
+import {
+    createTheme,
+    detectColorMode,
+    detectInitialColorScheme,
+    schemeFromRgb,
+    type TerminalColorScheme,
+    type TuiTheme,
+} from "./theme.ts";
 import type { PagingScrollView } from "./transcript-virtual.ts";
 import type { TranscriptView } from "./transcript.ts";
+import type { TurnSticky } from "./turn-sticky.ts";
+import { cleanSelectedTranscriptText } from "./user-band.ts";
 import type { WaitingCard } from "./waiting-card.ts";
 
 /** Shared references to `Screen`'s live components and controllers, passed once across screen helpers. */
@@ -41,6 +52,7 @@ export interface ScreenRefs {
     readonly live: Live;
     readonly rex: RexBridge;
     readonly transcript: TranscriptView;
+    readonly turnSticky: TurnSticky;
     readonly scroll: PagingScrollView;
     readonly picker: Picker;
     readonly card: WaitingCard;
@@ -53,6 +65,7 @@ export interface ScreenRefs {
     openSession(id: number): void;
     showPicker(): void;
     updateFooter(): void;
+    jumpTurn(direction: "prev" | "next"): void;
     quit(): void;
 }
 
@@ -96,6 +109,41 @@ export function createScreenCopyHandler(options: {
     };
 }
 
+/** Construct `TuiAltScreen` with policy-aware selection copy (stripping user-band chrome) and safe URL opening. */
+export function createScreenAltScreen(options: {
+    terminal: Terminal;
+    mouse: boolean;
+    clipboardPolicy: ClipboardPolicy;
+    beginCopyScope: () => Scope;
+    performCopy: (text: string) => Promise<CopyResult>;
+    openUrl: (url: string) => void;
+}): TuiAltScreen {
+    return new TuiAltScreen(options.terminal, true, undefined, {
+        mouse: options.mouse,
+        wheelScrollLines: "auto",
+        copyOnSelect: options.clipboardPolicy !== "off",
+        copySelection: async (text) => {
+            const copyScope = options.beginCopyScope();
+            const cleaned = cleanSelectedTranscriptText(text);
+            const res = await copyScope.call(() => options.performCopy(cleaned));
+
+            if (res === undefined || !res.ok) {
+                return true;
+            }
+
+            return res.value.status === "copied" && !res.value.truncated ? true : res.value.message;
+        },
+        openUrl: (url) => {
+            const valid = validateHttpUrl(url);
+
+            if (valid !== undefined) {
+                options.openUrl(valid);
+            }
+        },
+        scrollToEndIndicator: () => "",
+    });
+}
+
 /** Wrap an injected test `Terminal` so `Screen`'s resize invalidation hook fires alongside `TuiAltScreen`'s. */
 export function wrapTerminalResize(base: Terminal, onResizeHook: () => void): Terminal {
     return new Proxy(base, {
@@ -119,6 +167,7 @@ export function wrapTerminalResize(base: Terminal, onResizeHook: () => void): Te
 /** Build the session and picker `VStack` layout roots for `Screen`. */
 export function createScreenRoots(parts: {
     header: Header;
+    turnSticky: TurnSticky;
     scroll: PagingScrollView;
     card: WaitingCard;
     composer: Composer;
@@ -128,6 +177,7 @@ export function createScreenRoots(parts: {
 }): { sessionRoot: VStack; pickerRoot: VStack } {
     const sessionRoot = new VStack([
         { component: parts.header, basis: "auto", grow: 0, shrink: 0, minSize: 1 },
+        { component: parts.turnSticky, basis: "auto", grow: 0, shrink: 0, minSize: 0 },
         { component: parts.scroll, basis: 0, grow: 1, shrink: 1, minSize: 1 },
         {
             component: new VStack([
@@ -150,6 +200,94 @@ export function createScreenRoots(parts: {
     ]);
 
     return { sessionRoot, pickerRoot };
+}
+
+/**
+ * Resolve the active theme and wire terminal color-scheme notifications (`CSI ? 997 n`) and OSC 11
+ * background probes so dark and light terminals get an appropriate user-band tint without guessing.
+ */
+export function wireTerminalTheme(options: {
+    tui: TuiAltScreen;
+    usesProcessTerminal: boolean;
+    explicitTheme?: TuiTheme | undefined;
+    explicitScheme?: TerminalColorScheme | undefined;
+    onThemeChange: (next: TuiTheme) => void;
+}): { initialTheme: TuiTheme; startProbes: () => void } {
+    if (options.explicitTheme !== undefined) {
+        return { initialTheme: options.explicitTheme, startProbes: () => {} };
+    }
+
+    const mode = detectColorMode();
+    const envExplicit = (process.env.POCKET_TUI_THEME ?? "").trim().toLowerCase();
+    const lockedByEnv = envExplicit === "dark" || envExplicit === "light";
+    const initialScheme = options.explicitScheme ?? detectInitialColorScheme();
+    const initialTheme = createTheme(mode, { scheme: initialScheme });
+    let currentScheme: TerminalColorScheme | undefined = initialScheme;
+    let currentBgKey: string | undefined;
+
+    const applyScheme = (
+        scheme: TerminalColorScheme,
+        terminalBg?: { r: number; g: number; b: number },
+    ) => {
+        const bgKey =
+            terminalBg === undefined
+                ? undefined
+                : `${terminalBg.r},${terminalBg.g},${terminalBg.b}`;
+
+        if (scheme === currentScheme && bgKey === currentBgKey) {
+            return;
+        }
+
+        currentScheme = scheme;
+        currentBgKey = bgKey;
+        options.onThemeChange(createTheme(mode, { scheme, terminalBg }));
+    };
+
+    const queryBg = () => {
+        if (!options.usesProcessTerminal || lockedByEnv || options.explicitScheme !== undefined) {
+            return;
+        }
+
+        const handleColors = (colors: { background?: { r: number; g: number; b: number } }) => {
+            if (colors.background !== undefined) {
+                applyScheme(schemeFromRgb(colors.background), colors.background);
+            }
+        };
+
+        void options.tui
+            .queryTerminalColors({ timeoutMs: 200, onLateReply: handleColors })
+            .then(handleColors);
+    };
+
+    options.tui.onTerminalColorSchemeChange((scheme) => {
+        if (lockedByEnv) {
+            return;
+        }
+
+        applyScheme(scheme);
+        queryBg();
+    });
+
+    if (options.usesProcessTerminal && !lockedByEnv) {
+        options.tui.setTerminalColorSchemeNotifications(true);
+    }
+
+    return {
+        initialTheme,
+        startProbes: () => {
+            if (
+                !options.usesProcessTerminal ||
+                lockedByEnv ||
+                options.explicitScheme !== undefined
+            ) {
+                return;
+            }
+
+            // Ask terminals supporting DEC mode 2031 for their current dark/light scheme right away.
+            options.tui.terminal.write("\x1b[?996n");
+            queryBg();
+        },
+    };
 }
 
 export interface ScreenKeyDispatchState {
@@ -206,6 +344,8 @@ export function buildScreenKeyContext(
         scheduleLoadEarlier: () => setImmediate(() => refs.sessions.maybeLoadEarlier(true)),
         selectPrev: () => refs.transcript.selectPrev(),
         selectNext: () => refs.transcript.selectNext(),
+        prevTurn: () => refs.jumpTurn("prev"),
+        nextTurn: () => refs.jumpTurn("next"),
         toggleSelectedOrLatest: () => refs.transcript.toggleSelectedOrLatest(),
         openDetail: () => {
             const target =
@@ -293,5 +433,85 @@ export function dispatchScreenKey(
         return { consume: true };
     }
 
+    if (
+        !isKeyRelease(data) &&
+        !isKeyRepeat(data) &&
+        state.mode === "session" &&
+        !refs.overlays.open &&
+        state.focus === "transcript" &&
+        refs.turnSticky.visible &&
+        matchesKey(data, "shift+tab")
+    ) {
+        refs.tui.setFocus(refs.turnSticky);
+        refs.tui.requestRender();
+
+        return { consume: true };
+    }
+
     return routeScreenKey(data, buildScreenKeyContext(refs, state));
+}
+
+/** Apply a `Tab` focus transition between composer, waiting card, and transcript. */
+export function applyScreenFocus(
+    refs: ScreenRefs,
+    next: Parameters<KeyRouteContext["applyFocus"]>[0],
+    cb: {
+        bumpFocusGeneration(): void;
+        clearReplacedWaitNotice(): void;
+        refreshStatusStrip(): void;
+    },
+): void {
+    if (next.clearSelection) {
+        refs.transcript.clearSelection();
+    }
+
+    if (
+        next.selectLastRow &&
+        refs.transcript.selectedIndex === -1 &&
+        refs.transcript.rowCount > 0
+    ) {
+        refs.transcript.selectIndex(refs.transcript.rowCount - 1);
+    }
+
+    cb.bumpFocusGeneration();
+
+    if (next.target === "card") {
+        refs.card.markReviewed();
+        cb.clearReplacedWaitNotice();
+    } else {
+        refs.card.clearReviewed();
+    }
+
+    refs.tui.setFocus(
+        next.target === "card"
+            ? refs.card
+            : next.target === "transcript"
+              ? refs.transcript
+              : refs.composer.editor,
+    );
+    cb.refreshStatusStrip();
+    refs.updateFooter();
+    refs.tui.requestRender();
+}
+
+/** Whether the transcript scroll view is currently scrolled above its bottom edge. */
+export function isTranscriptScrolledUp(
+    mode: ScreenMode,
+    scroll: PagingScrollView,
+    transcript: TranscriptView,
+): boolean {
+    if (mode !== "session" || scroll.isFollowingEnd) {
+        return false;
+    }
+
+    const maxTop = Math.max(0, transcript.lineCount - Math.max(1, scroll.viewportHeight));
+
+    return maxTop > 0 && scroll.scrollTop < maxTop;
+}
+
+/** Toggle terminal alternate-scroll mode when mouse capture is off so the wheel does not recall history. */
+export function setAlternateScrollMode(terminal: Terminal, mouse: boolean, on: boolean): void {
+    if (!mouse) {
+        terminal.write(on ? "\x1b[?1007h" : "\x1b[?1007l");
+    }
 }

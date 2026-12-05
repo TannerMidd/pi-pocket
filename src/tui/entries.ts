@@ -1,24 +1,23 @@
 /**
- * Entry renderers for the transcript: user messages (with left bar and author), full Markdown assistant responses
- * (with blank lines above and below so Pi's words stand out), foldable activity groups and open steps, quiet
- * timestamps, notices, and errors.
+ * Entry renderers for the transcript: user messages (delegated to `user-band.ts`), full Markdown assistant
+ * responses, foldable activity groups and open steps, quiet timestamps, notices, and errors.
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
     pushCappedRailLines,
     renderActivityRow,
     renderCallStepRow,
-    renderLinkOut,
     renderThinkingStepRow,
     withSelection,
 } from "./activity-render.ts";
-import { formatTime, linkifyUrls, spread, truncate, wrapIndented } from "./format.ts";
+import { formatTime, linkifyUrls, spread, wrapIndented } from "./format.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { Row } from "./row-helpers.ts";
+import { sanitizeMultiline } from "./sanitize.ts";
 import { theme, type TuiTheme } from "./theme.ts";
+import { renderUserRow } from "./user-band.ts";
 
-export { renderActivityRow, renderLinkOut };
+export { renderActivityRow, renderUserRow };
 
 export interface StreamingMarkdownCache {
     prefixText: string;
@@ -33,72 +32,33 @@ export interface EntryRenderOptions {
     selected: boolean;
     expanded: boolean;
     tick: number;
-    /** True when the immediately preceding row already ended with a blank spacer line (avoids double blanks). */
+    /** Whether to emit one blank spacer line above this row (computed from the preceding row). */
+    leadingBlank?: boolean;
+    /** Legacy alias for `leadingBlank: false`. */
     tightTop?: boolean;
     activeTheme?: TuiTheme;
 }
 
-/** Format a quiet right-aligned timestamp when `at` is known and width allows. */
-function timeStamp(at: number | undefined, width: number, t: TuiTheme): string {
-    if (at === undefined || width < 48) {
-        return "";
+/**
+ * Single spacing rhythm rule for the transcript:
+ * - One blank line above and below every user band and every assistant prose block.
+ * - No blank line between an open group header and its steps, or between adjacent steps.
+ * - Never emits a trailing blank line, so double blanks and trailing status-line blanks cannot occur.
+ */
+export function needsLeadingBlank(prev: Row | undefined, curr: Row): boolean {
+    if (prev === undefined) {
+        return curr.kind === "user" || curr.kind === "assistant";
     }
 
-    return t.faint(formatTime(at));
-}
-
-/** Render a user message row with a colored left bar, author name (when needed), and quiet timestamp. */
-export function renderUserRow(
-    row: Extract<Row, { kind: "user" }>,
-    width: number,
-    options: Pick<
-        EntryRenderOptions,
-        "me" | "multiplayer" | "selected" | "tightTop" | "activeTheme"
-    >,
-): string[] {
-    const t = options.activeTheme ?? theme;
-    const isOther = row.from !== undefined && row.from !== "" && row.from !== options.me;
-    // Reserve 1 right column so ScrollView's auto scrollbar never overwrites timestamps or status text.
-    const contentWidth = Math.max(12, width - 1);
-    const bar = isOther ? t.magenta("┃") : t.accent("┃");
-    const inner = Math.max(10, contentWidth - 5);
-    const wrapped = sanitizeMultiline(row.text)
-        .split("\n")
-        .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
-    const safeFrom = row.from === undefined ? undefined : sanitizeLine(row.from);
-    const whoLabel = isOther
-        ? t.magenta(t.bold(safeFrom!))
-        : options.multiplayer && safeFrom !== undefined && safeFrom !== ""
-          ? t.accent(t.bold(safeFrom))
-          : "";
-    const stamp = timeStamp(row.at, contentWidth, t);
-    const lines: string[] = options.tightTop === true ? [] : [""];
-
-    if (whoLabel !== "") {
-        lines.push(spread(`  ${bar} ${whoLabel}`, stamp, contentWidth));
-
-        for (const line of wrapped) {
-            lines.push(`  ${bar} ${line}`);
-        }
-    } else {
-        const first = `  ${bar} ${t.bold(wrapped[0] ?? "")}`;
-
-        lines.push(
-            stamp === "" ? truncate(first, contentWidth) : spread(first, stamp, contentWidth),
-        );
-
-        for (const line of wrapped.slice(1)) {
-            lines.push(`  ${bar} ${t.bold(line)}`);
-        }
+    if (curr.kind === "user" || curr.kind === "assistant") {
+        return true;
     }
 
-    if (row.extra !== undefined) {
-        for (const line of wrapTextWithAnsi(t.muted(linkifyUrls(row.extra)), inner)) {
-            lines.push(`  ${bar} ${line}`);
-        }
+    if (prev.kind === "user" || prev.kind === "assistant") {
+        return true;
     }
 
-    return withSelection(lines, options.selected, t);
+    return false;
 }
 
 /**
@@ -144,13 +104,13 @@ export function splitStreamingMarkdown(text: string): { prefix: string; tail: st
     };
 }
 
-/** Render an assistant Markdown row with one blank line above and below so Pi's words stand out. */
+/** Render an assistant Markdown row in normal text color (spacing handled via leading blanks). */
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,
     options: Pick<
         EntryRenderOptions,
-        "streamingMarkdownCache" | "selected" | "tightTop" | "activeTheme"
+        "streamingMarkdownCache" | "selected" | "leadingBlank" | "tightTop" | "activeTheme"
     >,
 ): string[] {
     const t = options.activeTheme ?? theme;
@@ -203,7 +163,22 @@ export function renderAssistantRow(
         rendered = renderMarkdown(safeText, contentWidth, t, 2);
     }
 
-    if (!row.live && row.at !== undefined && contentWidth >= 54 && rendered.length > 0) {
+    // Strip any stray leading/trailing empty lines from Markdown blocks so spacing stays strictly single-blank.
+    while (rendered.length > 0 && rendered[0] === "") {
+        rendered.shift();
+    }
+
+    while (rendered.length > 0 && rendered.at(-1) === "") {
+        rendered.pop();
+    }
+
+    if (
+        !row.live &&
+        row.showTime !== false &&
+        row.at !== undefined &&
+        contentWidth >= 54 &&
+        rendered.length > 0
+    ) {
         const stamp = t.faint(formatTime(row.at));
         const first = rendered[0]!;
 
@@ -212,14 +187,11 @@ export function renderAssistantRow(
         }
     }
 
-    const out: string[] = options.tightTop === true ? [] : [""];
+    const hasLeadingBlank = options.leadingBlank ?? options.tightTop !== true;
+    const out: string[] = hasLeadingBlank ? [""] : [];
 
     for (let i = 0; i < rendered.length; i++) {
         out.push(rendered[i]!);
-    }
-
-    if (rendered.length > 0 && rendered.at(-1) !== "") {
-        out.push("");
     }
 
     return withSelection(out, options.selected, t);
@@ -247,18 +219,19 @@ export function renderCallRow(
 export function renderNoticeRow(
     row: Extract<Row, { kind: "note" }>,
     width: number,
-    options: Pick<EntryRenderOptions, "selected" | "expanded" | "activeTheme">,
+    options: Pick<EntryRenderOptions, "selected" | "expanded" | "leadingBlank" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const contentWidth = Math.max(12, width - 1);
     const expandable = row.output !== undefined && row.output !== "";
     const prefix = expandable ? (options.expanded ? "  ▾ " : "  ▸ ") : "  · ";
-    const lines = wrapIndented(
+    const wrapped = wrapIndented(
         t.muted(linkifyUrls(row.text)),
         t.muted(prefix),
         "    ",
         contentWidth,
     );
+    const lines: string[] = options.leadingBlank === true ? ["", ...wrapped] : wrapped;
 
     if (expandable && options.expanded) {
         pushCappedRailLines(
@@ -278,7 +251,7 @@ export function renderNoticeRow(
 export function renderErrorRow(
     row: Extract<Row, { kind: "error" }>,
     width: number,
-    options: Pick<EntryRenderOptions, "selected" | "activeTheme">,
+    options: Pick<EntryRenderOptions, "selected" | "leadingBlank" | "activeTheme">,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const contentWidth = Math.max(12, width - 1);
@@ -286,11 +259,12 @@ export function renderErrorRow(
     const wrapped = sanitizeMultiline(row.text)
         .split("\n")
         .flatMap((line) => wrapTextWithAnsi(linkifyUrls(line), inner));
-    const lines = wrapped.map((line, index) =>
+    const body = wrapped.map((line, index) =>
         index === 0
             ? `  ${t.danger("┃ ✗")} ${t.danger(line)}`
             : `  ${t.danger("┃")}   ${t.danger(line)}`,
     );
+    const lines: string[] = options.leadingBlank === true ? ["", ...body] : body;
 
     return withSelection(lines, options.selected, t);
 }

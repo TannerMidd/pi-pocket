@@ -5,11 +5,27 @@
 import { initTheme, highlightCode as piHighlightCode } from "@earendil-works/pi-coding-agent";
 import {
     backgroundAnsi,
+    type Color,
+    colorToOklch,
     foregroundAnsi,
+    mixColors,
+    oklchColor,
     parseColor,
+    parseTerminalColorSchemeReport,
+    type RgbColor,
+    rgbColor,
     type SelectListTheme,
     type TerminalColorMode,
+    type TerminalColorScheme,
 } from "@earendil-works/pi-tui";
+
+export { parseTerminalColorSchemeReport, type RgbColor, type TerminalColorScheme };
+
+/** Default user-message band tints when dark/light scheme is known without an OSC 11 background RGB. */
+export const USER_BAND_TINTS = {
+    dark: "#24283b",
+    light: "#e8ecf6",
+} as const;
 
 /**
  * Pi Pocket's Tokyo Night palette, tuned for >=3:1 contrast on both dark (#1a1b26) and light (#f5f5f7) terminal
@@ -47,6 +63,66 @@ export function detectColorMode(env: NodeJS.ProcessEnv = process.env): ColorMode
     }
 
     return "256color";
+}
+
+/**
+ * Detect initial terminal color scheme from environment variables (`POCKET_TUI_THEME`, `COLORFGBG`).
+ * Returns `undefined` when unknown so the TUI never guesses dark on a light terminal.
+ */
+export function detectInitialColorScheme(
+    env: NodeJS.ProcessEnv = process.env,
+): TerminalColorScheme | undefined {
+    const explicit = (env.POCKET_TUI_THEME ?? "").trim().toLowerCase();
+
+    if (explicit === "dark" || explicit === "light") {
+        return explicit;
+    }
+
+    const fgbg = (env.COLORFGBG ?? "").trim();
+
+    if (fgbg !== "") {
+        const parts = fgbg.split(";");
+        const bgStr = parts.at(-1)?.trim() ?? "";
+
+        if (/^\d+$/.test(bgStr)) {
+            const bg = Number(bgStr);
+
+            if ((bg >= 0 && bg <= 6) || bg === 8) {
+                return "dark";
+            }
+
+            if (bg === 7 || (bg >= 9 && bg <= 15)) {
+                return "light";
+            }
+        }
+    }
+
+    return undefined;
+}
+
+/** Classify an OSC 11 terminal background RGB color as dark or light using perceptual OKLCH lightness. */
+export function schemeFromRgb(bg: RgbColor): TerminalColorScheme {
+    return colorToOklch(rgbColor(bg.r, bg.g, bg.b)).l < 0.5 ? "dark" : "light";
+}
+
+/**
+ * Choose a quiet user-message band tint a few steps from the terminal background.
+ * Uses OKLCH mixing when the terminal's exact OSC 11 background RGB is known, else a calm dark/light tint.
+ */
+export function computeUserBandColor(scheme: TerminalColorScheme, terminalBg?: RgbColor): Color {
+    if (terminalBg === undefined) {
+        return parseColor(USER_BAND_TINTS[scheme]);
+    }
+
+    const bg = rgbColor(terminalBg.r, terminalBg.g, terminalBg.b);
+    const accent = parseColor(PALETTE.accent);
+    const mixed = mixColors(bg, accent, scheme === "dark" ? 0.14 : 0.09, "oklch");
+    const ch = colorToOklch(mixed);
+    const bgCh = colorToOklch(bg);
+    const targetL =
+        scheme === "dark" ? Math.max(bgCh.l + 0.055, 0.24) : Math.min(bgCh.l - 0.045, 0.945);
+
+    return oklchColor(Math.min(0.97, Math.max(0.18, targetL)), Math.min(ch.c, 0.03), ch.h);
 }
 
 let highlighterReady = false;
@@ -114,8 +190,16 @@ function highlightCodeSafe(code: string, lang: string | undefined, mode: ColorMo
 
 const sgr = (open: string, close: string) => (text: string) => `\x1b[${open}m${text}\x1b[${close}m`;
 
+export interface ThemeOptions {
+    scheme?: TerminalColorScheme | undefined;
+    terminalBg?: RgbColor | undefined;
+}
+
 export interface TuiTheme {
     readonly mode: ColorMode;
+    readonly scheme: TerminalColorScheme | undefined;
+    /** Truecolor ANSI background escape for the user-message band, or `undefined` when band is disabled. */
+    readonly userBandBg: string | undefined;
     readonly bold: (text: string) => string;
     readonly dim: (text: string) => string;
     readonly italic: (text: string) => string;
@@ -137,14 +221,22 @@ export interface TuiTheme {
     readonly border: (text: string) => string;
     /** Surface bar with paired light text on dark surface (readable on both light and dark terminals). */
     readonly bar: (text: string) => string;
+    /** Full-width user-message band tint (re-applied across resets), or identity when band is disabled. */
+    readonly band: (text: string) => string;
     /** Compact badge on the surface color. */
     readonly chip: (text: string, color?: PaletteColor) => string;
     readonly highlightCode: (code: string, lang: string | undefined) => string[];
     readonly select: SelectListTheme;
 }
 
-/** Build a theme instance for `mode` (`truecolor`, `256color`, or `none`). */
-export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
+/** Build a theme instance for `mode` (`truecolor`, `256color`, or `none`) and optional terminal color scheme. */
+export function createTheme(
+    mode: ColorMode = detectColorMode(),
+    options: ThemeOptions = {},
+): TuiTheme {
+    const scheme =
+        options.scheme ??
+        (options.terminalBg === undefined ? undefined : schemeFromRgb(options.terminalBg));
     const plain = (text: string) => text;
     const fgCodes = new Map<PaletteColor, string>();
     const bgCodes = new Map<PaletteColor, string>();
@@ -190,6 +282,11 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
 
     const surfaceBg = bgCodes.get("surface") ?? "";
     const textOpen = fgCodes.get("text") ?? "";
+    // Paint a tinted band only in truecolor mode when the terminal's dark/light scheme is known.
+    const userBandBg =
+        mode === "truecolor" && scheme !== undefined
+            ? backgroundAnsi(computeUserBandColor(scheme, options.terminalBg), "truecolor")
+            : undefined;
 
     const bar = (text: string): string => {
         if (mode === "none") {
@@ -198,6 +295,16 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
 
         // Re-apply surface background after any inner fg resets, without touching the terminal's own canvas.
         return `${surfaceBg}${textOpen}${text}\x1b[39;49m`;
+    };
+
+    const band = (text: string): string => {
+        if (userBandBg === undefined) {
+            return text;
+        }
+
+        const kept = text.replace(/\x1b\[(?:0|49)m/g, (match) => `${match}${userBandBg}`);
+
+        return `${userBandBg}${kept}\x1b[39;49m`;
     };
 
     const chip = (text: string, color: PaletteColor = "accent"): string => {
@@ -220,6 +327,8 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
 
     return {
         mode,
+        scheme,
+        userBandBg,
         bold: boldFn,
         dim: dimFn,
         italic: italicFn,
@@ -240,11 +349,14 @@ export function createTheme(mode: ColorMode = detectColorMode()): TuiTheme {
         orange: orangeFg,
         border: borderFg,
         bar,
+        band,
         chip,
         highlightCode: (code, lang) => highlightCodeSafe(code, lang, mode),
         select,
     };
 }
 
-/** Active theme for the process. */
-export const theme: TuiTheme = createTheme();
+/** Active default theme for the process. */
+export const theme: TuiTheme = createTheme(detectColorMode(), {
+    scheme: detectInitialColorScheme(),
+});

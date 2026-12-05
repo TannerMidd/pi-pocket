@@ -729,6 +729,22 @@ const route: FauxResponseStep = async (request) => {
 
     // Multi-step tool run ("heavy", "heavy-working", "tools" / "debug")
     if (role === "toolResult") {
+        if (lower.startsWith("turn ")) {
+            const label = lastUser.split(":")[0] ?? "Turn";
+
+            return fauxAssistantMessage([
+                fauxText(
+                    `${label} findings verified across the workspace:\n\n` +
+                        `- Checked configuration defaults and strict validation guards.\n` +
+                        `- Confirmed unit coverage and boundary behavior under load.\n` +
+                        `- Audited error paths, retry headers, and timeout limits.\n` +
+                        `- Verified staging metrics stay inside the p99 budget.\n` +
+                        `- Confirmed rollback toggles and feature flags cleanly.\n` +
+                        `- Recorded clean latency and zero regressions for the rollout.`,
+                ),
+            ]);
+        }
+
         if (lower.includes("heavy-working") || lower.includes("heavy")) {
             const working = lower.includes("heavy-working");
             const resultsSoFar = countToolResultsSinceLastUser(req);
@@ -943,6 +959,13 @@ const route: FauxResponseStep = async (request) => {
         );
     }
 
+    if (lower.startsWith("turn ")) {
+        return fauxAssistantMessage(
+            [fauxToolCall("read", { path: "src/session.ts", offset: 1, limit: 24 })],
+            { stopReason: "toolUse" },
+        );
+    }
+
     return fauxAssistantMessage([
         fauxText(
             `Echo: ${stripped}\n\nTry a demo keyword: \`markdown\`, \`long\`, \`thinking\`, \`tools\`, \`heavy\`, \`heavy-working\`, \`approval\`, \`ask\`, \`error\`, \`slow 4\`, \`subagent\`, or \`background\`.`,
@@ -1045,6 +1068,21 @@ if (!empty) {
 
     await recordCost(app, longPagingId, 0.48);
 
+    // 1b. Five short turns session (showcases turn-anchor bands, sticky turn line, and turn jumping)
+    const turnsId = await createTitledSession(shopWeb, "Five short turns");
+
+    for (const prompt of [
+        "Turn 1: Audit the session cookie flags in shop-web.",
+        "Turn 2: Check idempotency keys on POST /api/orders.",
+        "Turn 3: Tune the rate limiter burst window in api-core.",
+        "Turn 4: Verify canary rollout scripts and alert thresholds.",
+        "Turn 5: Summarize the v2.4 deployment checklist.",
+    ]) {
+        await say(app, turnsId, prompt);
+    }
+
+    await recordCost(app, turnsId, 0.19);
+
     // 2. Long 150-line answer session
     const longAnswerId = await createTitledSession(shopWeb, "Release readiness audit");
 
@@ -1140,6 +1178,7 @@ if (!empty) {
         error: Number(errorId),
         longAnswer: Number(longAnswerId),
         longPaging: Number(longPagingId),
+        turns: Number(turnsId),
     };
 }
 

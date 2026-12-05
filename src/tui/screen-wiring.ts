@@ -15,10 +15,12 @@ import { userHistoryMessages } from "./local-attach.ts";
 import { transcriptParts } from "./transcript-rows.ts";
 import type { PickerFooterState, StartFooterInfo, StatusBar } from "./status-bar.ts";
 import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript-virtual.ts";
+import { activateStickyTurn, syncStickyTurn } from "./turn-jump.ts";
 
 export interface ScreenWiringCallbacks {
     getPreviousSession(): number | undefined;
     takePendingAnchor(): { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
+    schedulePostLayoutAnchor(anchor: ScrollAnchor, expectedScrollSeq: number): void;
     bumpFocusGeneration(): void;
     refreshStatusStrip(): void;
     openPickerActionMenu(): void;
@@ -29,8 +31,28 @@ export interface ScreenWiringCallbacks {
 
 /** Connect component callbacks, input listeners, and live stream notifications for `Screen`. */
 export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks): void {
-    const { tui, live, transcript, scroll, picker, card, composer, sessions, launchers, actions } =
-        refs;
+    const {
+        tui,
+        live,
+        transcript,
+        turnSticky,
+        scroll,
+        picker,
+        card,
+        composer,
+        sessions,
+        launchers,
+        actions,
+    } = refs;
+
+    turnSticky.onActivate = (rowKey) => activateStickyTurn(refs, rowKey, cb);
+
+    turnSticky.onLeave = (target) => {
+        cb.bumpFocusGeneration();
+        tui.setFocus(target === "transcript" ? transcript : composer.editor);
+        refs.updateFooter();
+        tui.requestRender();
+    };
 
     transcript.getViewport = () => ({
         scrollTop: scroll.scrollTop,
@@ -42,6 +64,12 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
     });
     transcript.onHeightChange = () => tui.requestRender();
 
+    scroll.onScrollChange = () => {
+        if (syncStickyTurn(refs)) {
+            tui.requestRender();
+        }
+    };
+
     scroll.onScrollUp = (userInitiated) => {
         cb.refreshStatusStrip();
         setImmediate(() => sessions.maybeLoadEarlier(userInitiated));
@@ -49,9 +77,14 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
 
     scroll.onAfterLayout = () => {
         cb.refreshStatusStrip();
+        const stickyChanged = syncStickyTurn(refs);
         const pending = cb.takePendingAnchor();
 
         if (pending === undefined || scroll.scrollSeq !== pending.expectedScrollSeq) {
+            if (stickyChanged) {
+                tui.requestRender();
+            }
+
             return;
         }
 
@@ -61,10 +94,13 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
             const moved = line !== scroll.scrollTop;
 
             scroll.scrollToAnchor(line);
+            const stickyAfterAnchor = syncStickyTurn(refs);
 
-            if (moved) {
+            if (moved || stickyChanged || stickyAfterAnchor) {
                 tui.requestRender();
             }
+        } else if (stickyChanged) {
+            tui.requestRender();
         }
     };
 
@@ -133,6 +169,7 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
 
     transcript.onScrollLines = (delta) => {
         scroll.scrollBy(delta);
+        syncStickyTurn(refs);
         cb.refreshStatusStrip();
         tui.requestRender();
     };
@@ -144,8 +181,17 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
             scroll.scrollToEnd();
         }
 
+        syncStickyTurn(refs);
         cb.refreshStatusStrip();
         tui.requestRender();
+    };
+
+    transcript.onJumpTurn = (direction) => refs.jumpTurn(direction);
+
+    transcript.onActivateSticky = () => {
+        if (turnSticky.target !== undefined) {
+            activateStickyTurn(refs, turnSticky.target.rowKey, cb);
+        }
     };
 
     transcript.onLeave = () => {
@@ -304,6 +350,7 @@ export function syncSessionViewState(
         }
     }
 
+    syncStickyTurn(refs, { premeasureFollowingEnd: true });
     refs.updateFooter();
 
     return { cardFor, replacedWaitNotice };

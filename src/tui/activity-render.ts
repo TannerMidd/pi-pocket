@@ -4,7 +4,7 @@
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatDuration, spinnerFrame, truncate } from "./format.ts";
-import { safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import type { ActivityStepRow, CallState, Row } from "./row-helpers.ts";
 import { shortCallFailure } from "./step-describe.ts";
 import { theme, type TuiTheme } from "./theme.ts";
@@ -59,32 +59,6 @@ export function pushCappedRailLines(
     if (hidden > 0) {
         lines.push(`${rail}${t.faint(`… ${hidden} more line${hidden === 1 ? "" : "s"}`)}`);
     }
-}
-
-/** Render a web-app link-out line under a web-only tool call (shown only inside open groups or detail view). */
-export function renderLinkOut(
-    url: string,
-    width: number,
-    activeTheme: TuiTheme = theme,
-    indent = "    ",
-): string[] {
-    const cleanUrl = sanitizeLine(url);
-    const contentWidth = Math.max(12, width - 1);
-    const label = `${indent}↗ web:`;
-    const link = safeHyperlink(cleanUrl, cleanUrl);
-
-    if (visibleWidth(label) + 1 + visibleWidth(cleanUrl) <= contentWidth) {
-        return [activeTheme.muted(`${label} ${activeTheme.accent(link)}`)];
-    }
-
-    const contIndent = `${indent}  `;
-    const avail = Math.max(8, contentWidth - visibleWidth(contIndent));
-    const shownUrl = truncate(cleanUrl, avail);
-
-    return [
-        activeTheme.muted(label),
-        `${contIndent}${activeTheme.accent(safeHyperlink(cleanUrl, shownUrl))}`,
-    ];
 }
 
 export function callIcon(
@@ -184,7 +158,13 @@ function renderLiveCurrentStep(
 export function renderActivityRow(
     row: Extract<Row, { kind: "activity" }>,
     width: number,
-    options: { selected: boolean; expanded: boolean; tick: number; activeTheme?: TuiTheme },
+    options: {
+        selected: boolean;
+        expanded: boolean;
+        tick: number;
+        leadingBlank?: boolean;
+        activeTheme?: TuiTheme;
+    },
 ): string[] {
     const t = options.activeTheme ?? theme;
     const contentWidth = Math.max(12, width - 1);
@@ -210,7 +190,7 @@ export function renderActivityRow(
         contentWidth,
         t,
     );
-    const lines = [header];
+    const lines: string[] = options.leadingBlank === true ? ["", header] : [header];
 
     // Live folded group: show ONLY the single current step under the group line (skip redundant lone-thinking duplicate).
     if (
@@ -379,10 +359,6 @@ export function renderCallStepRow(
         } else if (row.partial === true) {
             lines.push(`${rail}${t.faint("loading full call…")}`);
         }
-    }
-
-    if (row.link !== undefined) {
-        lines.push(...renderLinkOut(row.link, width, t, railIndent));
     }
 
     return withSelection(lines, options.selected, t);

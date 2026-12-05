@@ -20,6 +20,7 @@ import type { ClipboardPolicy, NativeClipboardLike } from "../src/tui/rex-bridge
 import { Screen } from "../src/tui/screen.ts";
 import type { ViewEvent } from "../src/tui/state.ts";
 import { ResumeOutput, StatusOutput, TitleOutput } from "../src/tui/terminal.ts";
+import type { TerminalColorScheme, TuiTheme } from "../src/tui/theme.ts";
 
 /** Strip well-formed CSI and OSC ANSI sequences for plain-text frame assertions. */
 export function stripAnsi(text: string): string {
@@ -721,6 +722,8 @@ export interface ScreenHarnessOptions {
     keyOverrides?: KeyOverrides;
     herdr?: HerdrReporter;
     resumeArgv?: (session: number | undefined) => string[];
+    colorScheme?: TerminalColorScheme;
+    activeTheme?: TuiTheme;
 }
 
 export interface RenderedFrame {
@@ -905,6 +908,8 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
               }),
         ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
         ...(options.localCwd === undefined ? {} : { localCwd: options.localCwd }),
+        ...(options.colorScheme === undefined ? {} : { colorScheme: options.colorScheme }),
+        ...(options.activeTheme === undefined ? {} : { activeTheme: options.activeTheme }),
         resumeCommand: (session) => {
             resumeCommands.push(session);
 

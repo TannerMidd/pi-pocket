@@ -93,12 +93,22 @@ const SCENARIOS: readonly ScenarioMeta[] = [
     {
         id: "heavy-open",
         title: "Heavy turn (open group)",
-        note: "One activity group opened inside the 45-tool turn showing short steps and browser web links",
+        note: "One activity group opened inside the 45-tool turn showing short steps without repeated web links",
     },
     {
         id: "heavy-working",
         title: "Heavy turn (working)",
         note: "Halfway through a 45-tool turn: quiet working mark, count so far, and only the current step",
+    },
+    {
+        id: "turns",
+        title: "Five turns (sticky line, dark)",
+        note: "Five short turns scrolled past a turn header so the sticky turn line pins under the header (dark tint)",
+    },
+    {
+        id: "turns-light",
+        title: "Five turns (sticky line, light)",
+        note: "Same five short turns rendered with a light terminal color scheme (light band tint on light canvas)",
     },
     {
         id: "thinking-folded",
@@ -189,6 +199,7 @@ interface DemoManifest {
         error: number;
         longAnswer: number;
         longPaging: number;
+        turns: number;
     };
     pid: number;
 }
@@ -706,6 +717,8 @@ async function startSizeAndCapturePicker(
         `PI_POCKET_TOKEN=${manifest.token}`,
         "-e",
         "POCKET_TUI_HERDR=0",
+        "-e",
+        "POCKET_TUI_THEME=dark",
         "node",
         bin,
     );
@@ -896,17 +909,44 @@ async function runSizeSessionScenarios(
 
     record("heavy", heavyFolded);
 
-    // Open Group 2 (latest activity group) to show short steps, thought line, and browser web links
+    // Open Group 2 (latest activity group) to show short steps and thought line (no repeated web links)
     sendKeys(tmuxSession, "C-e");
     const heavyOpen = await settlePane(
         tmuxSession,
         (p) =>
             (p.includes("browser") || p.includes("bash")) &&
-            (p.includes("↗ web:") || p.includes("thought") || p.includes("▾")),
+            (p.includes("thought") || p.includes("▾")),
         "heavy-open",
     );
 
     record("heavy-open", heavyOpen);
+
+    // 8c. Five short turns scrolled so the sticky turn line shows directly under the header
+    await switchToSession(
+        tmuxSession,
+        "Five short turns",
+        (p) => p.includes("Turn 5") && p.includes("Turn 5 findings"),
+        "open turns session",
+    );
+    // Jump to top (Turn 1), then scroll down 10 lines (`d`) so Turn 1 pins as the sticky line above Turn 2's band
+    sendKeys(tmuxSession, "Tab");
+    await sleep(100);
+    sendLiteral(tmuxSession, "g");
+    await sleep(100);
+    sendLiteral(tmuxSession, "d");
+    await sleep(120);
+    sendKeys(tmuxSession, "Escape");
+    const turnsShot = await settlePane(
+        tmuxSession,
+        (p) => {
+            const lines = p.split("\n");
+
+            return (lines[1] ?? "").includes("┃ Turn ") && p.includes("Turn 2:");
+        },
+        "turns",
+    );
+
+    record("turns", turnsShot);
 
     // 9. Approval waiting
     const approvalShot = await switchToSession(
@@ -1123,7 +1163,9 @@ export function renderGalleryHtml(
                         ? `<div class="missing">Missing capture</div>`
                         : ansiToHtml(shot.ansi, shot.rows);
 
-                return `<div class="shot-card">
+                const lightCard = s.id === "turns-light" ? ' data-term-scheme="light"' : "";
+
+                return `<div class="shot-card"${lightCard}>
     <div class="shot-head">
         <span class="shot-name">${escapeHtml(s.id)}</span>
         <span class="shot-size">${escapeHtml(sz.label)}</span>
@@ -1173,7 +1215,8 @@ export function renderGalleryHtml(
     --c12: #7aa2f7; --c13: #bb9af7; --c14: #7dcfff; --c15: #c0caf5;
 }
 
-html[data-theme="light"] {
+html[data-theme="light"],
+.shot-card[data-term-scheme="light"] {
     --page-bg: #e6e7ed;
     --page-fg: #24283b;
     --muted: #5a607a;
@@ -1421,6 +1464,93 @@ async function stopChild(child: ChildProcess | undefined): Promise<void> {
     });
 }
 
+async function captureLightTurns(
+    manifest: DemoManifest,
+    xdgDir: string,
+    activeTmux: string[],
+): Promise<Map<string, CapturedShot>> {
+    const bin = join(REPO_ROOT, "bin", "pocket-tui.js");
+    const shots = new Map<string, CapturedShot>();
+    const panes = SIZES.map((sz) => {
+        const name = `pt-shots-${RUN_ID}-light-${sz.id}`;
+
+        activeTmux.push(name);
+        tmux(
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-x",
+            String(sz.cols),
+            "-y",
+            String(sz.rows),
+            "-e",
+            "TERM=xterm-256color",
+            "-e",
+            "COLORTERM=truecolor",
+            "-e",
+            `XDG_CONFIG_HOME=${xdgDir}`,
+            "-e",
+            `PI_POCKET_URL=${manifest.base}`,
+            "-e",
+            `PI_POCKET_TOKEN=${manifest.token}`,
+            "-e",
+            "POCKET_TUI_HERDR=0",
+            "-e",
+            "POCKET_TUI_THEME=light",
+            "node",
+            bin,
+            "--session",
+            String(manifest.sessions.turns),
+        );
+
+        return { sz, name };
+    });
+
+    try {
+        await Promise.all(
+            panes.map(async ({ sz, name }) => {
+                await settlePane(
+                    name,
+                    (p) => p.includes("Turn 5") && p.includes("Turn 5 findings"),
+                    `turns-light-open-${sz.id}`,
+                );
+                sendKeys(name, "Tab");
+                await sleep(100);
+                sendLiteral(name, "g");
+                await sleep(100);
+                sendLiteral(name, "d");
+                await sleep(120);
+                sendKeys(name, "Escape");
+                const cap = await settlePane(
+                    name,
+                    (p) => {
+                        const lines = p.split("\n");
+
+                        return (lines[1] ?? "").includes("┃ Turn ") && p.includes("Turn 2:");
+                    },
+                    `turns-light-${sz.id}`,
+                );
+
+                shots.set(sz.id, {
+                    scenario: "turns-light",
+                    size: sz.id,
+                    cols: sz.cols,
+                    rows: sz.rows,
+                    ansi: cap.ansi,
+                    plain: cap.plain,
+                });
+            }),
+        );
+
+        return shots;
+    } finally {
+        for (const { name } of panes) {
+            tmuxQuiet("kill-session", "-t", name);
+        }
+    }
+}
+
 async function captureWidePicker(
     manifest: DemoManifest,
     xdgDir: string,
@@ -1451,6 +1581,8 @@ async function captureWidePicker(
         `PI_POCKET_TOKEN=${manifest.token}`,
         "-e",
         "POCKET_TUI_HERDR=0",
+        "-e",
+        "POCKET_TUI_THEME=dark",
         "node",
         bin,
     );
@@ -1745,6 +1877,9 @@ async function main(): Promise<void> {
             scratches.map((item) => runSizeSessionScenarios(item.handle, item.id, item.title)),
         );
 
+        console.log(`[tui-shots] Capturing turns-light across 3 sizes...`);
+        const lightTurnsShots = await captureLightTurns(manifest, xdgDir, activeTmux);
+
         // Now stop the demo server so all 3 sizes show the real "lost connection" state!
         console.log(
             `[tui-shots] Stopping demo server to capture lost-connection across all 3 sizes...`,
@@ -1799,6 +1934,7 @@ async function main(): Promise<void> {
         }
 
         byScenario.get("picker-recent")?.set(wideHomeShot.size, wideHomeShot);
+        byScenario.set("turns-light", lightTurnsShots);
         byScenario.set("home-empty", extraHome.empty);
         byScenario.set("home-quiet", extraHome.quiet);
         byScenario.set("start-quiet", extraHome.startQuiet);
