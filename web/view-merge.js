@@ -121,6 +121,9 @@ export function mergeView(current, data) {
         watch: data.watch === undefined ? base.watch : data.watch,
         // Why subagents' reports wait (a spend limit), or null when none do: the subagents bar says it.
         subagentsHeld: data.subagentsHeld === undefined ? base.subagentsHeld : data.subagentsHeld,
+        // Why linked-session reports wait (a spend limit), or null when none do.
+        linkedReportsHeld:
+            data.linkedReportsHeld === undefined ? base.linkedReportsHeld : data.linkedReportsHeld,
         // What the folder has checked out: `{ branch }` or `{ detached }`, and null outside a repository.
         branch: data.branch === undefined ? base.branch : data.branch,
     };

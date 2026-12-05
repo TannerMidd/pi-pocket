@@ -394,6 +394,12 @@ test(
         // What waits first; then the newest at work.
         assert.deepEqual(bar.rows, ["subagent:checker", "subagent:runner", "session:Build it"]);
         assert.equal(bar.finished, "Finished: 1 done");
+        // Expanding Finished must render FinishedRow cleanly without ReferenceError.
+        await click(".team-finished .team-link");
+        await see(
+            `return JSON.stringify(document.querySelector(".team-fin-row .team-fin-name")?.textContent?.trim() === "quick")`,
+            "finished row rendered",
+        );
         // A subagent's row shows the call that Allow answers: the session list's, when it is that subagent's.
         assert.equal(await text(".team-row.waiting .team-ask code"), "bash npm publish --tag next");
         assert.deepEqual(
@@ -417,5 +423,52 @@ test(
             `return JSON.stringify(/Build it: Building the app$/.test(document.querySelector(".team-bar .agents-summary").getAttribute("aria-label")))`,
             "the newest step on the folded line",
         );
+
+        // Overdue step ETA shows "+Xm over", 15 workers cap at 10 rows with a toggle, spend & linkedReportsHeld show.
+        await inPage(`
+            const { store } = await import("/store.js");
+            const now = Date.now();
+            const many = Array.from({ length: 15 }, (_, i) => ({
+                id: 988000 + i,
+                title: "Worker " + i,
+                cwd: "/w",
+                linkedFrom: { id: ${Number(lead)} },
+                busy: true,
+                waiting: false,
+                runAt: now - 120000,
+                spend: 0.25,
+                ...(i === 0 ? { step: { text: "Overdue step", at: now - 60000, eta: now - 5 * 60000 } } : {}),
+                updatedAt: now - i,
+                createdAt: now - i,
+            }));
+            store.set({
+                teamOpen: ${Number(lead)},
+                sessions: [...store.state.sessions.filter((s) => s.linkedFrom?.id !== ${Number(lead)}), ...many],
+                view: { ...store.state.view, subagents: [], subagentsHeld: null, linkedReportsHeld: "session reached its $5.00 spend limit" },
+            });
+            return "null";
+        `);
+        await see(
+            `return JSON.stringify(document.querySelectorAll(".team-row").length === 10)`,
+            "capped at 10 active rows",
+        );
+        const capInfo = await inPage<{
+            eta: string | null;
+            spend: string | null;
+            held: string | null;
+            toggle: string | null;
+        }>(`
+            return JSON.stringify({
+                eta: document.querySelector(".team-row .team-eta")?.textContent ?? null,
+                spend: document.querySelector(".team-spend")?.textContent ?? null,
+                held: document.querySelector(".agents-held")?.textContent ?? null,
+                toggle: document.querySelector(".team-fin-more .team-link")?.textContent ?? null,
+            });
+        `);
+
+        assert.equal(capInfo.eta, "+5m over");
+        assert.equal(capInfo.spend, "$3.75");
+        assert.match(capInfo.held ?? "", /Reports wait: session reached its \$5\.00 spend limit/);
+        assert.equal(capInfo.toggle, "Show all 15 rows");
     },
 );

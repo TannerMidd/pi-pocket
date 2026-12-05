@@ -881,6 +881,7 @@ export class Room {
             }),
             // Reports on their way that a spend limit holds back, and why: the subagents bar says so.
             subagentsHeld: this.#reporting.size > 0 ? (this.#held ?? null) : null,
+            linkedReportsHeld: this.#app.linkedSessions.heldFor(this.id) ?? null,
             authors: this.authors,
             // The session each linked session's message is from, by its address: only those this person may open.
             linkedPeers: Object.fromEntries(

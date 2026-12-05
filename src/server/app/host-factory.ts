@@ -48,6 +48,7 @@ export function createPocketHost(
         agentDir: getAgentDir(),
         dataDir: app.dataDir,
         pocketVersion: pocketVersion(),
+        runtimeFacts: () => app.runtimeFacts(),
         modelInfo: (spec) => modelInfo(app.models, spec),
         skillPaths: () => {
             try {

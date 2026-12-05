@@ -407,6 +407,12 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                         `Screenshot of ${args.fullPage === true ? "the whole page" : "the viewport"}, ${shot.width}×${shot.height} CSS pixels${smaller}.`,
                     );
 
+                    if (shot.width > 0 && shot.height > shot.width * 2.2) {
+                        lines.push(
+                            `Warning: tall image (${(shot.height / shot.width).toFixed(1)}× aspect ratio); prefer viewport screenshots (fullPage: false) for phone screens.`,
+                        );
+                    }
+
                     if (triage !== undefined) {
                         lines.push(
                             `The classifier reads the screenshot as ${TRIAGE_WORDS[triage]}.`,

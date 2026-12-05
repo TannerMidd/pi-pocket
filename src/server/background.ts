@@ -679,6 +679,33 @@ export class BackgroundTasks {
         }
     }
 
+    /** How many heavy tasks currently wait for a turn in `conversationId` (checked only when it has running jobs). */
+    queuedCount(conversationId: ConversationId): number {
+        try {
+            return readdirSync(this.#dir(conversationId)).filter((name) => name.endsWith(".queued"))
+                .length;
+        } catch {
+            return 0;
+        }
+    }
+
+    /** Count of heavy slots currently held by live, non-exited tasks (fast check for live runtime facts). */
+    activeHeavyTurns(): number {
+        let active = 0;
+
+        for (const turn of this.#turns()) {
+            if (
+                this.#app.hasRunningBackground(turn.conversationId) &&
+                this.#exitCodes(turn.conversationId, turn.id) === undefined &&
+                !existsSync(join(this.#dir(turn.conversationId), `${turn.id}.queued`))
+            ) {
+                active += 1;
+            }
+        }
+
+        return active;
+    }
+
     /**
      * The marker each heavy lock's last holder wrote in it, and since when. The locks are `heavy.<n>.lock` in the folder
      * of all sessions' logs. A lock let go keeps its last holder's marker.
@@ -973,6 +1000,7 @@ export class BackgroundTasks {
         const history: { at: number; end: number }[] = [{ at: measured, end: written }];
         let looked = Date.now();
         let lastObservation = 0;
+        let wasQueued = this.#queued(conversationId, watched);
         let completion: ProcessEvidence | undefined;
         let timeoutPending = watched.timedOut === true;
         let runaway: string | undefined;
@@ -1036,6 +1064,11 @@ export class BackgroundTasks {
             }
 
             const waiting = this.#queued(conversationId, watched);
+
+            if (waiting !== wasQueued) {
+                wasQueued = waiting;
+                this.#app.scheduleSessions();
+            }
 
             if (waiting) {
                 this.#shareTurns();

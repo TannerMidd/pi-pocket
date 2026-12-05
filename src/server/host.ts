@@ -611,6 +611,8 @@ export interface PocketHost {
     readonly dataDir: string;
     /** The running server's Pi Pocket package version, not the extension API level. */
     readonly pocketVersion: string;
+    /** Compact cache-friendly runtime facts line (boot time, build vs HEAD restart state, bucketed host load). */
+    runtimeFacts?(): string | undefined;
     /** Local metadata for an exact provider/modelId; no sign-in check or network request. */
     modelInfo(spec: string):
         | {

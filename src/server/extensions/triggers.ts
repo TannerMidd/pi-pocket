@@ -4,7 +4,7 @@
  * webhooks turn posts from other services into messages to a session or to PiP. While this is off, watches wait and
  * webhooks answer 503.
  */
-import { obj, opt, str, union } from "@earendil-works/pi-schema";
+import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { PrWatch } from "../docs.ts";
 import type { PocketHost } from "../host.ts";
@@ -55,6 +55,12 @@ export default function createTriggers(host: PocketHost) {
                             "start: the PR's number, address, or owner/name#12; default the current branch's",
                     }),
                 ),
+                once: opt(
+                    bool({
+                        description:
+                            "start: stop automatically after the first wake (for a single bot/reviewer reply)",
+                    }),
+                ),
             },
             { open: true },
         ),
@@ -89,11 +95,12 @@ export default function createTriggers(host: PocketHost) {
                     ...(args.pr === undefined ? {} : { pr: args.pr }),
                     byPi: true,
                     key: `${String(api.taskId)}:${api.callId}`,
+                    ...(args.once === true ? { once: true } : {}),
                 },
             );
 
             return reply(
-                `Watching PR #${watch.number} ${quoted(watch.title)}. Messages come when its checks fail, it has conflicts, or reviewers comment; it stops when the PR is merged or closed.`,
+                `Watching PR #${watch.number} ${quoted(watch.title)}. Messages come when its checks fail, it has conflicts, or reviewers comment; ${watch.max === 1 ? "it stops after waking you once." : "it stops when the PR is merged or closed."}`,
             );
         },
     });

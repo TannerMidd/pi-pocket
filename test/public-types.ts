@@ -92,7 +92,8 @@ type Internal =
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
-    | "redactHidden";
+    | "redactHidden"
+    | "runtimeFacts";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

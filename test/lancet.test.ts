@@ -49,3 +49,27 @@ test("a guard that cannot load stays out of the way while off, and blocks while 
         );
     }
 });
+
+test("live pocket.sqlite shell commands always require approval regardless of guard settings", async () => {
+    const lancet = new LancetGuard();
+
+    for (const command of [
+        "cp ~/.pi-pocket/pocket.sqlite /tmp/bak.sqlite",
+        "sqlite3 /data/pocket.sqlite '.backup /tmp/b.db'",
+        "ls pocket.sqlite-wal",
+    ]) {
+        const judged = await lancet.judge("bash", { command }, root);
+
+        assert.equal(judged?.decision.action, "ask", command);
+        assert.equal(judged?.decision.source, "live-database", command);
+    }
+
+    const bg = await lancet.judge(
+        "background",
+        { action: "start", command: "cp pocket.sqlite /tmp/x" },
+        root,
+    );
+
+    assert.equal(bg?.decision.action, "ask");
+    assert.equal(bg?.decision.source, "live-database");
+});
