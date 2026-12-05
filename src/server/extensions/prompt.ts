@@ -158,8 +158,10 @@ export default function createPrompt(host: PocketHost) {
                 tag: false,
             }),
             section("environment", (input) => {
-                const facts = host.runtimeFacts?.();
-                const base = `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}${facts ? `\n${facts}` : ""}`;
+                // Keep volatile runtime facts (boot time, build/HEAD state, host load, heavy jobs) out of the system
+                // prompt so they never rewrite the leading prefix across turns or restarts; Pi can fetch them on
+                // demand with the background tool's `runtime` action.
+                const base = `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`;
 
                 // Off by default: a date in the system prompt changes once a day and rewrites the whole prompt cache.
                 // PI_POCKET_PROMPT_DATE=1 adds the local date back.

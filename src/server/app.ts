@@ -672,8 +672,6 @@ export class PocketApp {
         { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
     /** Short git HEAD commit of `APP_ROOT` captured at server boot, for live `restart needed` runtime facts. */
     readonly #bootHead: string | undefined;
-    /** Cached live runtime facts line (refreshed at most every 30s, bucketed to preserve prompt cache). */
-    #runtimeFactsCache: { at: number; text: string } | undefined;
     /**
      * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
      * Pi's runtime, and removing it puts back the one before.
@@ -3836,16 +3834,11 @@ export class PocketApp {
     }
 
     /**
-     * Compact cache-friendly runtime facts line for the system prompt: boot time (minute precision), running build vs
-     * git HEAD (`restart needed: yes/no`), and threshold-bucketed host load / active heavy jobs. Zero subprocesses.
+     * Fresh on-demand runtime facts line: boot time (minute precision), running build vs git HEAD
+     * (`restart needed: yes/no`), and threshold-bucketed host load / active heavy jobs. Zero subprocesses; kept out
+     * of the system prompt so volatile values never rewrite a reusable prompt prefix.
      */
     runtimeFacts(): string {
-        const now = Date.now();
-
-        if (this.#runtimeFactsCache !== undefined && now - this.#runtimeFactsCache.at < 30_000) {
-            return this.#runtimeFactsCache.text;
-        }
-
         const boot = new Date(this.startedAt).toISOString().slice(0, 16).replace("T", " ") + "Z";
         const currentHead = readGitHeadSync(this.#appRoot);
         const buildPart =
@@ -3857,11 +3850,8 @@ export class PocketApp {
         const pressure = load1 > cores * 0.75 ? "high" : "normal";
         const heavy = this.background.activeHeavyTurns();
         const heavyPart = heavy > 0 ? `, heavy jobs active` : "";
-        const text = `Runtime: up since ${boot}, ${buildPart}; host load ${pressure}${heavyPart}.`;
 
-        this.#runtimeFactsCache = { at: now, text };
-
-        return text;
+        return `Runtime: up since ${boot}, ${buildPart}; host load ${pressure}${heavyPart}.`;
     }
 
     /** Schedule a debounced session-list broadcast (e.g. when a heavy job changes queued status). */
