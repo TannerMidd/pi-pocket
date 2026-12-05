@@ -648,7 +648,9 @@ setInterval(() => {}, 60_000);
             launchError = error;
         });
 
-        for (let waited = 0; !existsSync(started) && launcher.exitCode === null; waited += 50) {
+        const ready = access === "tailscale-serve" ? join(data, "receipt-at-ready.json") : started;
+
+        for (let waited = 0; !existsSync(ready) && launcher.exitCode === null; waited += 50) {
             if (launchError !== undefined) {
                 throw launchError;
             }
