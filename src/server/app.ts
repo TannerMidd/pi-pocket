@@ -3834,7 +3834,7 @@ export class PocketApp {
                     : undefined;
                 const stopped = this.runStop(Number(id) as unknown as ConversationId);
                 const queued = this.#inbox.get(Number(id) as unknown as ConversationId);
-                const step = this.#steps.get(Number(id) as unknown as ConversationId) ?? meta.step;
+                const step = this.#steps.get(Number(id) as unknown as ConversationId);
                 // Which of Pi's sessions it continues is the owner's to know (the Pi sessions sheet), not the list's.
                 const { fromPi: _fromPi, linkedFrom, step: _step, ...shown } = meta;
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.

@@ -693,33 +693,54 @@ export class BackgroundTasks {
 
         try {
             const folder = this.#app.managedStorage.root("background");
-            const entries = readdirSync(folder);
-            const names = new Set(entries);
+            const bySlot = new Map<
+                string,
+                {
+                    marker: string;
+                    conversationId: ConversationId;
+                    id: string;
+                    since: number;
+                    isHolder: boolean;
+                }
+            >();
 
-            for (const name of entries) {
+            for (const name of readdirSync(folder)) {
                 const match = /^heavy\.(\d+)\.(holder|lock)$/.exec(name);
 
                 if (match === null) {
                     continue;
                 }
 
-                // Prefer the atomically replaced `.holder` file; fall back to legacy `.lock` content when absent.
-                if (match[2] === "lock" && names.has(`heavy.${match[1]}.holder`)) {
-                    continue;
-                }
-
+                const slot = match[1]!;
+                const isHolder = match[2] === "holder";
                 const path = join(folder, name);
                 const marker = readFileSync(path, "utf8");
                 const held = /#([1-9]\d*)\/(\w+)$/.exec(marker);
 
                 if (held !== null && marker.startsWith(`${this.#app.dataDir}#`)) {
-                    turns.push({
-                        marker,
-                        conversationId: Number(held[1]) as unknown as ConversationId,
-                        id: held[2]!,
-                        since: statSync(path).mtimeMs,
-                    });
+                    const since = statSync(path).mtimeMs;
+                    const prev = bySlot.get(slot);
+
+                    // Pick the newest valid marker across `.holder` (new wrappers) and `.lock` (surviving pre-upgrade
+                    // wrappers), breaking ties in favor of `.holder`.
+                    if (
+                        prev === undefined ||
+                        since > prev.since ||
+                        (since === prev.since && isHolder && !prev.isHolder)
+                    ) {
+                        bySlot.set(slot, {
+                            marker,
+                            conversationId: Number(held[1]) as unknown as ConversationId,
+                            id: held[2]!,
+                            since,
+                            isHolder,
+                        });
+                    }
                 }
+            }
+
+            for (const { marker, conversationId, id, since } of bySlot.values()) {
+                turns.push({ marker, conversationId, id, since });
             }
         } catch {
             // No lock files yet, or one went while it was read.

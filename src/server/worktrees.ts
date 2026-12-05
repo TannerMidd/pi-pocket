@@ -50,6 +50,43 @@ async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     }
 }
 
+/** The common `.git` folder of the repository `cwd` is in, or undefined when it is in none. */
+async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
+    return git(cwd, ["rev-parse", "--git-common-dir"]).then(
+        (dir) => (dir.trim() === "" ? undefined : real(resolve(cwd, dir.trim()))),
+        () => undefined,
+    );
+}
+
+/** Resolve the worktree's current HEAD commit from its `.git` file without spawning git (returns undefined if packed/unreadable). */
+function readWorktreeHeadSync(worktreePath: string, gitCommonDir: string): string | undefined {
+    try {
+        const dotGit = readFileSync(join(worktreePath, ".git"), "utf8").trim();
+        const match = /^gitdir:\s*(.+)$/.exec(dotGit);
+
+        if (match === null) {
+            return undefined;
+        }
+
+        const worktreeGitDir = resolve(worktreePath, match[1]!.trim());
+        const head = readFileSync(join(worktreeGitDir, "HEAD"), "utf8").trim();
+
+        if (head.startsWith("ref:")) {
+            const ref = head.slice(4).trim();
+
+            if (!ref.startsWith("refs/") || ref.includes("..")) {
+                return undefined;
+            }
+
+            return readFileSync(join(gitCommonDir, ...ref.split("/")), "utf8").trim();
+        }
+
+        return /^[0-9a-f]{40,64}$/i.test(head) ? head : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /** The top folder of the repository `cwd` is in, or undefined when it is in none. */
 async function repositoryOf(cwd: string): Promise<string | undefined> {
     return git(cwd, ["rev-parse", "--show-toplevel"]).then(
@@ -335,7 +372,7 @@ export async function removeWorktree(
 
     check?.();
 
-    const lockKey = worktree.gitDir ?? real(root);
+    const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
 
     await withRepoLock(lockKey, async () => {
         try {
@@ -377,16 +414,17 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
     const root = await repositoryOf(worktree.source);
 
     if (root !== undefined) {
-        await withRepoLock(worktree.gitDir ?? real(root), () =>
-            git(root, ["branch", "-D", worktree.branch]),
-        );
+        const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
+
+        await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
     }
 }
 
 /**
  * Inspect committed changes on a worktree branch for its lead's report: returns committed file paths (so even `bash`
  * edits feed same-file detection) and a read-only merge-tree preflight line against the source repo's HEAD.
- * Fast path: if the branch ref file still matches `worktree.base`, returns `undefined` with zero subprocesses.
+ * Fast path: resolves the worktree's current HEAD directly from its `.git/HEAD` ref file; if it still matches
+ * `worktree.base`, returns `undefined` with zero subprocesses.
  */
 export async function worktreeReportFacts(
     worktree: Worktree,
@@ -399,31 +437,24 @@ export async function worktreeReportFacts(
         return undefined;
     }
 
-    let tip: string | undefined;
-
-    try {
-        tip = readFileSync(
-            join(worktree.gitDir, "refs", "heads", ...worktree.branch.split("/")),
-            "utf8",
-        ).trim();
-    } catch {
-        // Ref may be packed; fall back to git only if the folder still exists.
-        tip = await git(worktree.path, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
+    const tip =
+        readWorktreeHeadSync(worktree.path, worktree.gitDir) ??
+        (await git(worktree.path, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
             .then((out) => out.trim())
-            .catch(() => undefined);
-    }
+            .catch(() => undefined));
 
     if (tip === undefined || tip === "" || tip === worktree.base) {
         return undefined;
     }
 
-    const diff = await git(worktree.path, ["diff", "--name-only", `${worktree.base}..${tip}`], {
-        timeoutMs: 10_000,
-    }).catch(() => "");
-    const files = diff
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line !== "");
+    const diff = await git(
+        worktree.path,
+        ["diff", "--name-only", "-z", `${worktree.base}..${tip}`],
+        {
+            timeoutMs: 10_000,
+        },
+    ).catch(() => "");
+    const files = diff.split("\0").filter((file) => file !== "");
 
     let mergeNote: string | undefined;
 
