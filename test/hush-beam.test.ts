@@ -112,22 +112,26 @@ test("a beam step without the bias gives the best tokens with their log-probabil
     assert.ok(candidates.every((candidate) => candidate.bonus === 0 && candidate.ahead.size === 0));
 });
 
-test("with the bias, a lifted start passes the best, and no step's log-probability is above 0", () => {
+test("with the bias, a lifted start passes the best, its score stays at most 0, and the rest keep their own", () => {
     const values = { 5: 10, 20: 9, 7: 3 };
+    const raw = logSoftmax(values);
     const candidates = expand(bias, start(), logits(values), 2).sort((a, b) => b.score - a.score);
     const [first, second] = candidates;
 
     assert.equal(first!.id, 20);
     assert.equal(second!.id, 5);
-    assert.ok(candidates.every((candidate) => candidate.score < 0));
-    // The bonus normalizes with the rest: "Pi" gets 10.5 against the others' logits, and keeps what the start added.
-    const biased = logSoftmax({ 5: 10, 20: 10.5, 7: 3 });
-
-    close(first!.score, biased[20]!, "start");
-    close(second!.score, biased[5]!, "best");
-    close(first!.bonus, biased[20]! - logSoftmax(values)[20]!, "the start's part");
+    close(first!.score, Math.min(0, raw[20]! + 1.5), "start");
+    close(first!.bonus, first!.score - raw[20]!, "the start's part");
+    assert.ok(first!.bonus > 0 && first!.score <= 0);
     assert.deepEqual([...first!.ahead.keys()], [21]);
+    close(second!.score, raw[5]!, "best");
 });
+
+/** The scores of the candidates of `hypothesis` for `values`, by token. */
+const scores = (hypothesis: Hypothesis, values: Record<number, number>) =>
+    Object.fromEntries(
+        expand(bias, hypothesis, logits(values), 3).map((candidate) => [candidate.id, candidate]),
+    );
 
 test("a child that does not continue a start gives its bonus back, and one that does keeps it", () => {
     const pending: Hypothesis = {
@@ -136,27 +140,69 @@ test("a child that does not continue a start gives its bonus back, and one that 
         ahead: bias.root.get(20)!.next,
         bonus: 0.75,
     };
-    const scores = (values: Record<number, number>) =>
-        Object.fromEntries(
-            expand(bias, pending, logits(values), 3).map((candidate) => [
-                candidate.id,
-                candidate.score,
-            ]),
-        );
 
-    // "Pocket" 0.5 below the best continues "Pi Pocket": it keeps the bonus (and gets the continue bonus); the best
+    // "Pocket" 0.5 below the best continues "Pi Pocket": it keeps the bonus, with the continue bonus too; the best
     // token and the end do not continue it, and give the bonus back.
-    let got = scores({ 5: 10, 21: 9.5, 2: 9 });
-    let biased = logSoftmax({ 5: 10, 21: 12, 2: 9 });
+    let values: Record<number, number> = { 5: 10, 21: 9.5, 2: 9 };
+    let raw = logSoftmax(values);
+    let got = scores(pending, values);
 
-    close(got[21]!, -1 + biased[21]!, "continued");
-    close(got[5]!, -1 - 0.75 + biased[5]!, "not continued");
-    close(got[2]!, -1 - 0.75 + biased[2]!, "the end");
+    close(got[21]!.score, -1 + Math.min(0, raw[21]! + 2.5), "continued");
+    close(got[5]!.score, -1 - 0.75 + raw[5]!, "not continued");
+    close(got[2]!.score, -1 - 0.75 + raw[2]!, "the end");
 
     // "Pocket" 2.5 below is past the lookahead (and gets no continue bonus): it gives the bonus back too.
-    got = scores({ 5: 10, 21: 7.5, 2: 9 });
-    biased = logSoftmax({ 5: 10, 21: 7.5, 2: 9 });
-    close(got[21]!, -1 - 0.75 + biased[21]!, "too far");
+    values = { 5: 10, 21: 7.5, 2: 9 };
+    raw = logSoftmax(values);
+    got = scores(pending, values);
+    close(got[21]!.score, -1 - 0.75 + raw[21]!, "too far");
+});
+
+test("a start that fails its lookahead loses to the best token it passed, over two steps", () => {
+    // Step 1: "Pi" 0.6 below the best passes it with the start bonus.
+    const first = scores(start(), { 5: 10, 20: 9.4 });
+
+    assert.ok(first[20]!.score > first[5]!.score);
+
+    // Step 2, the same logits after each: nothing continues "Pi", so it gives the bonus back and is behind again.
+    const next = { 6: 10, 7: 9 };
+    const afterStart = scores({ tokens: [20], ...first[20]! }, next);
+    const afterBest = scores({ tokens: [5], ...first[5]! }, next);
+
+    assert.ok(afterBest[6]!.score > afterStart[6]!.score);
+    close(
+        afterStart[6]!.score - afterBest[6]!.score,
+        first[20]!.score - first[20]!.bonus - first[5]!.score,
+        "raw",
+    );
+});
+
+test("a step that lifts a continuation and a start keeps both bonuses at least 0", () => {
+    // After "Pi": "Pocket" continues it, and "Neon" starts a term, both close to the best.
+    const got = scores(
+        { tokens: [20], score: 0, ahead: new Map(), bonus: 0 },
+        { 21: 10, 30: 9, 5: 9 },
+    );
+
+    assert.equal(got[21]!.bonus, 0);
+    assert.ok(got[30]!.bonus > 0);
+    assert.ok(got[30]!.score <= 0);
+    close(got[5]!.score, logSoftmax({ 21: 10, 30: 9, 5: 9 })[5]!, "unlifted");
+});
+
+test("a continuation of an everyday-word term only counts within its narrow window", () => {
+    // After "Neon"'s first token, its second 1.8 below the best is within the lookahead but not the narrower window
+    // of an everyday word: the start's bonus goes back.
+    const pending: Hypothesis = {
+        tokens: [30],
+        score: -1,
+        ahead: bias.root.get(30)!.next,
+        bonus: 0.5,
+    };
+    const values = { 5: 10, 31: 8.2 };
+    const got = scores(pending, values);
+
+    close(got[31]!.score, -1 - 0.5 + logSoftmax(values)[31]!, "everyday word");
 });
 
 /** Run the engine process on the stand-in in `hush`, dictate 2 seconds of loud audio, and give the answers. */

@@ -78,7 +78,7 @@ const TERM_BIAS = Object.freeze({
 /**
  * Beam search for a settled phrase (partials stay greedy): `width` hypotheses, each decoded one after another with
  * batch 1, and the one whose summed log-probability divided by its length to the power `lengthPenalty` is highest
- * wins. The term bias adds its bonuses to the logits before the softmax (`expand`).
+ * wins. The term bias adds its bonuses to the log-probabilities of the tokens it lifts (`expand`).
  */
 const FINAL_BEAM = Object.freeze({ width: 3, lengthPenalty: 1.0 });
 
@@ -536,11 +536,11 @@ function biasBonuses(bias, logits, bestVal, tokens) {
 
 /**
  * One beam-search step of `hypothesis` (`{ tokens, score, ahead, bonus }`) from its logits: its candidates
- * `{ id, score, ahead, bonus }`, for its best `k` tokens and the tokens the term bias lifts. The bias adds its bonuses
- * to the logits before the softmax, so each step's log-probability stays at most 0 and the score over the length
- * compares hypotheses fairly. A hypothesis that ends in a term's start carries what the start's bonus added
- * (`bonus`) and the trie nodes that continue it (`ahead`): a child that does not continue the term, close to the best
- * as the lookahead of `continues` asks, gives that back.
+ * `{ id, score, ahead, bonus }`, for its best `k` tokens and the tokens the term bias lifts. A lifted token's
+ * log-probability gets its bonus, up to 0, so the score stays at most 0 and the score over the length compares
+ * hypotheses fairly; the other tokens keep their own. A hypothesis that ends in a term's start carries what the start's
+ * bonus added (`bonus`) and the trie nodes that continue it (`ahead`): a child that does not continue the term, close
+ * to the best as the lookahead of `continues` asks, gives that back, so its score is the model's own again.
  */
 function expand(bias, hypothesis, logits, k) {
     const ids = new Int32Array(k).fill(-1);
@@ -572,17 +572,12 @@ function expand(bias, hypothesis, logits, k) {
 
     const logZ = best + Math.log(sum);
     const lifted = bias ? biasBonuses(bias, logits, best, hypothesis.tokens) : new Map();
-
-    for (const [id, { bonus }] of lifted) {
-        sum += Math.exp(logits[id] - best) * Math.expm1(bonus);
-    }
-
-    const biasedLogZ = best + Math.log(sum);
     const candidates = [];
 
     const add = (id) => {
         const lift = lifted.get(id);
-        const logProb = logits[id] + (lift?.bonus ?? 0) - biasedLogZ;
+        const raw = logits[id] - logZ;
+        const logProb = lift === undefined ? raw : Math.min(0, raw + lift.bonus);
         const node = hypothesis.ahead.get(id);
         const continued =
             node !== undefined &&
@@ -597,7 +592,7 @@ function expand(bias, hypothesis, logits, k) {
                 logProb -
                 (hypothesis.ahead.size > 0 && !continued ? hypothesis.bonus : 0),
             ahead: start ? lift.ahead : NO_NODES,
-            bonus: start ? logProb - (logits[id] - logZ) : 0,
+            bonus: start ? logProb - raw : 0,
         });
         lifted.delete(id);
     };
