@@ -687,12 +687,19 @@ export class LinkedSessions implements LinkedSessionsApi {
             // same pass, so they are read a microtask later, before any other commit.
             return Promise.resolve()
                 .then(() =>
-                    this.#ended(id, run.outcome, run.failure, run.stop, app.endedBy(id)?.settled),
+                    this.#ended(
+                        id,
+                        lead,
+                        run.outcome,
+                        run.failure,
+                        run.stop,
+                        app.endedBy(id)?.settled,
+                    ),
                 )
-                .then(async (end) => {
-                    if (end !== undefined) {
-                        await this.#report(id, lead, end).catch((error: unknown) =>
-                            this.#refused(id, lead, run.outcome, error, end),
+                .then(async (found) => {
+                    if (found !== undefined) {
+                        await this.#report(id, lead, found.end, found).catch((error: unknown) =>
+                            this.#refused(id, lead, run.outcome, error, found.end),
                         );
                     }
                 })
@@ -707,15 +714,20 @@ export class LinkedSessions implements LinkedSessionsApi {
         const timer = setInterval(retry, OWED_RETRY_MS);
 
         timer.unref();
-        void this.#sweep().catch((error: unknown) =>
-            app.log(`linked session reports not swept: ${describe(error)}`),
-        );
 
         return () => {
             offEnded();
             offLimits();
             clearInterval(timer);
         };
+    }
+
+    /**
+     * At start, after the harness resumes: send the reports of recent runs of idle linked sessions that their lead does
+     * not have (a crash came between a run's end and its report, or a restart while it was owed).
+     */
+    async sweep(): Promise<void> {
+        await this.#sweep();
     }
 
     /** The lead that takes `id`'s run-end reports now: none when it has no lead, or the lead is gone, archived, or off. */
@@ -730,17 +742,20 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * What `id`'s run that just ended left for its report: its answer when done, and the entry that names the run. The
-     * inputs its last commit settled (`settled`) say which they are, so a run that starts next changes nothing; without
-     * them, the transcript says.
+     * What `id`'s run that just ended left for its report: its answer when done, whether `lead` already has it, and the
+     * entry that names the run. The inputs its last commit settled (`settled`) say which they are, so a run that starts
+     * next changes nothing; without them, the transcript says.
      */
     async #ended(
         id: ConversationId,
+        lead: ConversationId,
         outcome: RunEnd["outcome"],
         failure: string | undefined,
         stop: RunStop | undefined,
         settled: ReadonlySet<number> | undefined,
-    ): Promise<RunEnd | undefined> {
+    ): Promise<{ end: RunEnd; sent: boolean; answer: AssistantMessage | undefined } | undefined> {
+        const user = this.#person(id);
+
         return this.#app.harness.commit(async (tx) => {
             let run: RunEntries | undefined;
 
@@ -763,22 +778,39 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             const latest = await tx.latestEntryId(id);
 
-            return latest === undefined
-                ? undefined
-                : endOf(run, outcome, failure, stop, Number(latest), false);
+            if (latest === undefined) {
+                return undefined;
+            }
+
+            const end = endOf(run, outcome, failure, stop, Number(latest), false);
+
+            if (end === undefined) {
+                return undefined;
+            }
+
+            const sent = await this.#sentIn(tx, id, lead, user.id, end);
+            const answer =
+                sent || end.answer === undefined
+                    ? undefined
+                    : ((await tx.entry(end.answer as never))?.model?.[0] as
+                          AssistantMessage | undefined);
+
+            return { end, sent, answer };
         }, context);
     }
 
     /**
-     * For the sweep: the reports of `id`'s newest runs of the last day, newest first. The newest takes the failure or
-     * stop known for it, and may have gone under the key before 0.33.0. None while it works.
+     * For the sweep: the reports of `id`'s newest runs of the last day that `lead` does not have yet, oldest first. The
+     * newest takes the failure or stop known for it, and may have gone under the key before 0.33.0. None while it works.
      */
     async #swept(
         id: ConversationId,
+        lead: ConversationId,
         failure: string | undefined,
         stop: RunStop | undefined,
     ): Promise<RunEnd[]> {
         const app = this.#app;
+        const user = this.#person(id);
 
         return app.harness.commit(async (tx) => {
             const latest = await tx.latestEntryId(id);
@@ -788,8 +820,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
-
-            return runs.flatMap((run, at) => {
+            const ends = runs.flatMap((run, at) => {
                 const end =
                     at === 0
                         ? endOf(
@@ -808,33 +839,52 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                 return end === undefined ? [] : [end];
             });
+            const missing: RunEnd[] = [];
+
+            for (const end of ends) {
+                if (await this.#sentIn(tx, id, lead, user.id, end)) {
+                    break;
+                }
+
+                missing.unshift(end);
+            }
+
+            return missing;
         }, context);
     }
 
-    /** Whether `lead` has `id`'s report `end` already: under its key, or (`latest`) the key before 0.33.0. */
-    async #sent(id: ConversationId, lead: ConversationId, end: RunEnd): Promise<boolean> {
-        const user = this.#person(id);
+    /** Whether `lead` has `id`'s report `end` already in `tx`: under its key, or (`latest`) the key before 0.33.0. */
+    async #sentIn(
+        tx: Tx,
+        id: ConversationId,
+        lead: ConversationId,
+        userId: string,
+        end: RunEnd,
+    ): Promise<boolean> {
         const keys = [
             `run-end:${end.outcome}:${String(end.anchor)}`,
             ...(end.latest === undefined ? [] : [`run-end:${end.outcome}:${String(end.latest)}`]),
         ];
 
-        return this.#app.harness.commit(async (tx) => {
-            for (const key of keys) {
-                if (
-                    (await tx.submissionByRequest(lead, requestFor(user.id, callKey(id, key)))) !==
-                    undefined
-                ) {
-                    return true;
-                }
+        for (const key of keys) {
+            if (
+                (await tx.submissionByRequest(lead, requestFor(userId, callKey(id, key)))) !==
+                undefined
+            ) {
+                return true;
             }
+        }
 
-            return false;
-        }, context);
+        return false;
     }
 
     /** The report of `id`'s run to `lead`, keyed by the entry that names the run, so a run reports once. */
-    async #report(id: ConversationId, lead: ConversationId, end: RunEnd): Promise<void> {
+    async #report(
+        id: ConversationId,
+        lead: ConversationId,
+        end: RunEnd,
+        loaded?: { sent: boolean; answer: AssistantMessage | undefined },
+    ): Promise<void> {
         const app = this.#app;
         const user = this.#person(id);
         const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
@@ -843,11 +893,26 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const owed = `${String(id)}:${token}`;
 
-        if (
-            (await this.#sent(id, lead, end)) ||
-            !app.steeringUser(id, user.id) ||
-            !app.steeringUser(lead, user.id)
-        ) {
+        if (!app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
+            this.#owed.delete(owed);
+
+            return;
+        }
+
+        const { sent, answer } =
+            loaded ??
+            (await app.harness.commit(async (tx) => {
+                const already = await this.#sentIn(tx, id, lead, user.id, end);
+                const message =
+                    already || end.answer === undefined
+                        ? undefined
+                        : ((await tx.entry(end.answer as never))?.model?.[0] as
+                              AssistantMessage | undefined);
+
+                return { sent: already, answer: message };
+            }, context));
+
+        if (sent) {
             this.#owed.delete(owed);
 
             return;
@@ -857,15 +922,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         await app.requireDriver(lead, user);
         app.spend.check(user, lead);
 
-        const answer =
-            end.answer === undefined
-                ? undefined
-                : await app.harness.commit(
-                      async (tx) =>
-                          (await tx.entry(end.answer as never))?.model?.[0] as
-                              AssistantMessage | undefined,
-                      context,
-                  );
         const text = (answer?.content ?? [])
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("")
@@ -1008,16 +1064,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             // The runs since the newest one its lead has, oldest first: two that waited for the lead go both.
-            const ends = await this.#swept(id, failure, stop).catch(() => []);
-            const missing: RunEnd[] = [];
-
-            for (const end of ends) {
-                if (await this.#sent(id, lead, end).catch(() => true)) {
-                    break;
-                }
-
-                missing.unshift(end);
-            }
+            const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
 
             for (const end of missing) {
                 await this.#report(id, lead, end).catch((error: unknown) =>
