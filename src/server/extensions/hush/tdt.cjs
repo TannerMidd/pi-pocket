@@ -55,7 +55,9 @@ const TERM_BONUS = Object.freeze({ plain: 2, confusable: 1 });
  * dictation of real words is far surer (5% of noisy dev phrases are below -0.27).
  */
 const UNSURE = Object.freeze({ maxTokens: 3, floor: -0.5 });
-const FILLERS = /^(?:(?:u+h+|u+m+|h?m+|mm-hmm|uh-huh|a+h+|o+h+|e+r+m*|ugh|huh)[.,!?]*\s*)+$/i;
+/** One filler word, with its punctuation. A phrase is fillers only when each of its words is one. */
+const FILLER = /^(?:u+h+|u+m+|h?m+|mm-hmm|uh-huh|a+h+|o+h+|e+r+m*|ugh|huh)[.,!?]*$/i;
+const fillersOnly = (text) => text !== "" && text.split(/\s+/).every((word) => FILLER.test(word));
 
 /** Dispose an ONNX tensor and give its memory back now (see `dispose` in `engine.cjs`). */
 function dispose(tensor) {
@@ -796,7 +798,7 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             }
         }
 
-        return { ids: best.tokens, heard: best.heard };
+        return { ids: best.tokens, heard: best.heard, term: best.node?.end === true };
     }
 
     return {
@@ -881,7 +883,7 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 }
             }
 
-            const { ids, heard } =
+            const { ids, heard, term } =
                 width > 1 || bias
                     ? await beam(encoded, count, dim, bias, Math.max(1, width))
                     : await greedy(encoded, count, dim);
@@ -889,15 +891,21 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             last = { tokens: ids.length, heard, frames: count };
 
             const text = vocab.decode(ids);
-            const unsure = ids.length <= UNSURE.maxTokens && heard / ids.length < UNSURE.floor;
+            // A short phrase that ends on an in-house term may have needed the term's bonus: it stays.
+            const unsure =
+                term !== true &&
+                ids.length > 0 &&
+                ids.length <= UNSURE.maxTokens &&
+                heard / ids.length < UNSURE.floor;
 
-            return FILLERS.test(text) || unsure ? "" : text;
+            return fillersOnly(text) || unsure ? "" : text;
         },
     };
 }
 
 module.exports = {
     BEAM,
+    fillersOnly,
     MAX_PHRASE_SECONDS,
     TERM_BONUS,
     advanceTerm,

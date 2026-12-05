@@ -399,7 +399,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "tier",
             label: "Model",
             description:
-                "Lite is small and fast. Accurate makes about half as many mistakes, most of all in noise, but downloads more and uses more memory while you dictate. A change downloads the model if it is missing.",
+                "Lite is small and fast. Accurate makes about a third fewer mistakes, and less than half as many in noise, but downloads more and uses more memory while you dictate. A change downloads the model if it is missing.",
             type: "choice",
             default: "lite",
             choices: TIER_IDS.map((id) => ({

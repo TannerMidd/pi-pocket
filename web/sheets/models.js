@@ -73,8 +73,8 @@ const CAN_CLOSE = "You can close this sheet; setup goes on.";
 const NO_PIP = "Assistant mode also needs PiP, which is off here: turn it on in Menu → Extensions.";
 const NOT_YOURS =
     "The mic in the message box uses Hush. Assistant mode talks to PiP, which is the owner's alone here.";
-const removeWords = (sizeMb) =>
-    `Its files are deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
+const removeWords = (sizeMb, both = false) =>
+    `${both ? "Both its models are" : "Its files are"} deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
 const REMOVE_PULSE =
     "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
 const GUARD_OFF =
@@ -484,10 +484,8 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             html`<${Confirm}
                 title=${`Remove ${name}'s model?`}
                 text=${removeWords(
-                    status?.tiers?.reduce(
-                        (sum, each) => sum + (each.installed ? each.sizeMb : 0),
-                        0,
-                    ) || sizeMb,
+                    sizeMb,
+                    (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
                 )}
                 yes="Remove"
                 onYes=${() => {

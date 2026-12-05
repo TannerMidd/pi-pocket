@@ -196,6 +196,7 @@ test("an everyday-word term on a longer term's path keeps only its own bonus", (
         vocab.pieces,
         { plain: 2, confusable: 1 },
     );
+
     const walk = (tokens: number[]) => {
         let state = { node: trie.root, held: 0, safe: 0 };
         let total = 0;
@@ -279,4 +280,19 @@ test("a short phrase the model is unsure of, or one of fillers only, is dropped"
 
     assert.equal(await loaded.recognise(new Float32Array(16_000).fill(0.5), undefined, 1), "");
     assert.ok(loaded.last.tokens > 0 && loaded.last.heard / loaded.last.tokens < -0.5);
+});
+
+test("a phrase of fillers only is dropped, word by word, and quickly", async () => {
+    const fillers = tdt.createVocab(["<unk>", "▁Mm", "-hmm", ".", "▁Uh", "▁Ohm", "▁m", "<blk>"]);
+
+    // Through the decoder's text: the same rule as recognise() applies.
+    assert.equal(tdt.fillersOnly(fillers.decode([1, 2, 3, 4])), true);
+    assert.equal(tdt.fillersOnly("Ohm."), false, "a word is not two fillers glued");
+    assert.equal(tdt.fillersOnly("Um, I think"), false);
+    assert.equal(tdt.fillersOnly(""), false);
+
+    const started = performance.now();
+
+    assert.equal(tdt.fillersOnly(`${"m".repeat(5000)}x`), false);
+    assert.ok(performance.now() - started < 100, "no backtracking on a long run");
 });
