@@ -1,9 +1,10 @@
 /**
  * Pure session-picker data helpers: filtering, Recent/Folders grouping, day buckets, and visual state badges.
  */
-import { fuzzyMatch } from "@earendil-works/pi-tui";
-import { tilde } from "./format.ts";
-import { newestFirst, type SessionSummary } from "./live.ts";
+import { fuzzyMatch, visibleWidth } from "@earendil-works/pi-tui";
+import { ago, padToWidth, shortFolder, spread, tilde, truncate } from "./format.ts";
+import { isSessionUnread, newestFirst, type SessionSummary } from "./live.ts";
+import { sanitizeLine } from "./sanitize.ts";
 import type { TuiTheme } from "./theme.ts";
 
 export type PickerGroupMode = "recent" | "folder";
@@ -175,6 +176,112 @@ export function sessionVisualState(
     }
 
     return { state: "idle", icon: "·", label: "" };
+}
+
+export type PickerRenderRow =
+    | { kind: "heading"; label: string; count: number }
+    | { kind: "session"; session: SessionSummary; sessionIndex: number };
+
+/** Render the visible slice of picker headings and column-aligned session rows for `listWidth` columns. */
+export function renderPickerListRows(
+    rows: readonly PickerRenderRow[],
+    options: {
+        listWidth: number;
+        cursor: number;
+        groupMode: PickerGroupMode;
+        filter: string;
+        serverHome: string | undefined;
+        seenAt: ReadonlyMap<number, number>;
+        sinceServer: number;
+        now: number;
+        activeTheme: TuiTheme;
+    },
+): string[] {
+    const { listWidth, cursor, groupMode, filter, serverHome, seenAt, sinceServer, now } = options;
+    const t = options.activeTheme;
+    const visibleSessions: SessionSummary[] = [];
+
+    for (const row of rows) {
+        if (row.kind === "session") {
+            visibleSessions.push(row.session);
+        }
+    }
+
+    const showFolder = !(groupMode === "folder" && filter.trim() === "") && listWidth >= 54;
+    const maxFolderBudget = listWidth >= 92 ? 24 : listWidth >= 72 ? 18 : 14;
+    let idWidth = listWidth >= 54 ? 4 : 2;
+    let stateWidth = 0;
+    let folderWidth = 0;
+    let timeWidth = 3;
+
+    for (const session of visibleSessions) {
+        idWidth = Math.max(idWidth, `#${session.id}`.length);
+        timeWidth = Math.max(timeWidth, ago(session.updatedAt, now).length);
+
+        if (listWidth >= 66) {
+            const unread = isSessionUnread(session, seenAt, sinceServer);
+            const { label } = sessionVisualState(session, unread);
+
+            stateWidth = Math.max(stateWidth, visibleWidth(label));
+        }
+
+        if (showFolder) {
+            const shown = shortFolder(sanitizeLine(session.cwd), maxFolderBudget, serverHome);
+
+            folderWidth = Math.max(folderWidth, visibleWidth(shown));
+        }
+    }
+
+    const showState = listWidth >= 66 && stateWidth > 0;
+    const out: string[] = [];
+
+    for (const row of rows) {
+        if (row.kind === "heading") {
+            const countPart = `(${row.count})`;
+            const labelText = sanitizeLine(
+                groupMode === "folder"
+                    ? shortFolder(
+                          row.label,
+                          Math.max(12, listWidth - countPart.length - 4),
+                          serverHome,
+                      )
+                    : row.label,
+            );
+            const heading = `  ${t.accent(t.bold(labelText))} ${t.faint(countPart)}`;
+
+            out.push(truncate(heading, listWidth));
+            continue;
+        }
+
+        const { session, sessionIndex } = row;
+        const here = sessionIndex === cursor;
+        const unread = isSessionUnread(session, seenAt, sinceServer);
+        const visual = sessionVisualState(session, unread);
+        const mark = styledSessionIcon(visual.state, visual.icon, t);
+        const title = sanitizeLine(session.title ?? "New session");
+        const cursorMark = here ? t.accent(t.bold("›")) : " ";
+        // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
+        const idPart = `${t.faint(`#${session.id}`.padEnd(idWidth))} `;
+        const left = `${cursorMark} ${mark} ${idPart}${here ? t.bold(title) : title}`;
+        const timePart = ago(session.updatedAt, now).padStart(timeWidth);
+        const statePart = showState
+            ? `${padToWidth(
+                  visual.label === "" ? "" : styledSessionIcon(visual.state, visual.label, t),
+                  stateWidth,
+              )}  `
+            : "";
+        const folderPart = showFolder
+            ? `${padToWidth(
+                  t.muted(shortFolder(sanitizeLine(session.cwd), maxFolderBudget, serverHome)),
+                  folderWidth,
+              )}  `
+            : "";
+        const right = `${statePart}${folderPart}${t.faint(timePart)} `;
+
+        out.push(spread(left, right, listWidth));
+    }
+
+    return out;
 }
 
 export function styledSessionIcon(state: SessionVisualState, icon: string, t: TuiTheme): string {

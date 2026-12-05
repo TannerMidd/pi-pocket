@@ -144,7 +144,6 @@ export function createScreenRoots(parts: {
         },
     ]);
     const pickerRoot = new VStack([
-        { component: parts.header, basis: "auto", grow: 0, shrink: 0, minSize: 1 },
         { component: parts.picker, basis: 0, grow: 1, shrink: 1, minSize: 1 },
         { component: parts.footer, basis: "auto", grow: 0, shrink: 0, minSize: 1 },
     ]);

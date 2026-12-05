@@ -27,6 +27,12 @@ const SIZES: readonly SizeSpec[] = [
     { id: "120x40", label: "120×40 (Desktop)", cols: 120, rows: 40 },
 ];
 
+const WIDE_SIZE: SizeSpec = { id: "200x60", label: "200×60 (Ultrawide)", cols: 200, rows: 60 };
+
+function sizesForScenario(scenarioId: string): readonly SizeSpec[] {
+    return scenarioId === "picker-recent" ? [...SIZES, WIDE_SIZE] : SIZES;
+}
+
 interface ScenarioMeta {
     id: string;
     title: string;
@@ -36,13 +42,23 @@ interface ScenarioMeta {
 const SCENARIOS: readonly ScenarioMeta[] = [
     {
         id: "picker-recent",
-        title: "Session list (Recent)",
-        note: "Initial session picker grouped by recency",
+        title: "Home screen (Recent)",
+        note: "Home screen grouped by recency with brand block, summary, and wide preview",
     },
     {
         id: "picker-folders",
-        title: "Session list (Folders)",
-        note: "Session picker grouped by project folder",
+        title: "Home screen (Folders)",
+        note: "Home screen grouped by project folder",
+    },
+    {
+        id: "home-empty",
+        title: "Home screen (Empty)",
+        note: "Centered empty state with quick-start keys when no sessions exist",
+    },
+    {
+        id: "home-quiet",
+        title: "Home screen (All quiet)",
+        note: "Sessions exist with nothing needing attention (All quiet summary)",
     },
     {
         id: "markdown",
@@ -1014,14 +1030,15 @@ export function renderGalleryHtml(
 
     const rowsHtml = SCENARIOS.map((s, idx) => {
         const bySize = shotsByScenario.get(s.id);
-        const colsHtml = SIZES.map((sz) => {
-            const shot = bySize?.get(sz.id);
-            const body =
-                shot === undefined
-                    ? `<div class="missing">Missing capture</div>`
-                    : ansiToHtml(shot.ansi, shot.rows);
+        const colsHtml = sizesForScenario(s.id)
+            .map((sz) => {
+                const shot = bySize?.get(sz.id);
+                const body =
+                    shot === undefined
+                        ? `<div class="missing">Missing capture</div>`
+                        : ansiToHtml(shot.ansi, shot.rows);
 
-            return `<div class="shot-card">
+                return `<div class="shot-card">
     <div class="shot-head">
         <span class="shot-name">${escapeHtml(s.id)}</span>
         <span class="shot-size">${escapeHtml(sz.label)}</span>
@@ -1030,7 +1047,8 @@ export function renderGalleryHtml(
         <pre class="term" data-cols="${sz.cols}" data-rows="${sz.rows}" style="min-width:${sz.cols}ch;min-height:calc(${sz.rows} * var(--term-lh))">${body}</pre>
     </div>
 </div>`;
-        }).join("\n");
+            })
+            .join("\n");
 
         return `<section class="scenario" id="s-${s.id}">
     <div class="scenario-head">
@@ -1042,6 +1060,8 @@ export function renderGalleryHtml(
     </div>
 </section>`;
     }).join("\n");
+
+    const totalCaptures = SCENARIOS.reduce((sum, s) => sum + sizesForScenario(s.id).length, 0);
 
     return `<!doctype html>
 <html lang="en" data-theme="dark">
@@ -1268,7 +1288,7 @@ pre.term {
 <header class="topbar">
     <div>
         <h1>pocket-tui Screenshot Gallery</h1>
-        <div class="meta">${SCENARIOS.length} scenarios × ${SIZES.length} sizes (${SCENARIOS.length * SIZES.length} captures) · Generated ${escapeHtml(generatedAt)}</div>
+        <div class="meta">${SCENARIOS.length} scenarios (${totalCaptures} captures across 44×30, 80×24, 120×40 + 200×60 home) · Generated ${escapeHtml(generatedAt)}</div>
     </div>
     <div class="controls">
         <button class="toggle" id="theme-toggle" type="button">Switch to Light Terminal</button>
@@ -1300,6 +1320,214 @@ syncLabel();
 
 // ─── Main orchestrator ───────────────────────────────────────────────────────
 
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+    if (child === undefined || child.exitCode !== null) {
+        return;
+    }
+
+    child.kill("SIGTERM");
+    await new Promise<void>((resolveExit) => {
+        const timer = setTimeout(resolveExit, 4000);
+
+        child.once("exit", () => {
+            clearTimeout(timer);
+            resolveExit();
+        });
+    });
+}
+
+async function captureWidePicker(
+    manifest: DemoManifest,
+    xdgDir: string,
+    activeTmux: string[],
+): Promise<CapturedShot> {
+    const tmuxSession = `pt-shots-${RUN_ID}-${WIDE_SIZE.id}`;
+    const bin = join(REPO_ROOT, "bin", "pocket-tui.js");
+
+    activeTmux.push(tmuxSession);
+    tmux(
+        "new-session",
+        "-d",
+        "-s",
+        tmuxSession,
+        "-x",
+        String(WIDE_SIZE.cols),
+        "-y",
+        String(WIDE_SIZE.rows),
+        "-e",
+        "TERM=xterm-256color",
+        "-e",
+        "COLORTERM=truecolor",
+        "-e",
+        `XDG_CONFIG_HOME=${xdgDir}`,
+        "-e",
+        `PI_POCKET_URL=${manifest.base}`,
+        "-e",
+        `PI_POCKET_TOKEN=${manifest.token}`,
+        "node",
+        bin,
+    );
+
+    try {
+        const cap = await settlePane(
+            tmuxSession,
+            (p) => (p.includes("/ filter") || p.includes("Filter:")) && p.includes("Checkout v2"),
+            "picker-recent-200x60",
+        );
+
+        return {
+            scenario: "picker-recent",
+            size: WIDE_SIZE.id,
+            cols: WIDE_SIZE.cols,
+            rows: WIDE_SIZE.rows,
+            ansi: cap.ansi,
+            plain: cap.plain,
+        };
+    } finally {
+        tmuxQuiet("kill-session", "-t", tmuxSession);
+    }
+}
+
+async function captureEmptyAndQuietHome(
+    tmpRoot: string,
+    xdgDir: string,
+    activeTmux: string[],
+    onSpawn: (child: ChildProcess) => void,
+): Promise<{ empty: Map<string, CapturedShot>; quiet: Map<string, CapturedShot> }> {
+    const port = await findFreePort(LOOPBACK);
+    const manifestPath = join(tmpRoot, "empty-manifest.json");
+    const child = spawn(
+        "node",
+        [
+            join(REPO_ROOT, "test", "tui-demo.ts"),
+            String(port),
+            LOOPBACK,
+            "--empty",
+            "--manifest",
+            manifestPath,
+        ],
+        { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] },
+    );
+
+    onSpawn(child);
+    let err = "";
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+        err += chunk.toString();
+    });
+
+    const bootStart = Date.now();
+
+    while (!existsSync(manifestPath)) {
+        if (child.exitCode !== null) {
+            throw new Error(`Empty demo server exited (${child.exitCode}):\n${err}`);
+        }
+
+        if (Date.now() - bootStart > 20_000) {
+            throw new Error(`Timed out waiting for empty demo server:\n${err}`);
+        }
+
+        await sleep(80);
+    }
+
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as DemoManifest;
+    const bin = join(REPO_ROOT, "bin", "pocket-tui.js");
+    const emptyShots = new Map<string, CapturedShot>();
+    const quietShots = new Map<string, CapturedShot>();
+    const panes = SIZES.map((sz) => {
+        const name = `pt-shots-${RUN_ID}-home-${sz.id}`;
+
+        activeTmux.push(name);
+        tmux(
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-x",
+            String(sz.cols),
+            "-y",
+            String(sz.rows),
+            "-e",
+            "TERM=xterm-256color",
+            "-e",
+            "COLORTERM=truecolor",
+            "-e",
+            `XDG_CONFIG_HOME=${xdgDir}`,
+            "-e",
+            `PI_POCKET_URL=${manifest.base}`,
+            "-e",
+            `PI_POCKET_TOKEN=${manifest.token}`,
+            "node",
+            bin,
+        );
+
+        return { sz, name };
+    });
+
+    try {
+        await Promise.all(
+            panes.map(async ({ sz, name }) => {
+                const cap = await settlePane(
+                    name,
+                    (p) => p.includes("No sessions yet") && p.includes("new session"),
+                    `home-empty-${sz.id}`,
+                );
+
+                emptyShots.set(sz.id, {
+                    scenario: "home-empty",
+                    size: sz.id,
+                    cols: sz.cols,
+                    rows: sz.rows,
+                    ansi: cap.ansi,
+                    plain: cap.plain,
+                });
+            }),
+        );
+
+        const client = new PocketClient(manifest.base, manifest.token);
+
+        await client.createSession({
+            cwd: manifest.folders.pocketOps,
+            title: "Canary rollout checklist",
+        });
+        await client.createSession({
+            cwd: manifest.folders.apiCore,
+            title: "Rate limiter tuning",
+        });
+        await client.createSession({
+            cwd: manifest.folders.shopWeb,
+            title: "Checkout v2 architecture",
+        });
+
+        await Promise.all(
+            panes.map(async ({ sz, name }) => {
+                const cap = await settlePane(
+                    name,
+                    (p) => p.includes("All quiet") && p.includes("Checkout v2"),
+                    `home-quiet-${sz.id}`,
+                );
+
+                quietShots.set(sz.id, {
+                    scenario: "home-quiet",
+                    size: sz.id,
+                    cols: sz.cols,
+                    rows: sz.rows,
+                    ansi: cap.ansi,
+                    plain: cap.plain,
+                });
+            }),
+        );
+
+        return { empty: emptyShots, quiet: quietShots };
+    } finally {
+        for (const { name } of panes) {
+            tmuxQuiet("kill-session", "-t", name);
+        }
+
+        await stopChild(child);
+    }
+}
+
 async function main(): Promise<void> {
     const outDir = resolve(process.argv[2] ?? "/tmp/tui-shots");
     const t0 = Date.now();
@@ -1312,6 +1540,7 @@ async function main(): Promise<void> {
 
     const port = await findFreePort(LOOPBACK);
     let demoChild: ChildProcess | undefined;
+    let emptyChild: ChildProcess | undefined;
     const activeTmux: string[] = [];
 
     try {
@@ -1352,16 +1581,19 @@ async function main(): Promise<void> {
         const client = new PocketClient(manifest.base, manifest.token);
 
         console.log(
-            `[tui-shots] Demo server ready in ${((Date.now() - t0) / 1000).toFixed(1)}s. Capturing picker & new-session across 3 sizes...`,
+            `[tui-shots] Demo server ready in ${((Date.now() - t0) / 1000).toFixed(1)}s. Capturing picker & new-session across 3 sizes (+ 200x60 home)...`,
         );
 
-        const pickerHandles = await Promise.all(
-            SIZES.map((sz) => {
-                activeTmux.push(`pt-shots-${RUN_ID}-${sz.id}`);
+        const [pickerHandles, wideHomeShot] = await Promise.all([
+            Promise.all(
+                SIZES.map((sz) => {
+                    activeTmux.push(`pt-shots-${RUN_ID}-${sz.id}`);
 
-                return startSizeAndCapturePicker(sz, manifest, xdgDir);
-            }),
-        );
+                    return startSizeAndCapturePicker(sz, manifest, xdgDir);
+                }),
+            ),
+            captureWidePicker(manifest, xdgDir, activeTmux),
+        ]);
 
         // Create per-size scratch sessions AFTER picker shots so the picker gallery stays uncluttered.
         const scratches = await Promise.all(
@@ -1388,16 +1620,7 @@ async function main(): Promise<void> {
         console.log(
             `[tui-shots] Stopping demo server to capture lost-connection across all 3 sizes...`,
         );
-        demoChild.kill("SIGTERM");
-        await new Promise<void>((resolveExit) => {
-            if (demoChild?.exitCode !== null) {
-                resolveExit();
-
-                return;
-            }
-
-            demoChild!.once("exit", () => resolveExit());
-        });
+        await stopChild(demoChild);
 
         await Promise.all(
             handles.map(async (handle) => {
@@ -1426,6 +1649,11 @@ async function main(): Promise<void> {
             }),
         );
 
+        console.log(`[tui-shots] Capturing home-empty and home-quiet across 3 sizes...`);
+        const extraHome = await captureEmptyAndQuietHome(tmpRoot, xdgDir, activeTmux, (child) => {
+            emptyChild = child;
+        });
+
         const byScenario = new Map<string, Map<string, CapturedShot>>();
 
         for (const handle of handles) {
@@ -1441,6 +1669,10 @@ async function main(): Promise<void> {
             }
         }
 
+        byScenario.get("picker-recent")?.set(wideHomeShot.size, wideHomeShot);
+        byScenario.set("home-empty", extraHome.empty);
+        byScenario.set("home-quiet", extraHome.quiet);
+
         const generatedAt = new Date().toISOString();
         const html = renderGalleryHtml(byScenario, generatedAt);
         const galleryPath = join(outDir, "index.html");
@@ -1449,7 +1681,7 @@ async function main(): Promise<void> {
 
         const summaryDump = SCENARIOS.map((s) => ({
             ...s,
-            captures: SIZES.map((sz) => {
+            captures: sizesForScenario(s.id).map((sz) => {
                 const shot = byScenario.get(s.id)?.get(sz.id);
 
                 return {
@@ -1463,11 +1695,10 @@ async function main(): Promise<void> {
 
         writeFileSync(join(outDir, "shots.json"), JSON.stringify(summaryDump, null, 2), "utf8");
 
+        const totalCaptures = SCENARIOS.reduce((sum, s) => sum + sizesForScenario(s.id).length, 0);
         const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
 
-        console.log(
-            `[tui-shots] Wrote ${SCENARIOS.length * SIZES.length} captures to ${galleryPath} in ${elapsed}s`,
-        );
+        console.log(`[tui-shots] Wrote ${totalCaptures} captures to ${galleryPath} in ${elapsed}s`);
     } finally {
         for (const name of activeTmux) {
             tmuxQuiet("kill-session", "-t", name);
@@ -1487,17 +1718,8 @@ async function main(): Promise<void> {
             // Best-effort socket cleanup.
         }
 
-        if (demoChild !== undefined && demoChild.exitCode === null) {
-            demoChild.kill("SIGTERM");
-            await new Promise<void>((resolveExit) => {
-                const timer = setTimeout(resolveExit, 4000);
-
-                demoChild!.once("exit", () => {
-                    clearTimeout(timer);
-                    resolveExit();
-                });
-            });
-        }
+        await stopChild(demoChild);
+        await stopChild(emptyChild);
 
         try {
             rmSync(tmpRoot, { recursive: true, force: true });

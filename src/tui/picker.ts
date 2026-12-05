@@ -9,21 +9,27 @@ import {
     isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
-import { ago, shortFolder, spread, truncate } from "./format.ts";
-import { isSessionUnread, type SessionSummary } from "./live.ts";
+import { padToWidth, spread, truncate } from "./format.ts";
+import { formatHeader } from "./header.ts";
+import { type HomeBrandInfo, renderBrandBlock, shouldShowBrandBlock } from "./home-brand.ts";
+import { renderEmptyState } from "./home-empty.ts";
+import { computeHomeLayout, renderSessionPreview } from "./home-preview.ts";
+import { formatHomeSummary, summarizeSessions } from "./home-summary.ts";
+import { isSessionUnread, type ModelSummary, type SessionSummary } from "./live.ts";
 import {
     dayBucket,
     filterSessions,
     groupSessions,
     type PickerGroupMode,
+    type PickerRenderRow,
+    renderPickerListRows,
     type SessionGroup,
     type SessionVisualState,
     sessionVisualState,
-    styledSessionIcon,
     todayStart,
 } from "./picker-model.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { theme } from "./theme.ts";
+import { theme, type TuiTheme } from "./theme.ts";
 
 export {
     dayBucket,
@@ -35,10 +41,6 @@ export {
     sessionVisualState,
     todayStart,
 };
-
-type RenderRow =
-    | { kind: "heading"; label: string; count: number }
-    | { kind: "session"; session: SessionSummary; sessionIndex: number };
 
 export class Picker implements Component, Focusable {
     focused = false;
@@ -52,11 +54,22 @@ export class Picker implements Component, Focusable {
     showArchived = false;
     sessions: SessionSummary[] = [];
     serverHome: string | undefined;
+    serverBase: string | undefined;
+    me: { id: string; name: string; role: string } | undefined;
+    pocketVersion: string | undefined;
+    connection: "connecting" | "open" | "closed" = "open";
+    signIn = false;
+    models: readonly ModelSummary[] = [];
     seenAt: ReadonlyMap<number, number> = new Map();
     sinceServer = Date.now();
     loaded = false;
-    /** The rows the list has on screen. */
-    height: () => number = () => 20;
+    activeTheme: TuiTheme = theme;
+    /** The rows the picker component owns on screen (everything above the footer). */
+    height: () => number = () => 23;
+    /** Total terminal rows (used for the tall-pane brand block rule). */
+    paneRows: () => number = () => this.height() + 1;
+    /** Clock source for recency buckets and relative ages. */
+    now: () => number = () => Date.now();
     #top = 0;
     #selectedId: number | undefined;
     /** Session ID most recently shown as highlighted to the user (finding 8: cancel action if it vanished before repaint). */
@@ -111,9 +124,9 @@ export class Picker implements Component, Focusable {
      * Single source of truth for both displayed rows and selectable session order (finding 8).
      * In Folders mode, `selectable` matches the grouped visual sequence rather than ungrouped recency.
      */
-    #layout(now = Date.now()): { renderRows: RenderRow[]; selectable: SessionSummary[] } {
+    #layout(now = this.now()): { renderRows: PickerRenderRow[]; selectable: SessionSummary[] } {
         const filtered = filterSessions(this.sessions, this.filter, this.showArchived);
-        const renderRows: RenderRow[] = [];
+        const renderRows: PickerRenderRow[] = [];
         const selectable: SessionSummary[] = [];
 
         if (this.filter.trim() !== "") {
@@ -329,42 +342,97 @@ export class Picker implements Component, Focusable {
     invalidate(): void {}
 
     render(width: number): readonly string[] {
-        const now = Date.now();
+        const now = this.now();
+        const t = this.activeTheme;
         const { renderRows, selectable } = this.#layout(now);
-        const recentTab =
-            this.groupMode === "recent"
-                ? theme.accent(theme.bold("Recent"))
-                : theme.muted("Recent");
-        const folderTab =
-            this.groupMode === "folder"
-                ? theme.accent(theme.bold("Folders"))
-                : theme.muted("Folders");
-        const archivedTag = this.showArchived
-            ? ` ${theme.faint("·")} ${theme.warning("archived")}`
+        const pickerHeight = Math.max(4, this.height());
+        const layout = computeHomeLayout(width);
+        const contentWidth = layout.contentWidth;
+        const showPreview = layout.previewWidth > 0 && this.loaded && selectable.length > 0;
+        const counts = summarizeSessions(this.sessions, this.seenAt, this.sinceServer);
+        const summaryLine = this.loaded
+            ? formatHomeSummary(counts, contentWidth, {
+                  ...(this.filter.trim() === "" ? {} : { matchingCount: selectable.length }),
+                  activeTheme: t,
+              })
             : "";
-        const tabs = `${recentTab} ${theme.faint("/")} ${folderTab}${archivedTag}`;
+        const recentTab =
+            this.groupMode === "recent" ? t.accent(t.bold("Recent")) : t.muted("Recent");
+        const folderTab =
+            this.groupMode === "folder" ? t.accent(t.bold("Folders")) : t.muted("Folders");
+        const archivedLabel = contentWidth < 50 ? "+arch" : "archived";
+        const archivedTag = this.showArchived ? ` ${t.faint("·")} ${t.warning(archivedLabel)}` : "";
+        const tabs = `${recentTab} ${t.faint("/")} ${folderTab}${archivedTag}`;
         const filterLine = this.filterActive
-            ? `  ${theme.accent("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? theme.inverse(" ") : ""}`
+            ? `  ${t.accent("Filter:")} ${sanitizeLine(this.filter)}${this.focused ? t.inverse(" ") : ""}`
             : this.filter !== ""
-              ? `  ${theme.muted("Filter:")} ${sanitizeLine(this.filter)}`
-              : `  ${theme.muted("/ filter")}`;
-        const lines = ["", spread(filterLine, `${tabs} `, width), ""];
+              ? `  ${t.muted("Filter:")} ${sanitizeLine(this.filter)}`
+              : `  ${t.muted("/ filter")}`;
+        const controlsLine = spread(filterLine, `${tabs} `, contentWidth);
+        const dividerLine =
+            contentWidth < 8
+                ? ""
+                : showPreview
+                  ? `  ${t.faint(`${"─".repeat(layout.listWidth - 1)}┬${"─".repeat(layout.previewWidth)}`)}`
+                  : `  ${t.faint("─".repeat(contentWidth - 3))}`;
+        const tailChrome = [
+            ...(summaryLine === "" ? [] : [summaryLine]),
+            controlsLine,
+            dividerLine,
+        ];
+        const brandInfo: HomeBrandInfo = {
+            ...(this.serverBase === undefined ? {} : { serverBase: this.serverBase }),
+            ...(this.me === undefined ? {} : { me: this.me }),
+            ...(this.pocketVersion === undefined ? {} : { pocketVersion: this.pocketVersion }),
+            connection: this.connection,
+            signIn: this.signIn,
+        };
+        const brandLines = renderBrandBlock(contentWidth, brandInfo, t);
+        const showBrand = shouldShowBrandBlock({
+            paneRows: this.paneRows(),
+            pickerHeight,
+            brandChromeRows: brandLines.length + tailChrome.length,
+            listRowCount: renderRows.length,
+        });
+        const topLines = showBrand
+            ? brandLines
+            : [
+                  formatHeader(
+                      "picker",
+                      {
+                          connection: this.connection,
+                          signIn: this.signIn,
+                          error: undefined,
+                          me: this.me,
+                          session: undefined,
+                          missing: undefined,
+                          view: undefined,
+                      },
+                      width,
+                      t,
+                  ),
+                  ...(summaryLine === "" ? [""] : []),
+              ];
+        const chromeLines = [...topLines, ...tailChrome];
+        const bodyHeight = Math.max(3, pickerHeight - chromeLines.length);
 
         if (!this.loaded) {
-            return [...lines, theme.muted("  Loading sessions…")];
+            return [...chromeLines, "", t.muted("  Loading sessions…")].slice(0, pickerHeight);
         }
 
         if (selectable.length === 0) {
             this.#renderedSelectedId = undefined;
 
             return [
-                ...lines,
-                theme.muted(
-                    this.filter === ""
-                        ? "  No sessions yet. Press n (or m menu) to start one."
-                        : "  No session matches.",
-                ),
-            ];
+                ...chromeLines,
+                ...renderEmptyState({
+                    width: contentWidth,
+                    height: bodyHeight,
+                    filter: this.filter,
+                    archivedCount: counts.archived,
+                    activeTheme: t,
+                }),
+            ].slice(0, pickerHeight);
         }
 
         const synced = this.#syncSelection(selectable);
@@ -373,7 +441,6 @@ export class Picker implements Component, Focusable {
         const cursorRow = renderRows.findIndex(
             (row) => row.kind === "session" && row.sessionIndex === this.cursor,
         );
-        const visibleRows = Math.max(3, this.height() - lines.length);
 
         // Keep the highlighted row (and its section heading when at the start of a section) in view.
         if (cursorRow >= 0) {
@@ -383,59 +450,49 @@ export class Picker implements Component, Focusable {
                     : cursorRow;
 
             this.#top = Math.min(
-                Math.max(this.#top, cursorRow - visibleRows + 1),
+                Math.max(this.#top, cursorRow - bodyHeight + 1),
                 desiredTop,
-                Math.max(0, renderRows.length - visibleRows),
+                Math.max(0, renderRows.length - bodyHeight),
             );
             this.#top = Math.max(0, this.#top);
         }
 
-        for (const row of renderRows.slice(this.#top, this.#top + visibleRows)) {
-            if (row.kind === "heading") {
-                const countPart = `(${row.count})`;
-                const labelText = sanitizeLine(
-                    this.groupMode === "folder"
-                        ? shortFolder(
-                              row.label,
-                              Math.max(12, width - countPart.length - 4),
-                              this.serverHome,
-                          )
-                        : row.label,
-                );
-                const heading = `  ${theme.accent(theme.bold(labelText))} ${theme.faint(countPart)}`;
+        const listWidth = showPreview ? layout.listWidth : contentWidth;
+        const visibleSlice = renderRows.slice(this.#top, this.#top + bodyHeight);
+        const listLines = renderPickerListRows(visibleSlice, {
+            listWidth,
+            cursor: this.cursor,
+            groupMode: this.groupMode,
+            filter: this.filter,
+            serverHome: this.serverHome,
+            seenAt: this.seenAt,
+            sinceServer: this.sinceServer,
+            now,
+            activeTheme: t,
+        });
 
-                lines.push(truncate(heading, width));
-                continue;
-            }
-
-            const { session, sessionIndex } = row;
-            const here = sessionIndex === this.cursor;
-            const unread = isSessionUnread(session, this.seenAt, this.sinceServer);
-            const visual = sessionVisualState(session, unread);
-            const mark = styledSessionIcon(visual.state, visual.icon, theme);
-            const title = sanitizeLine(session.title ?? "New session");
-            // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
-            const idPart =
-                width >= 54
-                    ? `${theme.faint(`#${session.id}`.padEnd(5))} `
-                    : `${theme.faint(`#${session.id}`)} `;
-            const left = `${here ? theme.accent("›") : " "} ${mark} ${idPart}${here ? theme.bold(title) : title}`;
-            const timePart = ago(session.updatedAt, now).padStart(3);
-            const statePart =
-                visual.label !== "" && width >= 66
-                    ? `${styledSessionIcon(visual.state, visual.label, theme)}  `
-                    : "";
-            const folderPart =
-                this.groupMode === "folder" && this.filter.trim() === ""
-                    ? ""
-                    : width >= 52
-                      ? `${theme.muted(shortFolder(sanitizeLine(session.cwd), width >= 90 ? 28 : 16, this.serverHome))}  `
-                      : "";
-            const right = `${statePart}${folderPart}${theme.faint(timePart)} `;
-
-            lines.push(spread(left, right, width));
+        if (!showPreview || synced === undefined) {
+            return [...chromeLines, ...listLines].slice(0, pickerHeight);
         }
 
-        return lines;
+        const previewLines = renderSessionPreview(synced, layout.previewWidth, bodyHeight, {
+            now,
+            ...(this.serverHome === undefined ? {} : { serverHome: this.serverHome }),
+            unread: isSessionUnread(synced, this.seenAt, this.sinceServer),
+            models: this.models,
+            activeTheme: t,
+        });
+        const divider = ` ${t.faint("│")} `;
+        const bodyLines: string[] = [];
+
+        // Run the vertical panel divider down the full height of the list region to the footer.
+        for (let i = 0; i < bodyHeight; i++) {
+            const leftCell = padToWidth(listLines[i] ?? "", listWidth);
+            const rightCell = truncate(previewLines[i] ?? "", layout.previewWidth);
+
+            bodyLines.push(`${leftCell}${divider}${rightCell}`);
+        }
+
+        return [...chromeLines, ...bodyLines].slice(0, pickerHeight);
     }
 }

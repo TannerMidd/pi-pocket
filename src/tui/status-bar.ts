@@ -202,6 +202,8 @@ export class StatusStrip implements Component {
     }
 }
 
+export type PickerFooterState = "populated" | "empty" | "no-match";
+
 /** Build the compact context-aware key footer for `width` columns (pure, unit-testable). */
 export function formatFooter(
     context: Exclude<KeyContext, "global">,
@@ -213,6 +215,7 @@ export function formatFooter(
         activeTheme?: TuiTheme;
         keyOverrides?: KeyOverrides;
         cardRights?: { canAllow: boolean; canDecline: boolean };
+        pickerState?: PickerFooterState;
     },
 ): string {
     const t = options.activeTheme ?? theme;
@@ -220,8 +223,37 @@ export function formatFooter(
     const webLink =
         cleanWebUrl === "" ? "" : t.muted(`web: ${safeHyperlink(cleanWebUrl, cleanWebUrl)}`);
     const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
-    const hintBudget = Math.max(10, options.width - 2 - (showLink ? visibleWidth(webLink) + 2 : 0));
+    const leftPad = context === "picker" ? "  " : " ";
+    const margin = leftPad.length + 1;
+    const hintBudget = Math.max(
+        10,
+        options.width - margin - (showLink ? visibleWidth(webLink) + 2 : 0),
+    );
     const conn = options.connectionState ?? "open";
+    const sep = t.faint(" · ");
+
+    if (
+        context === "picker" &&
+        options.pickerState !== undefined &&
+        options.pickerState !== "populated"
+    ) {
+        const newHint =
+            hintBudget >= 50 || options.pickerState === "empty"
+                ? `${t.bold("n / Ctrl+N")} new`
+                : `${t.bold("n")} new`;
+        const segments =
+            options.pickerState === "no-match"
+                ? [
+                      hintBudget >= 52 ? `${t.bold("Esc")} clear filter` : `${t.bold("Esc")} clear`,
+                      newHint,
+                      `${t.bold("m")} menu`,
+                      `${t.bold("?")} help`,
+                  ]
+                : [newHint, `${t.bold("m")} menu`, `${t.bold("?")} help`];
+        const hints = fitSegments(segments, sep, hintBudget);
+
+        return `${leftPad}${hints}`;
+    }
 
     if (context !== "picker" && conn !== "open") {
         const sessionsKey = effectiveActionHint("sessions", options.keyOverrides) ?? "Ctrl+O";
@@ -231,11 +263,13 @@ export function formatFooter(
                 `${t.bold(sessionsKey)} sessions`,
                 `${t.bold("?")} help`,
             ],
-            t.faint(" · "),
+            sep,
             hintBudget,
         );
 
-        return showLink ? spread(` ${hints}`, `${webLink} `, options.width) : ` ${hints}`;
+        return showLink
+            ? spread(`${leftPad}${hints}`, `${webLink} `, options.width)
+            : `${leftPad}${hints}`;
     }
 
     // Finding 35: use default terminal foreground for critical footer key/label text so contrast holds on dark & light.
@@ -244,12 +278,14 @@ export function formatFooter(
         maxWidth: hintBudget,
         styleKey: (key) => t.bold(key),
         styleLabel: (label) => label,
-        sep: t.faint(" · "),
+        sep,
         ...(options.keyOverrides === undefined ? {} : { overrides: options.keyOverrides }),
         ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
     });
 
-    return showLink ? spread(` ${hints}`, `${webLink} `, options.width) : ` ${hints}`;
+    return showLink
+        ? spread(`${leftPad}${hints}`, `${webLink} `, options.width)
+        : `${leftPad}${hints}`;
 }
 
 /** Bottom footer bar displaying the 3–5 most useful keys for the current focus context. */
@@ -263,6 +299,7 @@ export class StatusBar implements Component {
         options: {
             keyOverrides?: KeyOverrides;
             cardRights?: { canAllow: boolean; canDecline: boolean };
+            pickerState?: PickerFooterState;
         } = {},
     ): void {
         const connectionState = state.signIn ? "signIn" : state.connection;
@@ -282,6 +319,7 @@ export class StatusBar implements Component {
                     ? {}
                     : { keyOverrides: options.keyOverrides }),
                 ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
+                ...(options.pickerState === undefined ? {} : { pickerState: options.pickerState }),
             });
     }
 

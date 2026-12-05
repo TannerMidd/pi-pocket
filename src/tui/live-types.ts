@@ -38,6 +38,7 @@ export interface PresencePerson {
 
 /** Server metadata from `hello`. */
 export interface ServerInfo {
+    pocketVersion?: string;
     home?: string;
     defaultCwd?: string;
     extensions?: string[];
@@ -55,6 +56,19 @@ export interface RunningShell {
     startedAt: number;
 }
 
+/** Oldest pending approval or ask attached to a session list item (from server `sessions` event). */
+export interface SessionListApproval {
+    id: string;
+    conversationId: number;
+    tool: string;
+    subject: string;
+    reason: string;
+    requestedBy?: string;
+    form?: true;
+    at: number;
+    count: number;
+}
+
 /** A session as the session list gives it. */
 export interface SessionSummary {
     id: number;
@@ -69,6 +83,12 @@ export interface SessionSummary {
     failure?: string;
     limited?: number;
     endedAt?: number;
+    model?: string;
+    branch?: string;
+    worktree?: { path: string; branch: string; source: string };
+    approval?: SessionListApproval;
+    people?: { id: string; name: string }[];
+    queued?: number;
     background?: number;
     subagents?: { busy?: number; waiting?: number; failed?: number; done?: number };
     pip?: boolean;

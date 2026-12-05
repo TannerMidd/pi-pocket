@@ -2,10 +2,13 @@
  * Event wiring, action menu launchers, and session-view synchronization helpers extracted from `screen.ts`.
  */
 import { buildPickerActionMenuItems, buildSessionActionMenuItems } from "./action-menus.ts";
+import type { LiveState } from "./live.ts";
+import type { Picker } from "./picker.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { ScreenRefs } from "./screen-helpers.ts";
 import { userHistoryMessages } from "./session-controller.ts";
 import { transcriptParts } from "./state.ts";
+import type { PickerFooterState } from "./status-bar.ts";
 import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript.ts";
 
 export interface ScreenWiringCallbacks {
@@ -60,7 +63,9 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
         }
     };
 
-    picker.height = () => tui.terminal.rows - 2;
+    picker.height = () => Math.max(1, tui.terminal.rows - 1);
+    picker.paneRows = () => tui.terminal.rows;
+    picker.now = () => live.localNow();
     picker.onPick = (session) => refs.openSession(session.id);
 
     picker.onBack = () => {
@@ -81,7 +86,10 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
         tui.requestRender();
     };
 
-    picker.onChange = () => tui.requestRender();
+    picker.onChange = () => {
+        refs.updateFooter();
+        tui.requestRender();
+    };
 
     transcript.onSelectChange = (bounds) => {
         ensureRowBoundsVisible(scroll, bounds);
@@ -280,6 +288,30 @@ export function syncSessionViewState(
     return { cardFor, replacedWaitNotice };
 }
 
+/** Determine which picker footer hint set applies (`populated`, `empty`, or `no-match`). */
+export function pickerFooterState(picker: Picker): PickerFooterState {
+    if (!picker.loaded || picker.shown().length > 0) {
+        return "populated";
+    }
+
+    return picker.filter.trim() !== "" ? "no-match" : "empty";
+}
+
+/** Push current live-state metadata into the home screen picker (no network requests). */
+export function syncPickerState(picker: Picker, state: LiveState, serverBase: string): void {
+    picker.sessions = state.sessions;
+    picker.serverHome = state.server?.home;
+    picker.serverBase = serverBase;
+    picker.me = state.me;
+    picker.pocketVersion = state.server?.pocketVersion;
+    picker.connection = state.connection;
+    picker.signIn = state.signIn;
+    picker.models = state.models;
+    picker.seenAt = state.seenAt;
+    picker.sinceServer = state.sinceServer;
+    picker.loaded = state.sessionsLoaded;
+}
+
 /** Clear all person-scoped drafts, overlays, approvals, transcript rows, picker filter, and caches on identity change. */
 export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | "session"): void {
     refs.overlays.closeAll();
@@ -295,6 +327,9 @@ export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | 
 
     if (mode === "picker") {
         refs.picker.sessions = [];
+        refs.picker.me = undefined;
+        refs.picker.pocketVersion = undefined;
+        refs.picker.models = [];
         refs.picker.loaded = false;
         refs.tui.setFocus(refs.picker);
     } else {

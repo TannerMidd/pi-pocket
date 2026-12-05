@@ -53,12 +53,12 @@ export function wrapIndented(
 export function shortFolder(path: string, maxWidth: number, home = homedir()): string {
     const shown = tilde(path, home);
 
-    if (shown.length <= maxWidth) {
+    if (visibleWidth(shown) <= maxWidth) {
         return shown;
     }
 
     if (maxWidth <= 3) {
-        return shown.slice(0, maxWidth);
+        return truncate(shown, maxWidth);
     }
 
     const parts = shown.split("/").filter(Boolean);
@@ -71,7 +71,7 @@ export function shortFolder(path: string, maxWidth: number, home = homedir()): s
     const last = parts.at(-1)!;
     const compact = `${lead}…/${last}`;
 
-    if (compact.length <= maxWidth) {
+    if (visibleWidth(compact) <= maxWidth) {
         return compact;
     }
 

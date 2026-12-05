@@ -31,7 +31,7 @@ export function formatHeader(
         const right =
             connection ??
             (state.me === undefined ? "" : activeTheme.muted(sanitizeLine(state.me.name)));
-        const left = ` ${activeTheme.accent(activeTheme.bold("π"))} ${activeTheme.bold("Pi Pocket")}`;
+        const left = `  ${activeTheme.accent(activeTheme.bold("π"))} ${activeTheme.bold("Pi Pocket")}`;
 
         return activeTheme.bar(
             padToWidth(spread(left, right === "" ? "" : `${right} `, width), width),

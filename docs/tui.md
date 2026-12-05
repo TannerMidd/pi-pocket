@@ -50,10 +50,14 @@ You can pass a plain server URL or a one-time invite link (`pocket-tui login htt
 
 ## Screens and overlays
 
-### Session picker
+### Session picker (Home screen)
 
-- Shows every session you can see with live state indicators: `!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished (unseen), `◌` archived, `·` idle.
-- Groups by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`g` or `Tab` toggles).
+- Opens immediately on the home screen (no splash or extra key press), scaling cleanly from 40 to 200+ columns while always giving the session list priority:
+    - **Brand block** (panes of at least 36 rows, or of at least 30 rows when the entire list fits without scrolling): a compact rounded `π` mark and "Pi Pocket" wordmark with one quiet metadata line showing the server host, signed-in name and role, and Pi Pocket version when known. Shorter panes (such as 80×24), and 30 to 35 rows with a list that scrolls, keep the one-line header bar.
+    - **Summary line:** one-line live tally of active sessions that need attention (`waiting`, `failed`, `limited`, `working`, `done`) in the status palette, or a calm `All quiet` line when nothing needs attention.
+    - **Session list:** aligned columns with live state indicators (`!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished/unseen, `◌` archived, `·` idle), grouped by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`g` or `Tab` toggles).
+    - **Preview pane** (wide panes of 110+ columns): a quiet right-hand panel that follows the selected session immediately using only the session list already in memory (title, state, folder, worktree branch, model, age, subagents, running tasks, people here, and any pending approval/question or failure text; unknown fields are omitted).
+    - **Empty & no-match states:** a centered block with quick-start keys (`n` / `Ctrl+N`, `/`, `?`) when there are no sessions, or a clear no-match message with `Esc` to clear the filter.
 - Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; search also matches archived sessions).
 - Press `m` (or `.`) to open the **action menu** with phone-friendly single-key shortcuts (`n` new session even when the list is empty, `r` rename, `x` archive/unarchive with confirmation, `a` toggle archived, `g` toggle grouping, `/` filter, `?` help, `q` quit). Desktop shortcuts (`Ctrl+N`, `Ctrl+R`/`F2`, `Ctrl+X`, `Ctrl+A`, `Tab`) also work directly.
 - Switching between sessions remembers your scroll position for each session during the run.

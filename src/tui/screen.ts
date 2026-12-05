@@ -35,7 +35,9 @@ import {
 import {
     openPickerActionMenuFor,
     openSessionActionMenuFor,
+    pickerFooterState,
     resetScreenForIdentityChange,
+    syncPickerState,
     syncSessionViewState,
     wireScreenComponents,
 } from "./screen-wiring.ts";
@@ -399,11 +401,14 @@ export class Screen {
                 ? this.#card.currentRights
                 : undefined;
 
+        const pickerState = context === "picker" ? pickerFooterState(this.#picker) : undefined;
+
         this.#footer.update(context, this.#live.state, this.#live.client.base, {
             ...(this.#options.keyOverrides === undefined
                 ? {}
                 : { keyOverrides: this.#options.keyOverrides }),
             ...(cardRights === undefined ? {} : { cardRights }),
+            ...(pickerState === undefined ? {} : { pickerState }),
         });
     }
 
@@ -546,15 +551,12 @@ export class Screen {
         this.#composer.setSubmitAllowed(this.#live.isSessionAuthenticated(state.session));
         this.#header.update(this.#mode, state);
         this.#refreshStatusStrip();
-        this.#updateFooter();
 
         if (this.#mode === "picker") {
-            this.#picker.sessions = state.sessions;
-            this.#picker.serverHome = state.server?.home;
-            this.#picker.seenAt = state.seenAt;
-            this.#picker.sinceServer = state.sinceServer;
-            this.#picker.loaded = state.sessionsLoaded;
+            syncPickerState(this.#picker, state, this.#live.client.base);
+            this.#updateFooter();
         } else {
+            this.#updateFooter();
             const result = syncSessionViewState(this.#refs, this.#spinnerTick, this.#cardFor);
 
             this.#cardFor = result.cardFor;

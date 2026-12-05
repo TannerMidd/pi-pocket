@@ -60,14 +60,21 @@ function parseCli(argv: readonly string[]): {
     port: number;
     host: string;
     manifest?: string;
+    empty: boolean;
 } {
     let port = 18800;
     let host = loopback;
     let manifest: string | undefined;
+    let empty = false;
     const positional: string[] = [];
 
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i]!;
+
+        if (arg === "--empty") {
+            empty = true;
+            continue;
+        }
 
         if (arg === "--manifest" && i + 1 < argv.length) {
             manifest = argv[++i]!;
@@ -87,7 +94,7 @@ function parseCli(argv: readonly string[]): {
         host = positional[1];
     }
 
-    return { port, host, ...(manifest === undefined ? {} : { manifest }) };
+    return { port, host, empty, ...(manifest === undefined ? {} : { manifest }) };
 }
 
 // ─── Demo repositories & files ───────────────────────────────────────────────
@@ -680,7 +687,7 @@ const route: FauxResponseStep = async (request) => {
 
 // ─── Server startup & seeding ────────────────────────────────────────────────
 
-const { port, host, manifest } = parseCli(process.argv.slice(2));
+const { port, host, manifest, empty } = parseCli(process.argv.slice(2));
 const model = scriptedModel(route);
 const app = await openApp(model);
 
@@ -709,88 +716,109 @@ async function createTitledSession(cwd: string, title: string): Promise<Conversa
     return id;
 }
 
-// 1. Long session (hundreds of entries for protocol-5 paging; oldest so newer showcase sessions appear on top)
-const longPagingId = await createTitledSession(apiCore, "Long session (paging)");
+const seededBgIds: ConversationId[] = [];
+let sessions: Record<string, number> = {};
 
-for (let i = 1; i <= 110; i++) {
-    await say(app, longPagingId, `log entry #${i}`);
+if (!empty) {
+    // 1. Long session (hundreds of entries for protocol-5 paging; oldest so newer showcase sessions appear on top)
+    const longPagingId = await createTitledSession(apiCore, "Long session (paging)");
+
+    for (let i = 1; i <= 110; i++) {
+        await say(app, longPagingId, `log entry #${i}`);
+    }
+
+    await recordCost(app, longPagingId, 0.48);
+
+    // 2. Long 150-line answer session
+    const longAnswerId = await createTitledSession(shopWeb, "Release readiness audit");
+
+    await say(app, longAnswerId, "Show me the long 150-line release readiness audit.");
+    await recordCost(app, longAnswerId, 0.14);
+
+    // 3. Model error session
+    const errorId = await createTitledSession(apiCore, "Model error (400)");
+
+    await say(app, errorId, "Check upstream latency budget.");
+    await say(app, errorId, "Trigger an error response.");
+
+    // 4. Background task session
+    const bgId = await createTitledSession(pocketOps, "Canary watcher (bg)");
+
+    await loadTools(app, bgId, "background");
+    await say(app, bgId, "Start the background watcher.");
+    await until(
+        async () => (await app.background.list(bgId)).length > 0,
+        "background task started",
+    );
+
+    // 5. Subagents session
+    const subagentsId = await createTitledSession(shopWeb, "Auth & perf subagents");
+
+    await say(app, subagentsId, "Delegate to subagents for auth and perf.");
+    await until(() => {
+        const subs = app.subagents(owner(app));
+
+        return subs.length >= 2 && subs.every((s) => !s.busy);
+    }, "subagents finished");
+
+    // 6. Ask card waiting session
+    const askId = await createTitledSession(apiCore, "Rollout strategy (ask)");
+
+    void app.commands.submit(askId, owner(app), {
+        text: "Please ask about rollout strategy.",
+        requestId: crypto.randomUUID(),
+    });
+    await until(() => app.approvals.forConversation(askId).length === 1, "ask card waiting");
+
+    // 7. Pending approval session
+    const approvalId = await createTitledSession(pocketOps, "Deploy v2.4 (approval)");
+
+    await say(app, approvalId, "Prepare the v2.4 release build.");
+    const seededApprovalId = `demo-approval-${++demo.approvalSeq}`;
+
+    demo.pendingApprovals.push(seededApprovalId);
+    void app.approvals
+        .request(
+            {
+                id: seededApprovalId,
+                conversationId: approvalId,
+                taskId: demo.approvalSeq as never,
+                callId: `call-approval-${demo.approvalSeq}`,
+                tool: "bash",
+                subject: "rm -rf dist && git push origin release/v2.4 --force-with-lease",
+                reason: "Destructive cleanup and remote force-push requires owner approval",
+                createdAt: Date.now(),
+            },
+            context,
+        )
+        .catch(() => undefined);
+
+    // 8. Tool calls & failure session
+    const toolsId = await createTitledSession(shopWeb, "Debug checkout tools");
+
+    await say(app, toolsId, "Run tools to inspect session.ts, edit sameSite, and run tests.");
+    await recordCost(app, toolsId, 0.23);
+
+    // 9. Rich Markdown & Thinking session (newest, first in Recent picker)
+    const markdownId = await createTitledSession(shopWeb, "Checkout v2 architecture");
+
+    await say(app, markdownId, "Give me the rich markdown architecture review.");
+    await say(app, markdownId, "Now use thinking to analyze the OAuth cookie drop.");
+    await recordCost(app, markdownId, 0.37);
+
+    seededBgIds.push(bgId, subagentsId, markdownId, toolsId);
+    sessions = {
+        markdown: Number(markdownId),
+        tools: Number(toolsId),
+        approval: Number(approvalId),
+        ask: Number(askId),
+        subagents: Number(subagentsId),
+        background: Number(bgId),
+        error: Number(errorId),
+        longAnswer: Number(longAnswerId),
+        longPaging: Number(longPagingId),
+    };
 }
-
-await recordCost(app, longPagingId, 0.48);
-
-// 2. Long 150-line answer session
-const longAnswerId = await createTitledSession(shopWeb, "Release readiness audit");
-
-await say(app, longAnswerId, "Show me the long 150-line release readiness audit.");
-await recordCost(app, longAnswerId, 0.14);
-
-// 3. Model error session
-const errorId = await createTitledSession(apiCore, "Model error (400)");
-
-await say(app, errorId, "Check upstream latency budget.");
-await say(app, errorId, "Trigger an error response.");
-
-// 4. Background task session
-const bgId = await createTitledSession(pocketOps, "Canary watcher (bg)");
-
-await loadTools(app, bgId, "background");
-await say(app, bgId, "Start the background watcher.");
-await until(async () => (await app.background.list(bgId)).length > 0, "background task started");
-
-// 5. Subagents session
-const subagentsId = await createTitledSession(shopWeb, "Auth & perf subagents");
-
-await say(app, subagentsId, "Delegate to subagents for auth and perf.");
-await until(() => {
-    const subs = app.subagents(owner(app));
-
-    return subs.length >= 2 && subs.every((s) => !s.busy);
-}, "subagents finished");
-
-// 6. Ask card waiting session
-const askId = await createTitledSession(apiCore, "Rollout strategy (ask)");
-
-void app.commands.submit(askId, owner(app), {
-    text: "Please ask about rollout strategy.",
-    requestId: crypto.randomUUID(),
-});
-await until(() => app.approvals.forConversation(askId).length === 1, "ask card waiting");
-
-// 7. Pending approval session
-const approvalId = await createTitledSession(pocketOps, "Deploy v2.4 (approval)");
-
-await say(app, approvalId, "Prepare the v2.4 release build.");
-const seededApprovalId = `demo-approval-${++demo.approvalSeq}`;
-
-demo.pendingApprovals.push(seededApprovalId);
-void app.approvals
-    .request(
-        {
-            id: seededApprovalId,
-            conversationId: approvalId,
-            taskId: demo.approvalSeq as never,
-            callId: `call-approval-${demo.approvalSeq}`,
-            tool: "bash",
-            subject: "rm -rf dist && git push origin release/v2.4 --force-with-lease",
-            reason: "Destructive cleanup and remote force-push requires owner approval",
-            createdAt: Date.now(),
-        },
-        context,
-    )
-    .catch(() => undefined);
-
-// 8. Tool calls & failure session
-const toolsId = await createTitledSession(shopWeb, "Debug checkout tools");
-
-await say(app, toolsId, "Run tools to inspect session.ts, edit sameSite, and run tests.");
-await recordCost(app, toolsId, 0.23);
-
-// 9. Rich Markdown & Thinking session (newest, first in Recent picker)
-const markdownId = await createTitledSession(shopWeb, "Checkout v2 architecture");
-
-await say(app, markdownId, "Give me the rich markdown architecture review.");
-await say(app, markdownId, "Now use thinking to analyze the OAuth cookie drop.");
-await recordCost(app, markdownId, 0.37);
 
 const guest = app.config.addUser("Maya", "guest");
 const server = createServer(createHandler({ app, listen: { host, port }, restart: () => {} }));
@@ -798,17 +826,6 @@ const server = createServer(createHandler({ app, listen: { host, port }, restart
 await new Promise<void>((resolve) => server.listen(port, host, resolve));
 
 const base = `http://${host}:${port}`;
-const sessions = {
-    markdown: Number(markdownId),
-    tools: Number(toolsId),
-    approval: Number(approvalId),
-    ask: Number(askId),
-    subagents: Number(subagentsId),
-    background: Number(bgId),
-    error: Number(errorId),
-    longAnswer: Number(longAnswerId),
-    longPaging: Number(longPagingId),
-};
 
 if (manifest !== undefined) {
     writeFileSync(
@@ -849,7 +866,7 @@ const stop = async () => {
         await app.answerApproval(approval.id, false, owner(app)).catch(() => undefined);
     }
 
-    for (const id of [bgId, subagentsId, markdownId, toolsId]) {
+    for (const id of seededBgIds) {
         for (const item of await app.background.list(id).catch(() => [])) {
             if (item.status === "running" || item.status === "starting") {
                 await app.background.stop(id, item.id).catch(() => undefined);
