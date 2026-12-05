@@ -113,6 +113,11 @@ export const store = {
         sessions: [],
         /** This person's favorite folders, in shortcut order, sent by the server to every signed-in device. */
         folderFavorites: [],
+        /**
+         * When this person looked at sessions on any of their devices, by id, on the server's clock: what the server
+         * sends (`seen`), which `seen.js` takes into `peekSeen` when it is later.
+         */
+        seenRemote: {},
         /** False until the server's first session list arrives: an empty list until then means "not here yet". */
         sessionsLoaded: false,
         /** Sessions on their way into the archive (true) or out of it (false), by id, until the list catches up (`sessions.js`). */
