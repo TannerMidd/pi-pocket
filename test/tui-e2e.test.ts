@@ -1056,7 +1056,10 @@ test("finding 21: attachments resolve against local launch folder, preview path,
     const { tmpdir } = await import("node:os");
     const { readLocalFileBounded } = await import("../src/tui/session-controller.ts");
 
-    const localDir = mkdtempSync(join(tmpdir(), "pt-f21-local-"));
+    // A long folder name, so the path wraps in the 80-column preview on every system (macOS temp paths always do).
+    const localDir = mkdtempSync(
+        join(tmpdir(), "pt-f21-local-with-a-long-folder-name-that-wraps-in-the-preview-"),
+    );
     const subDir = join(localDir, "subdir");
 
     mkdirSync(subDir);
@@ -1102,8 +1105,11 @@ test("finding 21: attachments resolve against local launch folder, preview path,
 
         assert.match(preview.text, /Local folder:/, "must label local launch folder");
         assert.match(preview.text, /Server folder:/, "must distinguish remote server folder");
+        // The preview wraps a long path over several lines: compare without line breaks, indent, and frame.
+        const previewJoined = preview.plainLines.join("").replace(/[\s│┃|]/g, "");
+
         assert.ok(
-            preview.text.includes(localFile),
+            previewJoined.includes(localFile),
             `must preview resolved local path ${localFile} before upload`,
         );
 

@@ -771,13 +771,24 @@ def drain(timeout):
         except OSError:
             break
 
-drain(1.4)
-os.write(master, b"PTY_SECRET_DRAFT_MARKER")
-drain(0.3)
+def send(data):
+    # The child can be gone already (EIO on macOS): the assertions below then report what it printed.
+    try:
+        os.write(master, data)
+    except OSError:
+        pass
+
+# Wait until the TUI owns the terminal (alternate screen, raw mode); a fixed sleep is too short on a slow machine.
+deadline = time.time() + 10.0
+while time.time() < deadline and b"\\x1b[?1049h" not in buf:
+    drain(0.1)
+drain(0.6)
+send(b"PTY_SECRET_DRAFT_MARKER")
+drain(0.4)
 # Ctrl+C once clears non-empty draft, Ctrl+C twice quits cleanly.
-os.write(master, b"\\x03")
-drain(0.2)
-os.write(master, b"\\x03")
+send(b"\\x03")
+drain(0.3)
+send(b"\\x03")
 drain(1.0)
 if proc.poll() is None:
     proc.terminate()
@@ -787,7 +798,7 @@ sys.stdout.buffer.write(buf)
 `;
     const run = spawnSync("python3", ["-c", script, cliPath], {
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: 30_000,
     });
 
     assert.equal(run.status, 0, `PTY probe failed: ${run.stderr}`);
