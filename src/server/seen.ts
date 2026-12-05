@@ -65,6 +65,11 @@ export class SeenLooks {
         }
     }
 
+    /** A person who was removed: they can never connect again, so their looks go now. */
+    forget(userId: string): void {
+        this.#looks.delete(userId);
+    }
+
     /**
      * A tab that connects hears the looks of its person that still read a session's last run. A look at a session that
      * is gone, or whose run ended after it, can never count again, and is forgotten.

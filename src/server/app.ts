@@ -4180,6 +4180,7 @@ export class PocketApp {
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
+        this.seen.forget(userId);
 
         // Their open tabs end now; reconnecting fails, so they land on the sign-in screen.
         for (const client of [...this.#clients]) {

@@ -573,6 +573,14 @@ test("a look at a session on another device reads it here", real, async () => {
     await gone(rowIn("ready", id), "the session, seen elsewhere");
 });
 
+/** Whether this tab has heard of a look at a session from the server. */
+const heardHere = (id: ConversationId) =>
+    inPage<boolean>(`
+        const { store } = await import("/store.js");
+
+        return JSON.stringify(store.state.seenRemote[${Number(id)}] !== undefined);
+    `);
+
 test(
     "a look here goes to the person's other tabs, and Undo of Mark all read stays on this device",
     real,
@@ -582,8 +590,30 @@ test(
 
         await app.attach(tab.client);
         tab.events.length = 0;
+        // A second tab of the same browser (a frame of the app, with its own code and connection) shares the marks: it
+        // must not put back what this tab undid. Its events come with this tab's, over the same loopback.
+        await page.evaluate(`
+            const frame = document.createElement("iframe");
+
+            frame.id = "seen-twin";
+            frame.src = "/";
+            frame.style.cssText = "position: fixed; inset: 0; opacity: 0; pointer-events: none";
+            document.body.append(frame);
+        `);
 
         try {
+            await until(
+                () =>
+                    inPage<boolean>(`
+                        const twin = document.getElementById("seen-twin")?.contentDocument;
+
+                        return JSON.stringify(
+                            twin?.querySelector('.session-row[data-id="${Number(id)}"]') != null,
+                        );
+                    `),
+                "the second tab's session list",
+                20_000,
+            );
             await click('.sidebar .session-tabs [data-tab="priority"]');
             await present(rowIn("ready", id), "the finished session to read");
             await click(`${group("ready")} [data-part="session-group-action"]`);
@@ -595,8 +625,10 @@ test(
                             each.event === "seen" &&
                             (each.data as Record<number, number>)[Number(id)]! >= app.endedAt(id)!,
                     ),
-                "the look to reach the other tab",
+                "the look to reach the other device",
             );
+            await until(() => heardHere(id), "the look to come back to this browser");
+            await new Promise((resolve) => setTimeout(resolve, 300));
             await page.evaluate(`
                 const { store } = await import("/store.js");
 
@@ -604,22 +636,16 @@ test(
             `);
             await present(rowIn("ready", id), "the session, to read again");
 
-            // Another look comes from elsewhere: the one this device sent before must not undo the Undo.
+            // Another look comes from elsewhere: the one this browser sent before must not undo the Undo.
             const later = await finished("finish later");
 
             app.seen.add(owner(app), [{ id: Number(later), at: Date.now() }]);
-            await until(
-                () =>
-                    inPage<boolean>(`
-                        const { store } = await import("/store.js");
-
-                        return JSON.stringify(store.state.seenRemote[${Number(later)}] !== undefined);
-                    `),
-                "the later look to reach this device",
-            );
+            await until(() => heardHere(later), "the later look to reach this tab");
+            await new Promise((resolve) => setTimeout(resolve, 300));
             assert.ok(await exists(rowIn("ready", id)), "the session stays to read here");
         } finally {
             app.detach(tab.client);
+            await page.evaluate(`document.getElementById("seen-twin")?.remove()`);
         }
     },
 );

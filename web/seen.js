@@ -93,7 +93,10 @@ function sendLooks(keepalive = false) {
         api("seen", { items: part }, { keepalive }).catch((error) => {
             if (error?.status === 0 || error?.status >= 500) {
                 for (const { id, at } of part) {
-                    addOutgoing(id, at);
+                    // A look that Undo put back while the request was on its way stays here.
+                    if (at > (undone.get(String(id)) ?? 0)) {
+                        addOutgoing(id, at);
+                    }
                 }
             }
         });
@@ -110,11 +113,18 @@ const sendSoon = () => {
  */
 const undone = new Map();
 
-/** Looks from the person's other devices that are later than this browser's become its own; nothing goes back. */
-function takeRemote(remote) {
+/**
+ * Looks from the person's other devices that are later than this browser's become its own; nothing goes back. Only the
+ * looks that came now: one taken or left out before stays as it is, so an Undo in another tab here holds too.
+ */
+function takeRemote(remote, before) {
     const changed = {};
 
     for (const [id, at] of Object.entries(remote)) {
+        if (at === before?.[id]) {
+            continue;
+        }
+
         const key = SEEN_PREFIX + id;
         const have = Math.max(Number(localStorage.getItem(key)) || 0, undone.get(id) ?? 0);
 
@@ -182,7 +192,8 @@ export function restoreSeen(snapshot, expected) {
 
         back.add(Number(id));
         outgoing.delete(String(id));
-        undone.set(String(id), serverNow());
+        // The look undone can be ahead of this tab's idea of the server's clock: it counts the run's end too.
+        undone.set(String(id), Math.max(serverNow(), now));
 
         if (at > 0) {
             localStorage.setItem(SEEN_PREFIX + id, String(at));
@@ -235,8 +246,10 @@ function seeOpen(state) {
 
 store.subscribe((state) => {
     if (state.seenRemote !== lastRemote) {
+        const before = lastRemote;
+
         lastRemote = state.seenRemote;
-        takeRemote(lastRemote);
+        takeRemote(lastRemote, before);
     }
 
     // Looks kept back by a failure, or made before the server said who this is, go once it is there again.
