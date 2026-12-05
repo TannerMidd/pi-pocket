@@ -26,13 +26,18 @@ type Started = { status: "started" | "running"; taskId: TaskId<CompactionResult>
 const callToken = (source: ConversationId, key: string): string =>
     createHash("sha256").update(`compact:${source}:${key}`).digest("hex");
 
-/** What a call with this record's key returned, if it is a compaction's. */
+/**
+ * What a call with this record's key returned, if it is a compaction's: a copy, as the record can be a commit's draft,
+ * which cannot be read once the commit settles.
+ */
 function recorded(result: unknown): Started | undefined {
     if (typeof result !== "object" || result === null || !("compaction" in result)) {
         return undefined;
     }
 
-    return (result as { compaction: Started }).compaction;
+    const { status, taskId } = (result as { compaction: Started }).compaction;
+
+    return { status, taskId };
 }
 
 export class ExtensionCompaction implements CompactionApi {
@@ -56,7 +61,7 @@ export class ExtensionCompaction implements CompactionApi {
         const app = this.#app;
         const asked: unknown = request.instructions;
 
-        if (typeof key !== "string" || key === "") {
+        if (typeof key !== "string" || key.trim() === "") {
             throw new HttpError(400, "A compaction needs a key.");
         }
 
@@ -81,7 +86,6 @@ export class ExtensionCompaction implements CompactionApi {
             throw new HttpError(403, "A compaction starts only where Pi works for someone.");
         }
 
-        await app.commands.mayCompact(source, user);
         const instructions = asked?.trim() || undefined;
         const input: CompactionInput = {
             reason: "manual",
@@ -99,6 +103,13 @@ export class ExtensionCompaction implements CompactionApi {
             if (first !== undefined) {
                 return { answer: first, fresh: false };
             }
+
+            // The checks in the commit that admits the task: access, the turn, or PiP that changed meanwhile count.
+            if (app.steeringUser(source, user.id) === undefined) {
+                throw new HttpError(403, "The person Pi works for can no longer steer here.");
+            }
+
+            await app.commands.mayCompact(source, user, tx);
 
             // One at a time, in the commit that admits the task: a compaction that runs is the answer.
             const live = await tx.doc(LiveDoc, source);

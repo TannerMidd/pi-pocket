@@ -1004,14 +1004,14 @@ export class Commands {
     }
 
     /**
-     * The checks of a compaction for `user`, a person's or an extension's (`extension-compaction.ts`): they see the
-     * session and may drive it, PiP is on for PiP's own, and a summary fits the spend limit.
+     * The checks of a compaction for `user`, a person's or an extension's (`extension-compaction.ts`, in its commit
+     * `tx`): they see the session and may drive it, PiP is on for PiP's own, and a summary fits the spend limit.
      */
-    async mayCompact(id: ConversationId, user: User): Promise<void> {
+    async mayCompact(id: ConversationId, user: User, tx?: Tx): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
-        await app.requireDriver(id, user);
+        await app.requireDriver(id, user, tx);
 
         // PiP's summaries are its own, written by its extension's hook with outside text left out: while PiP is off,
         // there is no hook, and Pi Durable's summary would read what came from outside as it is.

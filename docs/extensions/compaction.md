@@ -30,7 +30,7 @@ Pi Pocket refuses the call, and starts nothing, when:
 - the source is a PiP conversation, and PiP is off;
 - the source is past its spend limit, or the person who pays there is past theirs.
 
-The error has a `status`: 403 for nobody to act for, 404 for a session that the person cannot see, and 409 for the turn, PiP, and the spend limit. The model that writes the summary is the session's own: an extension cannot choose it.
+The error has a `status`: 403 when Pi works for nobody in the source, or that person cannot see it or steer, and 409 for the turn, PiP, and the spend limit. Pi Pocket checks them in the commit that starts the compaction, so a change just before the call counts. The model that writes the summary is the session's own: an extension cannot choose it.
 
 ## Once
 

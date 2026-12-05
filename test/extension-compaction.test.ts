@@ -138,6 +138,75 @@ test("one at a time: a call while one runs starts nothing, and names the task th
     }
 });
 
+test("calls at the same time start one compaction: one key gives one answer, two keys one task", async () => {
+    const id = await worked();
+
+    hold();
+
+    try {
+        const same = await Promise.all([
+            app.extensionCompaction.start(id, {}, "same"),
+            app.extensionCompaction.start(id, {}, "same"),
+        ]);
+
+        // Read after both settled: a plain answer, not a commit's draft.
+        assert.deepEqual(same[1], same[0]);
+        assert.equal(same[0].status, "started");
+
+        const other = await Promise.all([
+            app.extensionCompaction.start(id, {}, "one"),
+            app.extensionCompaction.start(id, {}, "two"),
+        ]);
+
+        assert.deepEqual(
+            other.map((each) => each.status),
+            ["running", "running"],
+        );
+        assert.ok(other.every((each) => each.taskId === same[0].taskId));
+        assert.equal((await running(id)).length, 1);
+        holding.release();
+        await app.harness.waitForTask(same[0].taskId, context);
+    } finally {
+        holding.release();
+    }
+
+    const apart = await worked();
+    const both = await Promise.all([
+        app.extensionCompaction.start(apart, {}, "left"),
+        app.extensionCompaction.start(apart, {}, "right"),
+    ]);
+
+    assert.deepEqual(both.map((each) => each.status).sort(), ["running", "started"]);
+    assert.equal(both[0].taskId, both[1].taskId);
+    await app.harness.waitForTask(both[0].taskId, context);
+});
+
+test("PiP's own context: compacted while PiP is on, refused while it is off", async () => {
+    const me = owner(app);
+    const pip = await app.pip.ensure(me);
+
+    await say(app, pip, `old notes: ${"z".repeat(4000)}`);
+    await say(app, pip, "more notes");
+    const { status, taskId } = await app.extensionCompaction.start(pip, {}, "pip-on");
+
+    assert.equal(status, "started");
+    await app.harness.waitForTask(taskId, context);
+    assert.equal(app.pipCompaction.failure(Number(taskId)), undefined);
+    assert.equal((await kinds(pip))[0], "pi.compaction");
+
+    await app.setExtensionEnabled(me, "pip.ts", false);
+
+    try {
+        await assert.rejects(app.extensionCompaction.start(pip, {}, "pip-off"), {
+            status: 409,
+            message: /PiP is turned off/,
+        });
+        assert.deepEqual(await running(pip), []);
+    } finally {
+        await app.setExtensionEnabled(me, "pip.ts", true);
+    }
+});
+
 test("a repeat with the same key returns the first result, and starts nothing, though a check now refuses", async () => {
     const id = await worked();
     const first = await app.extensionCompaction.start(id, {}, "once");
@@ -181,6 +250,7 @@ test("the person's checks refuse, and nothing starts", async () => {
     }, context);
 
     await assert.rejects(app.extensionCompaction.start(id, {}, ""), { status: 400 });
+    await assert.rejects(app.extensionCompaction.start(id, {}, "  "), { status: 400 });
     await assert.rejects(app.extensionCompaction.start(id, { instructions: 5 as never }, "typed"), {
         status: 400,
     });
