@@ -650,6 +650,118 @@ test(
     },
 );
 
+/** Make this tab's looks fail as if it were offline (`on` false), or let them go again. */
+const offline = (on: boolean) =>
+    page.evaluate(
+        on
+            ? `
+                const real = window.fetch;
+
+                window.seenOnline = real;
+                window.fetch = (url, init) =>
+                    String(url).endsWith("/api/seen")
+                        ? Promise.reject(new TypeError("Failed to fetch"))
+                        : real(url, init);
+            `
+            : `window.fetch = window.seenOnline ?? window.fetch;`,
+    );
+
+test(
+    "a look the server tells of after an Undo stays out in every tab of the browser",
+    real,
+    async () => {
+        const id = await finished("finish late");
+
+        await page.evaluate(`
+        const frame = document.createElement("iframe");
+
+        frame.id = "seen-twin";
+        frame.src = "/";
+        frame.style.cssText = "position: fixed; inset: 0; opacity: 0; pointer-events: none";
+        document.body.append(frame);
+    `);
+        await offline(true);
+
+        try {
+            await until(
+                () =>
+                    inPage<boolean>(`
+                    const twin = document.getElementById("seen-twin")?.contentDocument;
+
+                    return JSON.stringify(
+                        twin?.querySelector('.session-row[data-id="${Number(id)}"]') != null,
+                    );
+                `),
+                "the second tab's session list",
+                20_000,
+            );
+            await click('.sidebar .session-tabs [data-tab="priority"]');
+            await present(rowIn("ready", id), "the finished session to read");
+            await click(`${group("ready")} [data-part="session-group-action"]`);
+            await gone(rowIn("ready", id), "the session, read");
+
+            const look = await inPage<number>(`
+            const { store } = await import("/store.js");
+            const look = Number(localStorage.getItem("pocket.peekSeen.${Number(id)}"));
+
+            store.state.notices.findLast((each) => /^Marked \\d+ read/.test(each.message)).action();
+
+            return JSON.stringify(look);
+        `);
+
+            await present(rowIn("ready", id), "the session, to read again");
+            // The look Undo took back reaches the server late (from a request that was on its way, say).
+            app.seen.add(owner(app), [{ id: Number(id), at: look }]);
+            await until(() => heardHere(id), "the late look to reach this tab");
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            assert.ok(await exists(rowIn("ready", id)), "the session stays to read here");
+        } finally {
+            await offline(false);
+            await page.evaluate(`document.getElementById("seen-twin")?.remove()`);
+        }
+    },
+);
+
+test("a look made offline goes to the server when the page loads again", real, async () => {
+    const id = await finished("finish offline");
+    const tab = fakeTab(undefined, owner(app));
+    const reached = () =>
+        tab.events.some(
+            (each) =>
+                each.event === "seen" &&
+                (each.data as Record<number, number>)[Number(id)]! >= app.endedAt(id)!,
+        );
+
+    await app.attach(tab.client);
+    tab.events.length = 0;
+    await offline(true);
+
+    try {
+        await page.evaluate(`
+            const { markSeen } = await import("/seen.js");
+
+            markSeen(${Number(id)});
+        `);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        assert.equal(reached(), false, "the look did not reach the server while offline");
+        await page.navigate(`${base}/`);
+        await until(reached, "the look to reach the server after the page loaded again");
+        await until(
+            () =>
+                inPage<boolean>(`
+                    const { personStorage } = await import("/person-storage.js");
+
+                    return JSON.stringify(personStorage.get("seen.unsent") === null);
+                `),
+            "the look to stop waiting",
+        );
+    } finally {
+        app.detach(tab.client);
+        await offline(false);
+        await present(".sidebar .session-tabs", "the session list again");
+    }
+});
+
 test("opening a finished session in one browser reads it in another", real, async () => {
     // A second profile is a second device: its own storage, its own tab, the same person.
     const devices = new Browsers({
