@@ -62,6 +62,7 @@ Each member has `@since`, and `@experimental` when it applies. [API versions](ap
 interface Module {
     default(host: Host, web: Web): Extension | readonly Extension[] | void | Promise<…>;
     pocketApi?: number;
+    pip?: boolean;
 }
 ```
 
@@ -88,6 +89,16 @@ pocketApi?: number;
 Since 0.14.0 · Stable
 
 The version of the extension API that the module needs. A Pi Pocket with an older version does not set up the module. See [API versions](api-versions.md#pocketapi).
+
+### `pip`
+
+```ts
+pip?: boolean;
+```
+
+Since 0.33.0 · Experimental
+
+`true`: the module's extensions also go to PiP's conversation, after PiP's own, while the module is on. Pi Pocket does not load a module whose `pip` is not a boolean, or that sends PiP an extension with an `afterRun` hook. An older Pi Pocket ignores it. See [Extensions for PiP](../modules.md#extensions-for-pip).
 
 ## Tool options
 

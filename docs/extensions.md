@@ -19,6 +19,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Make a first extension, step by step                            | [Your first extension](extensions/first-extension.md)                                                           |
 | Know what the file must be, and how it loads and fails          | [Modules, loading, and errors](extensions/modules.md)                                                           |
+| Give PiP, the owner's assistant, your module's tools too        | [Extensions for PiP](extensions/modules.md#extensions-for-pip)                                                  |
 | Give Pi a tool                                                  | [Tools](extensions/tools.md)                                                                                    |
 | Add a rule to Pi's system prompt                                | [Prompt sections](extensions/prompt-sections.md)                                                                |
 | Check or change Pi's tool calls and answers                     | [Hooks](extensions/hooks.md)                                                                                    |

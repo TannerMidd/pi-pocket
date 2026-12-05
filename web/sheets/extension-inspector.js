@@ -615,6 +615,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 ["loading", "off"].includes(here?.status) &&
                 html`<div class="small muted">Browser module: ${here.status} in this tab</div>`
             }
+            ${module.pip && html`<div class="small muted">Its extensions run in PiP too.</div>`}
             ${(module.extensions ?? []).map(
                 (ext) => html`<div class="small muted mono" key=${ext.name}>
                 ${ext.name}

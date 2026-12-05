@@ -100,6 +100,13 @@ export interface Module {
      * @since 0.14.0
      */
     pocketApi?: number;
+    /**
+     * True: the module's extensions also go to PiP's conversation, while the module is on. An extension with an
+     * `afterRun` hook cannot go there: the module is refused. An older Pi Pocket ignores it.
+     * @since 0.33.0
+     * @experimental
+     */
+    pip?: boolean;
 }
 
 /**
