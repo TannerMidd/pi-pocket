@@ -1498,7 +1498,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         busy: app.isBusy(conversationId),
                         archived: meta?.archived === true,
                         failed: app.runFailure(conversationId),
-                        waiting: app.waitingForApproval(conversationId) ? true : undefined,
+                        waiting: app.waitingForPerson(conversationId) ? true : undefined,
                         jobs: jobs === 0 ? undefined : jobs,
                         updatedAt: meta?.updatedAt ?? 0,
                     };

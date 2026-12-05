@@ -560,6 +560,11 @@ export class PocketApp {
     readonly #parents = new Map<ConversationId, ConversationId>();
     /** Each conversation's subagents, and those with a report on its way to it: for the board and the session list. */
     readonly #subagents = new Map<ConversationId, SubagentsOf>();
+    /** Subagent conversation id → its name and stall state, kept in sync with `#subagents` for O(1) board lookups. */
+    readonly #subagentMeta = new Map<
+        ConversationId,
+        { name: string; stall?: { since: number; told?: boolean } }
+    >();
     /** Linked-session parent id → direct child session ids, kept in sync with `#sessions` for O(team) family lookups. */
     readonly #linkedChildren = new Map<number, Set<number>>();
     #sessions: Record<string, SessionMeta> = {};
@@ -3179,10 +3184,16 @@ export class PocketApp {
         return this.#background.get(id) ?? 0;
     }
 
-    /** Whether a session (or any of its subagents) currently waits on a tool approval. */
-    waitingForApproval(id: ConversationId): boolean {
+    /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
+    waitingForPerson(id: ConversationId): boolean {
         for (const approval of this.approvals.all()) {
             if (this.rootOf(approval.conversationId) === id) {
+                return true;
+            }
+        }
+
+        for (const conversation of this.#cards.keys()) {
+            if (this.rootOf(conversation) === id) {
                 return true;
             }
         }
@@ -3194,25 +3205,7 @@ export class PocketApp {
     subagentInfo(
         conversationId: ConversationId,
     ): { name: string; stall?: { since: number; told?: boolean } } | undefined {
-        const parent = this.#parents.get(conversationId);
-
-        if (parent === undefined) {
-            return undefined;
-        }
-
-        const agents = this.#subagents.get(parent)?.agents;
-
-        if (agents === undefined) {
-            return undefined;
-        }
-
-        for (const [name, record] of Object.entries(agents)) {
-            if (record.conversationId === conversationId) {
-                return { name, ...(record.stall === undefined ? {} : { stall: record.stall }) };
-            }
-        }
-
-        return undefined;
+        return this.#subagentMeta.get(conversationId);
     }
 
     /** Visible session ids in the same linked-session family as `source`, walked in O(team size). */
@@ -3322,10 +3315,22 @@ export class PocketApp {
     }
 
     #noteSubagents(id: ConversationId, doc: SubagentsValue | null | undefined): void {
+        const previous = this.#subagents.get(id)?.agents;
+
+        if (previous !== undefined) {
+            for (const record of Object.values(previous)) {
+                this.#subagentMeta.delete(record.conversationId);
+            }
+        }
+
         const agents = doc?.agents ?? {};
 
-        for (const record of Object.values(agents)) {
+        for (const [name, record] of Object.entries(agents)) {
             this.#parents.set(record.conversationId, id);
+            this.#subagentMeta.set(record.conversationId, {
+                name,
+                ...(record.stall === undefined ? {} : { stall: record.stall }),
+            });
         }
 
         if (Object.keys(agents).length === 0) {
