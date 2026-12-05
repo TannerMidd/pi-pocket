@@ -1846,6 +1846,36 @@ test(
     },
 );
 
+test(
+    "a child that a heavy command leaves in its group keeps the turn",
+    { skip: turns },
+    async () => {
+        const id = await session();
+        const start = (command: string) =>
+            app.background.start(id, {
+                requestedBy: owner(app).id,
+                command,
+                heavy: true,
+                notify: false,
+            });
+        const left = await start("sleep 2 > /dev/null 2>&1 &");
+
+        await wait(500);
+
+        const next = await start("echo next");
+
+        assert.equal(next.queued, true);
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "both to end",
+        );
+        assert.ok(
+            (await items(id)).find((item) => item.id === next.id)!.endedAt! >=
+                (await items(id)).find((item) => item.id === left.id)!.endedAt!,
+        );
+    },
+);
+
 test("a lower count of heavy tasks holds for a task that waits", { skip: turns }, async () => {
     const id = await session();
     const limits = app.background.limits;

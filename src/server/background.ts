@@ -126,6 +126,13 @@ const TURN =
     '[ $taken = 75 ] || break; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
 
 /**
+ * After its command, a heavy task keeps its turn while another live process of its group runs (a child the command
+ * started with `&`, which the watch counts as the task's): the wrapper looks in `/proc` each second (Linux, as turns).
+ */
+const HOLD =
+    '; if [ -n "$turn" ]; then while :; do others=; for s in /proc/[0-9]*/stat; do [ "$s" = "/proc/$$/stat" ] && continue; read -r line < "$s" || continue; set -- ${line##*) }; [ "$3" = "$$" ] && [ "$1" != Z ] && others=1 && break; done; [ -z "$others" ] && break; sleep 1; done; fi';
+
+/**
  * Runs the command in a child shell, so that an `exit` in it ends only that shell, with its output and errors through
  * `split` into segments of the log: `<id>.log.aaaaaa`, `.aaaaab`, … Old segments can then go whole, by a deletion,
  * without rewriting a file the command still writes to. The command's exit code, and `split`'s, are written once the
@@ -136,7 +143,8 @@ const TURN =
 const WRAPPER =
     "cmd=$PI_POCKET_BACKGROUND_COMMAND; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
     TURN +
-    'bash -c "$cmd" 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"';
+    'bash -c "$cmd" 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"' +
+    HOLD;
 /** How often a watch reads a task's CPU time, at most: a task that used a fifteenth of a core since is at work. */
 const CPU_LOOK_MS = 15_000;
 const CPU_SHARE = 1 / 15;
