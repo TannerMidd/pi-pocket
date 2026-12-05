@@ -627,12 +627,79 @@ test("async session readers report a module error without hiding the list", real
     }
 });
 
+test("chips wrap onto more lines, and the row's button takes them all in", real, async () => {
+    // Ten chips, the most a module shows, and one too wide for a line, which its "…" cuts.
+    await inPage(
+        `globalThis.labelsChips.update({ chips: () => ["W".repeat(40), ...Array.from({ length: 9 }, (_, i) => ({ label: "chip-" + i }))].map((chip) => typeof chip === "string" ? { label: chip } : chip) }); return "null"`,
+    );
+    await until(async () => (await chipsOf(first)).length === 10, "ten chips");
+    const shown = await inPage<{
+        lines: number;
+        inside: boolean;
+        covered: boolean;
+        cut: boolean;
+        title: number;
+        one: number;
+    }>(
+        `const row = document.querySelector('.sidebar .session-row[data-id="${first}"]');
+        const box = row.getBoundingClientRect();
+        const button = row.querySelector(".session").getBoundingClientRect();
+        const chips = [...row.querySelectorAll(".session-chip")];
+        const rects = chips.map((chip) => chip.getBoundingClientRect());
+        return JSON.stringify({
+            lines: new Set(rects.map((rect) => Math.round(rect.top))).size,
+            inside: rects.every((rect) => rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom),
+            covered: rects.every((rect) => rect.top >= button.top && rect.bottom <= button.bottom),
+            cut: chips[0].scrollWidth > chips[0].clientWidth,
+            title: row.querySelector(".session-title").getBoundingClientRect().bottom,
+            one: rects[0].top,
+        })`,
+    );
+
+    assert.ok(shown.lines >= 2, "the chips wrap");
+    assert.equal(shown.inside, true, "the row shows every chip whole");
+    assert.equal(shown.covered, true, "the button's fill and click take the chips' lines");
+    assert.equal(shown.cut, true, "a chip wider than its line is cut with an ellipsis");
+    assert.ok(shown.one >= shown.title - 4, "the chips start under the title");
+    // A click beside the chips, on the last line, opens the session, as the row does.
+    const beside = await inPage<{ x: number; y: number; on: boolean }>(
+        `const row = document.querySelector('.sidebar .session-row[data-id="${first}"]');
+        const last = [...row.querySelectorAll(".session-chip")].at(-1).getBoundingClientRect();
+        const x = row.getBoundingClientRect().right - 14;
+        const y = last.top + last.height / 2;
+        return JSON.stringify({ x, y, on: document.elementFromPoint(x, y)?.closest(".session") === row.querySelector(".session") })`,
+    );
+
+    assert.equal(beside.on, true, "the button is beside the chips");
+    await page.click({ x: beside.x, y: beside.y });
+    await until(
+        async () =>
+            (await inPage<string>(`return JSON.stringify(location.pathname)`)) === `/s/${first}`,
+        "the session open",
+    );
+    // The page loads again, and the module with it: its first chips.
+    await page.navigate(`${base}/`);
+    await until(async () => (await chipsOf(first)).join() === `id${first}`, "the list again");
+});
+
 test("chips past the limit show as a +N chip that names them", real, async () => {
     await inPage(
-        `globalThis.labelsChips.update({ chips: () => Array.from({ length: 8 }, (_, i) => ({ label: "t" + i })) }); return "null"`,
+        `globalThis.labelsChips.update({ chips: () => Array.from({ length: 12 }, (_, i) => ({ label: "t" + i })) }); return "null"`,
     );
-    await until(async () => (await chipsOf(first)).length === 7, "six chips and a count");
-    assert.deepEqual(await chipsOf(first), ["t0", "t1", "t2", "t3", "t4", "t5", "+2"]);
+    await until(async () => (await chipsOf(first)).length === 11, "ten chips and a count");
+    assert.deepEqual(await chipsOf(first), [
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "t6",
+        "t7",
+        "t8",
+        "t9",
+        "+2",
+    ]);
     const more = await inPage<{
         title: string;
         pointerEvents: string;
@@ -650,7 +717,7 @@ test("chips past the limit show as a +N chip that names them", real, async () =>
         })`,
     );
 
-    assert.equal(more.title, "t6, t7");
+    assert.equal(more.title, "t10, t11");
     assert.equal(more.pointerEvents, "auto");
     assert.equal(more.userSelect, "none");
     assert.equal(more.fits, true);
@@ -661,7 +728,7 @@ test("chips past the limit show as a +N chip that names them", real, async () =>
                 await inPage<string>(
                     `return JSON.stringify(document.querySelector(".notice")?.textContent ?? "")`,
                 )
-            ).includes("t6, t7"),
+            ).includes("t10, t11"),
         "tapping +N shows the hidden chip names",
     );
     await inPage(
@@ -721,3 +788,92 @@ test(
         await inPage(`sessionStorage.removeItem("pocket.session-tags.filter"); return "null"`);
     },
 );
+
+test(
+    "Session tags: ten tags all show on the row, and the open session's top bar edits them",
+    real,
+    async () => {
+        // With the one it has, ten: the most a session can have.
+        const names = Array.from({ length: 9 }, (_, i) => `tag-${i}`);
+        const tagged = await inPage<number>(`
+        const answer = await fetch("/api/x/session-tags/tags", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-pocket": "1" },
+            body: JSON.stringify({ ids: [${first}], add: ${JSON.stringify(names)} }),
+        });
+        return JSON.stringify(answer.status);
+    `);
+
+        assert.equal(tagged, 200);
+        // The page again, without the filter the test before turned on.
+        await page.navigate(`${base}/s/${first}`);
+        await until(async () => (await chipsOf(first)).length === 10, "every tag on its row");
+        assert.deepEqual(await chipsOf(first), ["review", ...names].sort());
+
+        const button = '.topbar [aria-label="Edit tags"]';
+
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('${button}') !== null)`,
+                ),
+            "the top bar's Edit tags",
+        );
+        await page.click({ selector: button });
+        await until(
+            async () =>
+                (
+                    await inPage<string[]>(
+                        `return JSON.stringify([...document.querySelectorAll(".sheet-host:not(.leaving) .tags-chip > span:first-child")].map((each) => each.textContent.trim()))`,
+                    )
+                ).length === 10,
+            "the open session's tags in the sheet",
+        );
+    },
+);
+
+test("Session tags: a viewer sees the tags, and no Edit tags in the top bar", real, async () => {
+    const { token } = app.config.addUser("Vee", "viewer");
+    // A browser of their own: this one is signed in as the owner.
+    const theirs = new Browsers({
+        dataDir: mkdtempSync(join(root, "session-list-viewer-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+    const viewer = await theirs.open(1);
+    const read = async <T>(script: string) => JSON.parse(await viewer.evaluate(script)) as T;
+
+    try {
+        await viewer.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+        await viewer.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
+        await viewer.navigate(`${base}/s/${first}`);
+        await until(
+            async () =>
+                (await read<number>(
+                    `return JSON.stringify(document.querySelectorAll('.sidebar .session-row[data-id="${first}"] .session-chip').length)`,
+                )) === 10,
+            "the tags on the row, as a viewer",
+        );
+        assert.equal(
+            await read<string>(
+                `return JSON.stringify((await import("/store.js")).store.state.me?.role)`,
+            ),
+            "viewer",
+        );
+        // The module is in and has drawn (its filter is beside the search), the top bar is there, and it has no Edit tags.
+        assert.equal(
+            await read<boolean>(
+                `return JSON.stringify(document.querySelector('.sidebar [data-part="session-filter"]') !== null && document.querySelector(".topbar") !== null)`,
+            ),
+            true,
+        );
+        assert.equal(
+            await read<boolean>(
+                `return JSON.stringify(document.querySelector('.topbar [aria-label="Edit tags"]') !== null)`,
+            ),
+            false,
+        );
+    } finally {
+        await theirs.closeAll({ final: true });
+    }
+});
