@@ -394,6 +394,12 @@ test(
         // What waits first; then the newest at work.
         assert.deepEqual(bar.rows, ["subagent:checker", "subagent:runner", "session:Build it"]);
         assert.equal(bar.finished, "Finished: 1 done");
+        // Expanding Finished must render FinishedRow cleanly without ReferenceError.
+        await click(".team-finished .team-link");
+        await see(
+            `return JSON.stringify(document.querySelector(".team-fin-row .team-fin-name")?.textContent?.trim() === "quick")`,
+            "finished row rendered",
+        );
         // A subagent's row shows the call that Allow answers: the session list's, when it is that subagent's.
         assert.equal(await text(".team-row.waiting .team-ask code"), "bash npm publish --tag next");
         assert.deepEqual(

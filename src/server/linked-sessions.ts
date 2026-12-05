@@ -1028,7 +1028,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             label,
             worktreeNote,
         );
-        this.#owed.delete(owed);
+
+        if (this.#owed.delete(owed)) {
+            app.scheduleRoom?.(lead);
+        }
     }
 
     /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
@@ -1071,7 +1074,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const key = `${String(id)}:${callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`)}`;
 
-        if (!this.#owed.has(key)) {
+        const had = this.#owed.has(key);
+
+        if (!had) {
             this.#app.notice(
                 "info",
                 `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`,
@@ -1080,6 +1085,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         this.#owed.set(key, { id, lead, end });
+
+        if (!had) {
+            this.#app.scheduleRoom?.(lead);
+        }
     }
 
     /**

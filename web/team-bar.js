@@ -709,7 +709,7 @@ function FinishedRow({ item }) {
         <span class=${`team-fin-name ${item.kind === "subagent" ? "mono" : ""}`}>
             ${item.title}${who}
         </span>
-        <span class="team-fin-when">${whenOf(item)}</span>
+        <span class="team-fin-when"><${WhenOf} item=${item} /></span>
     </button>`;
 }
 
@@ -789,6 +789,69 @@ function Held({ why }) {
     </div>`;
 }
 
+/** Leaf summary button: refreshes its accessible elapsed label every 15s without re-rendering any rows. */
+function BarSummary({
+    rows,
+    kindOf,
+    summary,
+    waiting,
+    named,
+    namedWords,
+    oldest,
+    hasOldest,
+    teamSpend,
+    open,
+    conversationId,
+}) {
+    const [, tick] = useState(0);
+
+    useEffect(() => {
+        if (!hasOldest) {
+            return;
+        }
+
+        const timer = setInterval(() => tick((n) => n + 1), 15_000);
+
+        return () => clearInterval(timer);
+    }, [hasOldest, oldest]);
+
+    const time = hasOldest ? brief(oldest) : undefined;
+    const label = `Work: ${summary || "reports wait"}${time ? `, at work ${time}` : ""}${namedWords && !open ? `. ${namedWords}` : ""}`;
+
+    return html`<button
+        class="agents-summary"
+        aria-label=${label}
+        aria-expanded=${open}
+        onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
+    >
+        <span class="agents-dots" aria-hidden="true">
+            ${rows.slice(0, 6).map(
+                (row) =>
+                    html`<span
+                            class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
+                        ></span>`,
+            )}
+            ${rows.length > 6 && html`<span class="agents-more">+${rows.length - 6}</span>`}
+        </span>
+        <span class=${`agents-count ${waiting ? "waiting" : ""}`}>
+            ${summary || "Reports wait"}
+        </span>
+        ${
+            named &&
+            !open &&
+            html`<span
+                class=${`agents-lead ${named.state === "waiting" ? "waiting" : ""}`}
+                data-peek=${named.id}
+            >
+                ${namedWords}
+            </span>`
+        }
+        ${teamSpend >= 0.01 && html`<span class="team-spend">${formatSpend(teamSpend)}</span>`}
+        ${hasOldest && html`<span class="team-time"><${Elapsed} since=${oldest} /></span>`}
+        <span class="agents-chevron"><${Icon} name="chevron" size=${14} /></span>
+    </button>`;
+}
+
 /** The bar, while it shows: watches its rows for peeks; leaf components tick their own elapsed clocks. */
 function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const box = useRef(null);
@@ -812,7 +875,6 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const named = rows.find((row) => row.state === "waiting") ?? stepped[0] ?? newestFirst[0];
     const oldest = Math.min(...working.map((row) => row.started).filter((at) => at !== undefined));
     const hasOldest = Number.isFinite(oldest);
-    const time = hasOldest ? brief(oldest) : undefined;
     const conversationId = store.state.conversationId;
     const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 
@@ -829,7 +891,6 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
                 : (named.step?.text ??
                   (named.kind === "session" ? doing(named.session) : nowDoing(named.agent)))
         }`;
-    const label = `Work: ${summary || "reports wait"}${time ? `, at work ${time}` : ""}${namedWords && !open ? `. ${namedWords}` : ""}`;
 
     return html`<div
         class=${`agents-bar team-bar ${open ? "open" : ""} ${live.length > 0 ? "busy" : ""} ${waiting ? "waiting" : ""}`}
@@ -837,38 +898,19 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
         ref=${box}
     >
         <div class="agents-top">
-            <button
-                class="agents-summary"
-                aria-label=${label}
-                aria-expanded=${open}
-                onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
-            >
-                <span class="agents-dots" aria-hidden="true">
-                    ${rows.slice(0, 6).map(
-                        (row) =>
-                            html`<span
-                                    class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
-                                ></span>`,
-                    )}
-                    ${rows.length > 6 && html`<span class="agents-more">+${rows.length - 6}</span>`}
-                </span>
-                <span class=${`agents-count ${waiting ? "waiting" : ""}`}>
-                    ${summary || "Reports wait"}
-                </span>
-                ${
-                    named &&
-                    !open &&
-                    html`<span
-                        class=${`agents-lead ${named.state === "waiting" ? "waiting" : ""}`}
-                        data-peek=${named.id}
-                    >
-                        ${namedWords}
-                    </span>`
-                }
-                ${teamSpend >= 0.01 && html`<span class="team-spend">${formatSpend(teamSpend)}</span>`}
-                ${hasOldest && html`<span class="team-time"><${Elapsed} since=${oldest} /></span>`}
-                <span class="agents-chevron"><${Icon} name="chevron" size=${14} /></span>
-            </button>
+            <${BarSummary}
+                rows=${rows}
+                kindOf=${kindOf}
+                summary=${summary}
+                waiting=${waiting}
+                named=${named}
+                namedWords=${namedWords}
+                oldest=${oldest}
+                hasOldest=${hasOldest}
+                teamSpend=${teamSpend}
+                open=${open}
+                conversationId=${conversationId}
+            />
         </div>
         ${held && html`<${Held} why=${held} />`}
         ${

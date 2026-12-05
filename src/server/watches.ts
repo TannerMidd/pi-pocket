@@ -500,6 +500,18 @@ export class Watches {
                         current.repo === repo &&
                         current.number === number))
             ) {
+                if (
+                    request.once === true &&
+                    current.status === "watching" &&
+                    current.max !== 1 &&
+                    (request.key === undefined || current.key !== request.key)
+                ) {
+                    throw new HttpError(
+                        409,
+                        `This session already watches PR #${current.number}: stop it before starting a one-shot watch.`,
+                    );
+                }
+
                 return JSON.parse(JSON.stringify(current)) as PrWatch;
             }
 
@@ -1117,7 +1129,9 @@ export function endedText(watch: PrWatch): string {
         case "closed":
             return "until it was closed";
         case "gave-up":
-            return `until there was more to tell than its ${watch.max} messages`;
+            return watch.max === 1 && watch.note !== undefined
+                ? watch.note
+                : `until there was more to tell than its ${watch.max} messages`;
         case "expired":
             return "for two weeks with nothing new, then stopped";
         case "failed":

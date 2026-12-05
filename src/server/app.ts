@@ -3854,6 +3854,24 @@ export class PocketApp {
         return text;
     }
 
+    /** Schedule a debounced session-list broadcast (e.g. when a heavy job changes queued status). */
+    scheduleSessions(): void {
+        this.#scheduleSessions();
+    }
+
+    /** Schedule a room update for `id` when open (e.g. when linked-session reports become held or clear). */
+    scheduleRoom(id: ConversationId): void {
+        void this.#rooms.get(id)?.then(
+            (room) => room.schedule(),
+            () => {},
+        );
+    }
+
+    /** Whether `id` currently has any live background task tracked in memory. */
+    hasRunningBackground(id: ConversationId): boolean {
+        return (this.#background.get(id) ?? 0) > 0;
+    }
+
     /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
     setStep(id: ConversationId, step: SessionMeta["step"]): void {
         if (step === undefined) {
@@ -3885,6 +3903,7 @@ export class PocketApp {
         const people = new Map<string, Map<string, string>>();
         const subagents = this.#subagentsBySession();
         const asks = this.#oldestAsks();
+        const spentBySession = this.spend.spentBySession();
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -3927,7 +3946,7 @@ export class PocketApp {
                     background !== undefined && background > 0
                         ? this.background.queuedCount(Number(id) as unknown as ConversationId)
                         : 0;
-                const spent = this.spend.sessionCost(Number(id) as unknown as ConversationId);
+                const spent = spentBySession.get(Number(id) as unknown as ConversationId) ?? 0;
                 const failure = this.#failed.get(Number(id) as unknown as ConversationId);
                 const failedAgents = failedSubagents(subagents.get(id) ?? []);
                 const ask = asks.get(id);
