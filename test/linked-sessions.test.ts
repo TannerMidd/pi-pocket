@@ -1418,6 +1418,12 @@ test("a session's step is one line of 80 characters at most, with minutes left a
     }
 
     await assert.rejects(app.linkedSessions.step(id, { text: " \n " }), { status: 400 });
+    // Invisible characters go, and a cut never splits a character in two.
+    await app.linkedSessions.step(id, { text: `a \u200b b ${"😀".repeat(100)}` });
+    const cut = app.sessions().find((each) => each.id === Number(id))!.step!.text;
+
+    assert.equal(cut, `a b ${"😀".repeat(76)}`);
+    assert.equal(Array.from(cut).length, 80);
 });
 
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {

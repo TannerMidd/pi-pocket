@@ -1297,12 +1297,18 @@ export class LinkedSessions implements LinkedSessionsApi {
      */
     async step(source: ConversationId, request: { text: string; eta?: number }): Promise<void> {
         const app = this.#app;
-        const text = String((request as { text?: unknown } | undefined)?.text ?? "")
+        // A session where Pi works for someone who may still steer it, as for every other call here.
+        const given = request as { text?: unknown; eta?: unknown } | undefined;
+        const line = String(given?.text ?? "")
             .replace(/\s+/g, " ")
             .replace(INVISIBLE, "")
-            .trim()
-            .slice(0, MAX_STEP);
-        const eta = request.eta;
+            .replace(/ {2,}/g, " ")
+            .trim();
+        // Cut by characters, not UTF-16 units: no half of a pair is stored.
+        const text = Array.from(line).slice(0, MAX_STEP).join("").trim();
+        const eta = given?.eta;
+
+        this.#person(source);
 
         if (text === "") {
             throw new HttpError(400, "A step needs one line of text.");
