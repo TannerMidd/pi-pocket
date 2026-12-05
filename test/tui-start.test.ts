@@ -36,7 +36,7 @@ function makeRichSessions(now: number): SessionSummary[] {
         {
             id: 101,
             title: "Wait Older",
-            cwd: "/mnt/games/Development/pi-pocket",
+            cwd: "/srv/code/Development/pi-pocket",
             createdAt: now - 600_000,
             updatedAt: now - 120_000,
             waiting: true,
@@ -44,14 +44,14 @@ function makeRichSessions(now: number): SessionSummary[] {
         {
             id: 102,
             title: "Wait Newest",
-            cwd: "/mnt/games/Development/pi-pocket",
+            cwd: "/srv/code/Development/pi-pocket",
             createdAt: now - 600_000,
             updatedAt: now - 10_000,
             waiting: true,
             worktree: {
-                path: "/mnt/games/Development/pi-pocket/tools/worktrees/pocket-tui",
+                path: "/srv/code/Development/pi-pocket/tools/worktrees/pocket-tui",
                 branch: "feat/rex-tui",
-                source: "/mnt/games/Development/pi-pocket",
+                source: "/srv/code/Development/pi-pocket",
             },
             approval: {
                 id: "a1",
@@ -494,7 +494,7 @@ test("start screen handles 400 sessions (9 rows + total count), widths 40..200, 
     const fourHundred: SessionSummary[] = Array.from({ length: 400 }, (_, i) => ({
         id: 500 - i,
         title: i === 0 ? "Urgent Deploy" : `Session #${500 - i}`,
-        cwd: "/mnt/games/Development/pi-pocket",
+        cwd: "/srv/code/Development/pi-pocket",
         createdAt: now - 10_000_000,
         updatedAt: now - i * 1000,
         ...(i === 0 ? { waiting: true } : {}),
@@ -537,7 +537,7 @@ test("start screen handles 400 sessions (9 rows + total count), widths 40..200, 
                 title:
                     "\x1b[31m\x1b]8;;javascript:alert(1)\x07\x1b[2J\u202e日本語🚀" +
                     "長いタイトル".repeat(15),
-                cwd: "/mnt/games/Development/\x1b[32m日本語プロジェクト\x1b[0m/pi-pocket",
+                cwd: "/srv/code/Development/\x1b[32m日本語プロジェクト\x1b[0m/pi-pocket",
                 createdAt: now - 10_000,
                 updatedAt: now - 1000,
                 waiting: true,
@@ -556,11 +556,11 @@ test("start screen handles 400 sessions (9 rows + total count), widths 40..200, 
 
     // shortenPathTail keeps trailing path segments and uses `~` for home.
     assert.equal(
-        shortenPathTail("/mnt/games/Development/pi-pocket", 26, "/home/tanner"),
+        shortenPathTail("/srv/code/Development/pi-pocket", 26, "/home/owner"),
         "…/Development/pi-pocket",
     );
     assert.equal(
-        shortenPathTail("/home/tanner/work/org/Development/pi-pocket", 28, "/home/tanner"),
+        shortenPathTail("/home/owner/work/org/Development/pi-pocket", 28, "/home/owner"),
         "~/…/Development/pi-pocket",
     );
 
