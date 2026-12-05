@@ -299,3 +299,94 @@ test("parallel worktree creation serializes per repo without index.lock races, h
 
     await Promise.all(made.map((entry) => discardWorktree(entry.worktree)));
 });
+
+test("worktree singleflight snapshots stay fresh across waves, interleave safely with discard, and verify multi-commit and subdir merges", async () => {
+    const waveRepo = join(root, "wave-repo");
+    const subDir = join(waveRepo, "sub");
+    const outDir = join(root, "wave-worktrees");
+
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(waveRepo, "tracked.txt"), "v1\n");
+    writeFileSync(join(subDir, "nested.txt"), "nested-v1\n");
+    execFileSync("git", ["init", "-q"], { cwd: waveRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: waveRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: waveRepo });
+    execFileSync("git", ["add", "."], { cwd: waveRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: waveRepo });
+
+    // Wave 1: dirty tracked change + untracked file are copied into all concurrent worktrees.
+    writeFileSync(join(waveRepo, "tracked.txt"), "v1-dirty\n");
+    writeFileSync(join(waveRepo, "untracked.txt"), "fresh-file\n");
+
+    const wave1 = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => createWorktree(subDir, outDir, `w1-${String(i)}`)),
+    );
+
+    assert.equal(wave1.length, 10);
+
+    for (const entry of wave1) {
+        assert.equal(readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8"), "v1-dirty\n");
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8"),
+            "fresh-file\n",
+        );
+        assert.equal(entry.cwd, join(entry.worktree.path, "sub"));
+    }
+
+    // Wave 2 after Wave 1 settles: modifying the source repo must NOT see a stale Wave 1 snapshot,
+    // and discarding Wave 1 concurrently with creating Wave 2 must not race.
+    writeFileSync(join(waveRepo, "tracked.txt"), "v2-dirty\n");
+    writeFileSync(join(waveRepo, "untracked.txt"), "updated-file\n");
+
+    const [wave2] = await Promise.all([
+        Promise.all(
+            Array.from({ length: 4 }, (_, i) => createWorktree(subDir, outDir, `w2-${String(i)}`)),
+        ),
+        Promise.all(wave1.slice(2).map((entry) => discardWorktree(entry.worktree))),
+    ]);
+
+    for (const entry of wave2) {
+        assert.equal(readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8"), "v2-dirty\n");
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8"),
+            "updated-file\n",
+        );
+    }
+
+    // Multi-commit linear chain from a subdirectory worktree hits the clean fast-forward merge path.
+    const multi = wave1[0]!;
+
+    writeFileSync(join(multi.worktree.path, "step1.txt"), "one\n");
+    execFileSync("git", ["add", "step1.txt"], { cwd: multi.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "commit 1"], { cwd: multi.worktree.path });
+    writeFileSync(join(multi.worktree.path, "step2.txt"), "two\n");
+    execFileSync("git", ["add", "step2.txt"], { cwd: multi.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "commit 2"], { cwd: multi.worktree.path });
+
+    const multiFacts = await worktreeReportFacts(multi.worktree);
+
+    assert.deepEqual(multiFacts?.files.sort(), ["step1.txt", "step2.txt"]);
+    assert.equal(multiFacts?.mergeNote, "Clean merge.");
+
+    // Source advances on a conflicting file while worktree was created from `subDir`: conflict is still detected.
+    writeFileSync(join(waveRepo, "tracked.txt"), "source-conflict\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: waveRepo });
+    execFileSync("git", ["commit", "-q", "-m", "source move"], { cwd: waveRepo });
+
+    const conflictTree = wave1[1]!;
+
+    writeFileSync(join(conflictTree.worktree.path, "tracked.txt"), "worker-conflict\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: conflictTree.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "worker move"], { cwd: conflictTree.worktree.path });
+
+    const conflictFacts = await worktreeReportFacts(conflictTree.worktree);
+
+    assert.deepEqual(conflictFacts?.files, ["tracked.txt"]);
+    assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: tracked\.txt/);
+
+    await Promise.all([
+        discardWorktree(multi.worktree),
+        discardWorktree(conflictTree.worktree),
+        ...wave2.map((entry) => discardWorktree(entry.worktree)),
+    ]);
+});

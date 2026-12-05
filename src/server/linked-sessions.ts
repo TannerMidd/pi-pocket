@@ -1027,6 +1027,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
             worktreeNote,
+            { skipExistingCheck: true },
         );
 
         if (this.#owed.delete(owed)) {
@@ -1695,11 +1696,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }
 
-        const session =
+        const created =
             previous?.conversationId === undefined
                 ? await this.#create(source, user, { ...request, title }, token, actor, approved)
-                : (previous.conversationId as unknown as ConversationId);
-        const address = await this.#address(source, Number(session), actor);
+                : {
+                      session: previous.conversationId as unknown as ConversationId,
+                      address: undefined,
+                      replyTo: undefined,
+                      fresh: false,
+                  };
+        const session = created.session;
+        const address = created.address ?? (await this.#address(source, Number(session), actor));
         const worktree = app.sessionMeta(session)?.worktree;
 
         await this.#deliver(
@@ -1717,6 +1724,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             worktree === undefined
                 ? undefined
                 : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
+            created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
         );
         actor?.current();
 
@@ -1840,7 +1848,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         return { spec, model, thinking };
     }
 
-    /** Make the linked session and the call's record, in one commit. */
+    /** Make the linked session, peer addresses, and the call's record, in one commit. */
     async #create(
         source: ConversationId,
         user: User,
@@ -1848,7 +1856,12 @@ export class LinkedSessions implements LinkedSessionsApi {
         token: string,
         actor?: RequestActor,
         approved?: StartSettings,
-    ): Promise<ConversationId> {
+    ): Promise<{
+        session: ConversationId;
+        address?: string;
+        replyTo?: string;
+        fresh: boolean;
+    }> {
         const app = this.#app;
 
         if (app.closing) {
@@ -1946,7 +1959,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                                 throw new Made(receipt.conversationId as unknown as ConversationId);
                             }
 
-                            return receipt.conversationId as unknown as ConversationId;
+                            return {
+                                session: receipt.conversationId as unknown as ConversationId,
+                                fresh: false,
+                            };
                         }
 
                         const sessions = await tx.doc(SessionsDoc);
@@ -1971,6 +1987,22 @@ export class LinkedSessions implements LinkedSessionsApi {
                         receipt.conversationId = Number(child.id);
                         receipt.by = user.id;
 
+                        // Assign both peer addresses in the same commit to avoid two extra commits per start.
+                        const sourcePeers = await tx.doc(LinkedSessionPeersDoc, source);
+                        let address = Object.entries(sourcePeers.peers).find(
+                            ([, peerId]) => peerId === Number(child.id),
+                        )?.[0];
+
+                        if (address === undefined) {
+                            address = `session-${randomUUID()}`;
+                            sourcePeers.peers[address] = Number(child.id);
+                        }
+
+                        const childPeers = await tx.doc(LinkedSessionPeersDoc, child.id);
+                        const replyTo = `session-${randomUUID()}`;
+
+                        childPeers.peers[replyTo] = Number(source);
+
                         if (actor !== undefined) {
                             await this.#authorize(tx, source, actor);
                             actor.checkSource(await tx.doc(AgentDoc, source));
@@ -1983,12 +2015,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                             }
                         }
 
-                        return child.id;
+                        return { session: child.id, address, replyTo, fresh: true };
                     }, actor?.context ?? context),
             );
         } catch (error) {
             if (error instanceof Made) {
-                return error.session;
+                return { session: error.session, fresh: false };
             }
 
             throw error;
@@ -2557,6 +2589,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         ended?: "done" | "failed" | { stopped: string },
         outcomeLabel?: string,
         note?: string,
+        fast?: { skipExistingCheck?: boolean; replyTo?: string },
     ): Promise<void> {
         const app = this.#app;
 
@@ -2564,16 +2597,18 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         app.requireSee(user, target);
 
-        const requestId = requestFor(user.id, token);
-        const existing = await app.harness.commit(
-            (tx) => tx.submissionByRequest(target, requestId),
-            actor?.context ?? context,
-        );
+        if (fast?.skipExistingCheck !== true) {
+            const requestId = requestFor(user.id, token);
+            const existing = await app.harness.commit(
+                (tx) => tx.submissionByRequest(target, requestId),
+                actor?.context ?? context,
+            );
 
-        actor?.current();
+            actor?.current();
 
-        if (existing !== undefined) {
-            return;
+            if (existing !== undefined) {
+                return;
+            }
         }
 
         // A run-end report is the source's output, not its work: only the target's checks apply, so a worker in plan
@@ -2594,7 +2629,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         await record?.();
         // The target's own address for the source: it learns no session id.
-        const replyTo = await this.#address(target, Number(source), actor);
+        const replyTo = fast?.replyTo ?? (await this.#address(target, Number(source), actor));
         // Words before the fence, so a message that starts with / is text, never a command or a prompt template.
         // The fence is what the transcript shows; the words before it tell Pi how to read it.
         // Only the session that started the target hears its end of run (`watch`): a message from it needs no reply.

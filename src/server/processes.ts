@@ -125,6 +125,8 @@ interface ProcTable {
     zombiesOnly?(task: TaskRef): boolean;
     /** `guess`: the answer while the environment is not read yet (macOS). */
     marked(pid: number, marker: string, guess?: boolean): boolean;
+    /** Optional fast path when a `Proc` record (with `ppid` and `start`) is already known from `list()`. */
+    markedProc?(proc: Proc, marker: string): boolean;
     /** False when the reads since `begin` missed nothing. */
     fill(): Promise<boolean>;
     known(): boolean;
@@ -165,11 +167,13 @@ export class LinuxTable implements ProcTable {
     readonly boot: string | undefined;
     readonly #proc: string;
     readonly #now: () => number;
+    readonly #selfStart: number | undefined;
     #zombieBackoff = new Map<number, number>();
 
     constructor(proc = "/proc", now = () => performance.now()) {
         this.#proc = proc;
         this.#now = now;
+        this.#selfStart = proc === "/proc" ? this.stat(process.pid)?.start : undefined;
 
         try {
             this.boot = readFileSync(`${proc}/sys/kernel/random/boot_id`, "utf8").trim();
@@ -179,6 +183,11 @@ export class LinuxTable implements ProcTable {
     }
 
     #scan: { at: number; all: Proc[] } | undefined;
+    /**
+     * Real Linux `/proc` cache of PIDs confirmed to carry no `PI_POCKET_BACKGROUND=` marker, keyed by `pid -> start`.
+     * Existing non-background processes never gain a background task marker without a new PID/start.
+     */
+    #unmarked = new Map<number, number>();
 
     unsupported(): string | undefined {
         return existsSync(`${this.#proc}/self/stat`)
@@ -247,6 +256,16 @@ export class LinuxTable implements ProcTable {
         }
 
         this.#scan = { at: now, all };
+
+        if (this.#unmarked.size > 0) {
+            const livePids = new Set(all.map((each) => each.pid));
+
+            for (const pid of this.#unmarked.keys()) {
+                if (!livePids.has(pid)) {
+                    this.#unmarked.delete(pid);
+                }
+            }
+        }
 
         return all;
     }
@@ -359,10 +378,48 @@ export class LinuxTable implements ProcTable {
 
     marked(pid: number, marker: string): boolean {
         try {
-            return readFileSync(`${this.#proc}/${pid}/environ`, "utf8")
-                .split("\0")
-                .includes(`${BACKGROUND_MARKER}=${marker}`);
+            const text = readFileSync(`${this.#proc}/${pid}/environ`, "utf8");
+            const needle = `${BACKGROUND_MARKER}=${marker}`;
+
+            return hasEnvironEntry(text, needle);
         } catch {
+            return false;
+        }
+    }
+
+    markedProc(proc: Proc, marker: string): boolean {
+        // Kernel threads (kthreadd pid 2 and its children) have no userland environ.
+        if (proc.pid === 2 || proc.ppid === 2) {
+            return false;
+        }
+
+        // Only cache processes that started strictly before this server process: they cannot be mid-fork/exec of a new
+        // child, and any background job from before a restart already carries its marker in environ.
+        const cacheable =
+            this.#selfStart !== undefined &&
+            proc.start < this.#selfStart &&
+            proc.ppid !== process.pid;
+
+        if (cacheable && this.#unmarked.get(proc.pid) === proc.start) {
+            return false;
+        }
+
+        try {
+            const text = readFileSync(`${this.#proc}/${proc.pid}/environ`, "utf8");
+
+            if (cacheable && text.length > 0 && !text.includes(`${BACKGROUND_MARKER}=`)) {
+                this.#unmarked.set(proc.pid, proc.start);
+
+                return false;
+            }
+
+            return hasEnvironEntry(text, `${BACKGROUND_MARKER}=${marker}`);
+        } catch (error) {
+            // Different-UID processes (EACCES) can never be our spawned background tasks.
+            if (cacheable && (error as NodeJS.ErrnoException)?.code === "EACCES") {
+                this.#unmarked.set(proc.pid, proc.start);
+            }
+
             return false;
         }
     }
@@ -730,8 +787,35 @@ function groupMembers(
     return undefined;
 }
 
+function hasEnvironEntry(text: string, needle: string): boolean {
+    let at = text.indexOf(needle);
+
+    while (at >= 0) {
+        const after = at + needle.length;
+
+        if (
+            (at === 0 || text.charCodeAt(at - 1) === 0) &&
+            (after === text.length || text.charCodeAt(after) === 0)
+        ) {
+            return true;
+        }
+
+        at = text.indexOf(needle, at + 1);
+    }
+
+    return false;
+}
+
 function markedProcesses(table: ProcTable, marker: string): Proc[] {
-    return table.list(true).filter((each) => !gone(each) && table.marked(each.pid, marker));
+    return table
+        .list(true)
+        .filter(
+            (each) =>
+                !gone(each) &&
+                (table.markedProc !== undefined
+                    ? table.markedProc(each, marker)
+                    : table.marked(each.pid, marker)),
+        );
 }
 
 export class PosixProcesses implements TaskProcesses {

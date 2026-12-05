@@ -319,6 +319,7 @@ function stallWatchFor(
     verdictDetailOf: VerdictDetailOf,
     classifierChosen: () => boolean,
     activeLoopChecksEnabled: () => boolean,
+    onEnded?: (lead: ConversationId) => void,
 ) {
     return defineTask<null, StallState, null>({
         name: "pocket.linked-stall-watch",
@@ -516,6 +517,7 @@ function stallWatchFor(
 
                     if (emptySince !== undefined && at - emptySince >= EMPTY_MS) {
                         delete state.watch;
+                        onEnded?.(lead);
 
                         return {
                             status: "terminal",
@@ -779,6 +781,25 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
     const verdictOf: VerdictOf = async (state) => (await verdictDetailOf(state))?.verdict;
 
+    const liveWatches = new Set<number>();
+
+    type WatchWaiter = {
+        api: { commit: <T>(change: (tx: Tx) => Promise<T>, context: Context) => Promise<T> };
+        context: Context;
+        to?: string;
+        at: number;
+        resolve: () => void;
+        reject: (error: unknown) => void;
+    };
+    const pendingWatches = new Map<
+        number,
+        {
+            lead: ConversationId;
+            flushing: boolean;
+            waiters: WatchWaiter[];
+        }
+    >();
+
     const StallWatch = stallWatchFor(
         host,
         linked,
@@ -790,31 +811,137 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         verdictDetailOf,
         () => classifierFor(host, web?.setting("classifyModel")) !== undefined,
         () => web?.setting("activeLoopChecks") === true,
+        (lead) => {
+            liveWatches.delete(Number(lead));
+        },
     );
 
+    const flushWatch = (leadKey: number) => {
+        const entry = pendingWatches.get(leadKey);
+
+        if (entry === undefined || entry.flushing) {
+            return;
+        }
+
+        entry.flushing = true;
+
+        void (async () => {
+            try {
+                while (entry.waiters.length > 0) {
+                    const batch = entry.waiters.splice(0);
+                    const active = batch.filter((waiter) => !waiter.context.abortSignal?.aborted);
+
+                    for (const waiter of batch) {
+                        if (waiter.context.abortSignal?.aborted) {
+                            waiter.reject(
+                                waiter.context.abortSignal.reason ?? new Error("Aborted"),
+                            );
+                        }
+                    }
+
+                    if (active.length === 0) {
+                        continue;
+                    }
+
+                    const runner = active[0]!;
+                    const sentBatch = new Map<string, number>();
+
+                    for (const waiter of active) {
+                        if (waiter.to !== undefined) {
+                            sentBatch.set(waiter.to, waiter.at);
+                        }
+                    }
+
+                    try {
+                        await runner.api.commit(async (tx) => {
+                            const state = await tx.doc(Stalls, entry.lead);
+                            const task =
+                                state.watch === undefined
+                                    ? undefined
+                                    : await tx.task(state.watch as never);
+                            const live = task !== undefined && task.state.status !== "terminal";
+
+                            if (sentBatch.size > 0) {
+                                const sent = (state.sent ??= {});
+
+                                for (const [addr, at] of sentBatch) {
+                                    sent[addr] = at;
+                                }
+                            }
+
+                            if (!live) {
+                                state.watch = Number(
+                                    await tx.createTask(StallWatch, null, {
+                                        ...BACKGROUND,
+                                        conversationId: entry.lead,
+                                    }),
+                                );
+                            }
+                        }, runner.context);
+                        liveWatches.add(leadKey);
+
+                        for (const waiter of active) {
+                            waiter.resolve();
+                        }
+                    } catch (error) {
+                        // If only the chosen runner was aborted, re-queue the remaining non-aborted waiters.
+                        if (runner.context.abortSignal?.aborted && active.length > 1) {
+                            runner.reject(error);
+                            entry.waiters.unshift(...active.slice(1));
+                        } else {
+                            for (const waiter of active) {
+                                waiter.reject(error);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                entry.flushing = false;
+
+                if (entry.waiters.length === 0) {
+                    pendingWatches.delete(leadKey);
+                } else {
+                    flushWatch(leadKey);
+                }
+            }
+        })();
+    };
+
     /** Start the stall watch of this lead when none runs; a message sent to `to` starts its stops over. */
-    const watching = async (
+    const watching = (
         api: { commit: <T>(change: (tx: Tx) => Promise<T>, context: Context) => Promise<T> },
         lead: ConversationId,
         to: string | undefined,
         context: Context,
-    ) => {
-        await api.commit(async (tx) => {
-            const state = await tx.doc(Stalls, lead);
-            const task =
-                state.watch === undefined ? undefined : await tx.task(state.watch as never);
-            const live = task !== undefined && task.state.status !== "terminal";
+    ): Promise<void> => {
+        const leadKey = Number(lead);
 
-            if (to !== undefined) {
-                (state.sent ??= {})[to] = Date.now();
+        if (to === undefined && liveWatches.has(leadKey)) {
+            return Promise.resolve();
+        }
+
+        return new Promise<void>((resolve, reject) => {
+            let entry = pendingWatches.get(leadKey);
+
+            if (entry === undefined) {
+                entry = {
+                    lead,
+                    flushing: false,
+                    waiters: [],
+                };
+                pendingWatches.set(leadKey, entry);
+                queueMicrotask(() => flushWatch(leadKey));
             }
 
-            if (!live) {
-                state.watch = Number(
-                    await tx.createTask(StallWatch, null, { ...BACKGROUND, conversationId: lead }),
-                );
-            }
-        }, context);
+            entry.waiters.push({
+                api,
+                context,
+                ...(to === undefined ? {} : { to }),
+                at: Date.now(),
+                resolve,
+                reject,
+            });
+        });
     };
 
     // A session it leads that starts a run, whoever woke it (its own subagent's report, a sibling, a person), is
