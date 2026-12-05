@@ -50,8 +50,9 @@ export interface TaskProcesses {
     /** A start a crash cut off. Null means no process; undefined means the backend cannot tell. */
     find(task: TaskRef): Promise<{ pid: number; start?: number } | null | undefined>;
     /**
-     * The CPU time of the task's group in seconds: its processes, and the children they waited for. Undefined where it
-     * cannot be read (only Linux reads it).
+     * The CPU time of the task in seconds: the processes of its group and every process they started, also in a group
+     * of its own (`timeout`, `setsid`), with the children they waited for. Undefined where it cannot be read (only Linux
+     * reads it).
      */
     cpu?(task: TaskRef): Promise<number | undefined>;
     close(): void;
@@ -98,8 +99,15 @@ function spawnDetached(
     return child;
 }
 
-/** `cpu`: user and system time, its own and its waited-for children's, in the table's `ticks`. */
-type Proc = { pid: number; pgid: number; state: string; start: number; cpu?: number };
+/** `cpu`: user and system time, its own and its waited-for children's, in the table's `ticks`. `ppid`: its parent. */
+type Proc = {
+    pid: number;
+    pgid: number;
+    state: string;
+    start: number;
+    cpu?: number;
+    ppid?: number;
+};
 
 const gone = (info: Proc) => info.state === "Z" || info.state === "X";
 
@@ -186,7 +194,7 @@ export class LinuxTable implements ProcTable {
             // After the name, which can hold spaces and parentheses: state (3), ppid (4), pgrp (5), …, starttime (22).
             const rest = text.slice(text.lastIndexOf(")") + 2).split(" ");
 
-            const [state, , pgid, sid] = rest;
+            const [state, ppid, pgid, sid] = rest;
             const threads = rest[17];
             const start = rest[19];
             // utime, stime, cutime, cstime (14 to 17): read apart, so a field that is not a count changes nothing else.
@@ -211,6 +219,7 @@ export class LinuxTable implements ProcTable {
                 threads: Number(threads),
                 start: Number(start),
                 ...(cpu === undefined ? {} : { cpu }),
+                ...(/^\d+$/.test(ppid ?? "") ? { ppid: Number(ppid) } : {}),
             };
         } catch {
             return undefined;
@@ -908,16 +917,39 @@ export class PosixProcesses implements TaskProcesses {
                 return undefined;
             }
 
+            // A fresh scan: a cached one can be older than the last look, and show no growth.
+            const all = this.#table.list(true);
+            const children = new Map<number, Proc[]>();
+
+            for (const each of all) {
+                const siblings = each.ppid === undefined ? undefined : children.get(each.ppid);
+
+                if (siblings !== undefined) {
+                    siblings.push(each);
+                } else if (each.ppid !== undefined) {
+                    children.set(each.ppid, [each]);
+                }
+            }
+
+            // The group, then what its processes started, down the parent links: one walk.
+            const found = all.filter((each) => each.pgid === task.pid);
+            const seen = new Set(found.map((each) => each.pid));
             let used = 0;
 
-            // A fresh scan: a cached one can be older than the last look, and show no growth.
-            for (const each of this.#table.list(true)) {
-                if (each.pgid === task.pid) {
-                    if (each.cpu === undefined) {
-                        return undefined;
-                    }
+            for (let at = 0; at < found.length; at++) {
+                const each = found[at]!;
 
-                    used += each.cpu;
+                if (each.cpu === undefined) {
+                    return undefined;
+                }
+
+                used += each.cpu;
+
+                for (const child of children.get(each.pid) ?? []) {
+                    if (!seen.has(child.pid)) {
+                        seen.add(child.pid);
+                        found.push(child);
+                    }
                 }
             }
 
