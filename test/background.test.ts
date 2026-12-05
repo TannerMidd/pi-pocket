@@ -1855,11 +1855,12 @@ test("a lower count of heavy tasks holds for a task that waits", { skip: turns }
     limits.heavy = 2;
 
     try {
-        const long = await start("exec tail -f /dev/null");
+        // The short one takes the first lock, so the one that waits finds it free while the long one runs.
         const short = await start("sleep 1");
+        const long = await start("exec tail -f /dev/null");
         const waiting = await start("echo waited");
 
-        assert.deepEqual([long.queued, short.queued, waiting.queued], [undefined, undefined, true]);
+        assert.deepEqual([short.queued, long.queued, waiting.queued], [undefined, undefined, true]);
         limits.heavy = 1;
         await until(
             async () => (await items(id)).find((item) => item.id === short.id)?.status === "exited",

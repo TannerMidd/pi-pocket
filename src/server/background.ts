@@ -110,15 +110,20 @@ const WATCH_LINE = 4096;
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
 /**
- * A heavy task's turn: the wrapper takes a free one of `$turns` lock files (`flock`) before its command runs, and holds
- * it on fd 9 until it ends. The kernel frees a lock when its holder dies, so nothing is left to clear after a crash or a
- * stop. While none is free, `<id>.queued` is there, and it tries again each second. It writes its marker in the lock
- * it took, which says whose turn it is. A lock it cannot take for another reason than a holder (no lock file, an old
- * `flock`) lets it run at once rather than wait for good. After each try it reads the owner's count again from
- * `heavy.turns`, so a lower limit holds for the tasks that wait too.
+ * A heavy task's turn: the wrapper takes a free one of the lock files `heavy.<n>.lock` (`flock`) before its command
+ * runs, and holds it on fd 9 until it ends. The kernel frees a lock when its holder dies, so nothing is left to clear
+ * after a crash or a stop. Before each try it reads the owner's count again from `heavy.turns`. With a lock, it counts
+ * the other locks held (a lock that `flock -n` cannot take is held), also those past a count the owner lowered since:
+ * with as many as the count, it gives its lock back. While it waits, `<id>.queued` is there, and it tries again each
+ * second. It writes its marker in the lock it keeps, which says whose turn it is. A lock it cannot take for another
+ * reason than a holder (no lock file, an old `flock`) lets it run at once rather than wait for good.
  */
 const TURN =
-    'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do flock -n -E 75 9; taken=$?; if [ $taken = 0 ]; then printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; [ $taken = 75 ] || break; read -r n < "$turn.turns" && [[ $n =~ ^[1-9][0-9]*$ ]] && turns=$n; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
+    'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do ' +
+    'read -r n < "$turn.turns" && [[ $n =~ ^[1-9][0-9]*$ ]] && turns=$n; flock -n -E 75 9; taken=$?; ' +
+    'if [ $taken = 0 ]; then held=0; for f in "$turn".*.lock; do [ "$f" = "$turn.$i.lock" ] || { flock -n -E 75 8 8>>"$f"; [ $? != 75 ] || held=$((held + 1)); }; done; ' +
+    'if [ $held -ge $turns ]; then exec 9>&-; taken=75; else printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; fi; ' +
+    '[ $taken = 75 ] || break; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
 
 /**
  * Runs the command in a child shell, so that an `exit` in it ends only that shell, with its output and errors through
