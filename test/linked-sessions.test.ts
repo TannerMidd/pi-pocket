@@ -288,6 +288,14 @@ test("a linked session's final answer comes back to the session that started it,
     assert.equal(app.sessionMeta(target)?.linkedFrom?.id, Number(id));
 });
 
+test("a session that another session started is a worker, and the one that started it leads", async () => {
+    const id = await source();
+    const { session: target } = await start(id);
+
+    assert.equal(app.linkedSessions.role(id), "lead");
+    assert.equal(app.linkedSessions.role(target), "worker");
+});
+
 test("only the session that started one hears its answer by itself: a message the other way asks for a reply", async () => {
     const id = await source();
     const { session: target, address } = await start(id);

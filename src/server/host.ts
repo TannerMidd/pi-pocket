@@ -134,6 +134,11 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /**
+     * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
+     * (where `team` is refused), else `lead`. @experimental @since 0.33.0
+     */
+    role?(source: ConversationId): "lead" | "worker" | "isolated";
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /** Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. */

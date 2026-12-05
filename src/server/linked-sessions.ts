@@ -661,6 +661,15 @@ export class LinkedSessions implements LinkedSessionsApi {
         return this.#app.stopToolCall(target as unknown as ConversationId, request.callId);
     }
 
+    /** What `source` is in a team, for its prompt (`LinkedSessionsApi.role`). */
+    role(source: ConversationId): "lead" | "worker" | "isolated" {
+        if (this.#app.isIsolatedConversation(source)) {
+            return "isolated";
+        }
+
+        return this.#app.sessionMeta(source)?.linkedFrom === undefined ? "lead" : "worker";
+    }
+
     /** Only visible sessions connect a family. Names show only when the source's whole audience sees them. */
     async list(source: ConversationId): Promise<LinkedSession[]> {
         const app = this.#app;
