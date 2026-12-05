@@ -360,6 +360,11 @@ test(
             `return JSON.stringify(document.querySelector('[data-part="agy-report"]') !== null)`,
             "the report",
         );
+        // A desktop: a window in the middle of the screen, as much room above it as below, and wider than a plain sheet.
+        await see(
+            `const box = document.querySelector('.sheet:has([data-part="agy-tui"])').getBoundingClientRect(); return JSON.stringify(Math.abs(box.top - (innerHeight - box.bottom)) < 2 && Math.abs(box.left - (innerWidth - box.right)) < 2 && box.width === 1280)`,
+            "the viewer in the middle of a desktop",
+        );
 
         const report = await tui<string>(
             `tui.querySelector('[data-part="agy-report"]').textContent`,
