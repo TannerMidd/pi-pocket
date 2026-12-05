@@ -34,6 +34,38 @@ const wait = async (p: BrowserPage, selector: string) =>
     assert.ok(await p.waitFor({ selector }), selector + " shows");
 const run = async (p: BrowserPage, source: string) => p.evaluate(source);
 
+/** Recent's Linked shortcuts group: the count in its head, and its "+N more" row. */
+const shortcutsGroup = (p: BrowserPage, host: string) =>
+    get<{ count: string; more: string | null; label: string | null } | null>(
+        p,
+        `(() => {
+            const group = [...document.querySelectorAll(${q(host + " .session-group")})].find(
+                (each) => each.querySelector(".group-name")?.textContent.trim() === "Linked shortcuts",
+            );
+            const more = group?.querySelector('[data-family-open="more-shortcuts"]');
+
+            return group && {
+                count: group.querySelector(".group-count").textContent.trim(),
+                more: more?.textContent.trim() ?? null,
+                label: more?.getAttribute("aria-label") ?? null,
+            };
+        })()`,
+    );
+const indexState = (p: BrowserPage) =>
+    get<{ heading: string; filter: string; range: string }>(
+        p,
+        `({
+            heading: document.querySelector(".family-heading").textContent.trim(),
+            filter: document.querySelector(".family-filters select").value,
+            range: document.querySelector(".family-range").textContent.trim(),
+        })`,
+    );
+const focused = (p: BrowserPage, selector: string) =>
+    until(
+        () => get<boolean>(p, `document.activeElement?.matches(${q(selector)}) ?? false`),
+        selector + " focused",
+    );
+
 const enter = async (p: BrowserPage, selector: string) => {
     await wait(p, selector);
     await run(p, "document.querySelector(" + q(selector) + ").focus()");
@@ -161,10 +193,37 @@ for (const mobile of [false, true]) {
 
         await wait(p, toggle);
         assert.equal(
-            await get(p, `document.querySelectorAll(${q(sidebar + " .session-row")}).length`),
+            await get(
+                p,
+                `document.querySelectorAll(${q(sidebar + " .session-row[data-id]")}).length`,
+            ),
             5,
             "two roots, two shortcuts and the open child",
         );
+        // The two other pins are +2 more, in the lead's index filtered to Pinned; Back returns to the row.
+        const moreShortcuts = sidebar + ' [data-family-open="more-shortcuts"]';
+
+        assert.deepEqual(await shortcutsGroup(p, sidebar), {
+            count: "5",
+            more: "+2 more",
+            label: "2 more pinned linked sessions of Atlas proofs",
+        });
+        await enter(p, moreShortcuts);
+        await wait(p, explorer + " .session-row");
+        assert.deepEqual(await indexState(p), {
+            heading: "Atlas proofs",
+            filter: "pinned",
+            range: "1–4 of 4",
+        });
+        await enter(p, '[aria-label="Back from session index"]');
+
+        // A computer puts the caret back in the open session's message box; the drawer gives the row its focus.
+        if (mobile) {
+            await focused(p, moreShortcuts);
+        } else {
+            await wait(p, moreShortcuts);
+        }
+
         await p.press("Tab");
         await run(p, "document.querySelector(" + q(toggle) + ").focus()");
         assert.equal(
@@ -573,5 +632,113 @@ test(
             async () => !(await get<boolean>(p, "!!document.querySelector('.lead-unread')")),
             "the lead's chat to count as read",
         );
+    },
+);
+
+test(
+    "five working linked sessions show two shortcuts, the true count, and +3 more that opens the rest",
+    real,
+    async () => {
+        const boss = await newSession(app);
+        const workers = [] as ConversationId[];
+
+        for (let at = 0; at < 5; at++) {
+            workers.push(await newSession(app));
+        }
+
+        await app.harness.commit(async (tx) => {
+            const items = (await tx.doc(SessionsDoc)).items;
+
+            Object.assign(items[String(boss)]!, { title: "Shortcut lead" });
+
+            for (const [at, id] of workers.entries()) {
+                Object.assign(items[String(id)]!, {
+                    title: `Worker ${at + 1}`,
+                    linkedFrom: { id: Number(boss) },
+                });
+            }
+        }, context);
+        const p = await browsers.open(9);
+
+        await p.setViewport(desktop);
+        await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+        await p.navigate(base + "/");
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    `(await import("/store.js")).store.state.sessions.filter((s) => s.linkedFrom?.id === ${Number(boss)}).length === 5`,
+                ),
+            "the linked sessions in the list",
+        );
+
+        // No run works in them on the server: the browser's list says they work.
+        const work = (ids: ConversationId[], also = {}) =>
+            run(
+                p,
+                `const { store } = await import("/store.js");
+                const ids = ${q(ids.map(Number))};
+
+                store.set((state) => ({
+                    sessions: state.sessions.map((s) =>
+                        ids.includes(s.id) ? { ...s, busy: true, ...${q(also)} } : s,
+                    ),
+                }));`,
+            );
+        const more = '.sidebar [data-family-open="more-shortcuts"]';
+
+        await work(workers);
+        await wait(p, more);
+        assert.deepEqual(await shortcutsGroup(p, ".sidebar"), {
+            count: "5",
+            more: "+3 more",
+            label: "3 more working linked sessions of Shortcut lead",
+        });
+        assert.deepEqual(
+            await get(
+                p,
+                `[...document.querySelector(${q(more)}).closest(".session-group").querySelectorAll(".session-row[data-id]")].map((row) => Number(row.dataset.id))`,
+            ),
+            [Number(workers[4]), Number(workers[3])],
+            "the two newest",
+        );
+        await enter(p, more);
+        await wait(p, explorer + " .session-row");
+        assert.deepEqual(await indexState(p), {
+            heading: "Shortcut lead",
+            filter: "working",
+            range: "1–5 of 5",
+        });
+        await enter(p, '[aria-label="Back from session index"]');
+        await focused(p, more);
+
+        // Workers of two leads: their +N more opens Pinned & working.
+        await work([proof]);
+        await until(
+            async () => (await shortcutsGroup(p, ".sidebar"))?.more === "+4 more",
+            "+4 more",
+        );
+        assert.deepEqual(await shortcutsGroup(p, ".sidebar"), {
+            count: "6",
+            more: "+4 more",
+            label: "4 more working linked sessions",
+        });
+        await enter(p, more);
+        await wait(p, explorer + " .session-row");
+        assert.deepEqual(await indexState(p), {
+            heading: "Pinned & working",
+            filter: "working",
+            range: "1–6 of 6",
+        });
+        await enter(p, '[aria-label="Back from session index"]');
+        await focused(p, more);
+
+        // One past the first two that waits for you still marks the folded group.
+        await work([workers[0]!], { waiting: true });
+        await run(
+            p,
+            `document.querySelector(${q(more)}).closest(".session-group").querySelector(".group-head").click()`,
+        );
+        await wait(p, ".sidebar .session-group.closed .group-trouble.waiting");
     },
 );
