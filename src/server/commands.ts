@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
     AgentDoc,
+    type CompactionResult,
     type Conversation,
     type ConversationId,
     type InputSubmissionDraft,
@@ -995,26 +996,46 @@ export class Commands {
     }
 
     async compact(id: ConversationId, user: User, instructions: string | undefined): Promise<void> {
+        await this.mayCompact(id, user);
+        const conversation = await this.#app.conversation(id);
+        const taskId = await conversation.compact(instructions, context);
+
+        await this.compacting(id, user, taskId, "started compacting the context");
+    }
+
+    /**
+     * The checks of a compaction for `user`, a person's or an extension's (`extension-compaction.ts`): they see the
+     * session and may drive it, PiP is on for PiP's own, and a summary fits the spend limit.
+     */
+    async mayCompact(id: ConversationId, user: User): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+
         // PiP's summaries are its own, written by its extension's hook with outside text left out: while PiP is off,
         // there is no hook, and Pi Durable's summary would read what came from outside as it is.
-        const pip = app.pip.ownerOf(id) !== undefined;
-
-        if (pip && !app.pip.available(user)) {
+        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
             throw new HttpError(409, "PiP is turned off in Extensions.");
         }
 
         // Compacting asks the model for a summary, which costs like any other request.
         app.spend.check(user, id);
-        const conversation = await app.conversation(id);
-        const taskId = await conversation.compact(instructions, context);
+    }
+
+    /** Tell the session that compaction `taskId` started (`activity`, as `user`'s chat line), and later how it ended. */
+    async compacting(
+        id: ConversationId,
+        user: User,
+        taskId: TaskId<CompactionResult>,
+        activity: string,
+    ): Promise<void> {
+        const app = this.#app;
+        const pip = app.pip.ownerOf(id) !== undefined;
         const done = pip ? "PiP's context compacted." : "Compacted.";
 
         app.notice("info", pip ? "Compacting PiP's context…" : "Compacting…", id);
-        await app.collab.activity(id, user, "started compacting the context", false);
+        await app.collab.activity(id, user, activity, false);
         void app.harness.waitForTask(taskId, context).then(
             (receipt) => {
                 const outcome = receipt.state.outcome;

@@ -25,6 +25,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | Use the app's services, and work with older servers             | [Using the host](extensions/host.md)                                                                            |
 | Start sessions, and send messages between them                  | [Starting and messaging sessions](extensions/linked-sessions.md)                                                |
 | Start an ordinary session, like New session                     | [Starting an ordinary session](extensions/sessions.md)                                                          |
+| Compact a session's context, as Compact does                    | [Compacting a session's context](extensions/compaction.md)                                                      |
 | Give a chat message or a feed's item to a session, as data      | [Delivering outside data](extensions/inbox.md)                                                                  |
 | Add a note for the model to a person's message                  | [Turn notes](extensions/turn-notes.md)                                                                          |
 | Add a kind of connection to the relay (a chat service, a feed)  | [Relay connectors](extensions/relay.md)                                                                         |

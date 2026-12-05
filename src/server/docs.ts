@@ -225,8 +225,9 @@ export const LinkedSessionCallsDoc = defineDoc<{
             by?: string;
             at: number;
             /**
-             * What a stop, an archive or a reports switch returned, so a repeat gives that and changes nothing again.
-             * `stopping`: the stop has not finished. A reports switch names its own session in `conversationId`.
+             * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
+             * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
+             * reports switch names its own session in `conversationId`.
              */
             result?:
                 | {
@@ -237,7 +238,8 @@ export const LinkedSessionCallsDoc = defineDoc<{
                   }
                 | { archived: boolean; repeating: number }
                 | { take: boolean }
-                | { sent: { busy: boolean; queued: number } };
+                | { sent: { busy: boolean; queued: number } }
+                | { compaction: { status: "started" | "running"; taskId: number } };
         }
     >;
 }>({

@@ -24,6 +24,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
+    CompactionResult,
     ConversationId,
     DocumentReader,
     Extension,
@@ -386,6 +387,13 @@ export interface Host {
      * @experimental
      */
     readonly sessions: Sessions;
+    /**
+     * Compacts a session's context for the person Pi works for there, with the checks of a person's compaction.
+     * Check that it is there on an older server.
+     * @since 0.33.0
+     * @experimental
+     */
+    readonly compaction: Compaction;
     /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
@@ -1299,6 +1307,27 @@ export interface Sessions {
         },
         key: string,
     ): Promise<{ session: ConversationId }>;
+}
+
+/**
+ * Compaction of a session's context that an extension asks for. Each call acts as the person Pi works for in
+ * `source`, with the checks of that person's own compaction. One compaction runs at a time in a session. A call again
+ * with the same `key` returns what the first call returned, and starts nothing.
+ * @since 0.33.0
+ * @experimental
+ */
+export interface Compaction {
+    /**
+     * Starts compacting the context of `source`, with `instructions` for the summary. `"running"`: a compaction ran
+     * there already, and `taskId` is its task; nothing new starts. Wait for the task to know how it ended.
+     * @since 0.33.0
+     * @experimental
+     */
+    start(
+        source: ConversationId,
+        request: { instructions?: string },
+        key: string,
+    ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
 
 /**

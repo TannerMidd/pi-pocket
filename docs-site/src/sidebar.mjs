@@ -20,6 +20,7 @@ export const SIDEBAR = [
             ["docs/extensions/host.md", "Using the host"],
             ["docs/extensions/linked-sessions.md", "Starting and messaging sessions"],
             ["docs/extensions/sessions.md", "Starting an ordinary session"],
+            ["docs/extensions/compaction.md", "Compacting a session's context"],
             ["docs/extensions/inbox.md", "Delivering outside data"],
             ["docs/extensions/turn-notes.md", "Turn notes"],
             ["docs/extensions/relay.md", "Relay connectors"],
