@@ -36,13 +36,21 @@ export interface AppEvents {
     /**
      * Pi stopped working. `outcome` is `done` when the run finished, `failed` when it gave up (a model error, no model,
      * or a broken run), or `aborted` when it was stopped. `failure` is why, the same short line the session list shows,
-     * and only when `outcome` is `failed`. A session's failure stands until a later run starts.
+     * and only when `outcome` is `failed`. A session's failure stands until a later run starts. `stop` is why it was
+     * stopped, when Pi Pocket knows (since 0.33.0): a person's Stop, its lead, a spend limit, an Interrupt, lost
+     * access, or the stall watch.
      */
     "run.ended": {
         conversationId: number;
         session: number;
         outcome: "done" | "failed" | "aborted";
         failure?: string;
+        stop?: {
+            by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+            who?: string;
+            note?: string;
+            at: number;
+        };
     };
 }
 

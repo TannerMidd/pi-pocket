@@ -78,6 +78,7 @@ import {
     FolderFavoritesDoc,
     MemoryDoc,
     RunFailureDoc,
+    type RunStop,
     type RemovedSession,
     type SessionMeta,
     SessionsDoc,
@@ -527,6 +528,10 @@ export class PocketApp {
      * server started: the session list marks them until their next run starts.
      */
     readonly #failed = new Map<ConversationId, string>();
+    /** The newest stop cause recorded in each session (`RunFailureDoc.stop`), before the stop it names. */
+    readonly #stopping = new Map<ConversationId, RunStop>();
+    /** Why each session's last run was stopped, when Pi Pocket knows: until its next run. */
+    readonly #stopped = new Map<ConversationId, RunStop>();
     /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
     readonly #background = new Map<ConversationId, number>();
     readonly #agents = new Map<ConversationId, AgentState>();
@@ -1465,6 +1470,17 @@ export class PocketApp {
             sessionsChanged = true;
         }
 
+        // Why a run stops is stored before the stop, so the run's end below finds it here.
+        if (kind === RunFailureDoc.definition.kind && id !== undefined) {
+            const stop = (value as { stop?: RunStop } | null)?.stop;
+
+            if (stop === undefined) {
+                this.#stopping.delete(id);
+            } else {
+                this.#stopping.set(id, stop);
+            }
+        }
+
         if (kind === "pi.live" && id !== undefined) {
             const run = (value as LiveState | null)?.run;
             const wasBusy = this.#busy.has(id);
@@ -1488,6 +1504,21 @@ export class PocketApp {
                 const failure = busy ? undefined : (failedNow.get(id) ?? this.#failed.get(id));
                 const outcome =
                     failure !== undefined ? "failed" : abortedNow.has(id) ? "aborted" : "done";
+                // A cause recorded since the last run ended is this run's (none is recorded while idle). A run that
+                // ended by itself after its stop was asked for was not stopped.
+                const recorded = this.#stopping.get(id);
+                const stop =
+                    outcome === "aborted" &&
+                    recorded !== undefined &&
+                    recorded.at >= (this.#endedAt.get(id) ?? 0)
+                        ? recorded
+                        : undefined;
+
+                if (stop === undefined) {
+                    this.#stopped.delete(id);
+                } else {
+                    this.#stopped.set(id, stop);
+                }
 
                 // For extensions (`host.on`): PiP's runs are its person's alone.
                 if (this.#sessions[String(session)]?.pip === undefined) {
@@ -1499,14 +1530,16 @@ export class PocketApp {
                             : {
                                   outcome,
                                   ...(failure === undefined ? {} : { failure }),
+                                  ...(stop === undefined ? {} : { stop }),
                               }),
                     });
                 }
 
                 if (busy) {
-                    // A new run starts over: whether it fails is its own to say.
+                    // A new run starts over: whether it fails, or why it stops, is its own to say.
                     this.#failed.delete(id);
-                    this.#storeRunFailure(id, undefined);
+                    this.#stopped.delete(id);
+                    this.#storeRunFailure(id, undefined, this.now());
 
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
@@ -3406,6 +3439,33 @@ export class PocketApp {
         return this.#busy.has(id) ? undefined : this.#failed.get(id);
     }
 
+    /** Why the session's last run was stopped, while it is idle after it, when Pi Pocket knows. */
+    runStop(id: ConversationId): RunStop | undefined {
+        return this.#busy.has(id) ? undefined : this.#stopped.get(id);
+    }
+
+    /**
+     * Record why session `id`'s run stops, before it is stopped: its end says so to extensions (`run.ended`), and to its
+     * lead. Only while a run goes (and its task is `task`, when given), and only for a session.
+     */
+    async noteStop(
+        id: ConversationId,
+        stop: Omit<RunStop, "at">,
+        task?: NonNullable<LiveState["run"]>["taskId"],
+    ): Promise<void> {
+        if (this.#sessions[String(id)] === undefined) {
+            return;
+        }
+
+        await this.harness.commit(async (tx) => {
+            const run = (await tx.doc(LiveDoc, id)).run;
+
+            if (run !== undefined && (task === undefined || run.taskId === task)) {
+                (await tx.doc(RunFailureDoc, id)).stop = { ...stop, at: this.now() };
+            }
+        }, context);
+    }
+
     async classifyRunOutcome(id: ConversationId, answerId: number, answer: string) {
         const service = this.webs.serviceOf("run-outcomes") as RunOutcomes | undefined;
 
@@ -3505,11 +3565,18 @@ export class PocketApp {
     async #failureOf(
         storage: Storage,
         id: ConversationId,
-        live: { run?: unknown } | null | undefined,
+        live: { run?: { taskId: unknown } } | null | undefined,
     ): Promise<string | undefined> {
-        const stored = (await this.harness.snapshot(RunFailureDoc, id, context))?.text;
+        const failure = await this.harness.snapshot(RunFailureDoc, id, context);
+        const stored = failure?.text;
+        const stop = failure?.stop;
 
         if (live?.run !== undefined) {
+            // A stop that a crash cut off (an Interrupt's) still holds: the recovered task stops the run.
+            if (stop !== undefined) {
+                this.#stopping.set(id, stop);
+            }
+
             if (stored !== undefined) {
                 this.#storeRunFailure(id, undefined);
             }
@@ -3544,6 +3611,25 @@ export class PocketApp {
             record?.status === "unanswered"
                 ? failureText(record.status, record.reason, record.detail)
                 : undefined;
+        // Why it stopped holds only when its last run was stopped, after that run took its input: a crash may have kept
+        // the cause of an earlier run.
+        const taken =
+            stop === undefined || record?.entry === undefined
+                ? undefined
+                : (
+                      (await this.harness.commit((tx) => tx.entry(record.entry!), context))
+                          ?.model?.[0] as { timestamp?: number } | undefined
+                  )?.timestamp;
+
+        if (
+            stop !== undefined &&
+            record?.status === "unanswered" &&
+            record.reason === "aborted" &&
+            stop.at >= (taken ?? 0)
+        ) {
+            this.#stopping.set(id, stop);
+            this.#stopped.set(id, stop);
+        }
 
         if (text !== stored) {
             this.#storeRunFailure(id, text);
@@ -3552,8 +3638,11 @@ export class PocketApp {
         return text;
     }
 
-    /** Keep or clear a session's failure line, so the next process still knows. A listener may not commit. */
-    #storeRunFailure(id: ConversationId, text: string | undefined): void {
+    /**
+     * Keep or clear a session's failure line, so the next process still knows. With `startedAt`, a run started then:
+     * also clear a stop cause recorded before it. A listener may not commit.
+     */
+    #storeRunFailure(id: ConversationId, text: string | undefined, startedAt?: number): void {
         if (this.#sessions[String(id)] === undefined) {
             return;
         }
@@ -3567,6 +3656,14 @@ export class PocketApp {
                         delete record.text;
                     } else {
                         record.text = text;
+                    }
+
+                    if (
+                        startedAt !== undefined &&
+                        record.stop !== undefined &&
+                        record.stop.at < startedAt
+                    ) {
+                        delete record.stop;
                     }
                 }, context)
                 .catch((error: unknown) => this.log(`run failure not stored: ${describe(error)}`));
@@ -3768,9 +3865,18 @@ export class PocketApp {
         personId?: string,
     ): Promise<void> {
         const queues = this.commands.pruneQueued(conversations, personId);
-        const stops = this.attribution
-            .revokedRuns(this.#busy, personId)
-            .map((task) => this.harness.abortTask(task, context));
+        const revoked = new Set(this.attribution.revokedRuns(this.#busy, personId));
+        const who = personId === undefined ? undefined : this.config.userById(personId)?.name;
+        const stops = [...this.#busy]
+            .filter(([, task]) => revoked.has(task))
+            .map(async ([id, task]) => {
+                await this.noteStop(
+                    id,
+                    { by: "access", ...(who === undefined ? {} : { who }) },
+                    task,
+                );
+                await this.harness.abortTask(task, context);
+            });
 
         await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
     }

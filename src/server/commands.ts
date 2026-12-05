@@ -529,9 +529,16 @@ export class Commands {
         return sent;
     }
 
-    /** Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. */
-    abort(id: ConversationId, user: User): Promise<void> {
-        return this.#queue.abort(id, user);
+    /**
+     * Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. With
+     * `cause`, its lead session or the stall watch stops it (`RunQueue.abort`).
+     */
+    abort(
+        id: ConversationId,
+        user: User,
+        cause?: { by: "lead" | "deadline"; note?: string },
+    ): Promise<{ withdrawn: number }> {
+        return this.#queue.abort(id, user, cause);
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */

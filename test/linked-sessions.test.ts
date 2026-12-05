@@ -24,7 +24,9 @@ import { after, before, test } from "node:test";
 import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
+    HeldDoc,
     LinkedSessionCallsDoc,
+    RunFailureDoc,
     type SessionMeta,
     SubagentsDoc,
     TurnsDoc,
@@ -306,9 +308,10 @@ test("only the session that started one hears its answer by itself: a message th
     const comes = /your final answer reaches it by itself/;
 
     // From the lead: no reply needed, and the tool is told so.
-    assert.deepEqual(await app.linkedSessions.send(id, { to: address, message: "more" }, "down"), {
-        answers: true,
-    });
+    assert.equal(
+        (await app.linkedSessions.send(id, { to: address, message: "more" }, "down")).answers,
+        true,
+    );
     await until(async () => (await sent(target)) === 2, "the lead's message");
     const down = (await modelTexts(app, target)).filter((text) => text.startsWith('"'));
 
@@ -316,9 +319,15 @@ test("only the session that started one hears its answer by itself: a message th
     assert.doesNotMatch(down.at(-1)!, asks);
 
     // From the worker to its lead: the lead's run end reports to nobody, so the message asks it to reply.
-    assert.deepEqual(
-        await app.linkedSessions.send(target, { to: origin!.address, message: "a question" }, "up"),
-        { answers: false },
+    assert.equal(
+        (
+            await app.linkedSessions.send(
+                target,
+                { to: origin!.address, message: "a question" },
+                "up",
+            )
+        ).answers,
+        false,
     );
     await until(async () => (await sent(id)) === 1, "the worker's question");
     const up = (await modelTexts(app, id)).filter(
@@ -374,8 +383,10 @@ test("a linked session that fails or is stopped says so to the session that star
         );
 
         await until(() => isolated.isBusy(second.session), "the run to start");
-        await isolated.linkedSessions.stop(origin, { to: second.address }, "stop");
-        const stopped = /Linked session \S+ was stopped/;
+        await isolated.commands.abort(second.session, owner(isolated));
+        const stopped = new RegExp(
+            `Linked session \\S+ was stopped by “${owner(isolated).name}”\\. Do not send it the work again unless the person asks`,
+        );
 
         await until(async () => (await texts(origin, stopped)).length === 1, "the stop report");
     } finally {
@@ -654,8 +665,8 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
     const { session: target, address } = await start(id);
 
     await until(async () => (await sent(target)) === 1 && !app.isBusy(target), "the first answer");
-    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false });
-    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false });
+    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false, withdrawn: 0, jobs: [] });
+    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false, withdrawn: 0, jobs: [] });
 
     // Far longer than the wait below: stop has to end the run, because it does not finish by itself.
     const hanging = scriptedModel((request) => {
@@ -684,6 +695,8 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
 
         assert.deepEqual(await isolated.linkedSessions.stop(origin, { to }, "stop-once"), {
             busy: true,
+            withdrawn: 0,
+            jobs: [],
         });
         await until(() => !isolated.isBusy(session), "the run to stop");
         assert.ok(
@@ -693,6 +706,8 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
         // The same key stops nothing again, and still says the first call found it working.
         assert.deepEqual(await isolated.linkedSessions.stop(origin, { to }, "stop-once"), {
             busy: true,
+            withdrawn: 0,
+            jobs: [],
         });
         assert.equal(isolated.isBusy(session), false);
 
@@ -716,9 +731,7 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
         assert.equal(isolated.isBusy(second.session), true);
         assert.deepEqual(
             await isolated.linkedSessions.stop(origin, { to: second.address }, "cut"),
-            {
-                busy: true,
-            },
+            { busy: true, withdrawn: 0, jobs: [] },
         );
         await until(() => !isolated.isBusy(second.session), "the retry to stop the run");
     } finally {
@@ -774,14 +787,14 @@ test("a linked session cannot stop or archive a session outside its team", async
     assert.notEqual(app.sessionMeta(other)?.archived, true);
 });
 
-test("stop and archive are refused in plan mode, past a spend limit, or without the turn", async () => {
+test("archive is refused in plan mode, past a spend limit, or without the turn, and stop never is", async () => {
     const id = await source();
     const { session: target, address } = await start(id);
 
     await until(async () => (await sent(target)) === 1 && !app.isBusy(target), "the first answer");
 
     const refused = async (why: RegExp) => {
-        await assert.rejects(stop(id, address), why);
+        assert.equal((await stop(id, address)).busy, false);
         await assert.rejects(archive(id, address), why);
         assert.notEqual(app.sessionMeta(target)?.archived, true);
     };
@@ -811,6 +824,256 @@ test("stop and archive are refused in plan mode, past a spend limit, or without 
         Object.assign(await tx.doc(TurnsDoc, target), { on: true, driver: driver.id, asks: [] });
     }, context);
     await refused(/driving/);
+});
+
+test("only the session that started one may stop or archive it: not the session itself, nor a sibling", async () => {
+    const id = await source();
+    const first = await start(id);
+    const second = await start(id);
+
+    await until(async () => (await sent(first.session)) === 1, "the first message");
+    const peers = await app.linkedSessions.list(first.session);
+    const lead = peers.find((each) => each.title === app.sessionMeta(id)?.title)!;
+    const sibling = peers.find((each) => each.address !== lead.address)!;
+    const refused = /Only the session that started a linked session can stop or archive it/;
+
+    await assert.rejects(stop(first.session, lead.address), refused);
+    await assert.rejects(archive(first.session, lead.address), refused);
+    await assert.rejects(stop(first.session, sibling.address), refused);
+    await assert.rejects(archive(first.session, sibling.address), refused);
+    assert.notEqual(app.sessionMeta(id)?.archived, true);
+    assert.notEqual(app.sessionMeta(second.session)?.archived, true);
+});
+
+test("a lead's stop withdraws what agents queued, holds a person's own message, stops its jobs, and sends no report", async () => {
+    const isolated = await openApp(
+        scriptedModel((request) =>
+            lastText(request as never).text.includes("STREAM_A_WHILE")
+                ? fauxAssistantMessage([fauxText("word ".repeat(80_000))])
+                : fauxAssistantMessage([fauxText("Done.")]),
+        ),
+        join(root, "lead-stop-data"),
+    );
+
+    try {
+        const origin = await newSession(isolated);
+        const person = owner(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session, address: to } = await isolated.linkedSessions.start(
+            origin,
+            { message: "STREAM_A_WHILE" },
+            "work",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        const job = await isolated.background.start(session, {
+            command: "exec tail -f /dev/null",
+            notify: true,
+            requestedBy: person.id,
+            quietMinutes: 0,
+        });
+        const later = (key: string) =>
+            isolated.linkedSessions.send(origin, { to, message: "later", steer: false }, key);
+
+        assert.deepEqual(await later("q1"), { answers: true, busy: true, queued: 0 });
+        assert.deepEqual(await later("q2"), { answers: true, busy: true, queued: 1 });
+        await isolated.commands.submit(session, person, {
+            text: "mine",
+            requestId: "mine",
+            mode: "followUp",
+        });
+
+        const result = await isolated.linkedSessions.stop(
+            origin,
+            { to, reason: "no longer needed" },
+            "stop",
+        );
+
+        assert.deepEqual(result, {
+            busy: true,
+            withdrawn: 2,
+            jobs: [{ id: job.id, command: "exec tail -f /dev/null" }],
+        });
+        await until(() => !isolated.isBusy(session), "the run to stop");
+        // A repeated send returns what the first found, and sends nothing again.
+        assert.deepEqual(await later("q1"), { answers: true, busy: true, queued: 0 });
+        const held = (await isolated.harness.snapshot(HeldDoc, session, context))?.items ?? [];
+
+        assert.equal(held.length, 1, "the person's own message waits");
+        assert.equal(held[0]!.by, person.id);
+        await until(
+            async () =>
+                (await isolated.background.list(session)).every(
+                    (each) => each.status !== "running" && each.status !== "starting",
+                ),
+            "the job to stop",
+        );
+        const { by, who, note } = isolated.runStop(session)!;
+
+        assert.deepEqual(
+            { by, who, note },
+            {
+                by: "lead",
+                who: person.name,
+                note: "no longer needed",
+            },
+        );
+        // The run's end is seen at once: a report would be on its way by now.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(
+            (await modelTexts(isolated, origin)).filter((text) => /was stopped/.test(text)).length,
+            0,
+        );
+
+        // keepJobs leaves a job running, and says nothing of it.
+        const kept = await isolated.background.start(session, {
+            command: "exec tail -f /dev/null",
+            notify: false,
+            requestedBy: person.id,
+            quietMinutes: 0,
+        });
+
+        assert.deepEqual(
+            await isolated.linkedSessions.stop(origin, { to, keepJobs: true }, "keep"),
+            {
+                busy: false,
+                withdrawn: 0,
+                jobs: [],
+            },
+        );
+        assert.equal(
+            (await isolated.background.list(session)).find((each) => each.id === kept.id)?.status,
+            "running",
+        );
+        assert.equal((await isolated.linkedSessions.list(origin))[0]!.jobs, 1);
+        await isolated.background.stop(session, kept.id);
+    } finally {
+        await isolated.close();
+    }
+});
+
+test("why a run stops holds for that run alone: one that ends by itself keeps no stop, also after a restart", async () => {
+    const dataDir = join(root, "stale-stop-data");
+    const model = scriptedModel((request) =>
+        lastText(request as never).text.includes("SLOW_A_BIT")
+            ? new Promise((resolve) => {
+                  setTimeout(() => resolve(fauxAssistantMessage([fauxText("Done.")])), 400);
+              })
+            : fauxAssistantMessage([fauxText("Done.")]),
+    );
+    const isolated = await openApp(model, dataDir);
+    let session: ConversationId;
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        ({ session } = await isolated.linkedSessions.start(
+            origin,
+            { message: "SLOW_A_BIT" },
+            "slow",
+        ));
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        await isolated.noteStop(session, { by: "person", who: "Nobody" });
+        await until(() => !isolated.isBusy(session), "the run to answer");
+        assert.equal(isolated.runStop(session), undefined);
+        // An idle session records none.
+        await isolated.noteStop(session, { by: "spend" });
+        assert.equal(
+            (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop?.by,
+            "person",
+        );
+    } finally {
+        await isolated.close();
+    }
+
+    const again = await openApp(model, dataDir);
+
+    try {
+        assert.equal(again.runStop(session!), undefined);
+    } finally {
+        await again.close();
+    }
+});
+
+test("a person's Stop and an Interrupt each tell the lead, with the jobs that still run; the cause outlives a restart", async () => {
+    const dataDir = join(root, "stop-causes-data");
+    const model = scriptedModel((request) =>
+        lastText(request as never).text.includes("STREAM_A_WHILE")
+            ? fauxAssistantMessage([fauxText("word ".repeat(80_000))])
+            : fauxAssistantMessage([fauxText("Done.")]),
+    );
+    const first = await openApp(model, dataDir);
+    const texts = async (on: App, id: ConversationId, ended: RegExp) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && ended.test(text));
+    let origin: ConversationId;
+    let session: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        const person = owner(first);
+
+        await say(first, origin, "hello");
+        let to: string;
+
+        ({ session, address: to } = await first.linkedSessions.start(
+            origin,
+            { message: "STREAM_A_WHILE" },
+            "work",
+        ));
+        await until(() => first.isBusy(session), "the run to start");
+
+        // An Interrupt: the lead hears it works on the new message.
+        await first.commands.submit(session, person, {
+            text: "something else",
+            requestId: "interrupt",
+            mode: "interrupt",
+        });
+        const interrupted = new RegExp(
+            `was stopped by an Interrupt from “${person.name}”, and works on the new message now`,
+        );
+
+        await until(
+            async () => (await texts(first, origin, interrupted)).length === 1,
+            "the interrupt report",
+        );
+
+        // A person's Stop, with a job that still runs.
+        await first.linkedSessions.send(origin, { to, message: "STREAM_A_WHILE" }, "again");
+        await until(() => first.isBusy(session), "the second run");
+        const job = await first.background.start(session, {
+            command: "exec tail -f /dev/null",
+            notify: false,
+            requestedBy: person.id,
+            quietMinutes: 0,
+        });
+
+        await first.commands.abort(session, person);
+        const stopped = new RegExp(`was stopped by “${person.name}”\\.`);
+
+        await until(
+            async () => (await texts(first, origin, stopped)).length === 1,
+            "the stop report",
+        );
+        assert.match(
+            (await texts(first, origin, stopped))[0]!,
+            new RegExp(`1 background job still runs there: ${job.id} \`exec tail -f /dev/null\``),
+        );
+        await first.background.stop(session, job.id);
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        assert.equal(second.runStop(session!)?.by, "person");
+        assert.equal((await second.linkedSessions.list(origin!))[0]!.stopped?.by, "person");
+    } finally {
+        await second.close();
+    }
 });
 
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {
@@ -995,13 +1258,13 @@ test("with its answers off, a lead's message asks the target for a reply", async
             .at(-1)!;
 
     await until(async () => (await sent(target)) === 1, "the first message");
-    assert.deepEqual(await send(id, address), { answers: true });
+    assert.equal((await send(id, address)).answers, true);
     await until(async () => (await sent(target)) === 2, "the message with answers on");
     assert.match(await last(), comes);
     assert.doesNotMatch(await last(), asks);
 
     await takes(id, false);
-    assert.deepEqual(await send(id, address), { answers: false });
+    assert.equal((await send(id, address)).answers, false);
     await until(async () => (await sent(target)) === 3, "the message with answers off");
     assert.match(await last(), asks);
     assert.doesNotMatch(await last(), comes);

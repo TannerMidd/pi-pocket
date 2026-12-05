@@ -115,6 +115,7 @@ test("startup recovery stops a busy run after uncounted usage crosses its payer'
         sessionMeta: () => undefined,
         busyConversations: () => [id],
         notice: () => {},
+        noteStop: async () => {},
         conversation: async (id: ConversationId) => ({
             abort: async () => {
                 aborted.push(id);
