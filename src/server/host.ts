@@ -1161,4 +1161,6 @@ export type ExtensionModule = {
     ) => Extension | readonly Extension[] | void | Promise<Extension | readonly Extension[] | void>;
     /** The version of the extension API the module needs, when it says: a newer one than the app's is not loaded. */
     pocketApi?: unknown;
+    /** True: the module's extensions also go to PiP's conversation (`pip.ts`). Anything but a boolean is refused. */
+    pip?: unknown;
 };

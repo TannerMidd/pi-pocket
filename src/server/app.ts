@@ -430,6 +430,8 @@ export class PocketApp {
     models!: ModelRuntime;
     settings!: SettingsManager;
     loader!: ExtensionLoader;
+    /** Whether a change of the modules that send their extensions to PiP tunes each PiP now: once the harness opened. */
+    #pipTuned = false;
     readonly commands = new Commands(this);
     readonly extensionCommands = new ExtensionCommands(this);
     readonly linkedSessions = new LinkedSessions(this);
@@ -1100,8 +1102,22 @@ export class PocketApp {
             host,
             { builtIn: join(APP_ROOT, "src", "server", "extensions"), dropIn },
             (file) => this.config.extensionChoice(file),
-            // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
-            { webs: this.webs, notify: (level, message) => this.ownerNotice(level, message) },
+            {
+                webs: this.webs,
+                // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
+                notify: (level, message) => this.ownerNotice(level, message),
+                // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
+                // harness opens, the start's own tune does it.
+                pipChanged: () => {
+                    if (this.#pipTuned) {
+                        void this.pip
+                            .tuneAll((line) => this.#log(line))
+                            .catch((error: unknown) =>
+                                this.#log(`PiP's extensions not updated: ${describe(error)}`),
+                            );
+                    }
+                },
+            },
         );
         await this.themes.load().catch((error: unknown) => {
             this.#log(`Themes could not be read: ${describe(error)}`);
@@ -1221,6 +1237,7 @@ export class PocketApp {
 
         // Core's secrets are hidden before any work goes on, with the settings the modules that loaded declare.
         this.secrets.sync();
+        this.#pipTuned = true;
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
