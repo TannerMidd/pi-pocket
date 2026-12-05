@@ -310,7 +310,8 @@ async function dictate(hush: string, bias: boolean | undefined, mode?: string, s
     assert.deepEqual(await next(), { ready: true });
 
     for (const request of [
-        { id: 1, op: "open", stream: "s", ...(bias === undefined ? {} : { bias }) },
+        // Settled phrases decode greedily here, as partials do: `hush-beam.test.ts` covers the beam.
+        { id: 1, op: "open", stream: "s", beam: false, ...(bias === undefined ? {} : { bias }) },
         { id: 2, op: "audio", stream: "s", pcm: Buffer.from(samples.buffer).toString("base64") },
         { id: 3, op: "close", stream: "s" },
     ]) {

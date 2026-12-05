@@ -16,9 +16,11 @@ import { fakeEngine } from "./hush-fake.ts";
 type Node = { next: Map<number, Node>; plain: boolean };
 type Bias = { root: Map<number, Node> };
 type Term = { ids: number[]; confusable?: boolean };
+type Hypothesis = { tokens: number[]; score: number; ahead: Map<number, Node>; bonus: number };
+type Candidate = { id: number; score: number; ahead: Map<number, Node>; bonus: number };
 
 const engine = join("src", "server", "extensions", "hush", "engine.cjs");
-const { biasBonuses, createBias } = createRequire(import.meta.url)(`../${engine}`) as {
+const { biasBonuses, createBias, expand } = createRequire(import.meta.url)(`../${engine}`) as {
     biasBonuses: (
         bias: Bias,
         logits: Float32Array,
@@ -26,6 +28,12 @@ const { biasBonuses, createBias } = createRequire(import.meta.url)(`../${engine}
         tokens: number[],
     ) => Map<number, { bonus: number; ahead: Map<number, Node> }>;
     createBias: (terms: Term[], startIds: number[]) => Bias;
+    expand: (
+        bias: Bias | undefined,
+        hypothesis: Hypothesis,
+        logits: Float32Array,
+        k: number,
+    ) => Candidate[];
 };
 
 /** Logits of 40 tokens, 0 but for `values` (id to logit). */
@@ -50,30 +58,105 @@ function bonuses(bias: Bias, values: Record<number, number>, tokens: number[] = 
     ]);
 }
 
+/** The log-probability of each of `values` (the rest of 40 logits at 0). */
+function logSoftmax(values: Record<number, number>): Record<number, number> {
+    const out = logits(values);
+    const logZ = Math.log(out.reduce((sum, value) => sum + Math.exp(value), 0));
+
+    return Object.fromEntries(Object.keys(values).map((id) => [id, out[Number(id)]! - logZ]));
+}
+
+const close = (actual: number, expected: number, what: string) =>
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: ${actual} is not ${expected}`);
+
 // Terms: 20 21 22 ("Pi Pocket"), 30 31 ("Neon", an everyday word too), and 21 ("Pocket" alone).
 const bias = createBias(
     [{ ids: [20, 21, 22] }, { ids: [30, 31], confusable: true }, { ids: [21] }],
     [20, 21, 30],
 );
+const start = (): Hypothesis => ({ tokens: [], score: 0, ahead: new Map(), bonus: 0 });
 
-test("inside the beam, each start within its window gets the start bonus and the tokens that continue it", () => {
-    // "Pi" 4 below the best is within the window; "Neon" 1 below is within the narrower one of an everyday word.
-    assert.deepEqual(bonuses(bias, { 5: 10, 20: 6, 30: 9 }), [
+test("inside the beam, a start is lifted only when its bonus takes it past the best, as in greedy decoding", () => {
+    // "Pi" and "Neon" 1 below the best: both lifted, with the tokens that continue them.
+    assert.deepEqual(bonuses(bias, { 5: 10, 20: 9, 30: 9 }), [
         [20, 1.5, [21]],
         [30, 1.5, [31]],
     ]);
-    // "Pi" 6 below and "Neon" 2 below are too far.
-    assert.deepEqual(bonuses(bias, { 5: 10, 20: 4, 30: 8 }), []);
+    // 2 below: within the window, but the start bonus does not take them past the best.
+    assert.deepEqual(bonuses(bias, { 5: 10, 20: 8, 30: 8 }), []);
 });
 
 test("inside the beam, a continuation gets the continue bonus and no lookahead, and wins over a start", () => {
     // After "Pi", "Pocket" both continues "Pi Pocket" and starts the term "Pocket": the larger bonus stays.
-    assert.deepEqual(bonuses(bias, { 5: 10, 21: 7 }, [20]), [[21, 2.5, []]]);
+    assert.deepEqual(bonuses(bias, { 5: 10, 21: 8 }, [20]), [[21, 2.5, []]]);
+    // 3 below is too far for the continue bonus.
+    assert.deepEqual(bonuses(bias, { 5: 10, 21: 7 }, [20]), []);
     // After "Pi Pocket", nothing continues; a start still can.
     assert.deepEqual(bonuses(bias, { 5: 10, 20: 9 }, [20, 21, 22]), [[20, 1.5, [21]]]);
-    // After "Neon"'s first token, its second is only lifted close to the best.
+    // After "Neon"'s first token, its second is only lifted within the narrow window of an everyday word.
     assert.deepEqual(bonuses(bias, { 5: 10, 31: 9 }, [30]), [[31, 2.5, []]]);
     assert.deepEqual(bonuses(bias, { 5: 10, 31: 8 }, [30]), []);
+});
+
+test("a beam step without the bias gives the best tokens with their log-probabilities", () => {
+    const values = { 5: 10, 6: 9, 7: 3 };
+    const expected = logSoftmax(values);
+    const candidates = expand(undefined, start(), logits(values), 2);
+
+    assert.deepEqual(
+        candidates.map((candidate) => candidate.id),
+        [5, 6],
+    );
+    close(candidates[0]!.score, expected[5]!, "best");
+    close(candidates[1]!.score, expected[6]!, "second");
+    assert.ok(candidates.every((candidate) => candidate.bonus === 0 && candidate.ahead.size === 0));
+});
+
+test("with the bias, a lifted start passes the best, and no step's log-probability is above 0", () => {
+    const values = { 5: 10, 20: 9, 7: 3 };
+    const candidates = expand(bias, start(), logits(values), 2).sort((a, b) => b.score - a.score);
+    const [first, second] = candidates;
+
+    assert.equal(first!.id, 20);
+    assert.equal(second!.id, 5);
+    assert.ok(candidates.every((candidate) => candidate.score < 0));
+    // The bonus normalizes with the rest: "Pi" gets 10.5 against the others' logits, and keeps what the start added.
+    const biased = logSoftmax({ 5: 10, 20: 10.5, 7: 3 });
+
+    close(first!.score, biased[20]!, "start");
+    close(second!.score, biased[5]!, "best");
+    close(first!.bonus, biased[20]! - logSoftmax(values)[20]!, "the start's part");
+    assert.deepEqual([...first!.ahead.keys()], [21]);
+});
+
+test("a child that does not continue a start gives its bonus back, and one that does keeps it", () => {
+    const pending: Hypothesis = {
+        tokens: [20],
+        score: -1,
+        ahead: bias.root.get(20)!.next,
+        bonus: 0.75,
+    };
+    const scores = (values: Record<number, number>) =>
+        Object.fromEntries(
+            expand(bias, pending, logits(values), 3).map((candidate) => [
+                candidate.id,
+                candidate.score,
+            ]),
+        );
+
+    // "Pocket" 0.5 below the best continues "Pi Pocket": it keeps the bonus (and gets the continue bonus); the best
+    // token and the end do not continue it, and give the bonus back.
+    let got = scores({ 5: 10, 21: 9.5, 2: 9 });
+    let biased = logSoftmax({ 5: 10, 21: 12, 2: 9 });
+
+    close(got[21]!, -1 + biased[21]!, "continued");
+    close(got[5]!, -1 - 0.75 + biased[5]!, "not continued");
+    close(got[2]!, -1 - 0.75 + biased[2]!, "the end");
+
+    // "Pocket" 2.5 below is past the lookahead (and gets no continue bonus): it gives the bonus back too.
+    got = scores({ 5: 10, 21: 7.5, 2: 9 });
+    biased = logSoftmax({ 5: 10, 21: 7.5, 2: 9 });
+    close(got[21]!, -1 - 0.75 + biased[21]!, "too far");
 });
 
 /** Run the engine process on the stand-in in `hush`, dictate 2 seconds of loud audio, and give the answers. */
@@ -147,7 +230,8 @@ for (const legacy of [false, true]) {
 
         for (const beam of [true, false]) {
             const said = async (mode: string, bias = true) =>
-                (await dictate(hush, { beam, bias }, { HUSH_FAKE_TERM: mode })).final;
+                (await dictate(hush, { beam, bias }, { HUSH_FAKE_TERM: mode, HUSH_FAKE_BEAM: "" }))
+                    .final;
 
             // "Neon" 1 below, and its "on" close after it.
             assert.equal(await said("near"), "Neon Neon", `beam ${beam}`);
