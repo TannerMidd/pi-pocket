@@ -5,20 +5,56 @@ import {
     cleanUp,
     context,
     lastText,
+    modelTexts,
     newSession,
     openApp,
     owner,
     recordCost,
+    root,
     say,
     scriptedModel,
+    until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep, Message } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
-import { createPocketHost } from "../src/server/app/host-factory.ts";
 import { ChatDoc, TurnsDoc } from "../src/server/docs.ts";
+
+const dataDir = join(root, "data");
+
+/** A drop-in's tool that compacts the session it runs in through the host, and waits for the compaction. */
+const COMPACT_NOW = `/** Compact now: a tool that compacts its own session. */
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj, opt, str } from "@earendil-works/pi-schema";
+
+export const pocketApi = 2;
+
+export default (host) =>
+	defineExtension({
+		name: "compact-now",
+		tools: [
+			defineTool({
+				name: "compact_now",
+				description: "Compact this session now.",
+				parameters: obj({ keep: opt(str()) }),
+				execute: async (args, api, context) => {
+					const { status, taskId } = await host.compaction.start(
+						api.conversationId,
+						{ instructions: args.keep },
+						\`\${api.taskId}:\${api.callId}\`,
+					);
+					const settled = await api.waitForTask(taskId, context);
+
+					return { output: [{ type: "text", text: \`\${status} \${settled.state.outcome.status}\` }] };
+				},
+			}),
+		],
+	});
+`;
 
 const summaries: string[] = [];
 const holding = { on: false, release: () => {}, gate: Promise.resolve() };
@@ -37,7 +73,7 @@ function hold(): void {
 const route: FauxResponseStep = async (request) => {
     const messages = (request as { messages: Message[] }).messages;
     const system = JSON.stringify(messages.filter((message) => message.role === "system"));
-    const { text } = lastText(request as never);
+    const { role, text } = lastText(request as never);
 
     if (system.includes("context summarization assistant")) {
         summaries.push(text);
@@ -49,13 +85,25 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText("SUMMARY of the old work")]);
     }
 
+    if (role === "toolResult") {
+        return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
+    }
+
+    if (text.endsWith("compact yourself")) {
+        return fauxAssistantMessage([fauxToolCall("compact_now", { keep: "the tool's notes" })], {
+            stopReason: "toolUse",
+        });
+    }
+
     return fauxAssistantMessage([fauxText(`echo: ${text.slice(0, 200)}`)]);
 };
 
 let app: App;
 
 before(async () => {
-    app = await openApp(scriptedModel(route));
+    mkdirSync(join(dataDir, "extensions"), { recursive: true });
+    writeFileSync(join(dataDir, "extensions", "compact-now.ts"), COMPACT_NOW);
+    app = await openApp(scriptedModel(route), dataDir);
     // A small recent window: two messages are enough to compact.
     app.settings.getCompactionSettings = () =>
         ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 50 }) as never;
@@ -258,12 +306,17 @@ test("the person's checks refuse, and nothing starts", async () => {
     assert.notEqual((await kinds(id))[0], "pi.compaction");
 });
 
-test("the host gives modules the same compaction", () => {
-    const host = createPocketHost(app, {} as never, {
-        registerModelProvider: () => () => {},
-        shapers: [],
-        restoredThrough: () => 0,
-    });
+test("a module's tool compacts the session it runs in, through the host, and waits for it", async () => {
+    await app.setExtensionEnabled(owner(app), "compact-now.ts", true);
+    const id = await worked();
+    const before = summaries.length;
 
-    assert.equal(host.compaction, app.extensionCompaction);
+    await say(app, id, "compact yourself");
+    assert.ok(
+        (await modelTexts(app, id)).some((text) => text.includes("tool said: started completed")),
+    );
+    assert.equal(summaries.length, before + 1);
+    assert.match(summaries.at(-1)!, /the tool's notes/);
+    // Placed once the run that called the tool reached a boundary.
+    await until(async () => (await kinds(id))[0] === "pi.compaction", "the summary in place");
 });
