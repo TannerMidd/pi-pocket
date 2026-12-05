@@ -170,7 +170,7 @@ async function heldAgain(
 /** Delivers one message to a subagent, waits for the answer, and reports it to the parent, through `Courier`. */
 function reporterFor(
     Courier: CourierTask,
-    host: Pick<PocketHost, "notice" | "classifyRunOutcome" | "canSteer">,
+    host: Pick<PocketHost, "notice" | "classifyRunOutcome" | "canSteer" | "heldBack">,
 ) {
     /**
      * Report how a message ended, or follow it when a Stop held it to go again (`sent`: its submission and request).
@@ -293,6 +293,11 @@ function reporterFor(
             }
 
             agent.reported.push(settled.answer);
+
+            if (agent.reported.length > 200) {
+                agent.reported.splice(0, agent.reported.length - 200);
+            }
+
             agent.answeredAt = runtime.now();
             agent.failed = false;
             delete agent.error;
@@ -333,7 +338,8 @@ function reporterFor(
 
                 if (
                     requestedBy === undefined ||
-                    !host.canSteer?.(runtime.conversationId, requestedBy)
+                    !host.canSteer?.(runtime.conversationId, requestedBy) ||
+                    host.heldBack?.(runtime.conversationId) !== undefined
                 ) {
                     return runtime.commit(
                         () => ({ status: "terminal", outcome: { status: "aborted" } }),
@@ -1913,9 +1919,9 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             "status (name; all for every one; none for those at work, each with its last activity, and a count of the rest). " +
             "Reports come back by themselves; do not poll.",
         parameters,
-        // Not rerun after a crash: repeating stop could stop newer work. The model sees the interruption and can check
-        // with status.
-        replay: "unsafe",
+        // Every mutating action is idempotent across restarts: stop memoizes its result, and spawn/send key their
+        // reporter by `taskId:callId` so a replay returns without duplicating work or stopping newer runs.
+        replay: "safe",
         execute: async (args, api, context) => {
             const { action, name, message, followUp } = args;
             const requestedBy = host.requesterOf(api.conversationId);
@@ -2026,6 +2032,13 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (action === "stop") {
+                const stopKey = `subagent.stop.${api.callId}`;
+                const stoppedBefore = await api.memo<string>(stopKey, context);
+
+                if (stoppedBefore !== undefined) {
+                    return reply(stoppedBefore, agent!.conversationId);
+                }
+
                 // Its report says the parent stopped it, not a person.
                 await api.commit(async (tx) => {
                     const record = (await tx.doc(SubagentsDoc, api.conversationId)).agents[name];
@@ -2035,8 +2048,9 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     }
                 }, context);
                 await (await api.conversation(agent!.conversationId, context))!.abort(context);
+                const done = await api.memo(stopKey, `Stopped ${name}.`, context);
 
-                return reply(`Stopped ${name}.`, agent!.conversationId);
+                return reply(done, agent!.conversationId);
             }
 
             if (message === undefined || message.trim() === "") {
@@ -2172,13 +2186,26 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             const atWork =
                 action === "send" &&
                 (await api.snapshot(LiveDoc, agent!.conversationId, context))?.run !== undefined;
+            const reporterKey = `${String(api.taskId)}:${api.callId}`;
             const result = await api.commit(async (tx) => {
                 const state = await tx.doc(SubagentsDoc, api.conversationId);
                 // Reads first: a commit reads the tables only before it writes one.
                 const watched = await working(tx, state.stallWatch);
 
+                if (Object.hasOwn(state.reporters, reporterKey)) {
+                    return action === "send"
+                        ? `Sent to ${name}.`
+                        : `Started ${name}. Its report comes by itself: carry on with your own part, or finish your reply.`;
+                }
+
                 if (!host.canSteer?.(api.conversationId, requestedBy)) {
                     throw new Error("A subagent needs someone who can steer here.");
+                }
+
+                const held = host.heldBack?.(api.conversationId);
+
+                if (held !== undefined) {
+                    throw new Error(held);
                 }
 
                 if (action === "spawn") {
@@ -2252,7 +2279,15 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     ...(requestedBy === undefined ? {} : { requestedBy }),
                 };
 
-                state.reporters[api.taskId] = await tx.createTask(Reporter, input, BACKGROUND);
+                state.reporters[reporterKey] = await tx.createTask(Reporter, input, BACKGROUND);
+
+                const reporterKeys = Object.keys(state.reporters);
+
+                if (reporterKeys.length > 64) {
+                    for (const oldKey of reporterKeys.slice(0, reporterKeys.length - 64)) {
+                        delete state.reporters[oldKey];
+                    }
+                }
 
                 if (action === "send") {
                     if (!atWork) {

@@ -130,7 +130,7 @@ export interface LinkedSessionsApi {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean },
+        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
         key: string,
     ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**

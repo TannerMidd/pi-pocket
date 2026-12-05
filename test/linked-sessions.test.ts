@@ -1964,3 +1964,109 @@ test("closing suppresses expected Harness is closed error notices during shutdow
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(errors, [], "no Harness is closed error notices emitted on close");
 });
+
+test("sweep still reports an earlier missed run when the newest run was stopped by the lead", async () => {
+    const dataDir = join(root, "sweep-lead-stop-data");
+    const finished = /Linked session \S+ (finished its run|was stopped)/;
+    const reported = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && finished.test(text));
+    const model = scriptedModel((request, options) => {
+        if (lastText(request as never).text.includes("HANG_SECOND")) {
+            const signal = options!.signal!;
+
+            signal.throwIfAborted();
+
+            return new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+        }
+
+        return fauxAssistantMessage([fauxText("FIRST_ANSWER")]);
+    });
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        await first.linkedSessions.reports(origin, { take: false }, "off");
+        const { session, address } = await first.linkedSessions.start(
+            origin,
+            { message: "FIRST_TASK" },
+            "work-1",
+        );
+
+        await until(() => first.endedAt(session) !== undefined, "first run done");
+        await first.linkedSessions.send(origin, { to: address, message: "HANG_SECOND" }, "work-2");
+        await until(() => first.isBusy(session), "second run busy");
+        await first.linkedSessions.stop(origin, { to: address, reason: "cancel second" }, "stop-2");
+        await until(() => !first.isBusy(session), "second run stopped");
+        await first.linkedSessions.reports(origin, { take: true }, "on");
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await until(
+            async () => (await reported(second, origin!)).length === 1,
+            "the earlier missed run reported despite lead stop on run 2",
+        );
+        const [firstReport] = await reported(second, origin!);
+
+        assert.match(firstReport!, /FIRST_ANSWER/);
+    } finally {
+        await second.close();
+    }
+});
+
+test("send with interrupt stops a busy worker without a stop report and delivers the replacement order", async () => {
+    const dataDir = join(root, "send-interrupt-data");
+    const model = scriptedModel((request, options) => {
+        const text = lastText(request as never).text;
+
+        if (text.includes("OLD_WORK")) {
+            const signal = options!.signal!;
+
+            signal.throwIfAborted();
+
+            return new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+        }
+
+        return fauxAssistantMessage([fauxText(`ACK:${text.slice(0, 40)}`)]);
+    });
+    const local = await openApp(model, dataDir);
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { message: "OLD_WORK" },
+            "s-1",
+        );
+
+        await until(() => local.isBusy(session), "worker busy on old work");
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "NEW_ORDER", interrupt: true },
+            "s-2",
+        );
+        await until(
+            async () => (await modelTexts(local, origin)).some((text) => text.includes("ACK:")),
+            "replacement order answer reported",
+        );
+        const leadTexts = await modelTexts(local, origin);
+
+        assert.ok(
+            !leadTexts.some((text) => /was stopped/.test(text)),
+            "interrupting with a new order does not send a spurious stop report",
+        );
+    } finally {
+        await local.close();
+    }
+});

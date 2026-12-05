@@ -1610,6 +1610,13 @@ export class PocketApp {
                     this.#stopped.set(id, stop);
                 }
 
+                if (!busy && this.#sessions[String(id)] !== undefined) {
+                    const at = Date.now();
+
+                    this.#endedAt.set(id, at);
+                    this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
+                }
+
                 // For extensions (`host.on`): PiP's runs are its person's alone.
                 if (this.#sessions[String(session)]?.pip === undefined) {
                     this.events.emit(busy ? "run.started" : "run.ended", {
@@ -1645,13 +1652,6 @@ export class PocketApp {
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
-
-                    if (this.#sessions[String(id)] !== undefined) {
-                        const at = Date.now();
-
-                        this.#endedAt.set(id, at);
-                        this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
-                    }
                 }
 
                 // A parent shows its subagents' busy state.

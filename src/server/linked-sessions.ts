@@ -697,19 +697,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                 return;
             }
 
-            // The commit that ended the run settled its inputs; the app notes them right after this listener, in the
-            // same pass, so they are read a microtask later, before any other commit.
-            return Promise.resolve()
-                .then(() =>
-                    this.#ended(
-                        id,
-                        lead,
-                        run.outcome,
-                        run.failure,
-                        run.stop,
-                        app.endedBy(id)?.settled,
-                    ),
-                )
+            // Capture the settled inputs synchronously from `#endedBy` (recorded before `run.ended` emitted) so a fast
+            // following run cannot overwrite them before `#ended` runs.
+            const settled = app.endedBy(id)?.settled;
+
+            return this.#ended(id, lead, run.outcome, run.failure, run.stop, settled)
                 .then(async (found) => {
                     if (found !== undefined) {
                         await this.#report(id, lead, found.end, found).catch((error: unknown) =>
@@ -814,8 +806,9 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * For the sweep: the reports of `id`'s newest runs of the last day that `lead` does not have yet, oldest first. The
-     * newest takes the failure or stop known for it, and may have gone under the key before 0.33.0. None while it works.
+     * For the sweep: the reports of `id`'s newest completed runs of the last day that `lead` does not have yet, oldest
+     * first. While a run is in flight (`live.run`), only earlier completed runs are checked; if the newest run was
+     * stopped by its lead, that run alone is skipped while earlier missed runs still report.
      */
     async #swept(
         id: ConversationId,
@@ -829,12 +822,33 @@ export class LinkedSessions implements LinkedSessionsApi {
         return app.harness.commit(async (tx) => {
             const latest = await tx.latestEntryId(id);
 
-            if ((await tx.doc(LiveDoc, id)).run !== undefined || latest === undefined) {
+            if (latest === undefined) {
                 return [];
             }
 
+            const live = await tx.doc(LiveDoc, id);
+            const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
             const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
+                // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
+                if (live.run !== undefined) {
+                    if (
+                        run.input === undefined ||
+                        (activeFirst !== undefined && run.input >= activeFirst)
+                    ) {
+                        return [];
+                    }
+
+                    const end = endOf(run, undefined, undefined, undefined, Number(latest), false);
+
+                    return end === undefined ? [] : [end];
+                }
+
+                // Skip only the lead-stopped newest run; earlier runs before it still report if missed.
+                if (at === 0 && stop?.by === "lead") {
+                    return [];
+                }
+
                 const end =
                     at === 0
                         ? endOf(
@@ -1064,22 +1078,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             const id = session.id as unknown as ConversationId;
             const lead = session.linkedFrom === undefined ? undefined : this.#reportsTo(id);
 
-            // At work now, also one that started while the sweep went: its run's end reports it.
-            if (
-                lead === undefined ||
-                app.isBusy(id) ||
-                session.archived === true ||
-                !(session.updatedAt >= since)
-            ) {
+            if (lead === undefined || session.archived === true || !(session.updatedAt >= since)) {
                 continue;
             }
 
             const failure = app.runFailure(id);
             const stop = failure === undefined ? app.runStop(id) : undefined;
-
-            if (stop?.by === "lead") {
-                continue;
-            }
 
             // The runs since the newest one its lead has, oldest first: two that waited for the lead go both.
             const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
@@ -1915,7 +1919,7 @@ export class LinkedSessions implements LinkedSessionsApi {
      */
     async send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean },
+        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
         key: string,
     ): Promise<{ answers: boolean; busy: boolean; queued: number }> {
         const app = this.#app;
@@ -1990,6 +1994,20 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         const busy = app.isBusy(id);
+
+        // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
+        // (without triggering a stop report) before delivering the replacement order.
+        if (request.interrupt === true) {
+            this.#requireLead(source, id);
+            await this.#maySend(source, user);
+            await app.requireDriver(id, user);
+            app.spend.check(user, id);
+
+            if (busy || app.inboxCount(id) > 0) {
+                await app.commands.abort(id, user, { by: "lead", note: "replaced by new order" });
+                await (await app.conversation(id)).abort(context);
+            }
+        }
 
         await this.#deliver(source, id, user, request.message, request.steer !== false, token, () =>
             // Whom it acts for is kept before it is sent: someone else writing there later changes nothing on a repeat.
@@ -2169,15 +2187,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const { busy } = claimed.result;
         const reason = request.reason?.replace(/\s+/g, " ").trim().slice(0, 200);
-        // The stop a person gets, then awaited, so the caller sees the run stopped.
-        const { withdrawn } = await app.commands.abort(id, user, {
-            by: "lead",
-            ...(reason ? { note: reason } : {}),
-        });
-
-        await (await app.conversation(id)).abort(context);
-
-        // Pi's own stop of each job: it sends the stopped session no message.
+        // Stop background jobs BEFORE aborting the run so a job finishing in between cannot re-wake the stopped worker.
         const jobs: StoppedJob[] = [];
 
         if (request.keepJobs !== true) {
@@ -2186,6 +2196,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                 jobs.push({ id: job.id, command: snippet(job.command, 120) });
             }
         }
+
+        // The stop a person gets, then awaited, so the caller sees the run stopped.
+        const { withdrawn } = await app.commands.abort(id, user, {
+            by: "lead",
+            ...(reason ? { note: reason } : {}),
+        });
+
+        await (await app.conversation(id)).abort(context);
 
         await app.harness.commit(async (tx) => {
             recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
