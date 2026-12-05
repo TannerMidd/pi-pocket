@@ -16,7 +16,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { PIP_EXTENSIONS } from "../src/server/pip.ts";
 
 const dataDir = join(root, "data");
@@ -38,6 +38,7 @@ export default () =>
 `;
 
 let app: App;
+const withIt = [...PIP_EXTENSIONS, "pip-helper"];
 
 before(async () => {
     mkdirSync(dropIns, { recursive: true });
@@ -58,7 +59,7 @@ async function selected(id: ConversationId): Promise<{ stored: unknown; tools: s
     const agent = await (await app.harness.conversation(id, context))!.agent(context);
 
     return {
-        stored: (await app.agentState(id))?.extensions,
+        stored: (await app.harness.snapshot(AgentDoc, id, context))?.extensions,
         tools: agent.tools.map((tool) => tool.name),
     };
 }
@@ -144,4 +145,61 @@ test("a module is refused when its pip is not a boolean, or when it sends PiP an
     );
     assert.deepEqual(module("pip-late.ts")?.extensions, []);
     assert.ok(!app.loader.pipExtensions().includes("pip-late"));
+});
+
+/** Wait until PiP stores `extensions`: it is tuned after a module's change, not in the same call. */
+const stores = (pip: ConversationId, extensions: string[], what: string) =>
+    until(async () => isDeepStrictEqual((await selected(pip)).stored, extensions), what);
+
+const helperSays = (top: string, hooks?: string) =>
+    writeFileSync(join(dropIns, "pip-helper.ts"), dropIn("pip-helper", top, hooks));
+
+test("changes close together leave PiP with the last one", async () => {
+    const pip = await app.pip.ensure(owner(app));
+
+    helperSays("export const pip = true;");
+    await app.loader.reload("pip-helper.ts");
+    helperSays("export const pip = false;");
+    await app.loader.reload("pip-helper.ts");
+    helperSays("export const pip = true;");
+    await app.loader.reload("pip-helper.ts");
+    await stores(pip, withIt, "PiP's list with the last version");
+
+    await app.setExtensionEnabled(owner(app), "pip-helper.ts", false);
+    await app.setExtensionEnabled(owner(app), "pip-helper.ts", true);
+    await stores(pip, withIt, "PiP's list after off and on");
+    assert.ok((await selected(pip)).tools.includes("pip_helper_now"));
+});
+
+test("a version that fails to load leaves the one before in PiP", async () => {
+    const pip = await app.pip.ensure(owner(app));
+
+    await stores(pip, withIt, "PiP's list with it");
+    helperSays("export const pip = true;", "hook(GenerationTask, { afterRun: () => undefined })");
+    await assert.rejects(app.loader.reload("pip-helper.ts"), /afterRun hook/);
+    assert.equal(module("pip-helper.ts")?.pip, true);
+    assert.deepEqual(app.loader.pipExtensions(), ["pip-helper"]);
+    assert.deepEqual((await selected(pip)).stored, withIt);
+    assert.ok((await selected(pip)).tools.includes("pip_helper_now"));
+});
+
+test("a restart keeps a module's place in PiP, and drops a module's that is off", async () => {
+    const pip = await app.pip.ensure(owner(app));
+
+    helperSays("export const pip = true;");
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    // Nobody opens PiP: the start tunes it.
+    assert.deepEqual((await selected(pip)).stored, withIt);
+
+    // Off, and PiP's list left as if the server stopped before its tune.
+    await app.setExtensionEnabled(owner(app), "pip-helper.ts", false);
+    await stores(pip, PIP_EXTENSIONS, "PiP's list without it");
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(AgentDoc, pip)).extensions = [...withIt];
+    }, context);
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.deepEqual((await selected(pip)).stored, PIP_EXTENSIONS);
+    assert.ok(!(await selected(pip)).tools.includes("pip_helper_now"));
 });

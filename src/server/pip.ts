@@ -387,6 +387,9 @@ export class Pip {
             context,
         );
 
+        // A module that came or went while it was made: `tuneAll` may not list this PiP yet.
+        await this.#tune(conversation.id);
+
         return conversation.id;
     }
 
@@ -428,22 +431,17 @@ export class Pip {
      * module that sends its extensions to PiP came or went.
      */
     async #tune(id: ConversationId): Promise<void> {
-        const agent = await this.#app.agentState(id);
-        const want = JSON.stringify({
-            extensions: this.extensions(),
-            tools: { remove: PIP_WITHOUT },
-        });
-
-        if (JSON.stringify({ extensions: agent?.extensions, tools: agent?.tools }) === want) {
-            return;
-        }
-
-        // Read again in the commit: a module that came or went meanwhile counts.
+        // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
+        // two tunes close together then both see what is stored. One that changes nothing writes nothing.
         await this.#app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
+            const extensions = this.extensions();
+            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
 
-            state.extensions = this.extensions();
-            state.tools = { remove: [...PIP_WITHOUT] };
+            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+                state.extensions = extensions;
+                state.tools = { remove: [...PIP_WITHOUT] };
+            }
         }, context);
     }
 
