@@ -326,6 +326,11 @@ function ending(item: BackgroundView): string {
 
 /** Wait `ms`, or less when `signal` aborts; it leaves no listener behind either way. */
 export function wait(ms: number, signal?: AbortSignal): Promise<void> {
+    // An aborted signal fires no more: an abort listener added now would never run.
+    if (signal?.aborted) {
+        return Promise.resolve();
+    }
+
     return new Promise((resolve) => {
         const done = () => {
             clearTimeout(timer);
@@ -1427,6 +1432,8 @@ export class BackgroundTasks {
      * can take work again), or `HOLD_MS` passes.
      */
     async #untilAskable(conversationId: ConversationId, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+
         const woken = new AbortController();
         const offLimits = this.#app.spend.onLimitsChanged(() => woken.abort());
         const offRun = this.#app.events.on("run.started", (run) => {

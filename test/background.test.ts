@@ -1649,6 +1649,15 @@ test("tasks that end while their message is gathered stay until it goes", { skip
     }
 });
 
+test("a wait on a signal that aborted already ends at once", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+
+    controller.abort();
+    await wait(10_000, controller.signal);
+    assert.ok(Date.now() - started < 1000);
+});
+
 test("waiting leaves no listener on the signal", async () => {
     const controller = new AbortController();
 
@@ -1765,7 +1774,7 @@ test("a task that ends past a spend limit is told once the limit is raised", { s
     assert.equal((await one(id)).untold, true);
     await app.spend.setSessionBudget(owner(app), id, null);
     await until(told, "Pi's message once the limit is raised");
-    assert.notEqual((await one(id)).toldAt, undefined);
+    await until(async () => (await one(id)).toldAt !== undefined, "it to be marked told");
 });
 
 /** A heavy task's marker and lock files. */
