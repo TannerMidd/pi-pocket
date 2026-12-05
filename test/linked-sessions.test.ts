@@ -951,46 +951,48 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
     }
 });
 
-test("why a run stops holds for that run alone: one that ends by itself keeps no stop", async () => {
-    const isolated = await openApp(
-        scriptedModel((request) =>
-            lastText(request as never).text.includes("SLOW_A_BIT")
-                ? new Promise((resolve) => {
-                      setTimeout(() => resolve(fauxAssistantMessage([fauxText("Done.")])), 400);
-                  })
-                : fauxAssistantMessage([fauxText("Done.")]),
-        ),
-        join(root, "stale-stop-data"),
+test("why a run stops holds for that run alone: one that ends by itself keeps no stop, also after a restart", async () => {
+    const dataDir = join(root, "stale-stop-data");
+    const model = scriptedModel((request) =>
+        lastText(request as never).text.includes("SLOW_A_BIT")
+            ? new Promise((resolve) => {
+                  setTimeout(() => resolve(fauxAssistantMessage([fauxText("Done.")])), 400);
+              })
+            : fauxAssistantMessage([fauxText("Done.")]),
     );
+    const isolated = await openApp(model, dataDir);
+    let session: ConversationId;
 
     try {
         const origin = await newSession(isolated);
 
         await say(isolated, origin, "hello");
-        const { session } = await isolated.linkedSessions.start(
+        ({ session } = await isolated.linkedSessions.start(
             origin,
             { message: "SLOW_A_BIT" },
             "slow",
-        );
+        ));
 
         await until(() => isolated.isBusy(session), "the run to start");
         await isolated.noteStop(session, { by: "person", who: "Nobody" });
         await until(() => !isolated.isBusy(session), "the run to answer");
         assert.equal(isolated.runStop(session), undefined);
-        await until(
-            async () =>
-                (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop ===
-                undefined,
-            "the stored stop to clear",
-        );
         // An idle session records none.
-        await isolated.noteStop(session, { by: "person", who: "Nobody" });
+        await isolated.noteStop(session, { by: "spend" });
         assert.equal(
-            (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop,
-            undefined,
+            (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop?.by,
+            "person",
         );
     } finally {
         await isolated.close();
+    }
+
+    const again = await openApp(model, dataDir);
+
+    try {
+        assert.equal(again.runStop(session!), undefined);
+    } finally {
+        await again.close();
     }
 });
 
