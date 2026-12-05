@@ -35,6 +35,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
@@ -108,6 +109,134 @@ export function recordOf(
 
 const running = (job: BackgroundTask) => job.status === "running" || job.status === "starting";
 
+/** How often owed run-end reports are tried again, besides each change of a spend limit. */
+const OWED_RETRY_MS = 30_000;
+/** How far back the sweep at start looks for run ends that did not reach their lead. */
+const SWEEP_MS = 24 * 60 * 60 * 1000;
+/** How many of a transcript's newest entries the sweep reads for a run's answer and input. */
+const SWEEP_ENTRIES = 512;
+/** How many of a session's newest runs the sweep reports at most. */
+const MAX_SWEPT = 5;
+
+/**
+ * What a run-end report says, and the entries that name it: `anchor` keys it. For the sweep, `latest` is the newest entry,
+ * which keyed it before 0.33.0.
+ */
+type RunEnd = {
+    outcome: "done" | "failed" | "aborted";
+    failure?: string;
+    stop?: RunStop;
+    answer?: number;
+    anchor: number;
+    latest?: number;
+};
+
+/** Entries that hold a message to Pi. */
+const INPUTS = new Set(["pi.user", UPLOAD_INPUT]);
+
+/** A run as its transcript shows it: its newest input, and its newest assistant message with how that ended. */
+type RunEntries = { input?: number; answer?: number; stopReason?: string };
+
+/**
+ * The newest runs in `id`'s transcript, newest first: at most `max`, none past a reset of the context, and none that took
+ * its input before `since`. Each goes from a message to Pi to the newest assistant message after it. An older part that
+ * ends in a tool call, or in no answer, belongs to the run after it (a message steered it), so it is left out.
+ */
+async function recentRuns(
+    tx: Tx,
+    id: ConversationId,
+    since: number,
+    max: number,
+): Promise<RunEntries[]> {
+    const runs: RunEntries[] = [];
+    let answer: { answer: number; stopReason?: string } | undefined;
+    let cursor: Parameters<Tx["scanEntries"]>[2];
+    let read = 0;
+
+    do {
+        const page = await tx.scanEntries({ conversationId: id, order: "descending" }, 64, cursor);
+
+        for (const entry of page.items) {
+            if (entry.kind === "pi.reset") {
+                return runs;
+            }
+
+            if (INPUTS.has(entry.kind)) {
+                const at = (entry.model?.[0] as { timestamp?: number } | undefined)?.timestamp;
+
+                if ((at ?? 0) < since) {
+                    return runs;
+                }
+
+                if (
+                    runs.length === 0 ||
+                    (answer !== undefined && answer.stopReason !== "toolUse")
+                ) {
+                    runs.push({ input: Number(entry.id), ...answer });
+                }
+
+                if (runs.length >= max) {
+                    return runs;
+                }
+
+                answer = undefined;
+                continue;
+            }
+
+            if (answer === undefined && AssistantEntry.is(entry)) {
+                const stopReason = (entry.model?.[0] as { stopReason?: string } | undefined)
+                    ?.stopReason;
+
+                answer = {
+                    answer: Number(entry.id),
+                    ...(stopReason === undefined ? {} : { stopReason }),
+                };
+            }
+        }
+
+        read += page.items.length;
+        cursor = page.next;
+    } while (cursor !== undefined && read < SWEEP_ENTRIES);
+
+    return runs;
+}
+
+/**
+ * The report of `run`: its outcome when given, else what its answer says (none, a stopped one, or one that called a tool
+ * the run never answered: stopped; a failed one with no known line: nothing). Keyed by its answer when done, else its
+ * input, else `latest`. The newest run that the sweep reports (`swept`) keeps `latest` for the key before 0.33.0, and
+ * gives nothing when the transcript shows no run (a reset after it).
+ */
+function endOf(
+    run: RunEntries,
+    outcome: RunEnd["outcome"] | undefined,
+    failure: string | undefined,
+    stop: RunStop | undefined,
+    latest: number,
+    swept: boolean,
+): RunEnd | undefined {
+    const ended =
+        outcome ??
+        (run.answer === undefined || run.stopReason === "aborted" || run.stopReason === "toolUse"
+            ? "aborted"
+            : run.stopReason === "error"
+              ? undefined
+              : "done");
+
+    if (ended === undefined || (swept && run.input === undefined && run.answer === undefined)) {
+        return undefined;
+    }
+
+    return {
+        outcome: ended,
+        ...(failure === undefined ? {} : { failure }),
+        ...(stop === undefined ? {} : { stop }),
+        ...(ended === "done" && run.answer !== undefined ? { answer: run.answer } : {}),
+        anchor: (ended === "done" ? run.answer : run.input) ?? latest,
+        ...(swept ? { latest } : {}),
+    };
+}
+
 /**
  * What a lead hears of a run that was stopped, after "Linked session ADDRESS ": who or what stopped it, and what to do.
  * Each starts with "was stopped", as the app shows such a report.
@@ -140,6 +269,10 @@ export function callKey(source: ConversationId, key: string): string {
 
 export class LinkedSessions implements LinkedSessionsApi {
     readonly #app: PocketApp;
+    /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
+    readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
+    #retrying = false;
+    #again = false;
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -419,44 +552,360 @@ export class LinkedSessions implements LinkedSessionsApi {
     /**
      * Carry each linked session's end of run to the session that started it: its final answer, or why it failed or
      * stopped. Until the returned function is called. The report goes as a message from the linked session, once for
-     * each run, and lands at its lead's next pause; a lead that cannot take it now (plan mode, a spend limit, someone
-     * else's turn) is told in a notice instead, so nothing waits in silence. An archived lead, or one that turned its
-     * answers off (`reports`), gets nothing: read when the run ends, so it holds for every linked session it started.
+     * each run, and lands at its lead's next pause. One the lead cannot take now (a spend limit, someone else's turn)
+     * is owed: it goes when the limits change, or on a later try, with one notice meanwhile. At start, a sweep sends
+     * the reports of recent runs that a crash kept from their lead. An archived lead, or one that turned its answers
+     * off (`reports`), gets nothing: read when the run ends, so it holds for every linked session it started.
      */
     watch(): () => void {
-        return this.#app.events.on("run.ended", (run) => {
+        const app = this.#app;
+        const offEnded = app.events.on("run.ended", (run) => {
             const id = run.conversationId as unknown as ConversationId;
-            const meta = this.#app.sessionMeta(id);
+            const lead = run.conversationId === run.session ? this.#reportsTo(id) : undefined;
 
-            if (run.conversationId !== run.session || meta?.linkedFrom === undefined) {
+            // The lead's own stop gets no report: its result said it all.
+            if (lead === undefined || run.stop?.by === "lead") {
                 return;
             }
 
-            const lead = meta.linkedFrom.id as unknown as ConversationId;
-
-            const leadMeta = this.#app.sessionMeta(lead);
-
-            // A lead removed from the app (`session-cleanup.ts`) has no entry: it takes no reports, as an archived one.
-            // The lead's own stop gets none either: its result said it all.
-            if (
-                leadMeta === undefined ||
-                leadMeta.archived === true ||
-                leadMeta.linkedReports === false ||
-                run.stop?.by === "lead"
-            ) {
-                return;
-            }
-
-            return this.#report(id, lead, run.outcome, run.failure, run.stop).catch(
-                (error: unknown) => {
-                    this.#app.notice(
-                        "warning",
-                        `A linked session ${run.outcome === "done" ? "finished" : run.outcome}, but its report was not taken: ${describe(error)}`,
-                        lead,
-                    );
-                },
-            );
+            // The commit that ended the run settled its inputs; the app notes them right after this listener, in the
+            // same pass, so they are read a microtask later, before any other commit.
+            return Promise.resolve()
+                .then(() =>
+                    this.#ended(id, run.outcome, run.failure, run.stop, app.endedBy(id)?.settled),
+                )
+                .then(async (end) => {
+                    if (end !== undefined) {
+                        await this.#report(id, lead, end).catch((error: unknown) =>
+                            this.#refused(id, lead, run.outcome, error, end),
+                        );
+                    }
+                })
+                .catch((error: unknown) => this.#refused(id, lead, run.outcome, error));
         });
+
+        const retry = () => {
+            void this.#retryOwed();
+        };
+
+        const offLimits = app.spend.onLimitsChanged(retry);
+        const timer = setInterval(retry, OWED_RETRY_MS);
+
+        timer.unref();
+        void this.#sweep().catch((error: unknown) =>
+            app.log(`linked session reports not swept: ${describe(error)}`),
+        );
+
+        return () => {
+            offEnded();
+            offLimits();
+            clearInterval(timer);
+        };
+    }
+
+    /** The lead that takes `id`'s run-end reports now: none when it has no lead, or the lead is gone, archived, or off. */
+    #reportsTo(id: ConversationId): ConversationId | undefined {
+        const lead = this.#app.sessionMeta(id)?.linkedFrom?.id as ConversationId | undefined;
+        const meta = lead === undefined ? undefined : this.#app.sessionMeta(lead);
+
+        // A lead removed from the app (`session-cleanup.ts`) has no entry: it takes no reports, as an archived one.
+        return meta === undefined || meta.archived === true || meta.linkedReports === false
+            ? undefined
+            : lead;
+    }
+
+    /**
+     * What `id`'s run that just ended left for its report: its answer when done, and the entry that names the run. The
+     * inputs its last commit settled (`settled`) say which they are, so a run that starts next changes nothing; without
+     * them, the transcript says.
+     */
+    async #ended(
+        id: ConversationId,
+        outcome: RunEnd["outcome"],
+        failure: string | undefined,
+        stop: RunStop | undefined,
+        settled: ReadonlySet<number> | undefined,
+    ): Promise<RunEnd | undefined> {
+        return this.#app.harness.commit(async (tx) => {
+            let run: RunEntries | undefined;
+
+            for (const each of [...(settled ?? [])].sort((a, b) => b - a)) {
+                const record = await tx.submission(each as never);
+
+                if (
+                    record?.type === "continue" ||
+                    (record?.type === "input" && record.entry !== undefined)
+                ) {
+                    run = {
+                        ...(record.entry === undefined ? {} : { input: Number(record.entry) }),
+                        ...(record.status === "done" ? { answer: Number(record.answer) } : {}),
+                    };
+                    break;
+                }
+            }
+
+            run ??= (await recentRuns(tx, id, 0, 1))[0] ?? {};
+
+            const latest = await tx.latestEntryId(id);
+
+            return latest === undefined
+                ? undefined
+                : endOf(run, outcome, failure, stop, Number(latest), false);
+        }, context);
+    }
+
+    /**
+     * For the sweep: the reports of `id`'s newest runs of the last day, newest first. The newest takes the failure or
+     * stop known for it, and may have gone under the key before 0.33.0. None while it works.
+     */
+    async #swept(
+        id: ConversationId,
+        failure: string | undefined,
+        stop: RunStop | undefined,
+    ): Promise<RunEnd[]> {
+        const app = this.#app;
+
+        return app.harness.commit(async (tx) => {
+            const latest = await tx.latestEntryId(id);
+
+            if ((await tx.doc(LiveDoc, id)).run !== undefined || latest === undefined) {
+                return [];
+            }
+
+            const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
+
+            return runs.flatMap((run, at) => {
+                const end =
+                    at === 0
+                        ? endOf(
+                              run,
+                              failure !== undefined
+                                  ? "failed"
+                                  : stop !== undefined
+                                    ? "aborted"
+                                    : undefined,
+                              failure,
+                              stop,
+                              Number(latest),
+                              true,
+                          )
+                        : endOf(run, undefined, undefined, undefined, Number(latest), false);
+
+                return end === undefined ? [] : [end];
+            });
+        }, context);
+    }
+
+    /** Whether `lead` has `id`'s report `end` already: under its key, or (`latest`) the key before 0.33.0. */
+    async #sent(id: ConversationId, lead: ConversationId, end: RunEnd): Promise<boolean> {
+        const user = this.#person(id);
+        const keys = [
+            `run-end:${end.outcome}:${String(end.anchor)}`,
+            ...(end.latest === undefined ? [] : [`run-end:${end.outcome}:${String(end.latest)}`]),
+        ];
+
+        return this.#app.harness.commit(async (tx) => {
+            for (const key of keys) {
+                if (
+                    (await tx.submissionByRequest(lead, requestFor(user.id, callKey(id, key)))) !==
+                    undefined
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }, context);
+    }
+
+    /** The report of `id`'s run to `lead`, keyed by the entry that names the run, so a run reports once. */
+    async #report(id: ConversationId, lead: ConversationId, end: RunEnd): Promise<void> {
+        const app = this.#app;
+        const user = this.#person(id);
+        const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
+
+        app.requireSee(user, lead);
+
+        const owed = `${String(id)}:${token}`;
+
+        if (
+            (await this.#sent(id, lead, end)) ||
+            !app.steeringUser(id, user.id) ||
+            !app.steeringUser(lead, user.id)
+        ) {
+            this.#owed.delete(owed);
+
+            return;
+        }
+
+        // The lead's checks, before the classifier reads the answer: a report that waits costs no call.
+        await app.requireDriver(lead, user);
+        app.spend.check(user, lead);
+
+        const answer =
+            end.answer === undefined
+                ? undefined
+                : await app.harness.commit(
+                      async (tx) =>
+                          (await tx.entry(end.answer as never))?.model?.[0] as
+                              AssistantMessage | undefined,
+                      context,
+                  );
+        const text = (answer?.content ?? [])
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("")
+            .trim();
+        const body =
+            end.outcome === "done"
+                ? text === ""
+                    ? "(no final answer: open the session for what it did)"
+                    : text.length > MAX_REPORT
+                      ? `${text.slice(0, MAX_REPORT)}\n… (${String(text.length - MAX_REPORT)} more characters: open the session for the rest)`
+                      : text
+                : end.outcome === "failed"
+                  ? (end.failure ?? "its run failed")
+                  : `its run was stopped${await this.#jobsLine(id)}`;
+        const label =
+            end.outcome === "done" && answer?.stopReason === "stop" && end.answer !== undefined
+                ? await app.classifyRunOutcome(id, end.answer, text)
+                : undefined;
+
+        await this.#deliver(
+            id,
+            lead,
+            user,
+            body,
+            true,
+            token,
+            undefined,
+            undefined,
+            undefined,
+            end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
+            label,
+        );
+        this.#owed.delete(owed);
+    }
+
+    /**
+     * A report the lead did not take. One it may take later (a spend limit, someone else's turn: a 409) is owed and
+     * tried again, with one notice; any other is lost, with a notice.
+     */
+    #refused(
+        id: ConversationId,
+        lead: ConversationId,
+        outcome: string,
+        error: unknown,
+        end?: RunEnd,
+    ): void {
+        const what = outcome === "done" ? "finished" : outcome;
+
+        if ((error as { status?: unknown } | null)?.status !== 409 || end === undefined) {
+            this.#app.notice(
+                "warning",
+                `A linked session ${what}, but its report was not taken: ${describe(error)}`,
+                lead,
+            );
+
+            return;
+        }
+
+        const key = `${String(id)}:${callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`)}`;
+
+        if (!this.#owed.has(key)) {
+            this.#app.notice(
+                "info",
+                `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`,
+                lead,
+            );
+        }
+
+        this.#owed.set(key, { id, lead, end });
+    }
+
+    /**
+     * Try the owed reports again, one try at a time: a call while one runs makes it go round again. One whose lead no
+     * longer takes reports is dropped.
+     */
+    async #retryOwed(): Promise<void> {
+        if (this.#retrying) {
+            this.#again = true;
+
+            return;
+        }
+
+        this.#retrying = true;
+
+        try {
+            do {
+                this.#again = false;
+
+                for (const [key, { id, lead, end }] of [...this.#owed]) {
+                    if (this.#reportsTo(id) !== lead) {
+                        this.#owed.delete(key);
+                        continue;
+                    }
+
+                    await this.#report(id, lead, end).catch((error: unknown) => {
+                        if ((error as { status?: unknown } | null)?.status !== 409) {
+                            this.#owed.delete(key);
+                            this.#refused(id, lead, end.outcome, error);
+                        }
+                    });
+                }
+            } while (this.#again);
+        } finally {
+            this.#retrying = false;
+        }
+    }
+
+    /**
+     * At start: the linked sessions idle, not archived, and used in the last day each send the reports of their newest
+     * runs that their lead does not have (a crash came between a run's end and its report, or a restart while it was
+     * owed). The keys find those sent.
+     */
+    async #sweep(): Promise<void> {
+        const app = this.#app;
+        const since = app.now() - SWEEP_MS;
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+            const lead = session.linkedFrom === undefined ? undefined : this.#reportsTo(id);
+
+            // At work now, also one that started while the sweep went: its run's end reports it.
+            if (
+                lead === undefined ||
+                app.isBusy(id) ||
+                session.archived === true ||
+                !(session.updatedAt >= since)
+            ) {
+                continue;
+            }
+
+            const failure = app.runFailure(id);
+            const stop = failure === undefined ? app.runStop(id) : undefined;
+
+            if (stop?.by === "lead") {
+                continue;
+            }
+
+            // The runs since the newest one its lead has, oldest first: two that waited for the lead go both.
+            const ends = await this.#swept(id, failure, stop).catch(() => []);
+            const missing: RunEnd[] = [];
+
+            for (const end of ends) {
+                if (await this.#sent(id, lead, end).catch(() => true)) {
+                    break;
+                }
+
+                missing.unshift(end);
+            }
+
+            for (const end of missing) {
+                await this.#report(id, lead, end).catch((error: unknown) =>
+                    this.#refused(id, lead, end.outcome, error, end),
+                );
+            }
+        }
     }
 
     /**
@@ -485,80 +934,6 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return start(lead, this.#app.harness, context);
         });
-    }
-
-    /** The report of `id`'s run to `lead`, keyed by what the run left, so a run reports once. */
-    async #report(
-        id: ConversationId,
-        lead: ConversationId,
-        outcome: "done" | "failed" | "aborted",
-        failure: string | undefined,
-        stop?: RunStop,
-    ): Promise<void> {
-        const app = this.#app;
-        const user = this.#person(id);
-
-        app.requireSee(user, lead);
-        const { last, answer, answerId } = await app.harness.commit(async (tx) => {
-            const latest = await tx.latestEntryId(id);
-
-            if (outcome !== "done" || latest === undefined) {
-                return { last: latest, answer: undefined };
-            }
-
-            // The answer is the run's newest assistant message: its last entry, or just before a terminating round's
-            // results.
-            const page = await tx.scanEntries({ conversationId: id }, 8);
-            const found = page.items.find((entry) => AssistantEntry.is(entry));
-
-            return {
-                last: latest,
-                answerId: found?.id,
-                answer: found?.model?.[0] as AssistantMessage | undefined,
-            };
-        }, context);
-
-        if (last === undefined) {
-            return;
-        }
-
-        const text = (answer?.content ?? [])
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join("")
-            .trim();
-        const body =
-            outcome === "done"
-                ? text === ""
-                    ? "(no final answer: open the session for what it did)"
-                    : text.length > MAX_REPORT
-                      ? `${text.slice(0, MAX_REPORT)}\n… (${String(text.length - MAX_REPORT)} more characters: open the session for the rest)`
-                      : text
-                : outcome === "failed"
-                  ? (failure ?? "its run failed")
-                  : `its run was stopped${await this.#jobsLine(id)}`;
-
-        if (!app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
-            return;
-        }
-
-        const label =
-            outcome === "done" && answer?.stopReason === "stop" && answerId !== undefined
-                ? await app.classifyRunOutcome(id, answerId, text)
-                : undefined;
-
-        await this.#deliver(
-            id,
-            lead,
-            user,
-            body,
-            true,
-            callKey(id, `run-end:${outcome}:${String(last)}`),
-            undefined,
-            undefined,
-            undefined,
-            outcome === "aborted" ? { stopped: stoppedWords(stop) } : outcome,
-            label,
-        );
     }
 
     /** The background jobs that still run in `id`, for a report: each wakes it when it ends. Empty when none. */
@@ -1664,7 +2039,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        await this.#maySend(source, user, actor);
+        // A run-end report is the source's output, not its work: only the target's checks apply, so a worker in plan
+        // mode, or past a limit of its own, still reports.
+        if (ended === undefined) {
+            await this.#maySend(source, user, actor);
+        }
+
         await app.requireDriver(target, user);
         app.spend.check(user, target);
 
@@ -1735,11 +2115,16 @@ export class LinkedSessions implements LinkedSessionsApi {
                 () => {
                     const current = this.#person(source, actor?.current().id ?? user.id);
 
-                    app.spend.check(current, source);
+                    if (ended === undefined) {
+                        app.spend.check(current, source);
+                    }
                 },
                 actor === undefined
                     ? async (tx) => {
-                          await this.#requireAgentTurn(source, user, tx);
+                          if (ended === undefined) {
+                              await this.#requireAgentTurn(source, user, tx);
+                          }
+
                           await app.requireDriver(target, user, tx);
                       }
                     : undefined,
