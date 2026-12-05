@@ -3308,6 +3308,11 @@ export class PocketApp {
         });
     }
 
+    /** Whether the app is currently shutting down (`close()` has been called). */
+    get closing(): boolean {
+        return this.#closing !== undefined;
+    }
+
     /** Whether an error is an expected shutdown refusal while this app is closing. */
     isClosingError(error: unknown): boolean {
         return (
@@ -4839,8 +4844,6 @@ export class PocketApp {
             this.limits.close();
             this.background.close();
             this.#unsetComponents?.();
-            this.#unsubscribeCommits?.();
-            this.#unsubscribeRunEnds?.();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
@@ -4885,6 +4888,10 @@ export class PocketApp {
                     await this.#openingStorage?.close(context);
                 }
 
+                // Unsubscribe commit & run-end listeners only after storage stops accepting commits so no late
+                // commit during shutdown slips through unobserved.
+                this.#unsubscribeCommits?.();
+                this.#unsubscribeRunEnds?.();
                 storageClosed = true;
 
                 for (const env of this.#envs.values()) {

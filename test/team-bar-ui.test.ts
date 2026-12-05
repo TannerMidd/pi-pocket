@@ -4,6 +4,7 @@
 import {
     type App,
     cleanUp,
+    context,
     lastText,
     newSession,
     openApp,
@@ -25,6 +26,7 @@ import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const real = {
@@ -304,38 +306,77 @@ test(
         const lead = (await newSession(app)) as ConversationId;
 
         await say(app, lead, "Lead another team");
-        await page.setViewport(VIEWPORTS.mobile);
-        await page.navigate(`${base}/s/${lead}`);
-        await see(
-            `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
-            "the lead",
+        const { session: worker } = await app.linkedSessions.start(
+            lead,
+            { title: "Release notes", message: "HOLD until card" },
+            "card-worker",
         );
-        // A list the server sends as it would for a card that waits: the bar and the Priority list read the same fields.
-        await inPage(`
-        const { store } = await import("/store.js");
-        const now = Date.now();
-        store.set({ teamOpen: ${Number(lead)}, sessions: [...store.state.sessions, { id: 987655, title: "Release notes", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: true, card: { title: "Publish 0.33.0", at: now, conversationId: 987655 }, updatedAt: now, createdAt: now }] });
-        return "null";
-    `);
-        await see(
-            `return JSON.stringify(document.querySelector(".team-row.waiting .team-ask")?.textContent.includes("card: Publish 0.33.0") === true)`,
-            "the card in the row",
-        );
-        assert.equal(await text(".team-row.waiting .team-acts .button"), "Open card");
 
-        // Needs you, in the Priority list: the card's row opens where it waits.
-        await click('[aria-label^="Back to sessions"]');
-        await see(
-            `return JSON.stringify([...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim().startsWith("Priority")))`,
-            "the session list",
-        );
-        await inPage(
-            `[...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim().startsWith("Priority")).click(); return "null"`,
-        );
-        await see(
-            `return JSON.stringify(document.querySelector('.session-row[data-id="987655"] [data-part="session-card"]')?.textContent.trim() === "Open")`,
-            "the card's Open in Needs you",
-        );
+        await until(() => app.isBusy(worker), "the card worker at work");
+
+        try {
+            // Commit a real waiting surface card on the worker so SSE session broadcasts carry it durably across navigation.
+            await app.harness.commit(async (tx) => {
+                const now = Date.now();
+
+                (await tx.doc(SurfacesDoc, worker)).items["card-1"] = {
+                    v: 1,
+                    id: "card-1",
+                    title: "Publish 0.33.0",
+                    status: "open",
+                    who: "owner",
+                    by: owner(app).id,
+                    taskId: "1",
+                    callId: "c1",
+                    createdAt: now,
+                    updatedAt: now,
+                    rev: 1,
+                    pv: 1,
+                    root: "root",
+                    components: { root: { type: "text", text: "Publish 0.33.0?" } },
+                    data: {},
+                    wait: { taskId: "1", key: "card-1.1", gen: 1 },
+                };
+            }, context);
+
+            await page.setViewport(VIEWPORTS.mobile);
+            await page.navigate(`${base}/s/${lead}`);
+            await see(
+                `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,
+                "the Team bar with waiting card",
+            );
+            await click(".team-bar .agents-summary");
+            await see(
+                `return JSON.stringify(document.querySelector(".team-row.waiting .team-ask")?.textContent.includes("card: Publish 0.33.0") === true)`,
+                "the card in the row",
+            );
+            assert.equal(await text(".team-row.waiting .team-acts .button"), "Open card");
+
+            // Needs you, in the Priority list: the card's row opens where it waits.
+            await click('[aria-label^="Back to sessions"]');
+            await see(
+                `return JSON.stringify([...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim().startsWith("Priority")))`,
+                "the session list",
+            );
+            await inPage(
+                `[...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim().startsWith("Priority")).click(); return "null"`,
+            );
+            await see(
+                `return JSON.stringify(document.querySelector('.session-row[data-id="${Number(worker)}"] [data-part="session-card"]')?.textContent.trim() === "Open")`,
+                "the card's Open in Needs you",
+            );
+        } finally {
+            await app.harness.commit(async (tx) => {
+                const card = (await tx.doc(SurfacesDoc, worker)).items["card-1"];
+
+                if (card !== undefined) {
+                    card.status = "closed";
+                    delete card.wait;
+                }
+            }, context);
+            await app.commands.abort(worker, owner(app)).catch(() => {});
+            await until(() => !app.isBusy(worker), "the card worker stopped");
+        }
     },
 );
 
