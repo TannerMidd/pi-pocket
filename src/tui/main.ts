@@ -43,8 +43,9 @@ The token is PI_POCKET_TOKEN (bound to PI_POCKET_URL), else the one that login s
 HTTPS is required for non-loopback servers by default. Pass --allow-insecure-http (or set
 PI_POCKET_ALLOW_INSECURE_HTTP=1) only on a trusted private network or tunnel.
 
-Mouse wheel scrolling is off by default so native text selection works in Rex
-(desktop and iPhone). Pass --mouse or set POCKET_TUI_MOUSE=1 to enable it.
+The mouse is on by default: the wheel scrolls the transcript and a drag selects
+text. Hold Shift while dragging for your terminal's own selection. Pass
+--no-mouse or set POCKET_TUI_MOUSE=0 to turn it off.
 
 Clipboard policy: --clipboard terminal|native|both|off (or POCKET_TUI_CLIPBOARD;
 defaults to terminal over SSH and both locally).
@@ -193,6 +194,21 @@ async function run(
     replayProbeLeftover(process.stdin, probe.leftover);
 }
 
+/**
+ * Whether the mouse is captured: on unless `--no-mouse` or `POCKET_TUI_MOUSE=0` says otherwise, and a flag wins over
+ * the environment. `mouseOverride` is the flag alone, for the resume command.
+ */
+export function mouseSetting(
+    flags: { mouse?: boolean; "no-mouse"?: boolean },
+    env: string | undefined,
+): { mouse: boolean; mouseOverride: boolean | undefined } {
+    const mouseOverride =
+        flags["no-mouse"] === true ? false : flags.mouse === true ? true : undefined;
+    const envOff = env === "0" || env === "false";
+
+    return { mouse: mouseOverride ?? !envOff, mouseOverride };
+}
+
 /** Build the OSC 7577 resume argv for a saved profile (never serialize `--allow-insecure-http`). */
 export function buildResumeArgv(
     options: Parameters<typeof resumeArgv>[0] & { allowInsecureHttp?: boolean | undefined },
@@ -296,11 +312,7 @@ async function main(): Promise<void> {
         }
     }
 
-    const envMouse = process.env.POCKET_TUI_MOUSE;
-    const mouseOverride =
-        values["no-mouse"] === true ? false : values.mouse === true ? true : undefined;
-    const mouse =
-        mouseOverride !== undefined ? mouseOverride : envMouse === "1" || envMouse === "true";
+    const { mouse, mouseOverride } = mouseSetting(values, process.env.POCKET_TUI_MOUSE);
 
     let clipboardPolicy: ClipboardPolicy | undefined;
 

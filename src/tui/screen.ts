@@ -60,7 +60,7 @@ export interface ScreenOptions {
     title?: TitleOutput;
     /** Optional Herdr agent lifecycle reporter (active only inside a Herdr pane). */
     herdr?: HerdrReporter;
-    /** Enable terminal mouse capture for wheel scrolling (default false to keep native Rex text selection). */
+    /** Capture the mouse, so the wheel scrolls the transcript and a drag selects (off when not given). */
     mouse?: boolean;
     /** The resume command for a session, or for the picker. */
     resumeCommand: (session: number | undefined) => ResumeCommand;
@@ -90,6 +90,7 @@ export class Screen {
     readonly #options: ScreenOptions;
     readonly #clock: Clock;
     readonly #usesProcessTerminal: boolean;
+    readonly #mouse: boolean;
     readonly #live: Live;
     readonly #rex: RexBridge;
     readonly #sessions: SessionController;
@@ -129,6 +130,7 @@ export class Screen {
         this.#options = options;
         this.#clock = options.clock ?? systemClock;
         this.#usesProcessTerminal = options.terminal === undefined;
+        this.#mouse = options.mouse === true;
         this.#live = options.live;
         this.#rex = new RexBridge({
             status: options.status,
@@ -153,7 +155,7 @@ export class Screen {
         });
 
         this.tui = new TuiAltScreen(terminal, true, undefined, {
-            mouse: options.mouse === true,
+            mouse: this.#mouse,
             wheelScrollLines: "auto",
             // Mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
             copyOnSelect: effectiveClipboardPolicy !== "off",
@@ -309,6 +311,7 @@ export class Screen {
 
     start(session: number | undefined): void {
         this.tui.start();
+        this.#setAlternateScroll(false);
 
         if (this.#usesProcessTerminal) {
             process.stdout.on("resize", this.#onResize);
@@ -572,8 +575,19 @@ export class Screen {
         this.overlays.closeAll();
         this.#live.stop();
         this.#rex.stop();
+        this.#setAlternateScroll(true);
         // PreserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
         this.tui.stop({ preserveScreen: true });
+    }
+
+    /**
+     * Without mouse capture a terminal turns the wheel into Up and Down keys on the alternate screen, which would
+     * recall earlier messages in the message box. Turn that off while this runs, and back on for the shell.
+     */
+    #setAlternateScroll(on: boolean): void {
+        if (!this.#mouse) {
+            this.tui.terminal.write(on ? "\x1b[?1007h" : "\x1b[?1007l");
+        }
     }
 
     /** The terminal came back after a stop: report again what another program may have replaced. */
