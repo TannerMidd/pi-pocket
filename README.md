@@ -26,6 +26,7 @@ Start a coding session on your computer, check its diff on your phone, and invit
 - **Relay.** Connect Discord, Slack, Telegram, or Matrix to a Pi session from your machine, with no public server. Optional **Relay triage** screens messages from unknown senders and holds replies that contain secrets. [Relay setup](docs/extensions/relay.md).
 - **Memory.** Save short lessons for a project, a session, PiP, or everywhere. Pi proposes lessons when asked or when you state a standing rule; nothing takes effect until the owner approves it.
 - **Multiplayer.** Invite teammates to watch or steer. See who is in the session, take turns driving, queue follow-ups, quote replies, or talk in a side chat Pi does not see.
+- **Terminal client (`pocket-tui`).** Follow and steer sessions from your terminal over SSH, tmux, or a desktop pane, with live transcripts, approvals, and queued sends. Sign in once with `pocket-tui login`, then run `pocket-tui`. [Terminal client guide](docs/tui.md).
 - **Browser, artifacts, and themes.** Watch Pi test a page in Chromium or open versioned HTML, Markdown, and SVG artifacts beside the chat. Fork any reply into a git worktree. Pick from **Pocket**, **Lantern**, any Omarchy palette, or your own CSS theme.
 
 ## Quick start
