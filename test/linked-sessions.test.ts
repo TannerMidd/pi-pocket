@@ -1119,6 +1119,58 @@ test("a run end that never reached its lead is reported after a restart, once", 
     }
 });
 
+test("after a restart, every recent run its lead missed is reported, oldest first; a reset starts none", async () => {
+    const dataDir = join(root, "sweep-runs-data");
+    const model = scriptedModel();
+    const finished = /Linked session \S+ (finished its run|was stopped)/;
+    const reported = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && finished.test(text));
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+    let session: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        await first.linkedSessions.reports(origin, { take: false }, "off");
+        ({ session } = await first.linkedSessions.start(origin, { message: "FIRST_RUN" }, "work"));
+        await until(() => first.endedAt(session) !== undefined, "the first run");
+        const once = first.endedAt(session);
+
+        await first.commands.submit(session, owner(first), {
+            text: "SECOND_RUN",
+            requestId: "two",
+        });
+        await until(() => first.endedAt(session) !== once && !first.isBusy(session), "the second");
+        await first.linkedSessions.reports(origin, { take: true }, "on");
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await until(async () => (await reported(second, origin!)).length === 2, "both reports");
+        const [older, newer] = await reported(second, origin!);
+
+        assert.match(older!, /FIRST_RUN/);
+        assert.match(newer!, /SECOND_RUN/);
+        // A reset of its context afterwards is no run of its own.
+        await second.commands.reset(session!, owner(second), undefined);
+    } finally {
+        await second.close();
+    }
+
+    const third = await openApp(model, dataDir);
+
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal((await reported(third, origin!)).length, 2);
+    } finally {
+        await third.close();
+    }
+});
+
 test("after a restart, a run stopped with no known cause is reported as stopped, not finished", async () => {
     const dataDir = join(root, "sweep-stopped-data");
     const model = scriptedModel((request) =>
