@@ -64,17 +64,28 @@ export const BACKGROUND_EXTENSION = "pocket-background";
 export const BACKGROUND_PREFIX = "[background] ";
 export { BACKGROUND_MARKER } from "./processes.ts";
 
-/** What the owner can change in Extensions: how many tasks may run at once in one session. */
 /**
+ * What the owner can change in Extensions. `running`: how many tasks may run at once in one session.
  * `commandQuietMs`: how long a command Pi runs (bash) may print nothing before it is stopped (`deadline.ts`).
  * `taskQuietMs`: the same for a background task, unless its start says otherwise. 0: no limit.
+ * `heavy`: how many heavy tasks run at once on this machine, across sessions.
  */
-export type BackgroundLimits = { running: number; commandQuietMs: number; taskQuietMs: number };
+export type BackgroundLimits = {
+    running: number;
+    commandQuietMs: number;
+    taskQuietMs: number;
+    heavy: number;
+};
 export const DEFAULT_BACKGROUND_LIMITS: Readonly<BackgroundLimits> = {
     running: 10,
     commandQuietMs: DEFAULT_QUIET_MINUTES * 60_000,
     taskQuietMs: DEFAULT_TASK_QUIET_MINUTES * 60_000,
+    heavy: 1,
 };
+
+/** A task as Pi and people see it: `queued` while a heavy task waits for its turn. */
+export type BackgroundView = BackgroundTask & { queued?: true };
+export type BackgroundJobView = BackgroundJobSummary & { queued?: true };
 
 /** A part of a task's output, in bytes from its very start. */
 export type ByteRange = { from: number; to: number };
@@ -98,14 +109,30 @@ const WATCH_LINE = 4096;
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
 /**
+ * A heavy task's turn: the wrapper takes a free one of `$turns` lock files (`flock`) before its command runs, and holds
+ * it on fd 9 until it ends. The kernel frees a lock when its holder dies, so nothing is left to clear after a crash or a
+ * stop. While none is free, `<id>.queued` is there, and it tries again each second. It writes its marker in the lock
+ * it took, which says whose turn it is. A lock it cannot take for another reason than a holder (no lock file, an old
+ * `flock`) lets it run at once rather than wait for good.
+ */
+const TURN =
+    'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do flock -n -E 75 9; taken=$?; if [ $taken = 0 ]; then printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; [ $taken = 75 ] || break; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
+
+/**
  * Runs the command in a child shell, so that an `exit` in it ends only that shell, with its output and errors through
  * `split` into segments of the log: `<id>.log.aaaaaa`, `.aaaaab`, … Old segments can then go whole, by a deletion,
  * without rewriting a file the command still writes to. The command's exit code, and `split`'s, are written once the
  * pipe ends: a log that failed (a full disk) is told, not hidden behind the command's code. A stop
- * signals the whole group, the wrapper too, so a stopped command leaves no exit code.
+ * signals the whole group, the wrapper too, so a stopped command leaves no exit code. Neither gets fd 9, a heavy
+ * task's turn: a daemon the command leaves cannot keep it.
  */
 const WRAPPER =
-    'cmd=$PI_POCKET_BACKGROUND_COMMAND; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT; bash -c "$cmd" 2>&1 | split -a 6 -b "$size" - "$log"; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"';
+    "cmd=$PI_POCKET_BACKGROUND_COMMAND; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
+    TURN +
+    'bash -c "$cmd" 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"';
+/** How often a watch reads a task's CPU time, at most: a task that used a fifteenth of a core since is at work. */
+const CPU_LOOK_MS = 15_000;
+const CPU_SHARE = 1 / 15;
 /** The size of a log's segments, unless a test sets another; each task keeps the size it started with. */
 const SEGMENT_BYTES = 4 * 1024 * 1024;
 /** How often a watch keeps its task's log short, whatever its looks at the processes. */
@@ -149,6 +176,8 @@ export type BackgroundStart = {
     quietMinutes?: number;
     /** Whether Pi gets a message when it ends: true unless Pi says otherwise. */
     notify?: boolean;
+    /** It loads the machine (a benchmark, a full test suite): it waits for a turn, `limits.heavy` at once. */
+    heavy?: boolean;
     /** Whom Pi works for. */
     requestedBy?: string;
     /** The same key starts the same task once: a tool call replayed after a restart finds the one it started. */
@@ -247,7 +276,7 @@ export function duration(ms: number): string {
 }
 
 /** How a task ended, in words, with what it left running. */
-export function outcome(item: BackgroundTask): string {
+export function outcome(item: BackgroundView): string {
     const left = item.left?.length ?? 0;
 
     return left === 0
@@ -255,12 +284,12 @@ export function outcome(item: BackgroundTask): string {
         : `${ending(item)}; ${left === 1 ? "1 process it started still runs" : `${left} processes it started still run`} outside it (a daemon: pid ${item.left!.join(", ")}), which a stop ends`;
 }
 
-function ending(item: BackgroundTask): string {
+function ending(item: BackgroundView): string {
     switch (item.status) {
         case "starting":
             return "starting";
         case "running":
-            return "running";
+            return item.queued ? "queued: it waits for a turn among the heavy tasks" : "running";
         case "stopped":
             if (item.by === "person") {
                 return "stopped by a person";
@@ -380,6 +409,8 @@ export class BackgroundTasks {
     #sweeper: ReturnType<typeof setInterval> | undefined;
     /** Whether `split` was found. */
     #split = false;
+    /** Whether `flock` was found, on Linux. */
+    #flock = false;
     readonly #procs: TaskProcesses = taskProcesses();
     readonly #controls = new Map<string, Promise<void>>();
     readonly #launching = new Set<string>();
@@ -613,6 +644,111 @@ export class BackgroundTasks {
         return join(this.#dir(conversationId), `${id}.exit`);
     }
 
+    /** Whether a heavy task waits for its turn: its wrapper keeps `<id>.queued` while it does (`TURN`). */
+    #queued(conversationId: ConversationId, item: BackgroundTask): boolean {
+        if (item.status !== "running" && item.status !== "starting") {
+            return false;
+        }
+
+        try {
+            return existsSync(join(this.#dir(conversationId), `${item.id}.queued`));
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * The marker each heavy lock's last holder wrote in it, and since when. The locks are `heavy.<n>.lock` in the folder
+     * of all sessions' logs. A lock let go keeps its last holder's marker.
+     */
+    #turns(): { marker: string; conversationId: ConversationId; id: string; since: number }[] {
+        const turns: {
+            marker: string;
+            conversationId: ConversationId;
+            id: string;
+            since: number;
+        }[] = [];
+
+        try {
+            const folder = this.#app.managedStorage.root("background");
+
+            for (const name of readdirSync(folder)) {
+                if (!/^heavy\.\d+\.lock$/.test(name)) {
+                    continue;
+                }
+
+                const path = join(folder, name);
+                const marker = readFileSync(path, "utf8");
+                const held = /#([1-9]\d*)\/(\w+)$/.exec(marker);
+
+                if (held !== null && marker.startsWith(`${this.#app.dataDir}#`)) {
+                    turns.push({
+                        marker,
+                        conversationId: Number(held[1]) as unknown as ConversationId,
+                        id: held[2]!,
+                        since: statSync(path).mtimeMs,
+                    });
+                }
+            }
+        } catch {
+            // No lock files yet, or one went while it was read.
+        }
+
+        return turns;
+    }
+
+    /**
+     * The heavy tasks that have their turn now, the oldest first, with the title of their session where `viewer` may
+     * see it.
+     */
+    async heavyTurns(viewer: string | undefined): Promise<{ title?: string; since: number }[]> {
+        const turns: { title?: string; since: number }[] = [];
+
+        for (const turn of this.#turns()) {
+            const item = await this.#stored(turn.conversationId, turn.id).catch(() => undefined);
+
+            if (item?.status !== "running" || this.#queued(turn.conversationId, item)) {
+                continue;
+            }
+
+            turns.push({
+                ...(this.#app.steeringUser(turn.conversationId, viewer) === undefined
+                    ? {}
+                    : { title: await this.#app.conversationTitle(turn.conversationId) }),
+                since: turn.since,
+            });
+        }
+
+        return turns.sort((a, b) => a.since - b.since);
+    }
+
+    /** Whether heavy tasks take turns here: on Linux, with `flock` (util-linux). Looked for again until it is found. */
+    takesTurns(): boolean {
+        const shell = this.#procs.shell();
+
+        this.#flock ||=
+            process.platform === "linux" &&
+            shell !== undefined &&
+            spawnSync(shell, ["-p", "-c", "command -v flock"], { stdio: "ignore" }).status === 0;
+
+        return this.#flock;
+    }
+
+    /** A heavy task's wrapper takes a free turn or says it waits at once: wait that moment, for the start's answer. */
+    async #turnTaken(conversationId: ConversationId, item: BackgroundTask): Promise<void> {
+        const marker = this.#marker(conversationId, item.id);
+        const until = Date.now() + 2000;
+
+        while (
+            Date.now() < until &&
+            !this.#queued(conversationId, item) &&
+            !this.#turns().some((turn) => turn.marker === marker) &&
+            this.#exitCodes(conversationId, item.id) === undefined
+        ) {
+            await wait(20);
+        }
+    }
+
     #marker(conversationId: ConversationId, id: string): string {
         return `${this.#app.dataDir}#${String(conversationId)}/${id}`;
     }
@@ -767,9 +903,16 @@ export class BackgroundTasks {
         let completion: ProcessEvidence | undefined;
         let timeoutPending = watched.timedOut === true;
         let runaway: string | undefined;
-        // When its output last grew: one quiet for longer than its limit is stopped, and Pi is told.
+        // When its output last grew: one quiet for longer than its limit is stopped, and Pi is told. A heavy task that
+        // waits for its turn is not quiet, nor is one at work that prints nothing: its CPU time grows.
         let grew = performance.now();
         const quietMs = watched.quietMs ?? 0;
+        const cpuEvery = Math.min(CPU_LOOK_MS, quietMs / 4);
+        const ref = this.#ref(conversationId, watched);
+        let cpu =
+            quietMs > 0 && this.#procs.cpu !== undefined
+                ? { at: performance.now(), used: await this.#procs.cpu(ref) }
+                : undefined;
 
         for (;;) {
             stop();
@@ -819,8 +962,23 @@ export class BackgroundTasks {
                 break;
             }
 
-            if (now !== written) {
+            if (now !== written || (quietMs > 0 && this.#queued(conversationId, watched))) {
                 grew = performance.now();
+            }
+
+            if (cpu !== undefined && performance.now() - cpu.at >= cpuEvery) {
+                const used = await this.#procs.cpu?.(ref);
+                const at = performance.now();
+
+                if (
+                    used !== undefined &&
+                    cpu.used !== undefined &&
+                    used - cpu.used >= ((at - cpu.at) / 1000) * CPU_SHARE
+                ) {
+                    grew = at;
+                }
+
+                cpu = { at, used };
             }
 
             const quietDue = quietMs > 0 && performance.now() - grew >= quietMs;
@@ -856,7 +1014,7 @@ export class BackgroundTasks {
                             this.#end(conversationId, stored) === now
                         ) {
                             stored.timedOut = true;
-                            stored.why = `it printed nothing for ${duration(quietMs)}, its quiet limit`;
+                            stored.why = `it printed nothing${cpu?.used === undefined ? "" : " and used almost no CPU"} for ${duration(quietMs)}, its quiet limit`;
                             timeoutPending = true;
                         }
 
@@ -1383,7 +1541,7 @@ export class BackgroundTasks {
             const ids = new Set<string>();
 
             for (const name of names) {
-                const id = /^(\w+)\.(?:log(?:\.[a-z]{6})?|exit)$/.exec(name)?.[1];
+                const id = /^(\w+)\.(?:log(?:\.[a-z]{6})?|exit|queued)$/.exec(name)?.[1];
 
                 if (id === undefined) {
                     continue;
@@ -1538,6 +1696,8 @@ export class BackgroundTasks {
     #removeFiles(conversationId: ConversationId, ids: readonly string[] | undefined): void {
         for (const id of ids ?? []) {
             this.#unlink(conversationId, `${id}.exit`);
+            // A heavy task stopped while it waited for its turn.
+            this.#unlink(conversationId, `${id}.queued`);
             // Windows: the pid its bash wrote, and the processes found of it.
             this.#unlink(conversationId, `${id}.pid`);
             this.#unlink(conversationId, `${id}.pids`);
@@ -1600,7 +1760,7 @@ export class BackgroundTasks {
         conversationId: ConversationId,
         request: BackgroundStart,
         signal?: AbortSignal,
-    ): Promise<BackgroundTask> {
+    ): Promise<BackgroundView> {
         const start = () => this.#start(conversationId, request, signal);
 
         return request.expectedAttempt === undefined
@@ -1615,7 +1775,7 @@ export class BackgroundTasks {
             ({ action: "start" } & Omit<BackgroundStart, "requestedBy">) | { action: "stop" }
         ),
         signal?: AbortSignal,
-    ): Promise<BackgroundTask> {
+    ): Promise<BackgroundView> {
         const requestedBy = this.#app.attribution.requesterOf(conversationId);
 
         if (requestedBy === undefined) {
@@ -1660,7 +1820,7 @@ export class BackgroundTasks {
         request: BackgroundStart,
         signal?: AbortSignal,
         authorize?: () => void,
-    ): Promise<BackgroundTask> {
+    ): Promise<BackgroundView> {
         const app = this.#app;
 
         this.#check(conversationId);
@@ -1903,7 +2063,8 @@ export class BackgroundTasks {
             requireRequester();
             this.#needsSplit();
 
-            const env = this.#spawnEnv(conversationId, item, added);
+            const turn = request.heavy === true && this.takesTurns();
+            const env = this.#spawnEnv(conversationId, item, added, turn);
             const ref = this.#ref(conversationId, item);
 
             // The adapter can throw after it creates a process but before it returns a PID.
@@ -1946,9 +2107,14 @@ export class BackgroundTasks {
 
             if (!recorded) {
                 await this.#forget(conversationId, item, true, false);
+            } else if (turn) {
+                await this.#turnTaken(conversationId, item);
             }
 
-            return (await this.#stored(conversationId, item.id)) ?? item;
+            return this.#current(
+                conversationId,
+                (await this.#stored(conversationId, item.id)) ?? item,
+            );
         } catch (error) {
             if (!(error instanceof StartCutOff)) {
                 await this.#forget(conversationId, item, signal?.aborted === true, !spawnAttempted);
@@ -1983,6 +2149,7 @@ export class BackgroundTasks {
         conversationId: ConversationId,
         item: BackgroundTask,
         added: Record<string, string>,
+        turn: boolean,
     ): NodeJS.ProcessEnv {
         this.#dir(conversationId, true);
 
@@ -1994,6 +2161,11 @@ export class BackgroundTasks {
             PI_POCKET_BACKGROUND_EXIT: this.#exitFile(conversationId, item.id),
             PI_POCKET_BACKGROUND_LOG: this.#logPrefix(conversationId, item.id),
             PI_POCKET_BACKGROUND_SEGMENT: String(item.segment ?? SEGMENT_BYTES),
+            // Empty unless it is heavy: never one from the server's own environment.
+            PI_POCKET_BACKGROUND_TURN: turn
+                ? join(this.#app.managedStorage.root("background"), "heavy")
+                : "",
+            PI_POCKET_BACKGROUND_TURNS: String(Math.max(1, Math.floor(this.limits.heavy))),
         };
     }
 
@@ -2083,7 +2255,7 @@ export class BackgroundTasks {
         conversationId: ConversationId,
         id: string,
         pin?: (range: ByteRange) => Promise<ByteRange>,
-    ): Promise<{ item: BackgroundTask; text: string; skipped: number } | undefined> {
+    ): Promise<{ item: BackgroundView; text: string; skipped: number } | undefined> {
         const item = await this.#stored(conversationId, id);
 
         if (item === undefined) {
@@ -2138,7 +2310,7 @@ export class BackgroundTasks {
         conversationId: ConversationId,
         id: string,
         bytes = 32_768,
-    ): Promise<{ item: BackgroundTask; text: string } | undefined> {
+    ): Promise<{ item: BackgroundView; text: string } | undefined> {
         const item = await this.#stored(conversationId, id);
 
         if (item === undefined) {
@@ -2170,7 +2342,7 @@ export class BackgroundTasks {
         id: string,
         from: number,
         bytes = 1_048_576,
-    ): Promise<{ item: BackgroundTask; text: string; to: number; gone: number } | undefined> {
+    ): Promise<{ item: BackgroundView; text: string; to: number; gone: number } | undefined> {
         const item = await this.#stored(conversationId, id);
 
         if (item === undefined) {
@@ -2261,7 +2433,7 @@ export class BackgroundTasks {
         id: string,
         options: { from?: number; chars?: number } = {},
     ): Promise<
-        | { item: BackgroundTask; text: string; from: number; to: number; skipped: number }
+        | { item: BackgroundView; text: string; from: number; to: number; skipped: number }
         | undefined
     > {
         const item = await this.#stored(conversationId, id);
@@ -2509,7 +2681,7 @@ export class BackgroundTasks {
 
     /** The summary carries only process evidence and identifiers, never command, output, paths or PIDs. */
     async jobs(conversationId: ConversationId): Promise<{
-        jobs: BackgroundJobSummary[];
+        jobs: BackgroundJobView[];
         recentAdverse: BackgroundJobSummary[];
         truncated: boolean;
     }> {
@@ -2524,7 +2696,10 @@ export class BackgroundTasks {
                     active(b) - active(a) ||
                     (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt),
             );
-        const jobs = heads.slice(0, JOB_LIMIT).map((item) => summary(conversationId, item));
+        const jobs = heads.slice(0, JOB_LIMIT).map((item) => ({
+            ...summary(conversationId, item),
+            ...(this.#queued(conversationId, item) ? { queued: true as const } : {}),
+        }));
         const adverse = [
             ...items.map((item) => summary(conversationId, item)),
             ...(doc?.adverse ?? []),
@@ -2538,7 +2713,7 @@ export class BackgroundTasks {
     }
 
     /** A session's background tasks: running ones first, then the latest to end. */
-    async list(conversationId: ConversationId): Promise<BackgroundTask[]> {
+    async list(conversationId: ConversationId): Promise<BackgroundView[]> {
         const items = Object.values(
             (await this.#app.harness.snapshot(BackgroundDoc, conversationId, context))?.items ?? {},
         );
@@ -2554,22 +2729,26 @@ export class BackgroundTasks {
      * A task as it is now: of what it left running when it ended, only what still runs (by its marker, so a pid used
      * again by another process does not count).
      */
-    async #current(conversationId: ConversationId, item: BackgroundTask): Promise<BackgroundTask> {
-        if (item.left === undefined) {
-            return item;
+    async #current(conversationId: ConversationId, item: BackgroundTask): Promise<BackgroundView> {
+        const view: BackgroundView = this.#queued(conversationId, item)
+            ? { ...item, queued: true }
+            : item;
+
+        if (view.left === undefined) {
+            return view;
         }
 
-        const left = await this.#procs.stillLeft(this.#ref(conversationId, item), item.left);
-        const { left: _was, ...rest } = item;
+        const left = await this.#procs.stillLeft(this.#ref(conversationId, item), view.left);
+        const { left: _was, ...rest } = view;
 
-        return left.length === 0 ? rest : { ...item, left };
+        return left.length === 0 ? rest : { ...view, left };
     }
 
     /** A task by its durable task's id, for Running now. */
     async byTask(
         conversationId: ConversationId,
         taskId: string,
-    ): Promise<BackgroundTask | undefined> {
+    ): Promise<BackgroundView | undefined> {
         return (await this.list(conversationId)).find((item) => String(item.taskId) === taskId);
     }
 

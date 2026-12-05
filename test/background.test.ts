@@ -1704,6 +1704,134 @@ test(
     },
 );
 
+test("a silent task at work on the CPU outlives its quiet limit", { skip }, async () => {
+    const id = await session();
+
+    await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "end=$((SECONDS + 3)); while [ $SECONDS -lt $end ]; do :; done",
+        quietMinutes: 0.01,
+        notify: false,
+    });
+
+    await until(async () => (await one(id)).status !== "running", "its end", 15_000);
+    assert.equal((await one(id)).status, "exited");
+    assert.equal((await one(id)).code, 0);
+});
+
+/** A heavy task's marker and lock files. */
+const queuedFile = (id: ConversationId, taskId: string) =>
+    join(dataDir, "background", String(id), `${taskId}.queued`);
+
+test(
+    "heavy tasks take turns; one that waits is queued, and its quiet limit waits too",
+    { skip },
+    async () => {
+        const id = await session();
+        const first = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "sleep 1.5; echo first-done",
+            heavy: true,
+            notify: false,
+        });
+
+        assert.equal(first.queued, undefined);
+        await say(
+            id,
+            `bg ${JSON.stringify({ action: "start", command: "echo second-ran", heavy: true, quietMinutes: 0.005, notify: false })}`,
+        );
+        assert.match(await answers(id), /Queued \w+: 1 heavy task runs now \(“[^”]+”, \d+s\)/);
+
+        const second = (await items(id)).find((item) => item.id !== first.id)!;
+
+        assert.ok(existsSync(queuedFile(id, second.id)));
+        assert.match(
+            (await app.background.list(id)).map((item) => outcome(item)).join("\n"),
+            /queued: it waits for a turn/,
+        );
+        assert.equal((await app.background.jobs(id)).jobs.filter((job) => job.queued).length, 1);
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "both to end",
+        );
+
+        const ended = await items(id);
+
+        assert.deepEqual(
+            ended.map((item) => [item.status, item.code]),
+            [
+                ["exited", 0],
+                ["exited", 0],
+            ],
+        );
+        assert.ok(
+            ended.find((item) => item.id === second.id)!.endedAt! >=
+                ended.find((item) => item.id === first.id)!.endedAt!,
+        );
+        assert.match((await app.background.read(id, second.id))?.text ?? "", /second-ran/);
+        assert.equal(existsSync(queuedFile(id, second.id)), false);
+    },
+);
+
+test(
+    "a stop of a queued heavy task ends it, and the next one takes the turn",
+    { skip },
+    async () => {
+        const id = await session();
+        const start = (command: string) =>
+            app.background.start(id, { requestedBy: owner(app).id, command, heavy: true });
+        const holder = await start("exec tail -f /dev/null");
+        const stopped = await start("echo never");
+        const next = await start("echo next-ran");
+
+        assert.equal(stopped.queued, true);
+        assert.equal(next.queued, true);
+        assert.equal((await app.background.stop(id, stopped.id))?.status, "stopped");
+        assert.equal(
+            (await app.background.list(id)).find((item) => item.id === holder.id)?.queued,
+            undefined,
+        );
+        await app.background.stop(id, holder.id);
+        await until(
+            async () => (await items(id)).find((item) => item.id === next.id)?.status === "exited",
+            "the next one to run",
+        );
+        assert.equal((await app.background.read(id, stopped.id))?.text, "");
+        assert.match((await app.background.read(id, next.id))?.text ?? "", /next-ran/);
+    },
+);
+
+test("a restart while a heavy task waits keeps both", { skip }, async () => {
+    const id = await session();
+    const first = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "sleep 2",
+        heavy: true,
+        notify: false,
+    });
+    const second = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo after-restart",
+        heavy: true,
+        quietMinutes: 0.005,
+        notify: false,
+    });
+
+    assert.equal(second.queued, true);
+    await app.close();
+    app = await openApp(model, dataDir);
+    quick();
+    await until(
+        async () => (await items(id)).every((item) => item.status !== "running"),
+        "both to end",
+    );
+    assert.deepEqual((await items(id)).map((item) => [item.id, item.status, item.code]).sort(), [
+        [first.id, "exited", 0],
+        [second.id, "exited", 0],
+    ]);
+    assert.match((await app.background.read(id, second.id))?.text ?? "", /after-restart/);
+});
+
 test(
     "a person's stop tells Pi once, as an end does; Pi's own stop does not",
     { skip },
