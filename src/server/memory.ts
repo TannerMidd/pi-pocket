@@ -167,6 +167,15 @@ function gitCommonDirSync(folder: string): string | undefined {
                 return undefined;
             }
 
+            // A bare repository (or `.git` dir itself) inside another checkout must defer to `git rev-parse`.
+            if (
+                existsSync(join(current, "HEAD")) &&
+                existsSync(join(current, "objects")) &&
+                existsSync(join(current, "refs"))
+            ) {
+                return undefined;
+            }
+
             const parent = dirname(current);
 
             if (parent === current) {

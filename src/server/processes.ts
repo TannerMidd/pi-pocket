@@ -388,13 +388,8 @@ export class LinuxTable implements ProcTable {
     }
 
     markedProc(proc: Proc, marker: string): boolean {
-        // Kernel threads (kthreadd pid 2 and its children) have no userland environ.
-        if (proc.pid === 2 || proc.ppid === 2) {
-            return false;
-        }
-
         // Only cache processes that started strictly before this server process: they cannot be mid-fork/exec of a new
-        // child, and any background job from before a restart already carries its marker in environ.
+        // child, and any surviving background job from before a restart already carries its marker in environ.
         const cacheable =
             this.#selfStart !== undefined &&
             proc.start < this.#selfStart &&
@@ -407,7 +402,7 @@ export class LinuxTable implements ProcTable {
         try {
             const text = readFileSync(`${this.#proc}/${proc.pid}/environ`, "utf8");
 
-            if (cacheable && text.length > 0 && !text.includes(`${BACKGROUND_MARKER}=`)) {
+            if (cacheable && !text.includes(`${BACKGROUND_MARKER}=`)) {
                 this.#unmarked.set(proc.pid, proc.start);
 
                 return false;

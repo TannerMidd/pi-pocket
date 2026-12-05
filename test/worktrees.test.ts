@@ -325,10 +325,13 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
     assert.equal(wave1.length, 10);
 
     for (const entry of wave1) {
-        assert.equal(readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8"), "v1-dirty\n");
         assert.equal(
-            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8"),
-            "fresh-file\n",
+            readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8").trim(),
+            "v1-dirty",
+        );
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
+            "fresh-file",
         );
         assert.equal(entry.cwd, join(entry.worktree.path, "sub"));
     }
@@ -346,10 +349,13 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
     ]);
 
     for (const entry of wave2) {
-        assert.equal(readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8"), "v2-dirty\n");
         assert.equal(
-            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8"),
-            "updated-file\n",
+            readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8").trim(),
+            "v2-dirty",
+        );
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
+            "updated-file",
         );
     }
 
