@@ -398,20 +398,22 @@ export class Pip {
      * the panel then runs with it too (its hook that hides values, say).
      */
     async tuneAll(log: (line: string) => void): Promise<void> {
-        for (const [id, meta] of Object.entries(this.#app.sessionCatalogue())) {
-            if (meta.pip === undefined) {
-                continue;
-            }
+        const ids = Object.entries(this.#app.sessionCatalogue())
+            .filter(([, meta]) => meta.pip !== undefined)
+            .map(([id]) => id);
 
-            // One that fails is logged, and the others still get theirs.
-            try {
-                await this.#tune(Number(id) as unknown as ConversationId);
-            } catch (error) {
-                log(
-                    `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
-                );
-            }
-        }
+        await Promise.all(
+            ids.map(async (id) => {
+                // One that fails is logged, and the others still get theirs.
+                try {
+                    await this.#tune(Number(id) as unknown as ConversationId);
+                } catch (error) {
+                    log(
+                        `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+            }),
+        );
     }
 
     /**

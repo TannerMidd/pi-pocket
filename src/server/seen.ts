@@ -70,6 +70,39 @@ export class SeenLooks {
         this.#looks.delete(userId);
     }
 
+    /** A session that was deleted: drop its looks for every person. */
+    forgetSession(id: number): void {
+        for (const [userId, mine] of this.#looks) {
+            mine.delete(id);
+
+            if (mine.size === 0) {
+                this.#looks.delete(userId);
+            }
+        }
+    }
+
+    /** Drop looks for sessions that are gone or whose latest run ended after the look. */
+    prune(): void {
+        for (const [userId, mine] of this.#looks) {
+            for (const [id, at] of mine) {
+                const conversation = id as unknown as ConversationId;
+                const ended = this.#app.endedAt(conversation);
+
+                if (
+                    ended === undefined ||
+                    at < ended ||
+                    this.#app.sessionMeta(conversation) === undefined
+                ) {
+                    mine.delete(id);
+                }
+            }
+
+            if (mine.size === 0) {
+                this.#looks.delete(userId);
+            }
+        }
+    }
+
     /**
      * A tab that connects hears the looks of its person that still read a session's last run. A look at a session that
      * is gone, or whose run ended after it, can never count again, and is forgotten.

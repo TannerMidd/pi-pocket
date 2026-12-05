@@ -736,6 +736,19 @@ function markedProcesses(table: ProcTable, marker: string): Proc[] {
 
 export class PosixProcesses implements TaskProcesses {
     readonly #table: ProcTable;
+    /**
+     * Shared `/proc` snapshot for `cpu()`: one scan per tick across different tasks, while a repeat look for the same
+     * task always takes a fresh scan so fast tests and consecutive ticks see CPU growth.
+     */
+    #cpuScan:
+        | {
+              at: number;
+              all: Proc[];
+              byPid: Map<number, Proc>;
+              children: Map<number, Proc[]>;
+              seen: Set<number>;
+          }
+        | undefined;
 
     constructor(table: ProcTable) {
         this.#table = table;
@@ -910,34 +923,79 @@ export class PosixProcesses implements TaskProcesses {
         }
 
         return this.#look(() => {
-            const members = groupMembers(this.#table, task, true);
+            const now = Date.now();
+            let scan = this.#cpuScan;
 
-            // Only a group known to be the task's: a group id can be reused.
-            if (!Array.isArray(members) || members.length === 0) {
+            if (scan === undefined || now - scan.at >= 2_000 || scan.seen.has(task.pid)) {
+                const all = this.#table.list(true);
+                const byPid = new Map<number, Proc>();
+                const children = new Map<number, Proc[]>();
+
+                for (const each of all) {
+                    byPid.set(each.pid, each);
+
+                    if (each.ppid !== undefined) {
+                        const siblings = children.get(each.ppid);
+
+                        if (siblings !== undefined) {
+                            siblings.push(each);
+                        } else {
+                            children.set(each.ppid, [each]);
+                        }
+                    }
+                }
+
+                scan = { at: now, all, byPid, children, seen: new Set([task.pid]) };
+                this.#cpuScan = scan;
+            } else {
+                scan.seen.add(task.pid);
+            }
+
+            // Only a group known to be the task's: a group id can be reused. Reuse the snapshot without a second scan.
+            if (
+                task.pid <= 0 ||
+                (task.boot !== undefined &&
+                    this.#table.boot !== undefined &&
+                    task.boot !== this.#table.boot) ||
+                kill(-task.pid, 0) !== true
+            ) {
                 return undefined;
             }
 
-            // A fresh scan: a cached one can be older than the last look, and show no growth.
-            const all = this.#table.list(true);
-            const children = new Map<number, Proc[]>();
+            const found = scan.all.filter((each) => each.pgid === task.pid);
+            const live = found.filter((each) => !gone(each));
 
-            for (const each of all) {
-                const siblings = each.ppid === undefined ? undefined : children.get(each.ppid);
+            if (live.length === 0) {
+                return undefined;
+            }
 
-                if (siblings !== undefined) {
-                    siblings.push(each);
-                } else if (each.ppid !== undefined) {
-                    children.set(each.ppid, [each]);
-                }
+            const leader = scan.byPid.get(task.pid);
+            const reused = (info: Proc | undefined) =>
+                info !== undefined &&
+                task.startTicks !== undefined &&
+                info.start !== task.startTicks;
+
+            if (reused(leader)) {
+                return undefined;
+            }
+
+            const owned =
+                leader === undefined || gone(leader)
+                    ? live.some((each) => this.#table.marked(each.pid, task.marker))
+                    : ownsLeader(this.#table, task, leader) ||
+                      this.#table.marked(leader.pid, task.marker);
+
+            if (!owned) {
+                return undefined;
             }
 
             // The group, then what its processes started, down the parent links: one walk.
-            const found = all.filter((each) => each.pgid === task.pid);
-            const seen = new Set(found.map((each) => each.pid));
+            const walk = [...found];
+            const seen = new Set(walk.map((each) => each.pid));
             let used = 0;
 
-            for (let at = 0; at < found.length; at++) {
-                const each = found[at]!;
+            for (let at = 0; at < walk.length; at++) {
+                const each = walk[at]!;
 
                 if (each.cpu === undefined) {
                     return undefined;
@@ -945,10 +1003,10 @@ export class PosixProcesses implements TaskProcesses {
 
                 used += each.cpu;
 
-                for (const child of children.get(each.pid) ?? []) {
+                for (const child of scan.children.get(each.pid) ?? []) {
                     if (!seen.has(child.pid)) {
                         seen.add(child.pid);
-                        found.push(child);
+                        walk.push(child);
                     }
                 }
             }
@@ -957,7 +1015,9 @@ export class PosixProcesses implements TaskProcesses {
         }).catch(() => undefined);
     }
 
-    close(): void {}
+    close(): void {
+        this.#cpuScan = undefined;
+    }
 }
 
 /**

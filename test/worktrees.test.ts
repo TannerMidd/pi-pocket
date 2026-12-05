@@ -16,12 +16,20 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { createWorktree, discardWorktree, worktreeReportFacts } from "../src/server/worktrees.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -222,4 +230,72 @@ test("a worktree another session works in stays, and a session's subagents leave
     await app.commands.removeWorktree(id, owner(app), true);
     assert.equal(app.cwdOf(id), join(repo, "app"));
     assert.equal(app.cwdOf(helper), join(repo, "app"), "the helper went back with it");
+});
+
+test("parallel worktree creation serializes per repo without index.lock races, honors .worktreeinclude safely, and reports diff/merge preflight", async () => {
+    const parallelRepo = join(root, "parallel-repo");
+    const outside = join(root, "outside-secret.txt");
+    const outDir = join(root, "parallel-worktrees");
+
+    mkdirSync(join(parallelRepo, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(outside, "secret\n");
+    writeFileSync(join(parallelRepo, ".gitignore"), "node_modules/\n.env.local\nescape-link\n");
+    writeFileSync(join(parallelRepo, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(parallelRepo, ".env.local"), "LOCAL=1\n");
+    symlinkSync(outside, join(parallelRepo, "escape-link"));
+    writeFileSync(
+        join(parallelRepo, ".worktreeinclude"),
+        "# bootstrap\nnode_modules\n.env.local\n../outside-secret.txt\n.git/config\nescape-link\n",
+    );
+    writeFileSync(join(parallelRepo, "shared.txt"), "base line\n");
+    execFileSync("git", ["init", "-q"], { cwd: parallelRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: parallelRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: parallelRepo });
+    execFileSync("git", ["add", "."], { cwd: parallelRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: parallelRepo });
+
+    // Create 6 worktrees concurrently on the same repository: per-repo mutex prevents `.git/index.lock` failures.
+    const made = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+            createWorktree(parallelRepo, outDir, `worker-${String(i)}`),
+        ),
+    );
+
+    assert.equal(made.length, 6);
+
+    const first = made[0]!;
+
+    assert.ok(lstatSync(join(first.worktree.path, "node_modules")).isSymbolicLink());
+    assert.equal(readFileSync(join(first.worktree.path, ".env.local"), "utf8"), "LOCAL=1\n");
+    assert.equal(existsSync(join(first.worktree.path, "escape-link")), false);
+    assert.equal(existsSync(join(first.worktree.path, "outside-secret.txt")), false);
+
+    // Unchanged worktree returns undefined with zero diff/merge work.
+    assert.equal(await worktreeReportFacts(first.worktree), undefined);
+
+    // Worker 0 commits a clean change on a new file.
+    writeFileSync(join(first.worktree.path, "clean.txt"), "hello\n");
+    execFileSync("git", ["add", "clean.txt"], { cwd: first.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "add clean"], { cwd: first.worktree.path });
+    const cleanFacts = await worktreeReportFacts(first.worktree);
+
+    assert.deepEqual(cleanFacts?.files, ["clean.txt"]);
+    assert.equal(cleanFacts?.mergeNote, "Clean merge.");
+
+    // Source repo and worker 1 both edit `shared.txt` differently: merge-tree preflight reports the conflict.
+    writeFileSync(join(parallelRepo, "shared.txt"), "source edit\n");
+    execFileSync("git", ["add", "shared.txt"], { cwd: parallelRepo });
+    execFileSync("git", ["commit", "-q", "-m", "source change"], { cwd: parallelRepo });
+
+    const second = made[1]!;
+
+    writeFileSync(join(second.worktree.path, "shared.txt"), "worker edit\n");
+    execFileSync("git", ["add", "shared.txt"], { cwd: second.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "worker change"], { cwd: second.worktree.path });
+    const conflictFacts = await worktreeReportFacts(second.worktree);
+
+    assert.deepEqual(conflictFacts?.files, ["shared.txt"]);
+    assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
+
+    await Promise.all(made.map((entry) => discardWorktree(entry.worktree)));
 });
