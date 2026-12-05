@@ -417,6 +417,19 @@ export function RunningBoard() {
             entry(schedule.session, schedule.sessionTitle).schedules.push(schedule);
         }
 
+        // An idle lead has nothing on the board, but its workers show under it: a row for it, from the session list.
+        for (const each of [...byId.values()]) {
+            const lead = each.run?.lead;
+            const known =
+                lead === undefined || byId.has(lead)
+                    ? undefined
+                    : listed.find((session) => session.id === lead);
+
+            if (known !== undefined) {
+                entry(known.id, known.title ?? "New session");
+            }
+        }
+
         for (const each of byId.values()) {
             each.cwd = cwds.get(each.id);
         }
@@ -429,7 +442,7 @@ export function RunningBoard() {
                 (a.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) -
                     (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity),
         );
-    }, [board, cwds]);
+    }, [board, cwds, listed]);
 
     const needle = query.trim().toLowerCase();
     const matches = (each) =>
@@ -1062,10 +1075,11 @@ const FOLDED = 5;
 
 /**
  * A lead's workers under it, in the order the board gave, when the lead is on the board too: each a level deeper, and the
- * lead counting those it shows. Others stay where they were.
+ * lead counting those it shows. A team stands where its first member would, so an idle lead comes up with its workers.
  */
 function team(rows) {
-    const shown = new Set(rows.map((each) => each.id));
+    const byId = new Map(rows.map((each) => [each.id, each]));
+    const shown = new Set(byId.keys());
     const kids = new Map();
 
     for (const each of rows) {
@@ -1092,12 +1106,21 @@ function team(rows) {
         }
     };
 
-    for (const each of rows) {
-        const lead = each.run?.lead;
+    // The lead at the top of each row's team: it is placed with all of its own.
+    const top = (each) => {
+        const seen = new Set();
+        let at = each;
 
-        if (lead === undefined || lead === each.id || !shown.has(lead)) {
-            place(each, 0);
+        while (at.run?.lead !== undefined && shown.has(at.run.lead) && !seen.has(at.id)) {
+            seen.add(at.id);
+            at = byId.get(at.run.lead);
         }
+
+        return at;
+    };
+
+    for (const each of rows) {
+        place(top(each), 0);
     }
 
     // A loop of leads, which the list should never hold, still shows every row.

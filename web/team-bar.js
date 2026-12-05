@@ -109,13 +109,18 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    if (step.eta === undefined) {
-        return { text: step.text };
+    return step.eta === undefined ? { text: step.text } : { text: step.text, eta: step.eta };
+}
+
+/** The minutes left of a step, as the row draws it: read again at each tick, so it counts down. */
+function leftOf(step) {
+    if (step?.eta === undefined) {
+        return undefined;
     }
 
     const left = Math.round((fromServer(step.eta) - Date.now()) / 60_000);
 
-    return { text: step.text, left: left >= 1 ? `~${left} min left` : "due now" };
+    return left >= 1 ? `~${left} min left` : "due now";
 }
 
 /** Why it stopped, in words: who, and the lead's reason or the limit. */
@@ -341,6 +346,7 @@ function Approval({ session }) {
 
 function WorkerRow({ row, onHide }) {
     const { session, state, jobs, step } = row;
+    const left = leftOf(step);
     const [confirming, setConfirming] = useState(false);
     const steer = canSteer();
     const title = session.title ?? "New session";
@@ -414,7 +420,7 @@ function WorkerRow({ row, onHide }) {
                         step &&
                         html`<span class="team-step">
                             <span class="team-step-text">${step.text}</span>
-                            ${step.left && html`<span class="team-eta">${step.left}</span>`}
+                            ${left && html`<span class="team-eta">${left}</span>`}
                         </span>`
                     }
                     ${state === "working" && html`<span class="agent-now">${doing(session)}</span>`}

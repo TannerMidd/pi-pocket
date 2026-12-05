@@ -141,6 +141,18 @@ test(
         assert.match(label, /^Team: 1 works, at work \d+s?/);
         assert.match(label, /Count the files: Counting the files/);
 
+        // Running now: the worker under its lead, though the lead is idle and has nothing on the board.
+        await inPage(`(await import("/store.js")).store.set({ board: "running" }); return "null"`);
+        await see(
+            `return JSON.stringify(document.querySelector('.rb-row.rb-kid[data-row="${worker}"]') !== null && /leads 1/.test(document.querySelector('.rb-row[data-row="${lead}"]')?.textContent ?? ""))`,
+            "the worker under its idle lead on the board",
+        );
+        await inPage(`(await import("/store.js")).store.set({ board: false }); return "null"`);
+        await see(
+            `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,
+            "the Team bar again",
+        );
+
         // Unfolded: a row with its step and the minutes left.
         await click(".team-bar .agents-summary");
         await see(
