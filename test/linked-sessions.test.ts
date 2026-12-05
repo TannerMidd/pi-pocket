@@ -1076,6 +1076,102 @@ test("a person's Stop and an Interrupt each tell the lead, with the jobs that st
     }
 });
 
+test("a run end that never reached its lead is reported after a restart, once", async () => {
+    const dataDir = join(root, "sweep-data");
+    const model = scriptedModel();
+    const finished = /Linked session \S+ finished its run/;
+    const count = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && finished.test(text))
+            .length;
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        // With its answers off, the run's end goes nowhere: as if the server stopped before it was sent.
+        await first.linkedSessions.reports(origin, { take: false }, "off");
+        const { session } = await first.linkedSessions.start(origin, { message: "a task" }, "work");
+
+        await until(() => first.endedAt(session) !== undefined, "its answer");
+        await first.linkedSessions.reports(origin, { take: true }, "on");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(await count(first, origin), 0);
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await until(async () => (await count(second, origin!)) === 1, "the report after a restart");
+    } finally {
+        await second.close();
+    }
+
+    const third = await openApp(model, dataDir);
+
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(await count(third, origin!), 1, "a second restart sends it no more");
+    } finally {
+        await third.close();
+    }
+});
+
+test("a lead past its spend limit gets the report once the limit is raised", async () => {
+    const isolated = await openApp(
+        scriptedModel((request) =>
+            lastText(request as never).text.includes("SLOW_A_BIT")
+                ? new Promise((resolve) => {
+                      setTimeout(() => resolve(fauxAssistantMessage([fauxText("Done.")])), 400);
+                  })
+                : fauxAssistantMessage([fauxText("Done.")]),
+        ),
+        join(root, "owed-data"),
+    );
+    const ended = /Linked session \S+ (finished its run|was stopped)/;
+    const count = async (id: ConversationId) =>
+        (await modelTexts(isolated, id)).filter((text) => text.startsWith('"') && ended.test(text))
+            .length;
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session } = await isolated.linkedSessions.start(
+            origin,
+            { message: "SLOW_A_BIT" },
+            "slow",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        await isolated.spend.setSessionBudget(owner(isolated), origin, 0.01);
+        await recordCost(isolated, origin, 0.02);
+        await until(() => isolated.spend.sessionSpent(origin) === 0.02, "the spend");
+        await until(() => !isolated.isBusy(session), "the run to end");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(await count(origin), 0, "held while the lead is past its limit");
+
+        await isolated.spend.setSessionBudget(owner(isolated), origin, null);
+        await until(async () => (await count(origin)) === 1, "the report once the limit is raised");
+    } finally {
+        await isolated.close();
+    }
+});
+
+test("a worker in plan mode still reports its run's end", async () => {
+    const id = await source();
+    const { session: target, address } = await start(id);
+    const finished = /Linked session \S+ finished its run/;
+
+    await until(async () => (await reports(id, finished)).length === 1, "the first report");
+    await app.commands.setPlan(target, owner(app), true);
+    await app.linkedSessions.send(id, { to: address, message: "more work" }, "plan-more");
+    await until(async () => (await reports(id, finished)).length === 2, "the report in plan mode");
+    await app.commands.setPlan(target, owner(app), false);
+});
+
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {
     const id = await source();
     const first = await start(id);
@@ -1397,6 +1493,9 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
             commit: () => Promise.reject(new Error("no store in this test")),
         },
         notice: (_level: string, text: string) => notices.push(text),
+        spend: { onLimitsChanged: () => () => {} },
+        sessions: () => [],
+        now: () => 0,
     };
 
     new LinkedSessions(fake as never).watch();
