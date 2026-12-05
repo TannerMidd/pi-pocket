@@ -12,7 +12,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { after, before, test } from "node:test";
@@ -171,7 +171,7 @@ test("changes close together leave PiP with the last one", async () => {
     assert.ok((await selected(pip)).tools.includes("pip_helper_now"));
 });
 
-test("a version that fails to load leaves the one before in PiP", async () => {
+test("a version that fails to load, or a file gone for a moment, leaves the one before in PiP", async () => {
     const pip = await app.pip.ensure(owner(app));
 
     await stores(pip, withIt, "PiP's list with it");
@@ -181,6 +181,13 @@ test("a version that fails to load leaves the one before in PiP", async () => {
     assert.deepEqual(app.loader.pipExtensions(), ["pip-helper"]);
     assert.deepEqual((await selected(pip)).stored, withIt);
     assert.ok((await selected(pip)).tools.includes("pip_helper_now"));
+
+    // Its file gone for a moment, as some editors save: it is still installed, and a tune keeps it in PiP.
+    rmSync(join(dropIns, "pip-helper.ts"));
+    assert.deepEqual(app.loader.pipExtensions(), ["pip-helper"]);
+    await app.pip.ensure(owner(app));
+    assert.deepEqual((await selected(pip)).stored, withIt);
+    helperSays("export const pip = true;");
 });
 
 test("a restart keeps a module's place in PiP, and drops a module's that is off", async () => {

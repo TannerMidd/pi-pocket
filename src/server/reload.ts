@@ -657,12 +657,13 @@ export class ExtensionLoader {
         return [...this.#installed.values()].flat().map((extension) => extension.name);
     }
 
-    /** The extensions that also go to PiP, as their modules say, in the order of the modules. */
+    /**
+     * The extensions that also go to PiP, as their modules say, in the order the modules installed. From what is
+     * installed, not from the folders: a file an editor removes for a moment while it saves keeps its place.
+     */
     pipExtensions(): string[] {
-        return this.#modules().flatMap(({ file }) =>
-            this.#pip.has(file)
-                ? (this.#installed.get(file) ?? []).map((extension) => extension.name)
-                : [],
+        return [...this.#installed].flatMap(([file, extensions]) =>
+            this.#pip.has(file) ? extensions.map((extension) => extension.name) : [],
         );
     }
 
