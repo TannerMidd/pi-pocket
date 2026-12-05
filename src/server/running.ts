@@ -306,7 +306,11 @@ async function describeTask(
 }
 
 /** The sessions this person can see that have something at work, busiest first. */
-export async function runningNow(app: PocketApp, user: User): Promise<RunningSession[]> {
+export async function runningNow(
+    app: PocketApp,
+    user: User,
+    prefetched?: TaskGraphNode[],
+): Promise<RunningSession[]> {
     const sessions = new Map<ConversationId, RunningSession>();
 
     const session = async (conversationId: ConversationId): Promise<RunningSession> => {
@@ -331,7 +335,7 @@ export async function runningNow(app: PocketApp, user: User): Promise<RunningSes
         return entry;
     };
 
-    const nodes = await liveTasks(app);
+    const nodes = prefetched ?? (await liveTasks(app));
     const since = seenSince(nodes, Date.now());
 
     for (const node of nodes) {
@@ -346,15 +350,9 @@ export async function runningNow(app: PocketApp, user: User): Promise<RunningSes
             continue;
         }
 
-        const parent = app.parentOf(node.conversationId);
-        const found =
-            parent === undefined
-                ? undefined
-                : Object.entries(
-                      (await app.harness.snapshot(SubagentsDoc, parent, context))?.agents ?? {},
-                  ).find(([, record]) => record.conversationId === node.conversationId);
-        const subagent = found?.[0];
-        const stall = found?.[1].stall;
+        const found = app.subagentInfo(node.conversationId);
+        const subagent = found?.name;
+        const stall = found?.stall;
         const stalled =
             stall?.told === true && (node.kind === "pi.tool" || node.kind === "pi.generation")
                 ? stall.since
@@ -491,7 +489,8 @@ function upcomingOf(id: string, next: number, every: Repeat | undefined, zone: s
  * scheduled message this person may see, soonest first, with its next times and whether it is held.
  */
 export async function runningBoard(app: PocketApp, user: User): Promise<RunningBoard> {
-    const running = await runningNow(app, user);
+    const nodes = await liveTasks(app);
+    const running = await runningNow(app, user, nodes);
     const listed = new Map(app.sessions(user).map((session) => [session.id, session]));
     const oldest = new Map<
         number,
@@ -513,15 +512,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         const kept = oldest.get(root);
 
         if (kept === undefined || approval.createdAt < kept.since) {
-            const parent = app.parentOf(approval.conversationId);
-            const subagent =
-                parent === undefined
-                    ? undefined
-                    : Object.entries(
-                          (await app.harness.snapshot(SubagentsDoc, parent, context))?.agents ?? {},
-                      ).find(
-                          ([, record]) => record.conversationId === approval.conversationId,
-                      )?.[0];
+            const subagent = app.subagentInfo(approval.conversationId)?.name;
 
             oldest.set(root, {
                 tool: approval.tool,
@@ -572,7 +563,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
     const schedules: BoardSchedule[] = [];
     // Every schedule is a live `pocket.schedule` task in its session: only those sessions are read.
     const scheduled = new Set(
-        (await liveTasks(app))
+        nodes
             .filter((node) => node.kind === "pocket.schedule")
             .map((node) => String(node.conversationId)),
     );
