@@ -352,7 +352,10 @@ test(
         const agent = (name, id, extra) => ({ name, conversationId: id, busy: false, waiting: false, askedAt: now - 60000, ...extra });
         store.set({
             teamOpen: ${Number(lead)},
-            sessions: [...store.state.sessions, { id: 987656, title: "Build it", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, runAt: now - 120000, updatedAt: now, createdAt: now }],
+            sessions: [
+                ...store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: true, approval: { id: "ask-1", conversationId: 987658, tool: "bash", subject: "npm publish --tag next", reason: "It publishes.", at: now, count: 1 } } : session),
+                { id: 987656, title: "Build it", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, runAt: now - 120000, step: { text: "Building the app", at: now - 60000 }, updatedAt: now, createdAt: now },
+            ],
             view: { ...store.state.view, subagents: [
                 agent("runner", 987657, { busy: true }),
                 agent("checker", 987658, { busy: true, waiting: true, approval: { tool: "bash", subject: "npm publish --dry-run" } }),
@@ -384,5 +387,28 @@ test(
         // What waits first; then the newest at work.
         assert.deepEqual(bar.rows, ["subagent:checker", "subagent:runner", "session:Build it"]);
         assert.equal(bar.finished, "Finished: 1 done");
+        // A subagent's row shows the call that Allow answers: the session list's, when it is that subagent's.
+        assert.equal(await text(".team-row.waiting .team-ask code"), "bash npm publish --tag next");
+        assert.deepEqual(
+            await inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".team-row.waiting .team-acts .button")].map((button) => button.textContent.trim()))`,
+            ),
+            ["Deny", "Allow"],
+        );
+
+        // With nothing waiting, the folded line names the newest step, not only the newest at work.
+        await inPage(`
+            const { store } = await import("/store.js");
+            store.set({
+                teamOpen: null,
+                sessions: store.state.sessions.map((session) => session.id === ${Number(lead)} ? { ...session, waiting: false, approval: undefined } : session),
+                view: { ...store.state.view, subagents: store.state.view.subagents.filter((agent) => agent.name !== "checker") },
+            });
+            return "null";
+        `);
+        await see(
+            `return JSON.stringify(/Build it: Building the app$/.test(document.querySelector(".team-bar .agents-summary").getAttribute("aria-label")))`,
+            "the newest step on the folded line",
+        );
     },
 );

@@ -119,7 +119,9 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    return step.eta === undefined ? { text: step.text } : { text: step.text, eta: step.eta };
+    return step.eta === undefined
+        ? { text: step.text, at: step.at }
+        : { text: step.text, at: step.at, eta: step.eta };
 }
 
 /** The minutes left of a step, as the row draws it: read again at each tick, so it counts down. */
@@ -196,8 +198,9 @@ function workerItem(session, jobs) {
         changed: changedAt(session),
         // A failure stands until it is seen: then it is finished work.
         trouble: state === "failed" && needOf(session) === "failed",
-        // A worker that ended but whose jobs still run stays in the list, for its Stop.
-        running: liveJobs(jobs).length > 0,
+        // A worker that ended but whose jobs still run stays in the list, for its Stop: by the list's count until its
+        // jobs are read.
+        running: jobs === undefined ? (session.background ?? 0) > 0 : liveJobs(jobs).length > 0,
     };
 }
 
@@ -224,6 +227,9 @@ const listed = (item) => LIVE.has(item.state) || item.trouble || item.running;
 /** The jobs of the workers that have some, read again every `JOBS_MS`: their state and the task that stops each. */
 function useJobs(workers) {
     const [jobs, setJobs] = useState({});
+    const last = useRef({});
+
+    last.current = jobs;
     const wanted = workers.filter((session) => (session.background ?? 0) > 0);
     const key = wanted.map((session) => `${session.id}:${session.background}`).join(",");
 
@@ -246,7 +252,11 @@ function useJobs(workers) {
                             (await api(`c/${session.id}/background`)).tasks,
                         );
                     } catch {
-                        // Not visible any more, or the server went: the next read tries again.
+                        // Not visible any more, or the server went: what was read last stands, and the next read
+                        // tries again.
+                        if (last.current[session.id] !== undefined) {
+                            found[session.id] = last.current[session.id];
+                        }
                     }
                 }),
             );
@@ -422,7 +432,9 @@ function whenOf(item) {
         return `stopped ${clockTime(new Date(fromServer(session.stopped.at)))}`;
     }
 
-    return `${state} ${ago(session ? (session.endedAt ?? session.updatedAt) : agent.answeredAt)}`.trim();
+    const ended = session ? (session.endedAt ?? session.updatedAt) : agent.answeredAt;
+
+    return `${state} ${ago(ended)}`.trim();
 }
 
 function ItemRow({ item }) {
@@ -447,12 +459,31 @@ function ItemRow({ item }) {
                       plural(queued.length, "heavy job queued", "heavy jobs queued"),
               ].filter(Boolean)
             : [];
+    // A worker that waits on a card, not on a call.
+    const card = kind === "session" && !session.approval && session.card !== undefined;
+    // What a row shows is what Allow and Deny answer: a subagent's call from the session list when it has it.
     const what =
         kind === "session"
             ? waitWords(session)
-            : agent.approval
-              ? `${agent.approval.tool} ${agent.approval.subject}`.trim()
-              : "needs approval";
+            : call
+              ? `${call.tool} ${call.subject}`.trim()
+              : agent.approval
+                ? `${agent.approval.tool} ${agent.approval.subject}`.trim()
+                : "needs approval";
+
+    const [dismissing, setDismissing] = useState(false);
+
+    // A subagent's failure dealt with: the one this row shows; a newer one stays, and the notice says so.
+    const dismissAgent = async () => {
+        setDismissing(true);
+        const answer = await attempt(() => dismiss(agent));
+
+        setDismissing(false);
+
+        if (answer?.newer === true) {
+            notify("info", `Not dismissed: ${agent.name} failed again since.`);
+        }
+    };
 
     // What it would stop ended meanwhile: the confirm goes.
     useEffect(() => {
@@ -509,11 +540,14 @@ function ItemRow({ item }) {
                         html`<span class="team-ask">
                             <code class=${whole ? "whole" : ""}>
                                 <${Icon}
-                                    name=${kind === "session" && !session.approval ? "artifact" : "shield"}
+                                    name=${card ? "artifact" : "shield"}
                                     size=${11}
                                 />${what}
                             </code>
-                            ${call?.reason && html`<span class="team-ask-why">${call.reason}</span>`}
+                            ${
+                                call?.reason &&
+                                html`<span class="team-ask-why">${call.reason}</span>`
+                            }
                         </span>`
                     }
                     ${
@@ -533,6 +567,11 @@ function ItemRow({ item }) {
                         kind === "session" &&
                         session.stopped &&
                         html`<span class="team-why">${stopWords(session.stopped)}</span>`
+                    }
+                    ${
+                        kind === "subagent" &&
+                        agent.asked &&
+                        html`<span class="agent-asked">${agent.asked}</span>`
                     }
                     ${
                         (tags.length > 0 || session?.worktree) &&
@@ -584,13 +623,13 @@ function ItemRow({ item }) {
         }
         ${
             item.trouble &&
+            (kind === "session" || steer) &&
             html`<div class="team-acts">
                 <button
                     class="button small"
+                    disabled=${dismissing}
                     onClick=${() =>
-                        kind === "session"
-                            ? dismissFailures([session])
-                            : attempt(() => dismiss(agent))}
+                        kind === "session" ? dismissFailures([session]) : dismissAgent()}
                 >
                     Dismiss
                 </button>
@@ -622,7 +661,9 @@ function FinishedRow({ item }) {
         <span class="agent-mark" aria-hidden="true">${MARKS[item.state]}</span>
         ${
             item.kind === "session" &&
-            html`<span class="team-kind" title="Linked session"><${Icon} name="fork" size=${11} /></span>`
+            html`<span class="team-kind" title="Linked session">
+                <${Icon} name="fork" size=${11} />
+            </span>`
         }
         <span class=${`team-fin-name ${item.kind === "subagent" ? "mono" : ""}`}>
             ${item.title}${who}
@@ -630,6 +671,9 @@ function FinishedRow({ item }) {
         <span class="team-fin-when">${whenOf(item)}</span>
     </button>`;
 }
+
+/** The subagents board, in the conversation's place: the rest of the finished subagents. */
+const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */
 function Finished({ items, onClear }) {
@@ -652,7 +696,11 @@ function Finished({ items, onClear }) {
             >
                 ${shown ? "Hide" : "Show"}
             </button>
-            <button class="team-link" title="Put finished work away (this browser)" onClick=${onClear}>
+            <button
+                class="team-link"
+                title="Put finished work away (this browser)"
+                onClick=${onClear}
+            >
                 Clear
             </button>
         </div>
@@ -670,7 +718,7 @@ function Finished({ items, onClear }) {
                             items.some((item) => item.kind === "subagent") &&
                             html`<button
                                 class="team-link"
-                                onClick=${() => store.set({ board: "subagents", boardAgents: null })}
+                                onClick=${openBoard}
                             >
                                 Subagents board →
                             </button>`
@@ -713,8 +761,11 @@ function Bar({ rows, finished, open, held, onClear }) {
     const waiting = count("waiting") > 0;
     const working = rows.filter((row) => row.state === "working");
     const newestFirst = [...working].sort((a, b) => (b.started ?? 0) - (a.started ?? 0));
-    // What the folded line names: what waits first, else the newest at work.
-    const named = rows.find((row) => row.state === "waiting") ?? newestFirst[0];
+    // What the folded line names: what waits first, else the newest step, else the newest at work.
+    const stepped = working
+        .filter((row) => row.step !== undefined)
+        .sort((a, b) => (b.step.at ?? 0) - (a.step.at ?? 0));
+    const named = rows.find((row) => row.state === "waiting") ?? stepped[0] ?? newestFirst[0];
     const oldest = Math.min(...working.map((row) => row.started).filter((at) => at !== undefined));
     const time = Number.isFinite(oldest) ? brief(oldest) : undefined;
     const conversationId = store.state.conversationId;
@@ -730,13 +781,14 @@ function Bar({ rows, finished, open, held, onClear }) {
         return () => clearInterval(timer);
     }, [live.length]);
 
+    const tool = named?.agent?.approval?.tool;
     const namedWords =
         named &&
         `${named.title}: ${
             named.state === "waiting"
                 ? named.kind === "session"
                     ? waitWords(named.session)
-                    : `needs approval${named.agent.approval ? ` · ${named.agent.approval.tool}` : ""}`
+                    : `needs approval${tool ? ` · ${tool}` : ""}`
                 : (named.step?.text ??
                   (named.kind === "session" ? doing(named.session) : nowDoing(named.agent)))
         }`;
@@ -780,6 +832,7 @@ function Bar({ rows, finished, open, held, onClear }) {
         ${held && html`<${Held} why=${held} />`}
         ${
             open &&
+            (rows.length > 0 || finished.length > 0) &&
             html`<div class="agents-list">
                 ${rows.map((row) => html`<${ItemRow} key=${row.key} item=${row} />`)}
                 ${finished.length > 0 && html`<${Finished} items=${finished} onClear=${onClear} />`}
@@ -804,9 +857,11 @@ export function TeamBar() {
         ...workers.map((session) => workerItem(session, jobs[session.id])),
         ...(view.subagents ?? []).map(subagentItem),
     ];
+    // Newest first in each state: at work by when it started, the rest by when they changed (an idle worker has no run).
+    const when = (item) => (LIVE.has(item.state) ? (item.started ?? item.changed) : item.changed);
     const rows = items
         .filter(listed)
-        .sort((a, b) => RANK[a.state] - RANK[b.state] || (b.started ?? 0) - (a.started ?? 0));
+        .sort((a, b) => RANK[a.state] - RANK[b.state] || when(b) - when(a));
     const finished = items.filter(
         (item) =>
             !listed(item) &&
