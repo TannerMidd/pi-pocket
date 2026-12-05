@@ -178,14 +178,21 @@ function repoOf(dotGit: string): string {
  * Where a file is, for the same-file note: its repository and its path from that repository's top, so two worktrees of
  * one repository match; or its own real path when it is in none.
  */
-function placeOf(file: string): string {
-    let folder = dirname(file);
+function placeOf(path: string): string {
+    let file = path;
 
+    // The file itself when it is there (a link counts as its target), else its folder: a file not written yet.
     try {
-        folder = realpathSync.native(folder);
+        file = realpathSync.native(path);
     } catch {
-        // A folder that is not there yet: its path as given.
+        try {
+            file = join(realpathSync.native(dirname(path)), basename(path));
+        } catch {
+            // A folder that is not there yet: the path as given.
+        }
     }
+
+    const folder = dirname(file);
 
     let place = places.get(folder);
 
@@ -207,9 +214,7 @@ function placeOf(file: string): string {
         places.set(folder, place);
     }
 
-    const real = join(folder, basename(file));
-
-    return place.repo === undefined ? real : `${place.repo}:${relative(place.top, real)}`;
+    return place.repo === undefined ? file : `${place.repo}:${relative(place.top, file)}`;
 }
 
 /** Keep `map` (oldest first) under `KEEP_CHANGES`: what is older than an hour goes first, then the oldest. */
