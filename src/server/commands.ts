@@ -312,8 +312,13 @@ export class Commands {
         const failure = await this.#failures.failureOf(id);
 
         // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
-        const known =
+        // Only run a standalone pre-check commit when annotators or Interrupt need `known` before admission; otherwise
+        // `#submitInput` checks `submissionByRequest` inside its own admission commit.
+        const precheckKnown =
             app.pip.ownerOf(id) === undefined &&
+            (app.turnNotes.hasAnnotators || (request.mode === "interrupt" && via === undefined));
+        let known =
+            precheckKnown &&
             (await app.harness.commit((tx) => tx.submissionByRequest(id, requestId), context)) !==
                 undefined;
         let submitContext = context;
@@ -372,6 +377,10 @@ export class Commands {
             submissionId = sent.id;
         } else {
             submissionId = admitted.submissionId;
+
+            if ("known" in admitted && admitted.known === true) {
+                known = true;
+            }
         }
 
         const submission = (await app.harness.submission(submissionId, context))!;
@@ -380,7 +389,7 @@ export class Commands {
         // The title comes from the message as it was stored: without hidden values.
         const titled = app.hidden.replace(typed, id);
 
-        await this.#prep.touched(id, titled, text === titled ? undefined : text);
+        await this.#prep.touched(id, titled, text === titled ? undefined : text, via !== undefined);
         this.#prep.reportUnanswered(id, submission.wait(context));
 
         if (failure !== undefined) {
@@ -413,7 +422,7 @@ export class Commands {
         submitContext: Context,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
-    ): Promise<{ submissionId: SubmissionId }> {
+    ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
         const check = () => {
@@ -442,18 +451,20 @@ export class Commands {
             return { submissionId: noted };
         }
 
-        const submissionId = await app.harness.commit(async (tx) => {
+        return app.harness.commit(async (tx) => {
             await checkPolicy?.(tx);
             check();
 
+            const existed =
+                !known && app.pip.ownerOf(conversation.id) === undefined
+                    ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
+                    : known;
             const id = await conversation.admit(tx, draft);
 
             check();
 
-            return id;
+            return { submissionId: id, known: existed };
         }, submitContext);
-
-        return { submissionId };
     }
 
     /** Submissions `message.sent` went out for lately: a retry that raced its first try finds its id here. */
