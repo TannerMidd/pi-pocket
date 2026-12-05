@@ -2042,11 +2042,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ session: ConversationId; busy: boolean; withdrawn: number; jobs: StoppedJob[] }> {
+    ): Promise<{ busy: boolean; withdrawn: number; jobs: StoppedJob[] }> {
         const app = this.#app;
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
         const done = (result: { busy: boolean; withdrawn?: number; jobs?: StoppedJob[] }) => ({
-            session: id,
             busy: result.busy,
             withdrawn: result.withdrawn ?? 0,
             jobs: result.jobs ?? [],
@@ -2108,7 +2107,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }, context);
 
-        return { session: id, busy, withdrawn, jobs };
+        return { busy, withdrawn, jobs };
     }
 
     /** Only the session that started `target` may stop or archive it: not the target itself, nor a sibling. */

@@ -666,10 +666,8 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
     const { session: target, address } = await start(id);
 
     await until(async () => (await sent(target)) === 1 && !app.isBusy(target), "the first answer");
-    const idle = { session: target, busy: false, withdrawn: 0, jobs: [] };
-
-    assert.deepEqual(await stop(id, address, "idle-once"), idle);
-    assert.deepEqual(await stop(id, address, "idle-once"), idle);
+    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false, withdrawn: 0, jobs: [] });
+    assert.deepEqual(await stop(id, address, "idle-once"), { busy: false, withdrawn: 0, jobs: [] });
 
     // Far longer than the wait below: stop has to end the run, because it does not finish by itself.
     const hanging = scriptedModel((request) => {
@@ -697,7 +695,6 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
         const started = Date.now();
 
         assert.deepEqual(await isolated.linkedSessions.stop(origin, { to }, "stop-once"), {
-            session,
             busy: true,
             withdrawn: 0,
             jobs: [],
@@ -709,7 +706,6 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
         );
         // The same key stops nothing again, and still says the first call found it working.
         assert.deepEqual(await isolated.linkedSessions.stop(origin, { to }, "stop-once"), {
-            session,
             busy: true,
             withdrawn: 0,
             jobs: [],
@@ -736,7 +732,7 @@ test("stop ends a linked session's run and does nothing when it is idle", async 
         assert.equal(isolated.isBusy(second.session), true);
         assert.deepEqual(
             await isolated.linkedSessions.stop(origin, { to: second.address }, "cut"),
-            { session: second.session, busy: true, withdrawn: 0, jobs: [] },
+            { busy: true, withdrawn: 0, jobs: [] },
         );
         await until(() => !isolated.isBusy(second.session), "the retry to stop the run");
     } finally {
@@ -896,7 +892,6 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
         );
 
         assert.deepEqual(result, {
-            session,
             busy: true,
             withdrawn: 2,
             jobs: [{ id: job.id, command: "exec tail -f /dev/null" }],
@@ -943,7 +938,6 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
         assert.deepEqual(
             await isolated.linkedSessions.stop(origin, { to, keepJobs: true }, "keep"),
             {
-                session,
                 busy: false,
                 withdrawn: 0,
                 jobs: [],

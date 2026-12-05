@@ -3054,16 +3054,23 @@ export class PocketApp {
         }
 
         this.#runFirst.set(id, first);
-        void this.#entryTime(first).then((at) => {
-            if (
-                at !== undefined &&
-                this.#closing === undefined &&
-                this.#runFirst.get(id) === first &&
-                this.#busy.has(id)
-            ) {
-                this.#runAt.set(id, at);
-                this.#scheduleSessions();
+        // After the commit that called it: no commit starts while one is published.
+        setImmediate(() => {
+            if (this.#closing !== undefined) {
+                return;
             }
+
+            void this.#entryTime(first).then((at) => {
+                if (
+                    at !== undefined &&
+                    this.#closing === undefined &&
+                    this.#runFirst.get(id) === first &&
+                    this.#busy.has(id)
+                ) {
+                    this.#runAt.set(id, at);
+                    this.#scheduleSessions();
+                }
+            });
         });
     }
 

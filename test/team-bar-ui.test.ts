@@ -221,6 +221,41 @@ test(
         assert.equal(line.subject, "Count the files · done");
         assert.equal(line.meta, "was idle");
 
+        // A guest who sees the lead but not the worker gets the stop line without the worker's title, and no id for it.
+        const { token } = app.config.addUser("Sam", "guest", [String(lead)]);
+        const guest = await browsers.open(2);
+
+        try {
+            await guest.setViewport(VIEWPORTS.mobile);
+            await guest.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
+            await guest.navigate(`${base}/s/${lead}`);
+            const look = async () =>
+                JSON.parse(
+                    await guest.evaluate(`
+                        const { store } = await import("/store.js");
+                        return JSON.stringify({
+                            me: store.state.me?.name,
+                            lines: [...document.querySelectorAll(".step-head")].map((head) => head.innerText),
+                            peers: store.state.view.linkedPeers,
+                            bar: document.querySelector(".team-bar") !== null,
+                        });
+                    `),
+                ) as { me?: string; lines: string[]; peers: Record<string, number>; bar: boolean };
+
+            await until(
+                async () => (await look()).lines.some((each) => /was idle/.test(each)),
+                "the guest's stop line",
+            );
+            const theirs = await look();
+
+            assert.equal(theirs.me, "Sam");
+            assert.ok(theirs.lines.every((each) => !each.includes("Count the files")));
+            assert.deepEqual(theirs.peers, {});
+            assert.equal(theirs.bar, false, "no worker they may see, so no bar");
+        } finally {
+            guest.close();
+        }
+
         // A list from a server before 0.33 has no step, start, stop, or card: the bar still draws its rows.
         await inPage(`
         const { store } = await import("/store.js");

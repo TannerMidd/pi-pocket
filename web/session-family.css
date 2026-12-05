@@ -287,6 +287,15 @@
     color: var(--text);
     font-family: var(--mono);
 }
+/* A command that may be allowed from the row shows whole, as on a peek tile. */
+.team-ask code.whole {
+    align-items: flex-start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.team-ask code.whole .icon {
+    margin-top: 3px;
+}
 .team-ask code .icon {
     flex: none;
     color: var(--warn);

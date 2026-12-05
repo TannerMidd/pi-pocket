@@ -867,7 +867,8 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         ),
         replay: "safe",
         execute: async (args, api, context) => {
-            // What the app shows on the call's line (`details`), never sent to the model: the session it is about, by id.
+            // What the app shows on the call's line (`details`), never sent to the model. A session is named by its
+            // address, which the app turns into a title only for a person who may see it (`linkedPeers`).
             const reply = (said: string, details?: { [key: string]: JsonValue }) => ({
                 output: [{ type: "text" as const, text: said }],
                 ...(details === undefined ? {} : { details }),
@@ -908,7 +909,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 const {
-                    session,
                     busy,
                     withdrawn = 0,
                     jobs = [],
@@ -935,7 +935,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         "No report comes for this stop.",
                     ].join(" "),
                     {
-                        ...(session === undefined ? {} : { session: Number(session) }),
                         busy,
                         withdrawn,
                         jobs: jobs.length,
@@ -963,12 +962,11 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
             if (args.action === "start") {
                 let address: string;
-                let session: ConversationId;
                 let answers: boolean | undefined;
                 let worktree: { path: string; branch: string } | undefined;
 
                 try {
-                    ({ session, address, answers, worktree } = await linked.start(
+                    ({ address, answers, worktree } = await linked.start(
                         api.conversationId,
                         {
                             title: args.title,
@@ -1009,13 +1007,13 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 if (answers === false) {
                     return reply(
                         `${started} Its final answer does not come to you by itself, because you turned the answers off: its first message asks it to send the answer, when you asked for one. Do not poll.`,
-                        { session: Number(session) },
+                        { address },
                     );
                 }
 
                 return reply(
                     `${started} Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
-                    { session: Number(session) },
+                    { address },
                 );
             }
 

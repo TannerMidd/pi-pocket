@@ -67,7 +67,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - `reason` is a few words, kept with the stop.
 - No report of this run's end goes to the lead: the result says it all.
 - When the session is idle, it has no run to stop: the call only withdraws what waits in its queue and stops its jobs.
-- It returns `{ session, busy, withdrawn, jobs }`: the session it stopped (since 0.33.0, for the app only, never the model), whether the session was working, how many agents' messages it withdrew, and the jobs it stopped (`id`, `command`).
+- It returns `{ busy, withdrawn, jobs }`: whether the session was working, how many agents' messages it withdrew, and the jobs it stopped (`id`, `command`).
 - Since 0.28.0. An older Pi Pocket has no `stop`, so a module checks for it and sets `minPocket` to `0.28.0` when it needs it. Before 0.33.0 any member of the team could stop another, the stop needed the turn and room under the spend limit, and it held agents' queued messages too.
 
 ## A session's step

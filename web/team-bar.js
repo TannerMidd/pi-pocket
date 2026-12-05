@@ -52,6 +52,10 @@ function brief(ms) {
     return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+/** When a worker last changed: its last message, its run's end, or its stop (a long run's end is later than its start). */
+const changedAt = (session) =>
+    Math.max(session.updatedAt ?? 0, session.endedAt ?? 0, session.stopped?.at ?? 0);
+
 /** The jobs of a worker that run now, a queued heavy one included. */
 const liveJobs = (jobs) =>
     (jobs ?? []).filter((job) => job.status === "running" || job.status === "starting");
@@ -221,9 +225,10 @@ const stopJobs = (session, jobs) =>
 
 /** The confirm in the row: stop the run (and its jobs when ticked), or only the jobs of an idle worker. */
 function StopConfirm({ row, onClose }) {
-    const { session, jobs, state } = row;
+    const { session, jobs } = row;
     const running = liveJobs(jobs);
-    const idle = !LIVE.has(state) || state === "queued";
+    // A worker whose subagent waits is not at work itself: only its jobs can stop.
+    const idle = !session.busy;
     const [alsoJobs, setAlsoJobs] = useState(false);
     const [busy, setBusy] = useState(false);
     const keep = useRef(null);
@@ -372,9 +377,17 @@ function WorkerRow({ row, onHide }) {
             plural(running.length - queued.length, "job runs", "jobs run"),
         queued.length > 0 && plural(queued.length, "heavy job queued", "heavy jobs queued"),
     ].filter(Boolean);
-    const stoppable = steer && (LIVE.has(state) || running.length > 0);
-    const stopLabel =
-        LIVE.has(state) && state !== "queued" ? `Stop ${title}` : `Stop the jobs of ${title}`;
+    const stoppable = steer && (session.busy || running.length > 0);
+    const stopLabel = session.busy ? `Stop ${title}` : `Stop the jobs of ${title}`;
+    // A call that may be allowed from the row shows whole, never cut.
+    const whole = session.approval !== undefined && wholeOnTile(session.approval);
+
+    // What it would stop ended meanwhile: the confirm goes.
+    useEffect(() => {
+        if (!stoppable) {
+            setConfirming(false);
+        }
+    }, [stoppable]);
 
     return html`<div class=${`agent-row team-row ${look(state)}`} data-peek=${session.id}>
         <div class="team-line">
@@ -408,7 +421,7 @@ function WorkerRow({ row, onHide }) {
                     ${
                         state === "waiting" &&
                         html`<span class="team-ask">
-                            <code>
+                            <code class=${whole ? "whole" : ""}>
                                 <${Icon}
                                     name=${session.approval ? "shield" : "artifact"}
                                     size=${11}
@@ -428,7 +441,9 @@ function WorkerRow({ row, onHide }) {
                     }
                     ${
                         state === "failed" &&
-                        html`<span class="agent-error">${session.failure ?? "The run failed."}</span>`
+                        html`<span class="agent-error">
+                            ${session.failure ?? "The run failed."}
+                        </span>`
                     }
                     ${
                         state === "stopped" &&
@@ -503,7 +518,11 @@ function WorkerRow({ row, onHide }) {
                 </button>
             </div>`
         }
-        ${confirming && html`<${StopConfirm} row=${row} onClose=${() => setConfirming(false)} />`}
+        ${
+            confirming &&
+            stoppable &&
+            html`<${StopConfirm} row=${row} onClose=${() => setConfirming(false)} />`
+        }
     </div>`;
 }
 
@@ -586,7 +605,7 @@ function Bar({ rows, open, active }) {
                         writeMark(
                             AWAY_KEY,
                             conversationId,
-                            Math.max(0, ...rows.map((row) => row.session.updatedAt ?? 0)),
+                            Math.max(0, ...rows.map((row) => changedAt(row.session))),
                         );
                         store.set({ teamOpen: null });
                     }}
@@ -604,7 +623,7 @@ function Bar({ rows, open, active }) {
                             key=${row.session.id}
                             row=${row}
                             onHide=${(session) => {
-                                writeMark(HIDDEN_KEY, session.id, session.updatedAt ?? 0);
+                                writeMark(HIDDEN_KEY, session.id, changedAt(session));
                                 store.set({});
                                 notify("info", `Hid “${session.title ?? "New session"}” here.`);
                             }}
@@ -641,7 +660,7 @@ export function TeamBar() {
                 return true;
             }
 
-            const changed = session.updatedAt ?? 0;
+            const changed = changedAt(session);
 
             return (
                 changed > away &&

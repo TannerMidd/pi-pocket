@@ -284,13 +284,21 @@ function teamOutcome(args, details) {
     return { text: parts.length === 0 ? "stopped" : parts.join(" · "), tone: "" };
 }
 
-/** The title of the session a team call is about, as this person's session list names it; none when it is not there. */
-function teamTarget(details) {
-    const id = details?.session;
+/**
+ * The title of the session a team call is about, by its address (`to`, or a start's result), only when this person may
+ * see that session: the view maps an address to a session for them alone (`linkedPeers`). A start names its title already.
+ */
+function teamTarget(args, details) {
+    if (args.action === "start" && typeof args.title === "string" && args.title.trim() !== "") {
+        return undefined;
+    }
 
-    return typeof id === "number"
-        ? store.state.sessions.find((session) => session.id === id)?.title
-        : undefined;
+    const address = typeof args.to === "string" ? args.to : details?.address;
+    const id = typeof address === "string" ? store.state.view.linkedPeers?.[address] : undefined;
+
+    return id === undefined
+        ? undefined
+        : store.state.sessions.find((session) => session.id === Number(id))?.title;
 }
 
 /** A call's state for themes (`data-state`), by its status: documented names that stay when the statuses change. */
@@ -694,7 +702,7 @@ function ToolStep({
     const words = stepWords(call);
     const { label } = words;
     // A team call names the session it is about by its title, when this person's list has it.
-    const target = call.name === "team" ? teamTarget(details) : undefined;
+    const target = call.name === "team" ? teamTarget(args, details) : undefined;
     const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
     const said = outcome({
