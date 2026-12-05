@@ -67,10 +67,11 @@ export class RunQueue {
             ...(cause?.note === undefined ? {} : { note: cause.note }),
         });
         // People's waiting messages are held, before the stop can withdraw them: they wait until someone sends them. PiP's
-        // panel has no place to show them, so a Stop there withdraws them, as before.
+        // panel has no place to show them, so a Stop there withdraws them, as before. Lead and stall-watch stops withdraw
+        // agent-queued messages rather than stranding them in HeldDoc.
         const { held, withdrawn } =
             app.pip.ownerOf(id) === undefined
-                ? await this.#hold(id, cause?.by === "lead")
+                ? await this.#hold(id, cause?.by === "lead" || cause?.by === "deadline")
                 : { held: 0, withdrawn: 0 };
 
         // Subagents' reports go: a person meant the work stopped.

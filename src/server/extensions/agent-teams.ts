@@ -830,12 +830,11 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const team = defineTool({
         name: "team",
         description:
-            "Linked sessions: the default for work you hand off (builds, fixes, research, parallel parts). " +
-            "start: a title and a first message that holds all it needs. " +
-            "list: the sessions you can reach, by address. " +
-            "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself. " +
-            "stop: end a session you started: its run, agents' queued messages, and its jobs (unless keepJobs); no report follows. " +
-            "step: your current step in one line (message), eta in minutes; wakes no one.",
+            "Linked sessions: default for handed-off work (builds, fixes, research, parallel parts). " +
+            "start: title and full first message. list: reachable addresses. " +
+            "send: message an address (lands at next pause; final answer returns by itself). " +
+            "stop: end a started session, agent queue, and jobs (unless keepJobs); no report. " +
+            "step: one-line status (message) and eta minutes; wakes no one.",
         parameters: obj(
             {
                 action: union([
@@ -871,6 +870,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 to: opt(str({ description: "send, stop: an address from list or from a message" })),
                 reason: opt(str({ description: "stop: why, in a few words" })),
                 keepJobs: opt(bool({ description: "stop: keep its background jobs" })),
+                interrupt: opt(bool({ description: "send: stop and replace current work" })),
                 steer: opt(
                     bool({
                         description:
@@ -1042,16 +1042,58 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             try {
                 taken = await linked.send(
                     api.conversationId,
-                    { to: args.to, message: args.message, steer: args.steer },
+                    {
+                        to: args.to,
+                        message: args.message,
+                        steer: args.steer,
+                        ...(args.interrupt === true ? { interrupt: true } : {}),
+                    },
                     key,
                 );
             } catch (error) {
+                const status = (error as { status?: unknown } | null)?.status;
+                const detail = error instanceof Error ? error.message : String(error);
+
                 // A message too long names no session: Pi can send a shorter one.
-                if ((error as { status?: unknown } | null)?.status === 413) {
-                    throw new Error(`${(error as Error).message} Send a shorter one.`);
+                if (status === 413) {
+                    throw new Error(`${detail} Send a shorter one.`);
                 }
 
-                // What the target refused may name what not everyone here can see: say only what it can be.
+                // Safe, distinct refusal categories without leaking another session's private title or folder.
+                if (status === 404) {
+                    throw new Error(
+                        "The message was not taken: unknown address here. Run team list to see the addresses you can reach.",
+                    );
+                }
+
+                if (/plan mode/i.test(detail)) {
+                    throw new Error(
+                        "The message was not taken: a session is in plan mode. Do not work around it: tell the person.",
+                    );
+                }
+
+                if (/spend|budget/i.test(detail)) {
+                    throw new Error(
+                        "The message was not taken: a spend limit was reached. Do not work around it: tell the person.",
+                    );
+                }
+
+                if (/turn|wheel|driving/i.test(detail)) {
+                    throw new Error(
+                        "The message was not taken: someone else holds the turn. Do not work around it: tell the person.",
+                    );
+                }
+
+                if (/model/i.test(detail)) {
+                    throw new Error(
+                        "The message was not taken: the target runs on a model the person does not allow. Do not work around it: tell the person.",
+                    );
+                }
+
+                if (/Only the session that started/i.test(detail)) {
+                    throw new Error(detail);
+                }
+
                 throw new Error(
                     "The message was not taken. The address may be unknown here (list them), or a session may be in plan mode, past a spend limit, on a model the user does not allow, or in someone else's turn. Do not work around it: tell the person.",
                 );

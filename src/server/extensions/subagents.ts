@@ -31,6 +31,7 @@ import {
     InboxDoc,
     type InboxState,
     LiveDoc,
+    type LiveRun,
     type LiveState,
     type ModelRef,
     section,
@@ -93,6 +94,23 @@ function textOf(message: AssistantMessage | undefined): string {
     return (message?.content ?? [])
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("");
+}
+
+/** Stable key identifying one active run, or `null` when idle. */
+function subagentRunKey(run: LiveRun | undefined): string | null {
+    if (run === undefined) {
+        return null;
+    }
+
+    if (run.first !== undefined) {
+        return `e:${run.first}`;
+    }
+
+    if (run.inputs[0] !== undefined) {
+        return `s:${run.inputs[0]}`;
+    }
+
+    return `t:${run.taskId}`;
 }
 
 /** Why a report says its subagent went idle: its run ended without taking the message, and none will. */
@@ -170,7 +188,7 @@ async function heldAgain(
 /** Delivers one message to a subagent, waits for the answer, and reports it to the parent, through `Courier`. */
 function reporterFor(
     Courier: CourierTask,
-    host: Pick<PocketHost, "notice" | "classifyRunOutcome" | "canSteer">,
+    host: Pick<PocketHost, "notice" | "classifyRunOutcome" | "canSteer" | "heldBack">,
 ) {
     /**
      * Report how a message ended, or follow it when a Stop held it to go again (`sent`: its submission and request).
@@ -293,6 +311,11 @@ function reporterFor(
             }
 
             agent.reported.push(settled.answer);
+
+            if (agent.reported.length > 200) {
+                agent.reported.splice(0, agent.reported.length - 200);
+            }
+
             agent.answeredAt = runtime.now();
             agent.failed = false;
             delete agent.error;
@@ -342,6 +365,25 @@ function reporterFor(
                 }
 
                 const requestId = requestFor(requestedBy, `subagent-${reporter.id}`);
+                let existing: SubmissionRecord | undefined;
+
+                await runtime.commit(async (tx) => {
+                    existing = await tx.submissionByRequest(conversationId, requestId);
+
+                    return undefined;
+                }, context);
+
+                // A spend limit blocks new work, never the collection of an answer for work already submitted.
+                if (
+                    existing === undefined &&
+                    host.heldBack?.(runtime.conversationId) !== undefined
+                ) {
+                    return runtime.commit(
+                        () => ({ status: "terminal", outcome: { status: "aborted" } }),
+                        context,
+                    );
+                }
+
                 const submission = await subagent.submit({ ...request, requestId }, context);
                 // Pi Durable leaves a failed run's inbox alone, so a queued follow-up waits for a boundary that never
                 // comes: once the subagent is idle with it still queued, withdraw it, which ends the wait below.
@@ -1913,9 +1955,9 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             "status (name; all for every one; none for those at work, each with its last activity, and a count of the rest). " +
             "Reports come back by themselves; do not poll.",
         parameters,
-        // Not rerun after a crash: repeating stop could stop newer work. The model sees the interruption and can check
-        // with status.
-        replay: "unsafe",
+        // Every mutating action is idempotent across restarts: stop memoizes its result, and spawn/send key their
+        // reporter by `taskId:callId` so a replay returns without duplicating work or stopping newer runs.
+        replay: "safe",
         execute: async (args, api, context) => {
             const { action, name, message, followUp } = args;
             const requestedBy = host.requesterOf(api.conversationId);
@@ -2026,17 +2068,73 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (action === "stop") {
-                // Its report says the parent stopped it, not a person.
-                await api.commit(async (tx) => {
-                    const record = (await tx.doc(SubagentsDoc, api.conversationId)).agents[name];
+                const stopKey = `subagent.stop.${api.callId}`;
+                const stoppedBefore = await api.memo<string>(stopKey, context);
 
-                    if (record !== undefined) {
-                        record.stoppedBy = "parent";
-                    }
+                if (stoppedBefore !== undefined) {
+                    return reply(stoppedBefore, agent!.conversationId);
+                }
+
+                const targetKey = `subagent.stop.target.${api.callId}`;
+                let target = await api.memo<{ run: string | null; queued: number[] }>(
+                    targetKey,
+                    context,
+                );
+
+                if (target === undefined) {
+                    // Read both LiveDoc and InboxDoc in one commit so a submission moving from inbox to live cannot be missed.
+                    const snap = await api.commit(async (tx) => {
+                        const live = await tx.doc(LiveDoc, agent!.conversationId);
+                        const inbox = await tx.doc(InboxDoc, agent!.conversationId);
+
+                        return {
+                            run: subagentRunKey(live.run),
+                            queued: inbox.items
+                                .filter((item) => item.mode !== "write")
+                                .map((item) => Number(item.id)),
+                        };
+                    }, context);
+
+                    target = await api.memo(targetKey, snap, context);
+                }
+
+                const current = await api.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, agent!.conversationId);
+                    const inbox = await tx.doc(InboxDoc, agent!.conversationId);
+
+                    return {
+                        run: subagentRunKey(live.run),
+                        inputs: live.run?.inputs.map((item) => Number(item)) ?? [],
+                        queued: inbox.items
+                            .filter((item) => item.mode !== "write")
+                            .map((item) => Number(item.id)),
+                    };
                 }, context);
-                await (await api.conversation(agent!.conversationId, context))!.abort(context);
+                const targetQueued = new Set(target.queued);
+                const queuedStarted = current.inputs.some((item) => targetQueued.has(item));
+                const queuedStillWaiting = current.queued.some((item) => targetQueued.has(item));
+                const shouldAbort =
+                    (target.run !== null && current.run === target.run) ||
+                    queuedStarted ||
+                    (current.run === null && queuedStillWaiting);
 
-                return reply(`Stopped ${name}.`, agent!.conversationId);
+                if (shouldAbort) {
+                    // Its report says the parent stopped it, not a person.
+                    await api.commit(async (tx) => {
+                        const record = (await tx.doc(SubagentsDoc, api.conversationId)).agents[
+                            name
+                        ];
+
+                        if (record !== undefined) {
+                            record.stoppedBy = "parent";
+                        }
+                    }, context);
+                    await (await api.conversation(agent!.conversationId, context))!.abort(context);
+                }
+
+                const done = await api.memo(stopKey, `Stopped ${name}.`, context);
+
+                return reply(done, agent!.conversationId);
             }
 
             if (message === undefined || message.trim() === "") {
@@ -2172,13 +2270,26 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             const atWork =
                 action === "send" &&
                 (await api.snapshot(LiveDoc, agent!.conversationId, context))?.run !== undefined;
+            const reporterKey = `${String(api.taskId)}:${api.callId}`;
             const result = await api.commit(async (tx) => {
                 const state = await tx.doc(SubagentsDoc, api.conversationId);
                 // Reads first: a commit reads the tables only before it writes one.
                 const watched = await working(tx, state.stallWatch);
 
+                if (Object.hasOwn(state.reporters, reporterKey)) {
+                    return action === "send"
+                        ? `Sent to ${name}.`
+                        : `Started ${name}. Its report comes by itself: carry on with your own part, or finish your reply.`;
+                }
+
                 if (!host.canSteer?.(api.conversationId, requestedBy)) {
                     throw new Error("A subagent needs someone who can steer here.");
+                }
+
+                const held = host.heldBack?.(api.conversationId);
+
+                if (held !== undefined) {
+                    throw new Error(held);
                 }
 
                 if (action === "spawn") {
@@ -2252,7 +2363,15 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     ...(requestedBy === undefined ? {} : { requestedBy }),
                 };
 
-                state.reporters[api.taskId] = await tx.createTask(Reporter, input, BACKGROUND);
+                state.reporters[reporterKey] = await tx.createTask(Reporter, input, BACKGROUND);
+
+                const reporterKeys = Object.keys(state.reporters);
+
+                if (reporterKeys.length > 64) {
+                    for (const oldKey of reporterKeys.slice(0, reporterKeys.length - 64)) {
+                        delete state.reporters[oldKey];
+                    }
+                }
 
                 if (action === "send") {
                     if (!atWork) {

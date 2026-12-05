@@ -225,6 +225,11 @@ export const LinkedSessionCallsDoc = defineDoc<{
             by?: string;
             at: number;
             /**
+             * For an interrupting send, the run key snapshotted before aborting (`null` when idle), so a replay after
+             * a crash never cancels newer work or the replacement order itself.
+             */
+            interruptRun?: string | null;
+            /**
              * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
              * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
              * reports switch names its own session in `conversationId`.
