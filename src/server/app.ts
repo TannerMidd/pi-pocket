@@ -168,6 +168,7 @@ import {
 import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
+import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
@@ -484,6 +485,8 @@ export class PocketApp {
     readonly memory = new Memory(this);
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
+    /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
+    readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
     readonly sessionCleanup = new SessionCleanup(this);
@@ -2203,6 +2206,7 @@ export class PocketApp {
 
         client.send("hello", this.#helloFor(client, hello));
         this.#sendSessions(client, this.sessions(client.user));
+        this.seen.attached(client);
         this.#sendPip(client);
         this.#sendUsage(client);
 
