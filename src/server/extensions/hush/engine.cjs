@@ -664,7 +664,7 @@ function readDecoderShape(session) {
  * merged one: each hypothesis runs its own step after its parent's keys and values, with batch 1, and gives its
  * candidates (`expand`). The end token counts only among the best `width` candidates of a step, and the search stops
  * once `width` hypotheses ended. A hypothesis that ends on a term's start it never continued gives back its bonus.
- * Returns the tokens of the best.
+ * Returns the tokens of the best, or none when the end is the best first token.
  */
 async function decodeBeam(encOut, maxTokens, bias, { width, lengthPenalty }) {
     const emptyKv = new ort.Tensor("float32", new Float32Array(0), [1, numHeads, 0, headDim]);
@@ -765,6 +765,12 @@ async function decodeBeam(encOut, maxTokens, bias, { width, lengthPenalty }) {
             }
 
             candidates.sort((a, b) => b.score - a.score);
+
+            // The end as the best first token is a phrase with no words, as in greedy decoding: on babble or noise,
+            // the other branches find a sure-sounding sentence that loops.
+            if (step === 0 && candidates[0]?.id === EOS_TOKEN_ID) {
+                return [];
+            }
 
             const next = [];
 

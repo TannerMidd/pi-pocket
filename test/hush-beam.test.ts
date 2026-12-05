@@ -262,6 +262,11 @@ for (const legacy of [false, true]) {
             partial: "zyzzyva",
             final: "b",
         });
+        // The end as the best first token is no words, with the beam too, even when a short phrase ends surely.
+        assert.deepEqual(await dictate(hush, {}, { ...env, HUSH_FAKE_BEAM: "empty" }), {
+            partial: "",
+            final: "",
+        });
         // Off: the settled phrase is greedy too.
         assert.deepEqual(await dictate(hush, { beam: false }, env), {
             partial: "zyzzyva",

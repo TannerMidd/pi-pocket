@@ -58,10 +58,19 @@ function fakeLogits(emitted, words, last) {
 /**
  * With HUSH_FAKE_BEAM set, whatever the audio: "▁zyzz" is the best first token and "b" close behind, but "yva" after
  * "▁zyzz" is barely ahead of 31 other tokens, while the end after "b" is sure. Greedy decoding says "zyzzyva", and a
- * beam search that weighs the whole phrase says "b".
+ * beam search that weighs the whole phrase says "b". With HUSH_FAKE_BEAM=empty, the end is the best first token and
+ * "b" then a sure end close behind: greedy decoding hears nothing, and so must the beam.
  */
 function beamLogits(emitted, last) {
     const logits = new Float32Array(32);
+
+    if (process.env.HUSH_FAKE_BEAM === "empty") {
+        // The end first, and "b" just behind it, then a sure end.
+        logits[2] = 10;
+        logits[6] = emitted === 0 ? 9.9 : 0;
+
+        return logits;
+    }
 
     if (emitted === 0) {
         logits[10] = 10;
