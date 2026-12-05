@@ -182,7 +182,7 @@ export class PocketClient {
         session: number | undefined,
         onEvent: (event: ServerEvent) => void,
         signal: AbortSignal,
-        protocol = 3,
+        protocol = 6,
     ): Promise<void> {
         const query = `tab=${encodeURIComponent(this.tab)}&p=${protocol}${session === undefined ? "" : `&c=${session}`}`;
         let response: Response;
@@ -473,7 +473,7 @@ export class PocketClient {
         return this.api(`c/${session}/goal`, { command }, signal);
     }
 
-    /** Load earlier entries of the active context before `before` (protocol 4/5 paging). */
+    /** Load earlier entries of the active context before `before` (protocol 4+ paging). */
     loadEarlier(
         session: number,
         before: number,

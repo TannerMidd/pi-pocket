@@ -335,3 +335,90 @@ export default (_host, web) => {
         badServer.close();
     }
 });
+
+test("protocol 6 against the real server sends incremental orderFrom updates and full order on reconnect", async () => {
+    const p6Session = await newSession(app);
+    const id = Number(p6Session);
+    const client = new PocketClient(base, app.config.ownerToken);
+    const receivedViews: { full: boolean; order?: number[]; orderFrom?: number }[] = [];
+    const origListen = client.listen.bind(client);
+
+    client.listen = (sess, onEvent, signal, protocol) => {
+        assert.equal(protocol, 6);
+
+        return origListen(
+            sess,
+            (ev) => {
+                if (ev.event === "view") {
+                    const v = ev.data as { full: boolean; order?: number[]; orderFrom?: number };
+
+                    receivedViews.push({
+                        full: v.full,
+                        ...(v.order === undefined ? {} : { order: v.order }),
+                        ...(v.orderFrom === undefined ? {} : { orderFrom: v.orderFrom }),
+                    });
+                }
+
+                onEvent(ev);
+            },
+            signal,
+            protocol,
+        );
+    };
+
+    const live = new Live(client);
+
+    live.open(id);
+
+    try {
+        await until(() => live.state.view !== undefined, "initial view");
+        // Seed first exchange so order is non-empty, then send a second message to observe incremental orderFrom.
+        await client.submit(id, "first protocol-6 turn");
+        await until(() => (live.state.view?.order.length ?? 0) >= 2, "first turn committed");
+
+        const countBefore = live.state.view!.order.length;
+        const idxBefore = receivedViews.length;
+
+        await client.submit(id, "second protocol-6 turn");
+        await until(
+            () => (live.state.view?.order.length ?? 0) >= countBefore + 2,
+            "second turn committed",
+        );
+
+        const deltaOrderEvent = receivedViews
+            .slice(idxBefore)
+            .find((v) => !v.full && v.orderFrom !== undefined && v.order !== undefined);
+
+        assert.ok(
+            deltaOrderEvent !== undefined,
+            "protocol 6 server must send incremental orderFrom on appended entries",
+        );
+        assert.ok(
+            deltaOrderEvent.orderFrom! >= countBefore,
+            `expected orderFrom >= ${countBefore}, got ${deltaOrderEvent.orderFrom}`,
+        );
+        assert.ok(
+            deltaOrderEvent.order!.length < live.state.view!.order.length,
+            "incremental order tail must be strictly smaller than full order",
+        );
+
+        // Break the stream and confirm reconnect delivers a full order again.
+        const idxBeforeBreak = receivedViews.length;
+
+        server.closeAllConnections();
+        await until(
+            () =>
+                receivedViews
+                    .slice(idxBeforeBreak)
+                    .some(
+                        (v) =>
+                            v.full &&
+                            v.orderFrom === undefined &&
+                            (v.order?.length ?? 0) >= countBefore + 2,
+                    ),
+            "full view after reconnect",
+        );
+    } finally {
+        live.stop();
+    }
+});

@@ -376,7 +376,7 @@ export class FakePocketClient implements PocketTransport {
         session: number | undefined,
         onEvent: (event: ServerEvent) => void,
         signal: AbortSignal,
-        protocol = 5,
+        protocol = 6,
     ): Promise<void> {
         this.calls.push({ method: "listen", args: [session, protocol] });
 
@@ -960,6 +960,7 @@ export function makeViewEvent(
             : isFull
               ? { order: [] }
               : {}),
+        ...(overrides.orderFrom === undefined ? {} : { orderFrom: overrides.orderFrom }),
         live: overrides.live ?? { busy },
         inbox: overrides.inbox ?? [],
         held: overrides.held ?? [],

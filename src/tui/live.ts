@@ -42,8 +42,8 @@ export class Live {
     readonly client: PocketTransport;
     readonly #clock: Clock;
     readonly state: LiveState;
-    /** Protocol version sent to `/api/events` (5 = paged newest-first + light initial entries). */
-    protocol = 5;
+    /** Protocol version sent to `/api/events` (6 = paged newest-first, light initial entries, incremental `orderFrom`). */
+    protocol = 6;
     /** Called after each change of `state`, on first login, and with a notice the server sent. */
     onChange: () => void = () => {};
     onNotice: (text: string) => void = () => {};

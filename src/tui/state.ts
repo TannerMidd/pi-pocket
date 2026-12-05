@@ -4,7 +4,12 @@
  * I/O, so the tests run it with made-up events.
  */
 import type { AskForm } from "../server/host.ts";
-import type { ClientBlock, ClientEntry, ClientLive } from "../server/projection.ts";
+import type {
+    ClientBlock,
+    ClientEntry,
+    ClientLive,
+    ClientLiveUpdate,
+} from "../server/projection.ts";
 
 /** A call waiting for a person: an approval, or an ask's card (`form`). */
 export interface Approval {
@@ -84,20 +89,6 @@ export interface SubagentSummary {
     approval?: { tool: string; subject: string };
 }
 
-/** A live message as a view of protocol 3+ sends it: whole, or what changed (`LiveMessageDelta` in `projection.ts`). */
-type LiveUpdate = Omit<ClientLive, "generation"> & {
-    generation?: Omit<NonNullable<ClientLive["generation"]>, "message"> & {
-        message?:
-            | { blocks: ClientBlock[] }
-            | {
-                  keep: number;
-                  blocks: (
-                      ClientBlock | { type: "text" | "thinking"; from: number; text: string }
-                  )[];
-              };
-    };
-};
-
 /** A `view` event, as much of it as pocket-tui reads. */
 export interface ViewEvent {
     full: boolean;
@@ -105,7 +96,7 @@ export interface ViewEvent {
     entries: ClientEntry[];
     order?: number[];
     orderFrom?: number;
-    live: LiveUpdate;
+    live: ClientLiveUpdate;
     agent?: AgentView;
     stats?: SessionStats;
     branch?: BranchHead | null;
@@ -148,7 +139,7 @@ export interface SessionView {
  */
 export function mergeLiveMessage(
     had: { blocks: ClientBlock[] } | undefined,
-    update: NonNullable<NonNullable<LiveUpdate["generation"]>["message"]> | undefined,
+    update: NonNullable<NonNullable<ClientLiveUpdate["generation"]>["message"]> | undefined,
 ): { blocks: ClientBlock[] } | undefined | null {
     if (update === undefined || !("keep" in update)) {
         return update;
@@ -215,7 +206,7 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
         for (const entry of data.entries) {
             const existing = entries.get(entry.id);
 
-            // Keep an already-loaded full entry when a protocol-5 initial view arrives with a lighter `partial` copy.
+            // Keep an already-loaded full entry when a protocol-6 initial view arrives with a lighter `partial` copy.
             if (
                 existing !== undefined &&
                 "partial" in entry &&
@@ -232,10 +223,15 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
     let order = unchanged ? current.order : (base?.order ?? []);
 
     if (!unchanged && data.order !== undefined) {
-        order =
-            data.orderFrom === undefined
-                ? data.order
-                : (current?.order ?? []).slice(0, data.orderFrom).concat(data.order);
+        if (data.orderFrom !== undefined) {
+            if (!same || data.orderFrom < 0 || data.orderFrom > current.order.length) {
+                return null;
+            }
+
+            order = current.order.slice(0, data.orderFrom).concat(data.order);
+        } else {
+            order = data.order;
+        }
 
         const keep = new Set(order);
 

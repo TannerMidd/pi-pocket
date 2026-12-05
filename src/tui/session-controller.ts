@@ -1,5 +1,5 @@
 /**
- * Session controller for pocket-tui: manages session switching, per-session scroll memory, protocol-5 paged loading of
+ * Session controller for pocket-tui: manages session switching, per-session scroll memory, protocol-6 paged loading of
  * earlier entries, full-entry fetches for clipped rows, prompt/file autocomplete caches, and outgoing typing indicators.
  */
 import type { ClientEntry } from "../server/projection.ts";

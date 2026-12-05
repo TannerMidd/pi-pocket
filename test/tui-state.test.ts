@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { ClientEntry } from "../src/server/projection.ts";
 import { EventParser } from "../src/tui/client.ts";
 import { filterSessions } from "../src/tui/screen.ts";
+import { createScreenHarness, makeViewEvent } from "./tui-e2e-harness.ts";
 import {
     applyView,
     loadedFrom,
@@ -446,4 +447,152 @@ test("long sessions load newest entries first, page earlier entries in parts, an
 
     assert.equal(loadedFrom(reconnected), 0);
     assert.equal(reconnected.entries.size, 4);
+});
+
+test("protocol 6 orderFrom merge: append, replace from middle, shrink, full order after reconnect, and mismatch guard", () => {
+    const initial = applyView(
+        undefined,
+        view({
+            full: true,
+            order: [1, 2, 3, 4],
+            entries: [user(1, "u1"), said(2, "a2"), user(3, "u3"), said(4, "a4")],
+        }),
+    )!;
+
+    // Append via orderFrom === current.order.length.
+    const appended = applyView(
+        initial,
+        view({
+            full: false,
+            orderFrom: 4,
+            order: [5, 6],
+            entries: [user(5, "u5"), said(6, "a6")],
+        }),
+    )!;
+
+    assert.deepEqual(appended.order, [1, 2, 3, 4, 5, 6]);
+    assert.equal(appended.entries.size, 6);
+
+    // Replace from the middle: drops old tail entries [4, 5, 6] and installs [40, 50].
+    const replaced = applyView(
+        appended,
+        view({
+            full: false,
+            orderFrom: 3,
+            order: [40, 50],
+            entries: [user(40, "branch-u"), said(50, "branch-a")],
+        }),
+    )!;
+
+    assert.deepEqual(replaced.order, [1, 2, 3, 40, 50]);
+    assert.deepEqual(
+        [...replaced.entries.keys()].sort((a, b) => a - b),
+        [1, 2, 3, 40, 50],
+    );
+
+    // Shrink via orderFrom + empty order: drops [40, 50].
+    const shrunk = applyView(
+        replaced,
+        view({
+            full: false,
+            orderFrom: 3,
+            order: [],
+            entries: [],
+        }),
+    )!;
+
+    assert.deepEqual(shrunk.order, [1, 2, 3]);
+    assert.deepEqual(
+        [...shrunk.entries.keys()].sort((a, b) => a - b),
+        [1, 2, 3],
+    );
+
+    // Full order after reconnect replaces order cleanly while keeping previously loaded full entries.
+    const reconnected = applyView(
+        shrunk,
+        view({
+            full: true,
+            order: [1, 2, 3, 7],
+            entries: [said(7, "after-reconnect")],
+        }),
+    )!;
+
+    assert.deepEqual(reconnected.order, [1, 2, 3, 7]);
+    assert.deepEqual(
+        [...reconnected.entries.keys()].sort((a, b) => a - b),
+        [1, 2, 3, 7],
+    );
+
+    // Out-of-bounds orderFrom or mismatched session asks Live to reconnect for a full view.
+    assert.equal(applyView(reconnected, view({ full: false, orderFrom: 99, order: [100] })), null);
+    assert.equal(
+        applyView(
+            reconnected,
+            view({
+                full: false,
+                conversation: { id: 999, title: "Other", cwd: "/work" },
+                orderFrom: 2,
+                order: [8],
+            }),
+        ),
+        null,
+    );
+});
+
+test("protocol 6 real-screen long session: uses p=6, appends via orderFrom, and recovers full order on reconnect", async () => {
+    const h = createScreenHarness({ cols: 90, rows: 24 });
+
+    try {
+        const order = Array.from({ length: 200 }, (_, i) => i + 1);
+        const tail = order.slice(180).map((id) => user(id, `entry-${id}`));
+
+        h.start(1);
+        h.emitHello();
+        const listenCall = h.client.calls.find((c) => c.method === "listen");
+
+        assert.equal(listenCall?.args[1], 6, "Live must connect on protocol 6");
+
+        h.emitView(makeViewEvent(1, { title: "Long P6", order, entries: tail }));
+        const initial = await h.flush();
+
+        assert.match(initial.text, /entry-200/);
+        assert.equal(h.live.state.view?.order.length, 200);
+
+        // Incremental protocol-6 update sends only orderFrom + new entry ID, not all 201 IDs.
+        h.emitView(
+            makeViewEvent(1, {
+                full: false,
+                title: "Long P6",
+                orderFrom: 200,
+                order: [201],
+                entries: [said(201, "p6-delta-reply")],
+            }),
+        );
+        const afterDelta = await h.flush();
+
+        assert.equal(h.live.state.view?.order.length, 201);
+        assert.equal(h.live.state.view?.order.at(-1), 201);
+        assert.match(afterDelta.text, /p6-delta-reply/);
+
+        // Reconnect delivers a full order again without dropping the view.
+        h.client.endStream();
+        await h.flush();
+        h.clock.advance(600);
+        await h.flush();
+        h.emitHello();
+        h.emitView(
+            makeViewEvent(1, {
+                full: true,
+                title: "Long P6",
+                order: [...order, 201, 202],
+                entries: [...tail, said(201, "p6-delta-reply"), user(202, "p6-after-reconnect")],
+            }),
+        );
+        const afterReconnect = await h.flush();
+
+        assert.equal(h.live.state.view?.order.length, 202);
+        assert.match(afterReconnect.text, /p6-after-reconnect/);
+    } finally {
+        h.stop();
+    }
 });

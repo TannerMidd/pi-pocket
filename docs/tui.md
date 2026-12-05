@@ -80,7 +80,7 @@ Lists the current session's folder, your server-synced favorite folders (`★`),
     - Thinking blocks start folded to one dim line (`▸ thought`) and expand on selection.
     - Tool calls show icon/spinner, tool name, argument summary, state, and duration on one compact row. Expanding inline (`Enter` in transcript focus or `Alt+E`) shows a preview; press `v` (`Alt+V` or `/view`) for the scrollable **full-entry detail pager** which fetches untruncated arguments/output from the server on demand.
     - Web-only results (artifacts, designs, browser panel, `ui` cards, images) display a clickable OSC 8 link to the session in the web app. Bare URLs in messages and notices are also OSC 8 hyperlinks.
-    - Long sessions connect on protocol 5 (newest entries first) and page earlier entries automatically as you scroll up (`PgUp` / `Ctrl+Home` / selecting near top) without losing your scroll anchor.
+    - Long sessions connect on protocol 6 (newest entries first, incremental `orderFrom` deltas) and page earlier entries automatically as you scroll up (`PgUp` / `Ctrl+Home` / selecting near top) without losing your scroll anchor.
 - **Status strip:** priority-ordered single line showing animated spinner / run state, `↓ Latest · Ctrl+End` when scrolled up, running `!` shell count, model & thinking level, context %, cost, queued count, active subagents, running background tasks, and who is here or typing.
 - **Waiting card:** lists every pending tool approval and `ask` question card (`←`/`→` or `[`/`]` switches between multiple pending cards), marks who must act and disables ineligible actions, supports `y`/`n` for approvals and arrows/`Space`/`Enter`/`Ctrl+D` for `ask` forms (with masked input for `secret` fields and non-empty validation).
 - **Composer:**
@@ -277,7 +277,7 @@ Pane titles continue to flow through `pocket-tui`'s existing OSC 2 title sequenc
 `pocket-tui` is a pure client of Pi Pocket's existing HTTP/SSE routes — it makes no server changes:
 
 - Authenticates with `Authorization: Bearer <token>` and `X-Pocket: 1`.
-- Streams `/api/events?p=5` for incremental views, live deltas, presence, sessions, and folder favorites, reconnecting with exponential backoff.
+- Streams `/api/events?p=6` for incremental views (`orderFrom`), live deltas, presence, sessions, and folder favorites, reconnecting with exponential backoff.
 - Draws with `@earendil-works/pi-tui` on the alternate screen, keeping the terminal's own background so text remains readable on both dark and light themes.
 - Source files live in `src/tui/` (see [map.md](map.md#processes)).
 
