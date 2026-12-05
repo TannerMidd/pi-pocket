@@ -35,6 +35,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
@@ -115,22 +116,31 @@ const SWEEP_MS = 24 * 60 * 60 * 1000;
 /** How many of a transcript's newest entries the sweep reads for a run's answer and input. */
 const SWEEP_ENTRIES = 512;
 
-/** What a run-end report says, and the entries that name it: `anchor` keys it, `latest` was the key before 0.33.0. */
+/**
+ * What a run-end report says, and the entries that name it: `anchor` keys it. For the sweep, `latest` is the newest entry,
+ * which keyed it before 0.33.0.
+ */
 type RunEnd = {
     outcome: "done" | "failed" | "aborted";
     failure?: string;
     stop?: RunStop;
     answer?: number;
     anchor: number;
-    latest: number;
+    latest?: number;
 };
 
+/** Entries that hold a message to Pi. */
+const INPUTS = new Set(["pi.user", UPLOAD_INPUT]);
+
 /**
- * The last run in `id`'s transcript: its newest input (a message to Pi) and the newest answer after it, an assistant
- * message that was neither stopped nor failed.
+ * The last run in `id`'s transcript: its newest input (a message to Pi), and the newest assistant message after it with
+ * how that ended. Nothing past a reset of the context.
  */
-async function lastRun(tx: Tx, id: ConversationId): Promise<{ input?: number; answer?: number }> {
-    let answer: number | undefined;
+async function lastRun(
+    tx: Tx,
+    id: ConversationId,
+): Promise<{ input?: number; answer?: number; stopReason?: string }> {
+    let answer: { answer: number; stopReason?: string } | undefined;
     let cursor: Parameters<Tx["scanEntries"]>[2];
     let read = 0;
 
@@ -138,19 +148,22 @@ async function lastRun(tx: Tx, id: ConversationId): Promise<{ input?: number; an
         const page = await tx.scanEntries({ conversationId: id, order: "descending" }, 64, cursor);
 
         for (const entry of page.items) {
-            const message = entry.model?.[0] as { role?: string; stopReason?: string } | undefined;
-
-            if (message?.role === "user") {
-                return { input: Number(entry.id), ...(answer === undefined ? {} : { answer }) };
+            if (INPUTS.has(entry.kind)) {
+                return { input: Number(entry.id), ...answer };
             }
 
-            if (
-                answer === undefined &&
-                AssistantEntry.is(entry) &&
-                message?.stopReason !== "aborted" &&
-                message?.stopReason !== "error"
-            ) {
-                answer = Number(entry.id);
+            if (entry.kind === "pi.reset") {
+                return { ...answer };
+            }
+
+            if (answer === undefined && AssistantEntry.is(entry)) {
+                const stopReason = (entry.model?.[0] as { stopReason?: string } | undefined)
+                    ?.stopReason;
+
+                answer = {
+                    answer: Number(entry.id),
+                    ...(stopReason === undefined ? {} : { stopReason }),
+                };
             }
         }
 
@@ -158,7 +171,7 @@ async function lastRun(tx: Tx, id: ConversationId): Promise<{ input?: number; an
         cursor = page.next;
     } while (cursor !== undefined && read < SWEEP_ENTRIES);
 
-    return answer === undefined ? {} : { answer };
+    return { ...answer };
 }
 
 /**
@@ -196,6 +209,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
+    #again = false;
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -491,7 +505,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                 return;
             }
 
-            return this.#ended(id, run.outcome, run.failure, run.stop, true)
+            // The commit that ended the run settled its inputs; the app notes them right after this listener, in the
+            // same pass, so they are read a microtask later, before any other commit.
+            return Promise.resolve()
+                .then(() =>
+                    this.#ended(id, run.outcome, run.failure, run.stop, app.endedBy(id)?.settled),
+                )
                 .then(async (end) => {
                     if (end !== undefined) {
                         await this.#report(id, lead, end).catch((error: unknown) =>
@@ -534,25 +553,22 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /**
      * What `id`'s last run left for its report: its answer when done, and the entry that names the run (`anchor`: the
-     * answer, else its newest input). With `now`, the run just ended: the inputs its last commit settled say which they
-     * are, so a run that starts next changes nothing. Else (the sweep at start) the transcript says, and a run that
-     * neither answered nor has a known stop gives nothing.
+     * answer, else its newest input). With `settled`, the run just ended: the inputs its last commit settled say which
+     * they are, so a run that starts next changes nothing. Else (the sweep at start) the transcript says, `outcome` is
+     * found when no failure or stop is known, and a session at work, or a run that failed with no known line, gives
+     * nothing.
      */
     async #ended(
         id: ConversationId,
-        outcome: RunEnd["outcome"],
+        outcome: RunEnd["outcome"] | undefined,
         failure: string | undefined,
         stop: RunStop | undefined,
-        now: boolean,
+        settled?: ReadonlySet<number>,
     ): Promise<RunEnd | undefined> {
-        const app = this.#app;
+        return this.#app.harness.commit(async (tx) => {
+            let run: { input?: number; answer?: number; stopReason?: string } | undefined;
 
-        return app.harness.commit(async (tx) => {
-            // Read in the commit, after the one that ended the run has been seen to its end (`endedBy`).
-            const settled = now ? [...(app.endedBy(id)?.settled ?? [])].sort((a, b) => b - a) : [];
-            let run: { input?: number; answer?: number } | undefined;
-
-            for (const each of settled) {
+            for (const each of [...(settled ?? [])].sort((a, b) => b - a)) {
                 const record = await tx.submission(each as never);
 
                 if (
@@ -567,22 +583,35 @@ export class LinkedSessions implements LinkedSessionsApi {
                 }
             }
 
+            const sweep = settled === undefined;
+
+            if (sweep && (await tx.doc(LiveDoc, id)).run !== undefined) {
+                return undefined;
+            }
+
             run ??= await lastRun(tx, id);
 
+            const ended =
+                outcome ??
+                (run.answer === undefined || run.stopReason === "aborted"
+                    ? "aborted"
+                    : run.stopReason === "error"
+                      ? undefined
+                      : "done");
             const latest = await tx.latestEntryId(id);
-            const anchor = outcome === "done" ? run.answer : run.input;
+            const anchor = ended === "done" ? run.answer : run.input;
 
-            if (latest === undefined || (!now && outcome === "done" && run.answer === undefined)) {
+            if (ended === undefined || latest === undefined) {
                 return undefined;
             }
 
             return {
-                outcome,
+                outcome: ended,
                 ...(failure === undefined ? {} : { failure }),
                 ...(stop === undefined ? {} : { stop }),
-                ...(run.answer === undefined ? {} : { answer: run.answer }),
+                ...(ended === "done" && run.answer !== undefined ? { answer: run.answer } : {}),
                 anchor: anchor ?? Number(latest),
-                latest: Number(latest),
+                ...(sweep ? { latest: Number(latest) } : {}),
             };
         }, context);
     }
@@ -595,12 +624,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         app.requireSee(user, lead);
 
-        // Sent already: under this key, or, before 0.33.0, keyed by the newest entry when the run ended.
+        const keys =
+            end.latest === undefined
+                ? [token]
+                : [token, callKey(id, `run-end:${end.outcome}:${String(end.latest)}`)];
+        const owed = `${String(id)}:${token}`;
+
+        // Sent already: under this key, or (for the sweep) the key before 0.33.0, the newest entry when the run ended.
         const sent = await app.harness.commit(async (tx) => {
-            for (const key of [
-                token,
-                callKey(id, `run-end:${end.outcome}:${String(end.latest)}`),
-            ]) {
+            for (const key of keys) {
                 if ((await tx.submissionByRequest(lead, requestFor(user.id, key))) !== undefined) {
                     return true;
                 }
@@ -609,11 +641,15 @@ export class LinkedSessions implements LinkedSessionsApi {
             return false;
         }, context);
 
-        if (sent) {
-            this.#owed.delete(`${String(id)}:${token}`);
+        if (sent || !app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
+            this.#owed.delete(owed);
 
             return;
         }
+
+        // The lead's checks, before the classifier reads the answer: a report that waits costs no call.
+        await app.requireDriver(lead, user);
+        app.spend.check(user, lead);
 
         const answer =
             end.answer === undefined
@@ -638,11 +674,6 @@ export class LinkedSessions implements LinkedSessionsApi {
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
                   : `its run was stopped${await this.#jobsLine(id)}`;
-
-        if (!app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
-            return;
-        }
-
         const label =
             end.outcome === "done" && answer?.stopReason === "stop" && end.answer !== undefined
                 ? await app.classifyRunOutcome(id, end.answer, text)
@@ -661,7 +692,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
         );
-        this.#owed.delete(`${String(id)}:${token}`);
+        this.#owed.delete(owed);
     }
 
     /**
@@ -700,28 +731,37 @@ export class LinkedSessions implements LinkedSessionsApi {
         this.#owed.set(key, { id, lead, end });
     }
 
-    /** Try the owed reports again, one try at a time; one whose lead no longer takes reports is dropped. */
+    /**
+     * Try the owed reports again, one try at a time: a call while one runs makes it go round again. One whose lead no
+     * longer takes reports is dropped.
+     */
     async #retryOwed(): Promise<void> {
         if (this.#retrying) {
+            this.#again = true;
+
             return;
         }
 
         this.#retrying = true;
 
         try {
-            for (const [key, { id, lead, end }] of [...this.#owed]) {
-                if (this.#reportsTo(id) !== lead) {
-                    this.#owed.delete(key);
-                    continue;
-                }
+            do {
+                this.#again = false;
 
-                await this.#report(id, lead, end).catch((error: unknown) => {
-                    if ((error as { status?: unknown } | null)?.status !== 409) {
+                for (const [key, { id, lead, end }] of [...this.#owed]) {
+                    if (this.#reportsTo(id) !== lead) {
                         this.#owed.delete(key);
-                        this.#refused(id, lead, end.outcome, error);
+                        continue;
                     }
-                });
-            }
+
+                    await this.#report(id, lead, end).catch((error: unknown) => {
+                        if ((error as { status?: unknown } | null)?.status !== 409) {
+                            this.#owed.delete(key);
+                            this.#refused(id, lead, end.outcome, error);
+                        }
+                    });
+                }
+            } while (this.#again);
         } finally {
             this.#retrying = false;
         }
@@ -739,9 +779,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const id = session.id as unknown as ConversationId;
             const lead = session.linkedFrom === undefined ? undefined : this.#reportsTo(id);
 
+            // At work now, also one that started while the sweep went: its run's end reports it.
             if (
                 lead === undefined ||
-                session.busy ||
+                app.isBusy(id) ||
                 session.archived === true ||
                 !(session.updatedAt >= since)
             ) {
@@ -750,18 +791,21 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             const failure = app.runFailure(id);
             const stop = failure === undefined ? app.runStop(id) : undefined;
-            const outcome =
-                failure !== undefined ? "failed" : stop !== undefined ? "aborted" : "done";
 
             if (stop?.by === "lead") {
                 continue;
             }
 
-            const end = await this.#ended(id, outcome, failure, stop, false).catch(() => undefined);
+            const end = await this.#ended(
+                id,
+                failure !== undefined ? "failed" : stop !== undefined ? "aborted" : undefined,
+                failure,
+                stop,
+            ).catch(() => undefined);
 
             if (end !== undefined) {
                 await this.#report(id, lead, end).catch((error: unknown) =>
-                    this.#refused(id, lead, outcome, error, end),
+                    this.#refused(id, lead, end.outcome, error, end),
                 );
             }
         }

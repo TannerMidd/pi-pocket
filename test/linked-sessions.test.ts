@@ -1119,6 +1119,47 @@ test("a run end that never reached its lead is reported after a restart, once", 
     }
 });
 
+test("after a restart, a run stopped with no known cause is reported as stopped, not finished", async () => {
+    const dataDir = join(root, "sweep-stopped-data");
+    const model = scriptedModel((request) =>
+        lastText(request as never).text.includes("STREAM_A_WHILE")
+            ? fauxAssistantMessage([fauxText("word ".repeat(80_000))])
+            : fauxAssistantMessage([fauxText("Done.")]),
+    );
+    const ended = /Linked session \S+ (finished its run|was stopped)/;
+    const texts = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && ended.test(text));
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        await first.linkedSessions.reports(origin, { take: false }, "off");
+        const { session } = await first.linkedSessions.start(
+            origin,
+            { message: "STREAM_A_WHILE" },
+            "work",
+        );
+
+        await until(() => first.isBusy(session), "the run to start");
+        await (await first.conversation(session)).abort(context);
+        await until(() => !first.isBusy(session), "the run to stop");
+        await first.linkedSessions.reports(origin, { take: true }, "on");
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await until(async () => (await texts(second, origin!)).length === 1, "the report");
+        assert.match((await texts(second, origin!))[0]!, /was stopped before it answered/);
+    } finally {
+        await second.close();
+    }
+});
+
 test("a lead past its spend limit gets the report once the limit is raised", async () => {
     const isolated = await openApp(
         scriptedModel((request) =>
@@ -1496,6 +1537,7 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
         spend: { onLimitsChanged: () => () => {} },
         sessions: () => [],
         now: () => 0,
+        endedBy: () => undefined,
     };
 
     new LinkedSessions(fake as never).watch();
