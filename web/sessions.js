@@ -1331,7 +1331,7 @@ function SessionRow({
                             title=${chip.title}
                             onClick=${chip.run}
                         >
-                            ${chip.label}
+                            <span class="session-chip-text">${chip.label}</span>
                         </button>`
                         : chip.more
                           ? html`<button
@@ -1346,7 +1346,7 @@ function SessionRow({
                                     notify("info", chip.title);
                                 }}
                             >
-                                ${chip.label}
+                                <span class="session-chip-text">${chip.label}</span>
                             </button>`
                           : html`<span
                                 key=${chip.key}
@@ -1357,7 +1357,7 @@ function SessionRow({
                                 onClick=${(event) => onPick(event, session.id)}
                                 onContextMenu=${(event) => onMenu(event, session.id)}
                             >
-                                ${chip.label}
+                                <span class="session-chip-text">${chip.label}</span>
                             </span>`,
                 )}
             </span>`

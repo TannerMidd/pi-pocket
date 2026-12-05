@@ -650,7 +650,7 @@ test("chips wrap onto more lines, and the row's button takes them all in", real,
             lines: new Set(rects.map((rect) => Math.round(rect.top))).size,
             inside: rects.every((rect) => rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom),
             covered: rects.every((rect) => rect.top >= button.top && rect.bottom <= button.bottom),
-            cut: chips[0].scrollWidth > chips[0].clientWidth,
+            cut: chips[0].firstElementChild.scrollWidth > chips[0].firstElementChild.clientWidth,
             title: row.querySelector(".session-title").getBoundingClientRect().bottom,
             one: rects[0].top,
         })`,
@@ -661,13 +661,31 @@ test("chips wrap onto more lines, and the row's button takes them all in", real,
     assert.equal(shown.covered, true, "the button's fill and click take the chips' lines");
     assert.equal(shown.cut, true, "a chip wider than its line is cut with an ellipsis");
     assert.ok(shown.one >= shown.title - 4, "the chips start under the title");
-    // A click beside the chips, on the last line, opens the session, as the row does.
+    // A family's count (the second session linked to the first) reaches down past the title's line: the first line of
+    // chips, which the wide chip fills, is over it.
+    const over = await inPage<string>(
+        `const { store } = await import("/store.js");
+        store.set({ sessions: store.state.sessions.map((each) => each.id === ${second} ? { ...each, linkedFrom: { id: ${first} } } : each) });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const row = document.querySelector('.sidebar .session-row[data-id="${first}"]');
+        const fold = row.querySelector(".session-fold")?.getBoundingClientRect();
+        const chip = row.querySelector(".session-chip");
+        const rect = chip.getBoundingClientRect();
+        if (fold === undefined || rect.right <= fold.left || rect.top >= fold.bottom) {
+            return JSON.stringify("no overlap");
+        }
+        const hit = document.elementFromPoint(fold.left + 2, rect.top + rect.height / 2);
+        return JSON.stringify(hit?.closest(".session-chip") === chip ? "chip" : hit?.className ?? "nothing");`,
+    );
+
+    // A click beside the chips, on the last line, opens the session, as the row does: the row's buttons, which show as the
+    // mouse comes over it, take only the title's line.
     const beside = await inPage<{ x: number; y: number; on: boolean }>(
         `const row = document.querySelector('.sidebar .session-row[data-id="${first}"]');
         const last = [...row.querySelectorAll(".session-chip")].at(-1).getBoundingClientRect();
-        const x = row.getBoundingClientRect().right - 14;
+        const x = (last.right + row.getBoundingClientRect().right - 10) / 2;
         const y = last.top + last.height / 2;
-        return JSON.stringify({ x, y, on: document.elementFromPoint(x, y)?.closest(".session") === row.querySelector(".session") })`,
+        return JSON.stringify({ x, y, on: x > last.right + 4 && document.elementFromPoint(x, y)?.closest(".session") === row.querySelector(".session") })`,
     );
 
     assert.equal(beside.on, true, "the button is beside the chips");
@@ -677,9 +695,10 @@ test("chips wrap onto more lines, and the row's button takes them all in", real,
             (await inPage<string>(`return JSON.stringify(location.pathname)`)) === `/s/${first}`,
         "the session open",
     );
-    // The page loads again, and the module with it: its first chips.
+    // The page loads again, and the module with it: its first chips, and the sessions as the server has them.
     await page.navigate(`${base}/`);
     await until(async () => (await chipsOf(first)).join() === `id${first}`, "the list again");
+    assert.equal(over, "chip");
 });
 
 test("chips past the limit show as a +N chip that names them", real, async () => {
