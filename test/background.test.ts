@@ -14,6 +14,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +37,12 @@ import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
 import { runningNow } from "../src/server/running.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
+/** Heavy tasks take turns with util-linux's flock only (`takesTurns`). */
+const turns =
+    skip ||
+    (spawnSync("flock", ["-n", "-E", "75", "/dev/null", "true"]).status === 0
+        ? false
+        : "no util-linux flock on this machine");
 
 /** Pi runs the background tool as the last message asks: `bg <json args>`. A message starting "hold" keeps the run
  * open for a moment, so a task can end while Pi works. */
@@ -1725,7 +1732,7 @@ const queuedFile = (id: ConversationId, taskId: string) =>
 
 test(
     "heavy tasks take turns; one that waits is queued, and its quiet limit waits too",
-    { skip },
+    { skip: turns },
     async () => {
         const id = await session();
         const first = await app.background.start(id, {
@@ -1775,7 +1782,7 @@ test(
 
 test(
     "a stop of a queued heavy task ends it, and the next one takes the turn",
-    { skip },
+    { skip: turns },
     async () => {
         const id = await session();
         const start = (command: string) =>
@@ -1803,7 +1810,7 @@ test(
 
 test(
     "a queued start, also replayed, names the session whose turn it is only to those who see it",
-    { skip },
+    { skip: turns },
     async () => {
         const mine = await session();
         const shared = await session();
@@ -1839,7 +1846,64 @@ test(
     },
 );
 
-test("a restart while a heavy task waits keeps both", { skip }, async () => {
+test("a lower count of heavy tasks holds for a task that waits", { skip: turns }, async () => {
+    const id = await session();
+    const limits = app.background.limits;
+    const start = (command: string) =>
+        app.background.start(id, { requestedBy: owner(app).id, command, heavy: true });
+
+    limits.heavy = 2;
+
+    try {
+        const long = await start("exec tail -f /dev/null");
+        const short = await start("sleep 1");
+        const waiting = await start("echo waited");
+
+        assert.deepEqual([long.queued, short.queued, waiting.queued], [undefined, undefined, true]);
+        limits.heavy = 1;
+        await until(
+            async () => (await items(id)).find((item) => item.id === short.id)?.status === "exited",
+            "the short one to end",
+        );
+        await wait(1500);
+        assert.equal(
+            (await app.background.list(id)).find((item) => item.id === waiting.id)?.queued,
+            true,
+        );
+        await app.background.stop(id, long.id);
+        await until(
+            async () =>
+                (await items(id)).find((item) => item.id === waiting.id)?.status === "exited",
+            "the waiting one to run",
+        );
+    } finally {
+        limits.heavy = 1;
+    }
+});
+
+test(
+    "without a flock that takes turns, a heavy task starts at once, and Pi is told so",
+    { skip },
+    async () => {
+        const id = await session();
+        const takesTurns = app.background.takesTurns;
+
+        app.background.takesTurns = () => false;
+
+        try {
+            await say(
+                id,
+                `bg ${JSON.stringify({ action: "start", command: "echo alone", heavy: true, notify: false })}`,
+            );
+            assert.match(await answers(id), /Heavy tasks do not take turns on this machine/);
+            await until(async () => (await one(id)).status === "exited", "it to run");
+        } finally {
+            app.background.takesTurns = takesTurns;
+        }
+    },
+);
+
+test("a restart while a heavy task waits keeps both", { skip: turns }, async () => {
     const id = await session();
     const first = await app.background.start(id, {
         requestedBy: owner(app).id,

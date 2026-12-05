@@ -28,6 +28,7 @@ import {
     readSync,
     rmSync,
     statSync,
+    writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -113,10 +114,11 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
  * it on fd 9 until it ends. The kernel frees a lock when its holder dies, so nothing is left to clear after a crash or a
  * stop. While none is free, `<id>.queued` is there, and it tries again each second. It writes its marker in the lock
  * it took, which says whose turn it is. A lock it cannot take for another reason than a holder (no lock file, an old
- * `flock`) lets it run at once rather than wait for good.
+ * `flock`) lets it run at once rather than wait for good. After each try it reads the owner's count again from
+ * `heavy.turns`, so a lower limit holds for the tasks that wait too.
  */
 const TURN =
-    'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do flock -n -E 75 9; taken=$?; if [ $taken = 0 ]; then printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; [ $taken = 75 ] || break; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
+    'if [ -n "$turn" ]; then i=0; queued="${out%.exit}.queued"; while exec 9>>"$turn.$i.lock"; do flock -n -E 75 9; taken=$?; if [ $taken = 0 ]; then printf "%s" "$PI_POCKET_BACKGROUND" > "$turn.$i.lock"; fi; [ $taken = 75 ] || break; read -r n < "$turn.turns" && [[ $n =~ ^[1-9][0-9]*$ ]] && turns=$n; i=$(( (i + 1) % turns )); if [ $i = 0 ]; then : > "$queued"; sleep 1; fi; done; rm -f "$queued"; fi; ';
 
 /**
  * Runs the command in a child shell, so that an `exit` in it ends only that shell, with its output and errors through
@@ -411,6 +413,8 @@ export class BackgroundTasks {
     #split = false;
     /** Whether heavy tasks take turns (`takesTurns`), once looked for. */
     #flock: boolean | undefined;
+    /** The count of turns last written to `heavy.turns`. */
+    #sharedTurns: number | undefined;
     readonly #procs: TaskProcesses = taskProcesses();
     readonly #controls = new Map<string, Promise<void>>();
     readonly #launching = new Set<string>();
@@ -972,7 +976,13 @@ export class BackgroundTasks {
                 break;
             }
 
-            if (now !== written || (quietMs > 0 && this.#queued(conversationId, watched))) {
+            const waiting = this.#queued(conversationId, watched);
+
+            if (waiting) {
+                this.#shareTurns();
+            }
+
+            if (now !== written || waiting) {
                 grew = performance.now();
             }
 
@@ -2180,8 +2190,27 @@ export class BackgroundTasks {
             PI_POCKET_BACKGROUND_TURN: turn
                 ? join(this.#app.managedStorage.root("background"), "heavy")
                 : "",
-            PI_POCKET_BACKGROUND_TURNS: String(Math.max(1, Math.floor(this.limits.heavy))),
+            PI_POCKET_BACKGROUND_TURNS: String(turn ? this.#shareTurns() : 1),
         };
+    }
+
+    /** Write the owner's count of turns where waiting wrappers read it (`TURN`), when it changed; returns it. */
+    #shareTurns(): number {
+        const turns = Math.max(1, Math.floor(this.limits.heavy));
+
+        if (turns !== this.#sharedTurns) {
+            try {
+                writeFileSync(
+                    join(this.#app.managedStorage.root("background"), "heavy.turns"),
+                    `${turns}\n`,
+                );
+                this.#sharedTurns = turns;
+            } catch {
+                // The wrappers keep the count they started with.
+            }
+        }
+
+        return turns;
     }
 
     /** Finish a failed reservation and keep the replacement in its job's history. */
