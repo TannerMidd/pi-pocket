@@ -205,6 +205,13 @@ test(
                 await text(".team-row.stopped .team-why"),
                 `Stopped by ${owner(app).name}.`,
             );
+            // Its job counts as work that runs, not as a stop.
+            assert.match(
+                await inPage<string>(
+                    `return JSON.stringify(document.querySelector(".team-bar .agents-summary").getAttribute("aria-label"))`,
+                ),
+                /^Work: 1 runs a job/,
+            );
             await click(".team-row.stopped .agent-stop");
             await see(
                 `return JSON.stringify(/^Stop its job sleep 60\\?/.test(document.querySelector(".team-confirm p")?.textContent ?? ""))`,

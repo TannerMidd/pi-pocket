@@ -101,6 +101,7 @@ const COUNTS = {
     waiting: (n) => (n === 1 ? "1 waits for you" : `${n} wait for you`),
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
     queued: (n) => `${n} queued`,
+    jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
     failed: (n) => `${n} failed`,
     stopped: (n) => `${n} stopped`,
     done: (n) => `${n} done`,
@@ -753,10 +754,13 @@ function Bar({ rows, finished, open, held, onClear }) {
     const box = useRef(null);
     const [, rerender] = useState(0);
     const live = rows.filter((row) => LIVE.has(row.state));
-    const count = (state) => rows.filter((row) => row.state === state).length;
-    const summary = Object.keys(RANK)
-        .filter((state) => count(state) > 0)
-        .map((state) => COUNTS[state](count(state)))
+    // A worker that ended while its jobs run counts as running a job: its row keeps its own state.
+    const kindOf = (row) =>
+        !LIVE.has(row.state) && row.state !== "failed" && row.running ? "jobs" : row.state;
+    const count = (kind) => rows.filter((row) => kindOf(row) === kind).length;
+    const summary = ["waiting", "working", "queued", "jobs", "failed"]
+        .filter((kind) => count(kind) > 0)
+        .map((kind) => COUNTS[kind](count(kind)))
         .join(" · ");
     const waiting = count("waiting") > 0;
     const working = rows.filter((row) => row.state === "working");
@@ -807,9 +811,12 @@ function Bar({ rows, finished, open, held, onClear }) {
                 onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
             >
                 <span class="agents-dots" aria-hidden="true">
-                    ${rows
-                        .slice(0, 6)
-                        .map((row) => html`<span class=${`agents-dot ${look(row.state)}`}></span>`)}
+                    ${rows.slice(0, 6).map(
+                        (row) =>
+                            html`<span
+                                    class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
+                                ></span>`,
+                    )}
                     ${rows.length > 6 && html`<span class="agents-more">+${rows.length - 6}</span>`}
                 </span>
                 <span class=${`agents-count ${waiting ? "waiting" : ""}`}>
