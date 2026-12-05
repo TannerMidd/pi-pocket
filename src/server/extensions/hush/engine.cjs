@@ -14,6 +14,9 @@
  *
  * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
  *
+ * A bundle whose `manifest.json` says `arch: "nemo-tdt"` (Hush's Accurate tier, NVIDIA Parakeet TDT) is recognised by
+ * `tdt.cjs` instead, with the same voice detector, streams, and requests, and its own term bias of `terms.json`.
+ *
  * Usage: node engine.cjs <runtime folder> <model folder> [cache folder]
  * The cache folder is `cache` beside the model folder when not given: Hush's setup and updates replace only the model
  * folder, so they never see it, and Remove deletes it with the rest.
@@ -89,6 +92,8 @@ const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 let ort;
 let vadSession;
 let encoderSession;
+/** The Accurate tier's model (`tdt.cjs`), for a bundle whose manifest says `arch: "nemo-tdt"`: it then recognises. */
+let tdt;
 let decoderSession;
 let tokenizer;
 /** The term bias of `terms.json`, from `loadTermBias`: a dictation opened with `bias: false` goes without. */
@@ -553,6 +558,12 @@ async function recognise(samples, bias) {
 
     if (peak < 1e-4) {
         return "";
+    }
+
+    if (tdt !== undefined) {
+        const heard = await tdt.recognise(samples, bias);
+
+        return bias ? everyday(bias, heard) : heard;
     }
 
     const inputValues = new ort.Tensor("float32", samples, [1, samples.length]);
@@ -1442,23 +1453,35 @@ async function init() {
 
         // One after another: the peaks of memory of the loads do not add up.
         vadSession = await loadModel("silero_vad.onnx", vadOptions, version, manifest);
-        encoderSession = await loadModel(
-            "encoder_model_quantized.onnx",
-            encoderOptions,
-            version,
-            manifest,
-        );
-        decoderSession = await loadModel(
-            "decoder_model_merged_quantized.onnx",
-            decoderOptions,
-            version,
-            manifest,
-        );
-        readDecoderShape(decoderSession);
-        tokenizer = loadTokenizer(manifest);
-        termBias = loadTermBias(join(__dirname, "terms.json"), tokenizer);
-        falseTensor = new ort.Tensor("bool", [false], [1]);
-        trueTensor = new ort.Tensor("bool", [true], [1]);
+
+        if (manifest?.arch === "nemo-tdt") {
+            tdt = await require("./tdt.cjs").loadTdt({
+                ort,
+                model,
+                manifest,
+                threads,
+                load: (name, options) => loadModel(name, options, version, manifest),
+            });
+            termBias = tdt.loadTermBias(join(__dirname, "terms.json"), everydayRules);
+        } else {
+            encoderSession = await loadModel(
+                "encoder_model_quantized.onnx",
+                encoderOptions,
+                version,
+                manifest,
+            );
+            decoderSession = await loadModel(
+                "decoder_model_merged_quantized.onnx",
+                decoderOptions,
+                version,
+                manifest,
+            );
+            readDecoderShape(decoderSession);
+            tokenizer = loadTokenizer(manifest);
+            termBias = loadTermBias(join(__dirname, "terms.json"), tokenizer);
+            falseTensor = new ort.Tensor("bool", [false], [1]);
+            trueTensor = new ort.Tensor("bool", [true], [1]);
+        }
     } catch (error) {
         send({ fatal: error instanceof Error ? error.message : String(error) });
         process.exit(1);

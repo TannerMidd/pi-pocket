@@ -27,7 +27,7 @@ import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
 import { fetchKeepingHttps, swapIn } from "../src/server/extensions/local-models/local-model.ts";
-import { fakeEngine, fakeRuntime } from "./hush-fake.ts";
+import { FAKE_TDT_VOCAB, fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
 const hush = join(dataDir, "models", "hush");
@@ -43,11 +43,46 @@ const files = [
     "vocab.json",
     "silero_vad.onnx",
 ];
+/** The Accurate tier's release, under `/acc/`: its own manifest, with `arch: "nemo-tdt"`. */
+const accurate: Record<string, Buffer> = {};
+const accurateFiles = [
+    "encoder-model.int4.onnx",
+    "decoder_joint-model.int8.onnx",
+    "vocab.txt",
+    "silero_vad.onnx",
+];
+const fetched: string[] = [];
 const host = createServer((request, response) => {
-    const body = release[(request.url ?? "").split("/").at(-1) ?? ""];
+    const url = request.url ?? "";
+    const body = (url.startsWith("/acc/") ? accurate : release)[url.split("/").at(-1) ?? ""];
 
+    fetched.push(url);
     response.writeHead(body === undefined ? 404 : 200).end(body);
 });
+
+for (const name of accurateFiles) {
+    accurate[name] = Buffer.from(name === "vocab.txt" ? FAKE_TDT_VOCAB : `model file ${name}`);
+}
+
+accurate["manifest.json"] = Buffer.from(
+    JSON.stringify({
+        schemaVersion: 1,
+        version: "1.0.0",
+        tier: "accurate",
+        arch: "nemo-tdt",
+        featuresSize: 128,
+        preoptimized: true,
+        files: Object.fromEntries(
+            accurateFiles.map((name) => [
+                name,
+                {
+                    bytes: accurate[name]!.length,
+                    sha256: createHash("sha256").update(accurate[name]!).digest("hex"),
+                },
+            ]),
+        ),
+    }),
+);
 
 for (const name of files) {
     release[name] = Buffer.from(`model file ${name}`);
@@ -97,6 +132,7 @@ async function call(who: string, path: string, method = "GET", body?: unknown) {
 before(async () => {
     await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
     process.env.PI_POCKET_HUSH_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/v0`;
+    process.env.PI_POCKET_HUSH_ACCURATE_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/acc`;
     app = await openApp(scriptedModel(), dataDir);
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -460,6 +496,82 @@ test("in-house terms are boosted by default, and the owner's setting turns that 
         await app.setExtensionSettings(owner(app), "hush", { termBias: true });
         await call("owner", "setup", "DELETE");
         fakeEngine(hush);
+    }
+});
+
+test("the Accurate tier downloads beside Lite, and dictation then runs on Parakeet TDT with its own term bias", async () => {
+    const settled = async () => {
+        for (let tries = 0; tries < 400; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("setup did not end");
+    };
+
+    const heard = async (seconds = 2) =>
+        (await call("Gale", "listen", "POST", { pcm: pcm(seconds, true), end: true })).data.final;
+    const accurateDir = join(hush, "parakeet-tdt-0.6b-v2-int4");
+
+    fakeEngine(hush);
+    assert.deepEqual(await heard(), ["zyzzyva zyzzyva"], "Lite first");
+
+    const lite = (await call("owner", "status")).data;
+
+    assert.equal(lite.tier, "lite");
+    assert.deepEqual(
+        (lite.tiers as { id: string; installed: boolean }[]).map(({ id, installed }) => [
+            id,
+            installed,
+        ]),
+        [
+            ["lite", true],
+            ["accurate", false],
+        ],
+    );
+
+    try {
+        // Choosing Accurate downloads its model, as Hush was set up before. The engine starts again on it, so it reads
+        // the stand-in's term mode from here on: "Neon" close behind.
+        process.env.HUSH_FAKE_TERM = "near";
+        await app.setExtensionSettings(owner(app), "hush", { tier: "accurate" });
+
+        const ready = await settled();
+
+        assert.equal(ready.state, "ready", JSON.stringify(ready));
+        assert.equal(ready.tier, "accurate");
+        assert.equal(ready.version, "1.0.0");
+        assert.equal(ready.sizeMb, 344);
+        assert.ok(fetched.some((url) => url === "/acc/encoder-model.int4.onnx"));
+        assert.equal(readFileSync(join(accurateDir, "vocab.txt"), "utf8"), FAKE_TDT_VOCAB);
+        assert.ok(existsSync(join(hush, "moonshine-base-int8", "vocab.json")), "Lite stays");
+
+        // The engine now runs the Parakeet TDT model, with the terms in its own vocabulary.
+        assert.deepEqual(await heard(1), ["Neon"]);
+        await app.setExtensionSettings(owner(app), "hush", { termBias: false });
+        assert.deepEqual(await heard(), ["zyzzyva zyzzyva"]);
+        await app.setExtensionSettings(owner(app), "hush", { termBias: true });
+
+        // Back to Lite: its model is on disk, so nothing downloads.
+        fetched.length = 0;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite" });
+
+        const back = await settled();
+
+        assert.equal(back.state, "ready");
+        assert.equal(back.tier, "lite");
+        assert.deepEqual(fetched, []);
+        await app.setExtensionSettings(owner(app), "hush", { termBias: false });
+        assert.deepEqual(await heard(), ["zyzzyva zyzzyva"]);
+    } finally {
+        delete process.env.HUSH_FAKE_TERM;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite", termBias: true });
+        rmSync(accurateDir, { recursive: true, force: true });
     }
 });
 

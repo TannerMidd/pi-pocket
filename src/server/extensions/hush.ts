@@ -1,9 +1,10 @@
 /**
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
- * browser and streams to a local speech engine (ONNX Runtime with Useful Sensors' Moonshine Base int8 model and Silero
- * VAD, on the CPU); Set up reuses Pulse Nano's local ONNX runtime when present (or installs `onnxruntime-node`) and
- * downloads the model (about 74 MB) from the TannerMidd/hush-models release, each file checked against a pinned
- * manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
+ * browser and streams to a local speech engine (ONNX Runtime with Silero VAD, on the CPU): the Lite tier runs Useful
+ * Sensors' Moonshine Base int8 model (about 74 MB), and the opt-in Accurate tier NVIDIA's Parakeet TDT 0.6B v2 at 4
+ * bits (about 344 MB, CC-BY-4.0). Set up reuses Pulse Nano's local ONNX runtime when present (or installs
+ * `onnxruntime-node`) and downloads the chosen tier's model from a TannerMidd/hush-models release, each file checked
+ * against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
  */
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
@@ -22,25 +23,62 @@ import {
     readModelManifest,
 } from "./local-models/local-model.ts";
 
-/** The model's folder in `<dataDir>/models/hush/`. */
-const MODEL_NAME = "moonshine-base-int8";
-/** The release that hosts `manifest.json` and the files it lists: PI_POCKET_HUSH_URL names a mirror. */
-const DEFAULT_MODELS_URL = "https://github.com/TannerMidd/hush-models/releases/download/v0.3.1";
-/** The default release's manifest, pinned: its host is a transport, not a trust root. */
-const PINNED_MANIFEST = Object.freeze({
-    version: "0.3.1",
-    bytes: 801,
-    sha256: "bdaac6846089565e5a730abb2e2d9378b20aa27ca44091bf2c61ba02d8a9a197",
-});
-/** The files the engine loads: the manifest must list each. */
-const MODEL_FILES = [
-    "encoder_model_quantized.onnx",
-    "decoder_model_merged_quantized.onnx",
-    "vocab.json",
-    "silero_vad.onnx",
-] as const;
-/** About what the files weigh, for the sheet before the manifest is read. */
-const MODEL_MB = 74;
+type TierId = "lite" | "accurate";
+
+/**
+ * Hush's models, one folder each in `<dataDir>/models/hush/`: `folder`, the release that hosts `manifest.json` and the
+ * files it lists (`url`, or the mirror in the environment variable `urlEnv`), the default release's manifest pinned
+ * (its host is a transport, not a trust root), the files the engine loads (the manifest must list each), about what
+ * they weigh on disk and in memory while dictating, for the sheet before the manifest is read, and how long a setup may
+ * take (the Accurate model is nearly five times the size).
+ */
+const TIERS = {
+    lite: {
+        label: "Lite",
+        folder: "moonshine-base-int8",
+        url: "https://github.com/TannerMidd/hush-models/releases/download/v0.3.1",
+        urlEnv: "PI_POCKET_HUSH_URL",
+        pin: {
+            version: "0.3.1",
+            bytes: 801,
+            sha256: "bdaac6846089565e5a730abb2e2d9378b20aa27ca44091bf2c61ba02d8a9a197",
+        },
+        files: [
+            "encoder_model_quantized.onnx",
+            "decoder_model_merged_quantized.onnx",
+            "vocab.json",
+            "silero_vad.onnx",
+        ],
+        sizeMb: 74,
+        ramMb: 250,
+        setupMinutes: 10,
+        engine: "Moonshine",
+        modelLabel: "Moonshine Base model",
+    },
+    accurate: {
+        label: "Accurate",
+        folder: "parakeet-tdt-0.6b-v2-int4",
+        url: "https://github.com/TannerMidd/hush-models/releases/download/accurate-v1.0.0",
+        urlEnv: "PI_POCKET_HUSH_ACCURATE_URL",
+        pin: {
+            version: "1.0.0",
+            bytes: 865,
+            sha256: "5a91811958f10568b3ddc39df3f3ad4919bf18cf2ba4341d332b88c32fc179dd",
+        },
+        files: [
+            "encoder-model.int4.onnx",
+            "decoder_joint-model.int8.onnx",
+            "vocab.txt",
+            "silero_vad.onnx",
+        ],
+        sizeMb: 344,
+        ramMb: 700,
+        setupMinutes: 30,
+        engine: "Parakeet",
+        modelLabel: "Parakeet TDT 0.6B v2 model",
+    },
+} as const;
+const TIER_IDS = Object.keys(TIERS) as TierId[];
 const MAX_FILE_BYTES = 512 * 1024 ** 2;
 /** A dictation that sends nothing for this long is closed. */
 const STREAM_IDLE_MS = 30_000;
@@ -61,13 +99,17 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     const home = join(host.dataDir, "models", "hush");
     const ownRuntime = join(home, "runtime");
     const sharedRuntime = join(host.dataDir, "models", "pulse-nano-runtime");
-    const model = join(home, MODEL_NAME);
-    const base = (process.env.PI_POCKET_HUSH_URL?.trim() || DEFAULT_MODELS_URL).replace(/\/+$/, "");
     const unsupported = onnxPlatformUnsupportedReason("Hush");
     const stop = new AbortController();
     let failure: string | undefined;
     let installing: Promise<void> | undefined;
     let step = "";
+
+    /** The tier the owner chose (the `tier` setting), and its model's folder and release. */
+    const chosen = (): TierId => (web.setting("tier") === "accurate" ? "accurate" : "lite");
+    const modelDir = (tier: TierId) => join(home, TIERS[tier].folder);
+    const baseUrl = (tier: TierId) =>
+        (process.env[TIERS[tier].urlEnv]?.trim() || TIERS[tier].url).replace(/\/+$/, "");
 
     const activeRuntime = (): string | undefined =>
         hasOnnxRuntime(ownRuntime)
@@ -76,36 +118,58 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
               ? sharedRuntime
               : undefined;
     // Accept either `vocab.json` (v0.3.1+) or legacy `tokenizer.json` (v0.3.0) so existing installs stay ready until updated.
-    const modelInstalled = () =>
-        MODEL_FILES.every((name) =>
+    const modelInstalled = (tier: TierId = chosen()) =>
+        TIERS[tier].files.every((name) =>
             name === "vocab.json"
-                ? existsSync(join(model, "vocab.json")) || existsSync(join(model, "tokenizer.json"))
-                : existsSync(join(model, name)),
+                ? existsSync(join(modelDir(tier), "vocab.json")) ||
+                  existsSync(join(modelDir(tier), "tokenizer.json"))
+                : existsSync(join(modelDir(tier), name)),
         );
     const installed = () => activeRuntime() !== undefined && modelInstalled();
-    const isUpdateAvailable = (): boolean =>
-        modelInstalled() && readInstalledVersion(model) !== PINNED_MANIFEST.version;
+    const isUpdateAvailable = (tier: TierId = chosen()): boolean =>
+        modelInstalled(tier) && readInstalledVersion(modelDir(tier)) !== TIERS[tier].pin.version;
 
-    const status = () =>
-        buildModelStatus({
-            unsupportedReason: unsupported,
-            installing: installing !== undefined,
-            step,
-            ready: installed(),
-            version: readInstalledVersion(model),
-            latestVersion: PINNED_MANIFEST.version,
-            failure,
-            model: MODEL_NAME,
-            sizeMb: MODEL_MB,
-            modelLabel: "Moonshine Base model",
-            readySentence: "Dictation runs on this server.",
-            hasReusableRuntime: activeRuntime() !== undefined,
-        });
+    const status = () => {
+        const tier = chosen();
+        const { pin, folder, sizeMb, modelLabel } = TIERS[tier];
+
+        return {
+            ...buildModelStatus({
+                unsupportedReason: unsupported,
+                installing: installing !== undefined,
+                step,
+                ready: installed(),
+                version: readInstalledVersion(modelDir(tier)),
+                latestVersion: pin.version,
+                failure,
+                model: folder,
+                sizeMb,
+                modelLabel,
+                readySentence: "Dictation runs on this server.",
+                hasReusableRuntime: activeRuntime() !== undefined,
+            }),
+            tier,
+            tiers: TIER_IDS.map((id) => ({
+                id,
+                label: TIERS[id].label,
+                engine: TIERS[id].engine,
+                sizeMb: TIERS[id].sizeMb,
+                ramMb: TIERS[id].ramMb,
+                installed: modelInstalled(id),
+            })),
+        };
+    };
 
     const changed = () => web.send("status", status());
 
     function setup(): Promise<void> {
+        const tier = chosen();
+
         installing ??= (async () => {
+            const model = modelDir(tier);
+            const base = baseUrl(tier);
+            const { files, pin, url, setupMinutes } = TIERS[tier];
+
             failure = undefined;
             mkdirSync(home, { recursive: true, mode: 0o700 });
 
@@ -113,7 +177,10 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("the models folder is a symbolic link");
             }
 
-            const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)]);
+            const signal = AbortSignal.any([
+                stop.signal,
+                AbortSignal.timeout(Math.max(INSTALL_TIMEOUT_MS, setupMinutes * 60_000)),
+            ]);
 
             if (activeRuntime() === undefined) {
                 step = `Installing onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION}…`;
@@ -126,21 +193,21 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 });
             }
 
-            if (!modelInstalled() || isUpdateAvailable()) {
+            if (!modelInstalled(tier) || isUpdateAvailable(tier)) {
                 step = "Reading the model's manifest…";
                 changed();
 
                 const manifest = await readModelManifest(base, signal, {
                     feature: "Hush",
-                    files: MODEL_FILES,
+                    files,
                     maxFileBytes: MAX_FILE_BYTES,
-                    pin: PINNED_MANIFEST,
-                    defaultUrl: DEFAULT_MODELS_URL,
+                    pin,
+                    defaultUrl: url,
                 });
 
                 await downloadModelBundle({
                     base,
-                    files: MODEL_FILES,
+                    files,
                     manifest,
                     target: model,
                     signal,
@@ -149,18 +216,38 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                         changed();
                     },
                 });
-                engine.quit();
             }
+
+            // The engine starts again on the model just set up, once no dictation needs the one it runs.
+            swap = true;
+            swapWhenIdle();
         })()
             .catch((error: unknown) => {
                 failure = error instanceof Error ? error.message : String(error);
             })
             .finally(() => {
                 installing = undefined;
-                changed();
+
+                // The owner chose another tier while this one set up: set that one up too.
+                if (failure === undefined && chosen() !== tier && !modelInstalled()) {
+                    void setup();
+                } else {
+                    changed();
+                }
             });
 
         return installing;
+    }
+
+    /** The engine runs the chosen tier's model: a change of it waits until no dictation is open or answering. */
+    const engineArgs = [modelDir("lite"), join(home, "cache")];
+    let swap = false;
+
+    function swapWhenIdle(): void {
+        if (swap && streams.size === 0 && pending.size === 0) {
+            swap = false;
+            engine.quit();
+        }
     }
 
     let next = 0;
@@ -174,7 +261,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         stopSignal: stop.signal,
         scriptPath: join(import.meta.dirname, "hush", "engine.cjs"),
         runtimeDir: activeRuntime,
-        args: [model, join(home, "cache")],
+        args: engineArgs,
         onReady: () => undefined,
         onMessage: (message) => {
             const answer = message as Partial<Heard> & { id?: number; error?: string };
@@ -211,6 +298,10 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         pcm?: string;
         bias?: boolean;
     }): Promise<Heard> {
+        if (!engine.isRunning()) {
+            engineArgs[0] = modelDir(chosen());
+        }
+
         await engine.start();
 
         if (!engine.isRunning() || stop.signal.aborted) {
@@ -256,7 +347,11 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         streams.delete(id);
         rest();
 
-        return stream.queue.then(() => ask({ op: "close", stream: id }));
+        const closed = stream.queue.then(() => ask({ op: "close", stream: id }));
+
+        void closed.finally(swapWhenIdle).catch(() => {});
+
+        return closed;
     }
 
     web.onDispose(() => {
@@ -273,6 +368,18 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     web.settings([
         {
+            name: "tier",
+            label: "Model",
+            description:
+                "Lite is small and fast. Accurate makes about half as many mistakes, most of all in noise, but downloads more and uses more memory while you dictate. A change downloads the model if it is missing.",
+            type: "choice",
+            default: "lite",
+            choices: TIER_IDS.map((id) => ({
+                value: id,
+                label: `${TIERS[id].label}: ${TIERS[id].engine}, about ${TIERS[id].sizeMb} MB, about ${TIERS[id].ramMb} MB of memory`,
+            })),
+        },
+        {
             name: "termBias",
             label: "Recognise in-house terms",
             description:
@@ -281,6 +388,31 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             default: true,
         },
     ]);
+
+    // A new tier: the engine moves to it, and when Hush was set up before, its model downloads if it is missing.
+    let tierNow = chosen();
+
+    web.onSettings(() => {
+        const tier = chosen();
+
+        if (tier === tierNow) {
+            return;
+        }
+
+        tierNow = tier;
+        failure = undefined;
+        swap = true;
+        swapWhenIdle();
+
+        const setUpBefore =
+            activeRuntime() !== undefined || TIER_IDS.some((id) => modelInstalled(id));
+
+        if (setUpBefore && !modelInstalled(tier) && unsupported === undefined) {
+            void setup();
+        } else {
+            changed();
+        }
+    });
 
     // People who can type in a message box use the mic: the owner, and guests who can steer.
     web.client("hush", { access: "steer" });
