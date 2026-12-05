@@ -271,7 +271,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                     : "You get no message when it ends: check it with list.";
 
                 if (item.queued) {
-                    const turns = await background.heavyTurns(item.requestedBy);
+                    const turns = await background.heavyTurns(api.conversationId, item.requestedBy);
                     const who = turns
                         .map(
                             (turn) =>

@@ -910,7 +910,8 @@ export class PosixProcesses implements TaskProcesses {
 
             let used = 0;
 
-            for (const each of this.#table.list(false)) {
+            // A fresh scan: a cached one can be older than the last look, and show no growth.
+            for (const each of this.#table.list(true)) {
                 if (each.pgid === task.pid) {
                     if (each.cpu === undefined) {
                         return undefined;
@@ -921,7 +922,7 @@ export class PosixProcesses implements TaskProcesses {
             }
 
             return used / ticks;
-        });
+        }).catch(() => undefined);
     }
 
     close(): void {}

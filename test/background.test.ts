@@ -1801,6 +1801,44 @@ test(
     },
 );
 
+test(
+    "a queued start, also replayed, names the session whose turn it is only to those who see it",
+    { skip },
+    async () => {
+        const mine = await session();
+        const shared = await session();
+        const holder = await app.background.start(mine, {
+            requestedBy: owner(app).id,
+            command: "exec tail -f /dev/null",
+            heavy: true,
+        });
+        const request = {
+            requestedBy: owner(app).id,
+            command: "echo waited",
+            heavy: true,
+            key: "queued-replay",
+        };
+
+        assert.equal((await app.background.start(shared, request)).queued, true);
+        assert.equal((await app.background.start(shared, request)).queued, true, "a replay");
+        assert.ok((await app.background.heavyTurns(shared, owner(app).id))[0]?.title);
+
+        const guest = app.config.addUser("Sam", "guest", [String(shared)]).user;
+
+        try {
+            assert.deepEqual(
+                (await app.background.heavyTurns(shared, owner(app).id)).map((turn) => turn.title),
+                [undefined],
+            );
+        } finally {
+            app.config.removeUser(guest.id);
+        }
+
+        await app.background.stop(mine, holder.id);
+        await until(async () => (await one(shared)).status === "exited", "the queued task to run");
+    },
+);
+
 test("a restart while a heavy task waits keeps both", { skip }, async () => {
     const id = await session();
     const first = await app.background.start(id, {

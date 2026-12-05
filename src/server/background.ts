@@ -409,8 +409,8 @@ export class BackgroundTasks {
     #sweeper: ReturnType<typeof setInterval> | undefined;
     /** Whether `split` was found. */
     #split = false;
-    /** Whether `flock` was found, on Linux. */
-    #flock = false;
+    /** Whether heavy tasks take turns (`takesTurns`), once looked for. */
+    #flock: boolean | undefined;
     readonly #procs: TaskProcesses = taskProcesses();
     readonly #controls = new Map<string, Promise<void>>();
     readonly #launching = new Set<string>();
@@ -698,23 +698,32 @@ export class BackgroundTasks {
     }
 
     /**
-     * The heavy tasks that have their turn now, the oldest first, with the title of their session where `viewer` may
-     * see it.
+     * The heavy tasks that have their turn now, the oldest first. What `source` is told goes to all who see it: a
+     * session's title shows only when `viewer` and all of them may see that session too.
      */
-    async heavyTurns(viewer: string | undefined): Promise<{ title?: string; since: number }[]> {
+    async heavyTurns(
+        source: ConversationId,
+        viewer: string | undefined,
+    ): Promise<{ title?: string; since: number }[]> {
+        const app = this.#app;
         const turns: { title?: string; since: number }[] = [];
 
         for (const turn of this.#turns()) {
-            const item = await this.#stored(turn.conversationId, turn.id).catch(() => undefined);
+            const target = turn.conversationId;
+            const item = await this.#stored(target, turn.id).catch(() => undefined);
 
-            if (item?.status !== "running" || this.#queued(turn.conversationId, item)) {
+            if (item?.status !== "running" || this.#queued(target, item)) {
                 continue;
             }
 
+            const shown =
+                app.steeringUser(target, viewer) !== undefined &&
+                app.config.users.every(
+                    (each) => !app.canSee(each, source) || app.canSee(each, target),
+                );
+
             turns.push({
-                ...(this.#app.steeringUser(turn.conversationId, viewer) === undefined
-                    ? {}
-                    : { title: await this.#app.conversationTitle(turn.conversationId) }),
+                ...(shown ? { title: await app.conversationTitle(target) } : {}),
                 since: turn.since,
             });
         }
@@ -722,14 +731,15 @@ export class BackgroundTasks {
         return turns.sort((a, b) => a.since - b.since);
     }
 
-    /** Whether heavy tasks take turns here: on Linux, with `flock` (util-linux). Looked for again until it is found. */
+    /**
+     * Whether heavy tasks take turns here: on Linux, with util-linux's `flock`, which has `-E` (BusyBox's has not).
+     * Looked for once.
+     */
     takesTurns(): boolean {
-        const shell = this.#procs.shell();
-
-        this.#flock ||=
+        this.#flock ??=
             process.platform === "linux" &&
-            shell !== undefined &&
-            spawnSync(shell, ["-p", "-c", "command -v flock"], { stdio: "ignore" }).status === 0;
+            spawnSync("flock", ["-n", "-E", "75", "/dev/null", "true"], { stdio: "ignore" })
+                .status === 0;
 
         return this.#flock;
     }
@@ -966,7 +976,12 @@ export class BackgroundTasks {
                 grew = performance.now();
             }
 
-            if (cpu !== undefined && performance.now() - cpu.at >= cpuEvery) {
+            // Read again before a stop for quiet too, so CPU time of the last few seconds counts.
+            if (
+                cpu !== undefined &&
+                performance.now() - cpu.at >=
+                    (performance.now() - grew >= quietMs ? Math.min(1000, cpuEvery) : cpuEvery)
+            ) {
                 const used = await this.#procs.cpu?.(ref);
                 const at = performance.now();
 
@@ -2034,7 +2049,7 @@ export class BackgroundTasks {
         if (!reserved.fresh) {
             authorize?.();
 
-            return reserved.item;
+            return this.#current(conversationId, reserved.item);
         }
 
         const item = reserved.item;
