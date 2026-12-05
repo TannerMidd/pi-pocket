@@ -896,6 +896,8 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
             jobs: [{ id: job.id, command: "exec tail -f /dev/null" }],
         });
         await until(() => !isolated.isBusy(session), "the run to stop");
+        // A repeated send returns what the first found, and sends nothing again.
+        assert.deepEqual(await later("q1"), { answers: true, busy: true, queued: 0 });
         const held = (await isolated.harness.snapshot(HeldDoc, session, context))?.items ?? [];
 
         assert.equal(held.length, 1, "the person's own message waits");

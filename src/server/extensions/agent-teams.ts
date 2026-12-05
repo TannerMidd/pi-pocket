@@ -296,7 +296,7 @@ type StallState =
           /** Active linked sessions queued for periodic loop detection (`LOOP_CHECK`). */
           loopChecks?: TeamLoopCheck[];
           /** Stuck calls to stop; one with no `callId` hangs on no call (a model request): its run is stopped. */
-          stop: { to: string; callId?: string; quiet?: string }[];
+          stop: { to: string; callId?: string; run?: number; quiet?: string }[];
           alerts: string[];
       };
 
@@ -356,7 +356,7 @@ function stallWatchFor(
                 const lines: string[] = [];
                 const classify: Held[] = [];
                 const loopChecks: TeamLoopCheck[] = [];
-                const stop: { to: string; callId?: string; quiet?: string }[] = [];
+                const stop: { to: string; callId?: string; run?: number; quiet?: string }[] = [];
                 const alerts: string[] = [];
                 const hasClassifier = typeof host.classify === "function" && classifierChosen();
                 const checkActiveLoops = hasClassifier && activeLoopChecksEnabled();
@@ -479,7 +479,7 @@ function stallWatchFor(
 
                         // With no call to stop (it waits on its model), its run stops: its report to the lead says so.
                         if (each.callId === undefined) {
-                            stop.push({ to: each.address, quiet: span(quiet) });
+                            stop.push({ to: each.address, run: each.run, quiet: span(quiet) });
                             alerts.push(
                                 `Pi Pocket stopped the run of linked session ${each.address}: no progress for ${span(quiet)}, waiting on ${each.waiting}.`,
                             );

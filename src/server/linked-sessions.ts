@@ -79,7 +79,8 @@ type StoppedJob = { id: string; command: string };
 type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
     | { archived: boolean; repeating: number }
-    | { take: boolean };
+    | { take: boolean }
+    | { sent: { busy: boolean; queued: number } };
 type CallRecord = { conversationId?: number; by?: string; at: number; result?: CallOutcome };
 
 /** The record of call `token` in `calls`, made when there is none, the oldest pruned to make room. */
@@ -684,7 +685,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                 recent,
                 ...(at === undefined ? {} : { at }),
                 waiting: on.what,
-                ...(on.callId === undefined ? {} : { callId: on.callId }),
+                ...(on.callId === undefined
+                    ? { run: Number(live.run.taskId) }
+                    : { callId: on.callId }),
                 ...(timeoutMs === undefined ? {} : { timeoutMs }),
             });
         }
@@ -694,11 +697,12 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /**
      * Stop one stuck call of a session `source` leads, by its address; its run goes on. With no `callId`, stop the run
-     * itself, for a stall watch: its lead hears that it made no progress for `quiet`. False: no such call or run.
+     * itself while it is still the task `run` that `activity` saw stuck: its lead hears that it made no progress for
+     * `quiet`. False: no such call or run.
      */
     async stopCall(
         source: ConversationId,
-        request: { to: string; callId?: string; quiet?: string },
+        request: { to: string; callId?: string; run?: number; quiet?: string },
     ): Promise<boolean> {
         const peers =
             (await this.#app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
@@ -721,7 +725,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             return this.#app.stopToolCall(id, request.callId);
         }
 
-        if (!this.#app.isBusy(id)) {
+        const live = await this.#app.harness.snapshot(LiveDoc, id, context);
+
+        if (live?.run === undefined || Number(live.run.taskId) !== request.run) {
             return false;
         }
 
@@ -1238,6 +1244,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
         }
 
+        // A repeat returns what the first call found.
+        if (previous?.result !== undefined && "sent" in previous.result) {
+            return { answers: this.#leads(source, id), ...previous.result.sent };
+        }
+
         const busy = app.isBusy(id);
 
         await this.#deliver(source, id, user, request.message, request.steer !== false, token, () =>
@@ -1258,11 +1269,18 @@ export class LinkedSessions implements LinkedSessionsApi {
             }, context),
         );
 
-        return {
-            answers: this.#leads(source, id),
+        const sent = {
             busy,
             queued: busy ? await this.#queuedBefore(id, requestFor(user.id, token)) : 0,
         };
+
+        await app.harness.commit(async (tx) => {
+            recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now()).result = {
+                sent,
+            };
+        }, context);
+
+        return { answers: this.#leads(source, id), ...sent };
     }
 
     /** How many messages wait in `id`'s queue before the one sent as `requestId`: 0 when it is first, or has gone in. */

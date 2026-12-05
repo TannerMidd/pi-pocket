@@ -85,6 +85,8 @@ export interface LinkedActivity {
     waiting: string;
     /** The call it waits on, when one runs. */
     callId?: string;
+    /** Else its run's task now: a stop of the run (`stopCall` with no `callId`) names it. Since 0.33.0. */
+    run?: number;
     /** The `timeout` that call gave itself, in ms: it runs until then. */
     timeoutMs?: number;
     /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
@@ -164,11 +166,12 @@ export interface LinkedSessionsApi {
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /**
      * Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. Since 0.33.0, with
-     * no `callId` it stops the run itself, and its lead hears that it made no progress for `quiet`.
+     * no `callId` it stops the run itself while it is still the task `run`, and its lead hears that it made no
+     * progress for `quiet`.
      */
     stopCall?(
         source: ConversationId,
-        request: { to: string; callId?: string; quiet?: string },
+        request: { to: string; callId?: string; run?: number; quiet?: string },
     ): Promise<boolean>;
     /** Call `start` with the lead each time a session it leads starts a run, whoever woke it: for a stall watch. */
     onLedRun?(

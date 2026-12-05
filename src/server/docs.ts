@@ -231,7 +231,8 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
-                | { take: boolean };
+                | { take: boolean }
+                | { sent: { busy: boolean; queued: number } };
         }
     >;
 }>({
