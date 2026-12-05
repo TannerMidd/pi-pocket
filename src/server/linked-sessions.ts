@@ -1850,6 +1850,11 @@ export class LinkedSessions implements LinkedSessionsApi {
         approved?: StartSettings,
     ): Promise<ConversationId> {
         const app = this.#app;
+
+        if (app.closing) {
+            throw new Error("Harness is closed");
+        }
+
         const title = request.title;
 
         if (user.sessions !== undefined) {

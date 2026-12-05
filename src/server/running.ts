@@ -525,8 +525,10 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
     }
 
     // Sessions no longer at work keep no last message.
+    const runningIds = new Set(running.map((session) => session.id));
+
     for (const id of promptKept.keys()) {
-        if (!running.some((session) => session.id === id)) {
+        if (!runningIds.has(id)) {
             promptKept.delete(id);
         }
     }
@@ -536,6 +538,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
             lastPrompt(app, session.id as unknown as ConversationId).catch(() => undefined),
         ),
     );
+    const spentBySession = app.spend.spentBySession();
 
     const sessions: BoardSession[] = running.map((session, index) => {
         const meta = listed.get(session.id);
@@ -551,7 +554,7 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
             ...(pip ? { title: "PiP" } : {}),
             ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
             ...(meta?.model === undefined ? {} : { model: meta.model }),
-            spent: app.spend.sessionSpent(id),
+            spent: spentBySession.get(id) ?? 0,
             ...(approval === undefined ? {} : { approval }),
             ...(prompt === undefined ? {} : { prompt }),
             ...(lead === undefined ? {} : { lead }),
