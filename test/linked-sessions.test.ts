@@ -2070,3 +2070,96 @@ test("send with interrupt stops a busy worker without a stop report and delivers
         await local.close();
     }
 });
+
+test("replaying send with interrupt after submission does not cancel the replacement order", async () => {
+    const dataDir = join(root, "send-interrupt-replay-data");
+    let releaseReplacement!: () => void;
+    const replacementGate = new Promise<void>((resolve) => {
+        releaseReplacement = resolve;
+    });
+    let replacementAborted = false;
+    const model = scriptedModel((request, options) => {
+        const text = lastText(request as never).text;
+        const signal = options!.signal!;
+
+        if (text.includes("OLD_WORK")) {
+            signal.throwIfAborted();
+
+            return new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+        }
+
+        if (text.includes("NEW_ORDER")) {
+            signal.throwIfAborted();
+
+            return new Promise((resolve, reject) => {
+                let resolved = false;
+
+                signal.addEventListener(
+                    "abort",
+                    () => {
+                        if (!resolved) {
+                            replacementAborted = true;
+                        }
+
+                        reject(signal.reason);
+                    },
+                    { once: true },
+                );
+                void replacementGate.then(() => {
+                    resolved = true;
+                    resolve(fauxAssistantMessage([fauxText("NEW_DONE")]));
+                });
+            });
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const local = await openApp(model, dataDir);
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { message: "OLD_WORK" },
+            "s-1",
+        );
+
+        await until(() => local.isBusy(session), "worker busy on old work");
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "NEW_ORDER", interrupt: true },
+            "s-2",
+        );
+        await until(() => local.isBusy(session), "worker running replacement order");
+
+        // Simulate a crash after submitting the replacement order and before saving `result.sent`.
+        await local.harness.commit(async (tx) => {
+            const calls = await tx.doc(LinkedSessionCallsDoc, origin);
+
+            for (const item of Object.values(calls.items)) {
+                if (item.result !== undefined && "sent" in item.result) {
+                    delete item.result;
+                }
+            }
+        }, context);
+
+        // Replay the same interrupting send key: it must not cancel the running replacement order.
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "NEW_ORDER", interrupt: true },
+            "s-2",
+        );
+        releaseReplacement();
+        await until(
+            async () => (await modelTexts(local, origin)).some((text) => text.includes("NEW_DONE")),
+            "replacement order finished and reported",
+        );
+        assert.equal(replacementAborted, false, "replay must not abort the replacement order");
+    } finally {
+        await local.close();
+    }
+});

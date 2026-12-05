@@ -15,6 +15,7 @@ import {
     type ConversationId,
     InboxDoc,
     LiveDoc,
+    type LiveRun,
     type ModelRef,
     type Tx,
 } from "@earendil-works/pi-durable";
@@ -55,6 +56,23 @@ type StartRequest = {
     cwd?: string;
     worktree?: boolean;
 };
+
+/** Stable key identifying one active run, or `null` when idle. */
+function runKey(run: LiveRun | undefined): string | null {
+    if (run === undefined) {
+        return null;
+    }
+
+    if (run.first !== undefined) {
+        return `e:${run.first}`;
+    }
+
+    if (run.inputs[0] !== undefined) {
+        return `s:${run.inputs[0]}`;
+    }
+
+    return `t:${run.taskId}`;
+}
 
 /** A start that a repeat already made: the worktree made for it is discarded (`SessionCommands.inPlace`). */
 class Made extends Error {
@@ -106,7 +124,13 @@ type CallOutcome =
     | { take: boolean }
     | { sent: { busy: boolean; queued: number } }
     | { compaction: { status: "started" | "running"; taskId: number } };
-type CallRecord = { conversationId?: number; by?: string; at: number; result?: CallOutcome };
+type CallRecord = {
+    conversationId?: number;
+    by?: string;
+    at: number;
+    interruptRun?: string | null;
+    result?: CallOutcome;
+};
 
 /** The record of call `token` in `calls`, made when there is none, the oldest pruned only when full. */
 export function recordOf(
@@ -1993,19 +2017,88 @@ export class LinkedSessions implements LinkedSessionsApi {
             return { answers: this.#leads(source, id), ...previous.result.sent };
         }
 
-        const busy = app.isBusy(id);
+        let busy = app.isBusy(id);
+        const requestId = requestFor(user.id, token);
 
         // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
         // (without triggering a stop report) before delivering the replacement order.
         if (request.interrupt === true) {
             this.#requireLead(source, id);
-            await this.#maySend(source, user);
-            await app.requireDriver(id, user);
-            app.spend.check(user, id);
 
-            if (busy || app.inboxCount(id) > 0) {
-                await app.commands.abort(id, user, { by: "lead", note: "replaced by new order" });
-                await (await app.conversation(id)).abort(context);
+            // Check whether this key's replacement order was already submitted before touching the worker or checking
+            // spend/send gates again: a replay after submission must never abort the replacement order.
+            const alreadySent =
+                (await app.harness.commit(
+                    (tx) => tx.submissionByRequest(id, requestId),
+                    context,
+                )) !== undefined;
+
+            if (!alreadySent) {
+                await this.#maySend(source, user);
+                await app.requireDriver(id, user);
+                app.spend.check(user, id);
+
+                // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
+                const handoff = await app.harness.commit(async (tx) => {
+                    const existing = await tx.submissionByRequest(id, requestId);
+                    const record = recordOf(
+                        await tx.doc(LinkedSessionCallsDoc, source),
+                        token,
+                        app.now(),
+                    );
+
+                    if (record.conversationId !== undefined && record.conversationId !== target) {
+                        throw new HttpError(
+                            409,
+                            "This call already refers to another linked session.",
+                        );
+                    }
+
+                    record.conversationId = target;
+                    record.by ??= user.id;
+
+                    if (existing !== undefined) {
+                        return {
+                            alreadySent: true as const,
+                            targetRun: record.interruptRun ?? null,
+                        };
+                    }
+
+                    const live = await tx.doc(LiveDoc, id);
+                    const currentRun = runKey(live.run);
+                    const inbox = (await tx.doc(InboxDoc, id)).items.some(
+                        (item) => item.mode !== "write",
+                    );
+
+                    if (record.interruptRun === undefined) {
+                        record.interruptRun = currentRun;
+                    }
+
+                    return {
+                        alreadySent: false as const,
+                        targetRun: record.interruptRun,
+                        currentRun,
+                        inbox,
+                    };
+                }, context);
+
+                busy = handoff.targetRun !== null;
+
+                if (!handoff.alreadySent) {
+                    const shouldAbort =
+                        (handoff.targetRun !== null && handoff.currentRun === handoff.targetRun) ||
+                        (handoff.targetRun === null &&
+                            handoff.currentRun === null &&
+                            handoff.inbox);
+
+                    if (shouldAbort) {
+                        await app.commands.abort(id, user, {
+                            by: "lead",
+                            note: "replaced by new order",
+                        });
+                        await (await app.conversation(id)).abort(context);
+                    }
+                }
             }
         }
 
@@ -2029,7 +2122,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const sent = {
             busy,
-            queued: busy ? await this.#queuedBefore(id, requestFor(user.id, token)) : 0,
+            queued: busy ? await this.#queuedBefore(id, requestId) : 0,
         };
 
         await app.harness.commit(async (tx) => {
