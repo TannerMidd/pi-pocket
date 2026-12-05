@@ -198,7 +198,7 @@ test("an everyday-word term on a longer term's path keeps only its own bonus", (
     );
 
     const walk = (tokens: number[]) => {
-        let state = { node: trie.root, held: 0, safe: 0 };
+        let state = { node: trie.root, held: 0, safe: 0, bonus: 0 };
         let total = 0;
 
         for (const id of tokens) {

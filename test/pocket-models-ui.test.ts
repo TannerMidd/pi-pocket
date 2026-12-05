@@ -1148,6 +1148,8 @@ test(
         );
         assert.match(await textOf(`${card("hush")}.querySelector(".models-credit")`), /CC-BY-4.0/);
 
+        // A card action on Hush from before may still be reading statuses: the choice waits for it.
+        await see(`${tier("lite")}?.disabled === false`, "the choice takes taps", page, 60_000);
         await run(`${tier("lite")}.click()`);
         await see(
             `window.calls.some((call) => call.method === "PUT" && JSON.parse(call.body).tier === "lite")`,
