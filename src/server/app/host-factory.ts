@@ -123,6 +123,7 @@ export function createPocketHost(
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
         linkedSessions: app.linkedSessions,
         sessions: app.extensionSessions,
+        compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         schedules: app.schedules,
         sessionCleanup: app.sessionCleanup,

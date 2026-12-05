@@ -63,6 +63,7 @@ import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
 import { Commands } from "./commands.ts";
+import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
@@ -433,6 +434,7 @@ export class PocketApp {
     readonly extensionCommands = new ExtensionCommands(this);
     readonly linkedSessions = new LinkedSessions(this);
     readonly extensionSessions = new ExtensionSessions(this);
+    readonly extensionCompaction = new ExtensionCompaction(this);
     readonly collab = new Collab(this);
     readonly alerts = new Alerts(this);
     /** Surface actions recorded but not yet delivered to their session (`surfaces/pending.ts`). */
