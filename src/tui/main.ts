@@ -21,6 +21,7 @@ import {
     lastServer,
     savedToken,
 } from "./credentials.ts";
+import { HerdrReporter } from "./herdr.ts";
 import { parseKeyOverrides } from "./keys.ts";
 import { Live } from "./live.ts";
 import { resumeArgv } from "./rex.ts";
@@ -136,6 +137,7 @@ async function run(
     process.env.PI_PROGRAM_STATUS = "0";
     const resume = new ResumeOutput(write, resumeToken);
     const title = new TitleOutput(write);
+    const herdr = new HerdrReporter();
     const client = new PocketClient(base, token, {
         ...(envToken !== undefined ? {} : { loadToken: () => savedToken(base) }),
     });
@@ -149,6 +151,7 @@ async function run(
         status,
         resume,
         title,
+        herdr,
         mouse,
         ...(clipboardPolicy === undefined ? {} : { clipboardPolicy }),
         ...(Object.keys(keyOverrides).length === 0 ? {} : { keyOverrides }),
@@ -174,7 +177,9 @@ async function run(
             title.clear();
             resume.clear();
             status.clear();
-            process.exit(0);
+            void herdr.release().finally(() => {
+                process.exit(0);
+            });
         },
     });
 

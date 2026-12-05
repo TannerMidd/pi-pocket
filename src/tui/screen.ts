@@ -7,6 +7,7 @@ import { ProcessTerminal, type Terminal, TuiAltScreen, type VStack } from "@eare
 import { type Clock, systemClock, type TimerHandle } from "./clock.ts";
 import type { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
+import type { HerdrReporter } from "./herdr.ts";
 import type { FocusTarget } from "./key-router.ts";
 import { effectiveActionHint, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
@@ -57,6 +58,8 @@ export interface ScreenOptions {
     resume: ResumeOutput;
     /** Optional OSC 2 terminal title writer (sets Rex tab title to the active session title). */
     title?: TitleOutput;
+    /** Optional Herdr agent lifecycle reporter (active only inside a Herdr pane). */
+    herdr?: HerdrReporter;
     /** Enable terminal mouse capture for wheel scrolling (default false to keep native Rex text selection). */
     mouse?: boolean;
     /** The resume command for a session, or for the picker. */
@@ -134,6 +137,7 @@ export class Screen {
             status: options.status,
             resume: options.resume,
             ...(options.title === undefined ? {} : { title: options.title }),
+            ...(options.herdr === undefined ? {} : { herdr: options.herdr }),
             resumeCommand: options.resumeCommand,
         });
         const baseTerminal = options.terminal ?? new ProcessTerminal();
@@ -574,6 +578,7 @@ export class Screen {
 
         this.overlays.closeAll();
         this.#live.stop();
+        this.#rex.stop();
         // Finding 10: preserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
         this.tui.stop({ preserveScreen: true });
     }

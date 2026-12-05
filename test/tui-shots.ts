@@ -688,6 +688,8 @@ async function startSizeAndCapturePicker(
         `PI_POCKET_URL=${manifest.base}`,
         "-e",
         `PI_POCKET_TOKEN=${manifest.token}`,
+        "-e",
+        "POCKET_TUI_HERDR=0",
         "node",
         bin,
     );
@@ -1384,6 +1386,8 @@ async function captureWidePicker(
         `PI_POCKET_URL=${manifest.base}`,
         "-e",
         `PI_POCKET_TOKEN=${manifest.token}`,
+        "-e",
+        "POCKET_TUI_HERDR=0",
         "node",
         bin,
     );
@@ -1488,6 +1492,8 @@ async function captureEmptyAndQuietHome(
             `PI_POCKET_URL=${manifest.base}`,
             "-e",
             `PI_POCKET_TOKEN=${manifest.token}`,
+            "-e",
+            "POCKET_TUI_HERDR=0",
             "node",
             bin,
         );

@@ -6,14 +6,20 @@
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
 import { sanitizeChildEnv } from "./env.ts";
+import { type HerdrReporter, mapProgramStatusToHerdr } from "./herdr.ts";
 import type { LiveState } from "./live.ts";
-import type { ResumeCommand, StatusReport } from "./rex.ts";
+import type { ResumeCommand } from "./rex.ts";
 import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
-import { StatusTracker } from "./status-tracker.ts";
+import {
+    deriveProgramStatus,
+    type ProgramStatusSnapshot,
+    type ScreenMode,
+    StatusTracker,
+} from "./status-tracker.ts";
 import type { StatusStripOptions } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 
-export type ScreenMode = "picker" | "session";
+export type { ScreenMode };
 
 /** Derive the OSC 2 terminal window/tab title for the current mode and live state. */
 export function windowTitle(mode: ScreenMode, state: LiveState): string {
@@ -111,10 +117,11 @@ export interface RexBridgeOptions {
     status: StatusOutput;
     resume: ResumeOutput;
     title?: TitleOutput;
+    herdr?: HerdrReporter;
     resumeCommand: (session: number | undefined) => ResumeCommand;
 }
 
-/** Coordinates OSC 7501 status, OSC 7577 resume, and OSC 2 terminal title outputs. */
+/** Coordinates OSC 7501 status, OSC 7577 resume, OSC 2 terminal title, and optional Herdr lifecycle outputs. */
 export class RexBridge {
     readonly #tracker = new StatusTracker();
     readonly #options: RexBridgeOptions;
@@ -140,33 +147,49 @@ export class RexBridge {
         this.#options.resume.report(this.#options.resumeCommand(session));
     }
 
-    /** Push current OSC 7501 status and OSC 2 title to the terminal (explicitly handles picker/loading/missing/auth). */
+    /** Push current OSC 7501 status, OSC 2 title, and Herdr state from the single shared `deriveProgramStatus`. */
     report(mode: ScreenMode, state: LiveState): void {
-        let status: StatusReport;
+        const snapshot = deriveProgramStatus(this.#tracker, mode, state);
 
-        if (state.signIn) {
-            status = this.#tracker.status(undefined, true);
-        } else if (mode === "picker") {
-            status = this.#tracker.status(undefined, false);
-        } else if (state.missing !== undefined) {
-            // Reset previous session's tracker state and emit an explicit missing status instead of leaving stale state.
-            this.#tracker.status(undefined, false);
-            status = { state: "error", msg: state.missing };
-        } else if (state.session !== undefined && state.view === undefined) {
-            this.#tracker.status(undefined, false);
-            status = { state: "idle", msg: `Loading session #${state.session}` };
-        } else {
-            status = this.#tracker.status(state.view, false);
-        }
-
-        this.#options.status.set(status);
+        this.#options.status.set(snapshot.report);
         this.#options.title?.set(windowTitle(mode, state));
+        this.#reportHerdr(mode, state, snapshot);
     }
 
-    /** Re-emit status and resume after returning from a suspended terminal (SIGCONT). */
+    #reportHerdr(mode: ScreenMode, state: LiveState, snapshot: ProgramStatusSnapshot): void {
+        const herdr = this.#options.herdr;
+
+        if (herdr === undefined) {
+            return;
+        }
+
+        // Skip the transient mid-transition frame inside `Screen.openSession()` where `live.open(id)` fires
+        // synchronously while `#mode` is still `"picker"` right before `#showSession()` sets `#mode = "session"`.
+        if (mode === "picker" && state.session !== undefined) {
+            return;
+        }
+
+        const mapped = mapProgramStatusToHerdr(snapshot);
+        const resumeArgv = this.#options.resumeCommand(snapshot.session).argv;
+
+        herdr.report({
+            state: mapped.state,
+            ...(mapped.message === undefined ? {} : { message: mapped.message }),
+            ...(snapshot.session === undefined ? {} : { sessionId: snapshot.session }),
+            resumeArgv,
+        });
+    }
+
+    /** Re-emit status, resume, and Herdr state after returning from a suspended terminal (SIGCONT). */
     resumed(): void {
         this.#options.status.again();
         this.#options.resume.again();
+        this.#options.herdr?.resumed();
+    }
+
+    /** Cancel pending background reports without releasing Herdr pane ownership (called from `Screen.stop()`). */
+    stop(): void {
+        this.#options.herdr?.cancelPending();
     }
 }
 

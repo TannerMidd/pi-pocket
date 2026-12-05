@@ -745,7 +745,10 @@ env = dict(os.environ)
 env["PI_POCKET_URL"] = "http://127.0.0.1:18849"
 env["PI_POCKET_TOKEN"] = "dummy-pty-token"
 env["XDG_CONFIG_HOME"] = "/tmp/pt-pty-empty-cfg"
+env["POCKET_TUI_HERDR"] = "0"
 env.pop("OSC7577_TOKEN", None)
+for key in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH"):
+    env.pop(key, None)
 
 proc = subprocess.Popen(
     ["node", sys.argv[1], "--url", "http://127.0.0.1:18849", "--session", "1"],

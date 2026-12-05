@@ -36,6 +36,7 @@ Server selection order: `--url`, then `PI_POCKET_URL`, then the server from your
 | `COLORTERM`                                                 | auto                             | `truecolor` / `24bit` enables 24-bit Tokyo Night colors; otherwise falls back to 256-color                                                           |
 | `NO_COLOR`                                                  | unset                            | Disables all ANSI color escape codes                                                                                                                 |
 | `POCKET_TUI_STATUS=1\|0`                                    | auto-detect                      | Force OSC 7501 Program Status reports on or off without querying the terminal                                                                        |
+| `POCKET_TUI_HERDR=0`                                        | auto (inside Herdr)              | Disable Herdr agent state and resume reporting when running inside a Herdr pane                                                                      |
 
 ## Sign in
 
@@ -237,6 +238,39 @@ rex.set("resume.trust.pocket-tui", {
 
 - **OSC 2:** sets the pane/tab title to `π <session title>` (or `π Pi Pocket` in the picker) and clears it on quit.
 - **OSC 8:** wraps links to the web app, Markdown links, and bare URLs in messages/notices so Rex makes them clickable.
+
+## Herdr integration
+
+When `pocket-tui` runs inside a [Herdr](https://herdr.dev) pane, it reports its live agent state and session resume command directly through `"$HERDR_BIN_PATH"` so Herdr's sidebar, notifications, `herdr agent list`, `herdr agent wait`, and restart restore work automatically without installing a separate Herdr plugin.
+
+### Detection and variables
+
+Herdr reporting activates only when all of the following hold:
+
+- `HERDR_ENV=1`
+- `HERDR_PANE_ID` is non-empty
+- `HERDR_BIN_PATH` is a non-empty absolute path
+- `POCKET_TUI_HERDR` is not `0`
+
+Outside Herdr (or with `POCKET_TUI_HERDR=0`), `pocket-tui` never spawns any Herdr subprocess. Subprocesses receive a minimal allowlisted environment (carrying `HERDR_SOCKET_PATH` and basic runtime paths, never `PI_POCKET_TOKEN`, `OSC7577_TOKEN`, or `XDG_CONFIG_HOME`), run in the background with at most one report in flight, coalesce rapid state bursts to the latest state, kill hanging calls after ~2 seconds, and ignore failures silently.
+
+### Reported state
+
+Reports identify themselves with `--source pocket-tui --agent pocket-tui`, use a strictly increasing millisecond `--seq`, and derive from the same program-status function as Rex:
+
+| State     | `--message`                                                           | When                                                                         |
+| --------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `working` | —                                                                     | Pi is generating, running a tool, retrying, or waiting on a provider limit   |
+| `blocked` | `Approval waiting` / `Question waiting` (or `<N> … waiting` when > 1) | An approval, `ask` question, or subagent approval waits in the open session  |
+| `idle`    | —                                                                     | Idle, run finished/errored, start screen / full list, signed out, or offline |
+
+Pane titles continue to flow through `pocket-tui`'s existing OSC 2 title sequence (which Herdr reads automatically into `terminal_title`).
+
+### Session resume and release
+
+- **Resume:** Each `pane report-agent` call attaches the `pocket-tui` resume command after `--` (never carrying tokens or `--allow-insecure-http`). Inside a session, it includes `--agent-session-id <id>` and `--session <id>` and re-reports whenever you switch sessions; on the start screen and full list, both are omitted. Before sending, `pocket-tui` checks Herdr's resume argv rules (plain command name on `PATH`, no apostrophes or control characters, at most 64 arguments and 8 KiB total); if invalid (for example, when launched directly via `node bin/pocket-tui.js` without `pocket-tui` on `PATH`), state is still reported without a resume command.
+- **Release:** On an intentional quit (`q`, `Ctrl+C`, `Ctrl+D`), `pocket-tui` sends `pane release-agent` and waits up to ~500 ms before exiting so Herdr clears the pane immediately. On `SIGHUP` or `SIGTERM` (pane close or Herdr server restart), it does **not** release, leaving the resume command intact so Herdr can reopen the session.
+- **Disable:** Set `POCKET_TUI_HERDR=0` to turn Herdr reporting off completely.
 
 ## Architecture
 

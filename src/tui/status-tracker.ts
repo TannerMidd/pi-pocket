@@ -3,9 +3,28 @@
  * person interacts or starts a new run, and maps approvals, subagent waits, retries, and rate limits to status reports.
  */
 import type { ClientEntry } from "../server/projection.ts";
+import type { LiveState } from "./live-types.ts";
 import type { StatusReport } from "./rex.ts";
 import type { Approval, SessionView } from "./state.ts";
 import { blocksText } from "./transcript-rows.ts";
+
+export type ScreenMode = "picker" | "session";
+
+/** Canonical program-status snapshot shared by both Rex (OSC 7501) and Herdr reporters. */
+export interface ProgramStatusSnapshot {
+    /** Exact OSC 7501 report consumed by Rex. */
+    report: StatusReport;
+    /** Active session ID when viewing a session, or undefined on the start screen / picker. */
+    session: number | undefined;
+    /** Number of approvals or questions waiting in the open session (0 when not blocked on approvals). */
+    waitingCount: number;
+    /** Classification of pending waiting items when `waitingCount > 0`. */
+    waitingKind?: "approval" | "question" | "mixed";
+    /** True when the server rejected authentication (`401`). */
+    signIn: boolean;
+    /** True when the connection is lost or reconnecting after a disconnect. */
+    disconnected: boolean;
+}
 
 /** The newest answer of Pi's in `view`, if any. */
 function lastAnswer(view: SessionView): Extract<ClientEntry, { kind: "assistant" }> | undefined {
@@ -171,4 +190,62 @@ export class StatusTracker {
     seen(): void {
         this.#ended = undefined;
     }
+}
+
+/**
+ * Single source of truth for pocket-tui's program status, shared by both the Rex (OSC 7501) and Herdr reporters.
+ */
+export function deriveProgramStatus(
+    tracker: StatusTracker,
+    mode: ScreenMode,
+    state: LiveState,
+): ProgramStatusSnapshot {
+    const session = mode === "session" ? state.session : undefined;
+    const signIn = state.signIn;
+    const disconnected = !signIn && (state.connection === "closed" || state.reconnectAttempt > 0);
+    let report: StatusReport;
+
+    if (signIn) {
+        report = tracker.status(undefined, true);
+    } else if (mode === "picker") {
+        report = tracker.status(undefined, false);
+    } else if (state.missing !== undefined) {
+        // Reset previous session's tracker state and emit an explicit missing status instead of leaving stale state.
+        tracker.status(undefined, false);
+        report = { state: "error", msg: state.missing };
+    } else if (state.session !== undefined && state.view === undefined) {
+        tracker.status(undefined, false);
+        report = { state: "idle", msg: `Loading session #${state.session}` };
+    } else {
+        report = tracker.status(state.view, false);
+    }
+
+    let waitingCount = 0;
+    let waitingKind: "approval" | "question" | "mixed" | undefined;
+
+    if (report.state === "blocked" && !signIn && state.view !== undefined) {
+        if (state.view.approvals.length > 0) {
+            waitingCount = state.view.approvals.length;
+            const allQuestions = state.view.approvals.every((each) => each.form !== undefined);
+            const allApprovals = state.view.approvals.every((each) => each.form === undefined);
+
+            waitingKind = allQuestions ? "question" : allApprovals ? "approval" : "mixed";
+        } else {
+            const waitingSubagents = state.view.subagents.filter((agent) => agent.waiting === true);
+
+            if (waitingSubagents.length > 0) {
+                waitingCount = waitingSubagents.length;
+                waitingKind = "approval";
+            }
+        }
+    }
+
+    return {
+        report,
+        session,
+        waitingCount,
+        ...(waitingKind === undefined ? {} : { waitingKind }),
+        signIn,
+        disconnected,
+    };
 }

@@ -12,6 +12,7 @@ import type {
     UploadedAttachment,
 } from "../src/tui/client.ts";
 import type { Clock, TimerHandle } from "../src/tui/clock.ts";
+import type { HerdrReporter } from "../src/tui/herdr.ts";
 import type { KeyOverrides } from "../src/tui/keys.ts";
 import { Live, type ModelSummary, type ServerInfo, type SessionSummary } from "../src/tui/live.ts";
 import type { ClipboardPolicy, NativeClipboardLike } from "../src/tui/rex-bridge.ts";
@@ -713,6 +714,8 @@ export interface ScreenHarnessOptions {
     nativeClipboard?: NativeClipboardLike;
     useRealClipboard?: boolean;
     keyOverrides?: KeyOverrides;
+    herdr?: HerdrReporter;
+    resumeArgv?: (session: number | undefined) => string[];
 }
 
 export interface RenderedFrame {
@@ -853,6 +856,7 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
         status,
         resume,
         title,
+        ...(options.herdr === undefined ? {} : { herdr: options.herdr }),
         ...(options.mouse === undefined ? {} : { mouse: options.mouse }),
         terminal,
         clock,
@@ -878,12 +882,15 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
             resumeCommands.push(session);
 
             return {
-                argv: [
-                    "pocket-tui",
-                    "--url",
-                    client.base,
-                    ...(session === undefined ? [] : ["--session", String(session)]),
-                ],
+                argv:
+                    options.resumeArgv !== undefined
+                        ? options.resumeArgv(session)
+                        : [
+                              "pocket-tui",
+                              "--url",
+                              client.base,
+                              ...(session === undefined ? [] : ["--session", String(session)]),
+                          ],
                 cwd: "/home/owner",
             };
         },
