@@ -44,7 +44,7 @@ import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
 import { RunQueue } from "./commands/queue.ts";
-import { SessionCommands } from "./commands/sessions.ts";
+import { type Place, SessionCommands } from "./commands/sessions.ts";
 import {
     type Dismissal,
     type Followed,
@@ -141,6 +141,19 @@ export class Commands {
         options: Parameters<SessionCommands["createSession"]>[2] = {},
     ): Promise<{ id: ConversationId }> {
         return this.#sessions.createSession(user, request, options);
+    }
+
+    /**
+     * Run `create` with the folder a new session works in: `cwd`, or with `isolated` the matching folder in a new git
+     * worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
+     */
+    inPlace<T>(
+        cwd: string,
+        isolated: boolean,
+        label: string,
+        create: (place: Place) => Promise<T>,
+    ): Promise<T> {
+        return this.#sessions.inPlace(cwd, isolated, label, create);
     }
 
     /** Continue one of Pi's sessions from the terminal here (`pi-sessions.ts`). */

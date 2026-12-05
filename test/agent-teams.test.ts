@@ -14,6 +14,7 @@ import {
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { ConversationId } from "@earendil-works/pi-durable";
 
 let app: App;
 /** Every request the model got, as JSON: what each prompt and message said. */
@@ -27,6 +28,17 @@ before(async () => {
 
         // A team call with the arguments the message gives, for the tool's own words.
         const call = /TEAM_CALL (\{.*\})/.exec(text);
+
+        const write = /WRITE_FILE (\S+)/.exec(text);
+
+        if (role === "user" && write !== null) {
+            return fauxAssistantMessage(
+                [fauxToolCall("write", { path: write[1]!, content: "x\n" })],
+                {
+                    stopReason: "toolUse",
+                },
+            );
+        }
 
         if (role === "user" && call !== null) {
             return fauxAssistantMessage([fauxToolCall("team", JSON.parse(call[1]!))], {
@@ -114,6 +126,32 @@ test("team send says the worker was idle, list says how it is, and team stop say
     assert.match(
         await call({ action: "stop", to, reason: "done" }),
         new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
+    );
+});
+
+test("a team member that writes a file its teammate wrote gets a note in the tool's result", async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "START_A_TEAM");
+    const worker = app.sessions().find((session) => session.linkedFrom?.id === Number(id))!
+        .id as unknown as ConversationId;
+
+    await until(() => !app.isBusy(worker), "its first answer");
+    await app.commands.submit(worker, owner(app), {
+        text: "WRITE_FILE same-file.txt",
+        requestId: "write",
+    });
+    await until(
+        async () =>
+            !app.isBusy(worker) &&
+            (await modelTexts(app, worker)).some((text) => text.includes("same-file.txt")),
+        "the worker's write",
+    );
+    await say(app, id, "WRITE_FILE same-file.txt");
+    await until(() => !app.isBusy(id), "the lead's write");
+    assert.match(
+        (await modelTexts(app, id)).join("\n"),
+        /Note: linked session \S+ \(“Count the files\.”\) also changed this file 1 min ago\. Agree with it \(team send\)/,
     );
 });
 

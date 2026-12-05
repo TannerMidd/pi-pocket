@@ -6,7 +6,9 @@ import {
     defineExtension,
     defineTask,
     defineTool,
+    hook,
     section,
+    ToolTask,
     type ConversationId,
     type Tx,
 } from "@earendil-works/pi-durable";
@@ -32,7 +34,7 @@ import {
 import { literal } from "../tool-schema.ts";
 
 /** How a session that can start linked sessions hands work to them. */
-const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work the user may want to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (a quick search, one test run, a summary). If unsure, start a linked session. A linked session is an ordinary session in the user's list, in this folder: give parallel ones different files, or read-only work. It does not see your history: brief it fully (goal, paths, what is known, limits, the checks to run). Start the sessions you need, end your turn, and wait. Their final answers, failures, or stops wake you. Do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once. A working status proves neither progress nor failure. Ask the worker for the missing fact only if you still need it.`;
+const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work the user may want to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (a quick search, one test run, a summary). If unsure, start a linked session. A linked session is an ordinary session in the user's list, in this folder: give parallel ones different files, or read-only work. It does not see your history: brief it fully (goal, paths, what is known, limits, the checks to run). Start the sessions you need, end your turn, and wait. Their final answers, failures, or stops wake you. Do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once. A working status proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. Workers that may change the same files at once: start each with worktree: true and merge their branches after, or run them in turn.`;
 
 /** A worker's part, for a session that another session started: it cannot start sessions. */
 const WORKER = `Do the task your lead gives you (its newest message wins), and run the checks it names (if it names none, the ones that cover your change); run one again only after a change it covers. Add no review, audit, or test run of your own. For a decision that only the person can make (publish, delete, spend money), ask the person with ask: do not send it through the lead. You cannot start sessions: use a subagent if you need a helper. Send one short update when a blocker, handoff, or changed expectation affects the lead's next decision; no routine progress or acknowledgments. Only your lead gets your final answer automatically; if another session asks for an answer, send it once.`;
@@ -839,6 +841,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         { description: "start: a thinking level; leave out for this one's" },
                     ),
                 ),
+                worktree: opt(
+                    bool({
+                        description: "start: a git worktree of its own",
+                    }),
+                ),
+                cwd: opt(str({ description: "start: its folder" })),
                 to: opt(str({ description: "send, stop: an address from list or from a message" })),
                 reason: opt(str({ description: "stop: why, in a few words" })),
                 keepJobs: opt(bool({ description: "stop: keep its background jobs" })),
@@ -924,15 +932,18 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             if (args.action === "start") {
                 let address: string;
                 let answers: boolean | undefined;
+                let worktree: { path: string; branch: string } | undefined;
 
                 try {
-                    ({ address, answers } = await linked.start(
+                    ({ address, answers, worktree } = await linked.start(
                         api.conversationId,
                         {
                             title: args.title,
                             message: args.message,
                             model: args.model,
                             thinking: args.thinking,
+                            cwd: args.cwd,
+                            worktree: args.worktree,
                         },
                         key,
                     ));
@@ -956,15 +967,20 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     await watching(api, api.conversationId, address, context);
                 }
 
+                const started =
+                    worktree === undefined
+                        ? `Started linked session ${address} and sent its first message.`
+                        : `Started linked session ${address} in a git worktree of its own (branch ${worktree.branch}, folder ${worktree.path}) and sent its first message.`;
+
                 // A server older than the switch says nothing of it: its answers come back.
                 if (answers === false) {
                     return reply(
-                        `Started linked session ${address} and sent its first message. Its final answer does not come to you by itself, because you turned the answers off: its first message asks it to send the answer, when you asked for one. Do not poll.`,
+                        `${started} Its final answer does not come to you by itself, because you turned the answers off: its first message asks it to send the answer, when you asked for one. Do not poll.`,
                     );
                 }
 
                 return reply(
-                    `Started linked session ${address} and sent its first message. Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
+                    `${started} Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
                 );
             }
 
@@ -1014,10 +1030,47 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         },
     });
 
+    // The same-file note: a team member that changes a file another one changed in the last hour hears of it at once.
+    const sameFile = hook(ToolTask, {
+        afterTool: async (call, result, api) => {
+            const path = (call.arguments as { path?: unknown } | undefined)?.path;
+
+            if (
+                (call.name !== "edit" && call.name !== "write") ||
+                result.isError === true ||
+                typeof path !== "string" ||
+                typeof linked.changed !== "function"
+            ) {
+                return undefined;
+            }
+
+            const other = await linked.changed(api.conversationId, path).catch(() => undefined);
+
+            // A result with no output of its own shows its tool's text: a line added here would replace that.
+            if (other === undefined || result.output === undefined) {
+                return undefined;
+            }
+
+            const ago = Math.max(1, Math.round((Date.now() - other.at) / 60_000));
+
+            return {
+                ...result,
+                output: [
+                    ...result.output,
+                    {
+                        type: "text" as const,
+                        text: `\nNote: linked session ${other.address}${other.title === undefined ? "" : ` (${text.quoted(other.title)})`} also changed this file ${String(ago)} min ago. Agree with it (team send) before you change more, or tell your lead.`,
+                    },
+                ],
+            };
+        },
+    });
+
     return defineExtension({
         name: "pocket-agent-teams",
         tasks: [StallWatch],
         tools: [team],
+        hooks: [sameFile],
         sections: [
             section("agent-teams", async ({ agent, conversationId }) => {
                 // A server older than roles says nothing: the section then holds both parts, as before.
