@@ -20,6 +20,8 @@ Since 0.30.0 (Pi 1.6), Pi Durable names `runEndTask` and `RunEndTask` `hookTask`
 
 Since 0.31.0 (Pi 1.7), Pi Durable tags tool parks (`{ kind: "sleep" | "wait", … }`), wraps (`{ kind: "tool" | "section", … }`), `onYield` results (`{ kind: "continue" | "tasks", … }`), `beforeCompact` results (`{ kind: "decline" }` / `{ kind: "summary", summary }`), and `SignalState` (`{ kind: "value", value }` / `{ kind: "expired" }`), and names the transactional submission method `Conversation.admit(tx, draft)`.
 
+Since 0.33.0 (Pi 1.8), an `ExecutionEnv` must have `flushDir(path, context)`: it puts the names in a folder on disk, and fails with `not_directory` when the path is not a folder. A workspace provider with an environment of its own must add it, or TypeScript refuses the environment. Pi Pocket does not call it. Pi Durable refuses a document kind or a task kind with a lone surrogate or NUL, a document key that is empty or has NUL, and a request ID that is empty or has a lone surrogate or NUL. It changes a lone surrogate in a document key to U+FFFD.
+
 ## `pocketApi`
 
 A module can export `pocketApi`: the server module, the browser module, or both.

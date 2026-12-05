@@ -522,6 +522,14 @@ export class GuestEnv implements ExecutionEnv {
         });
     }
 
+    flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+        return this.#fs(path, context, async (vm, resolved, signal) => {
+            if ((await vm.fs.stat(resolved, true, signal)).kind !== "directory") {
+                throw new FileError("not_directory", "Not a directory", resolved);
+            }
+        });
+    }
+
     renameFile(
         sourcePath: string,
         destinationPath: string,
