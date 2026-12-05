@@ -83,6 +83,9 @@ const KEEP_CALLS = 1000;
 /** The longest message a linked session gets, and the longest title. */
 const MAX_MESSAGE = 20_000;
 const MAX_TITLE = 120;
+/** The longest step a session says it is at, and the most minutes left it may give. */
+const MAX_STEP = 80;
+const MAX_ETA_MINUTES = 24 * 60;
 /** How much of a linked session's final answer its report carries: the rest is in the session. */
 const MAX_REPORT = 6_000;
 const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
@@ -1286,6 +1289,50 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(shared ? { title: app.sessionMeta(last.id)?.title ?? "New session" } : {}),
             at: last.at,
         };
+    }
+
+    /**
+     * Store the step that `source` says it is at, as one line of `MAX_STEP` characters at most, with `eta`, the minutes
+     * left when it knows them, as a time. It is no message: no session is woken. The session list carries it.
+     */
+    async step(source: ConversationId, request: { text: string; eta?: number }): Promise<void> {
+        const app = this.#app;
+        const text = String((request as { text?: unknown } | undefined)?.text ?? "")
+            .replace(/\s+/g, " ")
+            .replace(INVISIBLE, "")
+            .trim()
+            .slice(0, MAX_STEP);
+        const eta = request.eta;
+
+        if (text === "") {
+            throw new HttpError(400, "A step needs one line of text.");
+        }
+
+        if (
+            eta !== undefined &&
+            (typeof eta !== "number" || !Number.isFinite(eta) || eta < 0 || eta > MAX_ETA_MINUTES)
+        ) {
+            throw new HttpError(
+                400,
+                `eta is the minutes left: a number from 0 to ${String(MAX_ETA_MINUTES)}.`,
+            );
+        }
+
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(source)];
+
+            if (meta === undefined || meta.pip !== undefined) {
+                throw new HttpError(404, "Only a session in the list has a step.");
+            }
+
+            const at = app.now();
+
+            meta.step = {
+                text,
+                at,
+                ...(eta === undefined ? {} : { eta: at + Math.round(eta * 60_000) }),
+            };
+        }, context);
     }
 
     /** What `source` is in a team, for its prompt (`LinkedSessionsApi.role`). */

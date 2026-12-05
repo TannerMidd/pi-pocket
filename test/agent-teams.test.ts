@@ -124,6 +124,14 @@ test("team send says the worker was idle, list says how it is, and team stop say
     );
     await until(() => !app.isBusy(started.id as never), "its second answer");
     assert.match(
+        await call({ action: "step", message: "Counting the files", eta: 3 }),
+        /Step noted\. It wakes no one/,
+    );
+    assert.equal(
+        app.sessions().find((session) => session.id === Number(id))?.step?.text,
+        "Counting the files",
+    );
+    assert.match(
         await call({ action: "stop", to, reason: "done" }),
         new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
     );

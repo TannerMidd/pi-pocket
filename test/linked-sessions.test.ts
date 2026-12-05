@@ -1389,6 +1389,37 @@ test("a team member that changes a file another changed gets a note once; one ou
     );
 });
 
+test("a session's step is one line of 80 characters at most, with minutes left as a time, in the session list", async () => {
+    const id = await source();
+    const before = Date.now();
+    const updated = app.sessionMeta(id)?.updatedAt;
+
+    await app.linkedSessions.step(id, {
+        text: `  Running\nthe   tests ${"x".repeat(100)}`,
+        eta: 5,
+    });
+    const step = app.sessions().find((each) => each.id === Number(id))?.step;
+
+    assert.equal(step?.text, `Running the tests ${"x".repeat(62)}`);
+    assert.equal(step?.text.length, 80);
+    assert.ok(step!.at >= before);
+    assert.equal(step!.eta! - step!.at, 5 * 60_000);
+    // No move up the list: a step is no work.
+    assert.equal(app.sessionMeta(id)?.updatedAt, updated);
+
+    await app.linkedSessions.step(id, { text: "Writing the docs" });
+    assert.deepEqual(Object.keys(app.sessions().find((each) => each.id === Number(id))!.step!), [
+        "text",
+        "at",
+    ]);
+
+    for (const eta of [-1, Number.NaN, 2000, "5" as unknown as number]) {
+        await assert.rejects(app.linkedSessions.step(id, { text: "A step", eta }), { status: 400 });
+    }
+
+    await assert.rejects(app.linkedSessions.step(id, { text: " \n " }), { status: 400 });
+});
+
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {
     const id = await source();
     const first = await start(id);

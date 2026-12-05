@@ -70,6 +70,10 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - It returns `{ busy, withdrawn, jobs }`: whether the session was working, how many agents' messages it withdrew, and the jobs it stopped (`id`, `command`).
 - Since 0.28.0. An older Pi Pocket has no `stop`, so a module checks for it and sets `minPocket` to `0.28.0` when it needs it. Before 0.33.0 any member of the team could stop another, the stop needed the turn and room under the spend limit, and it held agents' queued messages too.
 
+## A session's step
+
+`step(source, { text, eta? })` (since 0.33.0) stores the step that `source` says it is at, on its own session entry: `step: { text, at, eta? }`. `text` is one line, cut to 80 characters. `eta` is the minutes left (0 to 1440; anything else is refused with a 400), stored as a time. It is no message: it wakes no session. The session list carries it, so a browser shows it; a step older than the session's run start is stale. Agent Teams calls it for `team step`.
+
 ## The same-file note
 
 `changed(source, path)` (since 0.33.0) records that `source` changed the file at `path` with `edit` or `write`. It returns the other member of its team that changed the same file in the last hour, as `{ address, title?, at }`, once for each file and pair, and only one in the family that the person Pi works for sees. The title comes only when everyone who sees the source sees that session too. A file in a git repository counts by its repository and its path from the top folder, so two worktrees of one repository match and two repositories do not; a file outside any counts by its real path. Agent Teams calls it after each `edit` and `write`, and adds one line to the tool's result. It is kept in memory: a restart forgets older changes, and changes made with `bash` are not seen.
