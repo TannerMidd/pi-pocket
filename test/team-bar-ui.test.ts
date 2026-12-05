@@ -1,4 +1,4 @@
-// The Team bar (web/team-bar.js): a lead's workers above its message box, at phone width, in a real Chromium. A worker
+// The work bar (web/team-bar.js): a lead's workers above its message box, at phone width, in a real Chromium. A worker
 // at work shows its step and the minutes left; Stop asks once in the row, and the row then says who stopped it; a
 // worker's job stops from its row; the team tool's stop line names the worker; a list from an older server draws.
 import {
@@ -138,7 +138,7 @@ test(
             `return JSON.stringify(document.querySelector(".team-bar .agents-summary").getAttribute("aria-label"))`,
         );
 
-        assert.match(label, /^Team: 1 works, at work \d+s?/);
+        assert.match(label, /^Work: 1 works, at work \d+s?/);
         assert.match(label, /Count the files: Counting the files/);
 
         // Running now: the worker under its lead, though the lead is idle and has nothing on the board.
@@ -177,12 +177,17 @@ test(
         assert.match((await text(".team-confirm p")) ?? "", /Stop “Count the files”\?/);
         await click(".team-confirm .button.danger");
         await until(() => !app.isBusy(worker), "the worker to stop");
+        // Nothing runs and nothing needs anyone: no bar.
         await see(
-            `return JSON.stringify(document.querySelector(".team-row.stopped .team-why")?.textContent === "Stopped by ${owner(app).name}.")`,
-            "who stopped it",
+            `return JSON.stringify(document.querySelector(".team-bar") === null)`,
+            "no bar once it stopped",
+        );
+        assert.equal(
+            app.sessions().find((each) => each.id === Number(worker))?.stopped?.by,
+            "person",
         );
 
-        // A job of a stopped worker: its tag, then Stop asks for the job alone.
+        // A job of a stopped worker brings it back in the list: who stopped it, its tag, and Stop for the job alone.
         const job = await app.background.start(worker, {
             command: "sleep 60",
             quietMinutes: 0,
@@ -195,6 +200,10 @@ test(
                 `return JSON.stringify([...document.querySelectorAll(".team-row.stopped .team-tag")].some((tag) => tag.textContent === "1 job runs"))`,
                 "the job's tag",
                 20_000,
+            );
+            assert.equal(
+                await text(".team-row.stopped .team-why"),
+                `Stopped by ${owner(app).name}.`,
             );
             await click(".team-row.stopped .agent-stop");
             await see(
@@ -320,5 +329,60 @@ test(
             `return JSON.stringify(document.querySelector('.session-row[data-id="987655"] [data-part="session-card"]')?.textContent.trim() === "Open")`,
             "the card's Open in Needs you",
         );
+    },
+);
+
+test(
+    "one bar holds workers and subagents: one list by state, finished work in one line",
+    real,
+    async () => {
+        const lead = (await newSession(app)) as ConversationId;
+
+        await say(app, lead, "Lead a mixed team");
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${lead}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
+            "the lead",
+        );
+        // What the server sends for a worker at work and the lead's subagents: one at work, one waiting, one done.
+        await inPage(`
+        const { store } = await import("/store.js");
+        const now = Date.now();
+        const agent = (name, id, extra) => ({ name, conversationId: id, busy: false, waiting: false, askedAt: now - 60000, ...extra });
+        store.set({
+            teamOpen: ${Number(lead)},
+            sessions: [...store.state.sessions, { id: 987656, title: "Build it", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, runAt: now - 120000, updatedAt: now, createdAt: now }],
+            view: { ...store.state.view, subagents: [
+                agent("runner", 987657, { busy: true }),
+                agent("checker", 987658, { busy: true, waiting: true, approval: { tool: "bash", subject: "npm publish --dry-run" } }),
+                agent("quick", 987659, { answeredAt: now - 30000 }),
+            ] },
+        });
+        return "null";
+    `);
+        await see(
+            `return JSON.stringify(document.querySelectorAll(".team-row").length === 3)`,
+            "three rows",
+        );
+        const bar = await inPage<{
+            bars: number;
+            count: string;
+            rows: string[];
+            finished: string;
+        }>(`
+        return JSON.stringify({
+            bars: document.querySelectorAll(".dock .agents-bar").length,
+            count: document.querySelector(".agents-count").textContent.trim(),
+            rows: [...document.querySelectorAll(".team-row")].map((row) => row.querySelector(".team-kind") ? "session:" + row.querySelector(".agent-name").textContent.trim() : "subagent:" + row.querySelector(".agent-name").textContent.trim()),
+            finished: document.querySelector(".team-finished-words").textContent.replace(/\\s+/g, " ").trim(),
+        });
+    `);
+
+        assert.equal(bar.bars, 1, "one bar");
+        assert.equal(bar.count, "1 waits for you · 2 work");
+        // What waits first; then the newest at work.
+        assert.deepEqual(bar.rows, ["subagent:checker", "subagent:runner", "session:Build it"]);
+        assert.equal(bar.finished, "Finished: 1 done");
     },
 );

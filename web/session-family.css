@@ -199,7 +199,6 @@
     font-family: var(--mono);
     white-space: nowrap;
 }
-.team-mark,
 .team-time {
     flex: none;
     display: inline-flex;
@@ -411,4 +410,101 @@
         padding-left: 14px;
         background-image: none;
     }
+}
+
+/* The work bar's two kinds and its finished work (team-bar.js): a linked session has the fork mark; finished work is one
+ * line, with the newest few under it on request. */
+.team-kind {
+    flex: none;
+    display: inline-flex;
+    align-self: center;
+    color: var(--muted);
+}
+.team-bar .agent-name.mono {
+    font-family: var(--mono);
+}
+.team-finished {
+    border-top: 1px solid var(--hair);
+}
+.team-finished-line,
+.team-fin-more {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 2.75rem;
+    padding: 0 0.2rem 0 0.75rem;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+.team-finished-words {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.team-finished-words b {
+    color: var(--text);
+    font-weight: 500;
+}
+.team-fin-more {
+    justify-content: space-between;
+    border-top: 1px solid var(--hair);
+}
+.team-link {
+    flex: none;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: var(--r-control);
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+@media (hover: hover) {
+    .team-link:hover,
+    .team-fin-row:hover {
+        background: var(--hover);
+    }
+}
+.team-fin-list {
+    border-top: 1px solid var(--hair);
+}
+.team-fin-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0 0.75rem 0 0.6rem;
+    border-bottom: 1px solid var(--hair);
+    text-align: left;
+    font-size: 12.5px;
+}
+.team-fin-row:last-child {
+    border-bottom: 0;
+}
+.team-fin-row .agent-mark {
+    padding-top: 0;
+}
+.team-fin-row.stopped .agent-mark {
+    color: var(--muted);
+}
+.team-fin-row.failed .agent-mark {
+    color: var(--err);
+}
+.team-fin-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text);
+}
+.team-fin-name.mono {
+    font-family: var(--mono);
+}
+.team-fin-when {
+    flex: none;
+    color: var(--muted);
+    font: 12px var(--mono);
 }
