@@ -2082,35 +2082,41 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 );
 
                 if (target === undefined) {
-                    const live = await api.snapshot(LiveDoc, agent!.conversationId, context);
-                    const inbox = await api.snapshot(InboxDoc, agent!.conversationId, context);
+                    // Read both LiveDoc and InboxDoc in one commit so a submission moving from inbox to live cannot be missed.
+                    const snap = await api.commit(async (tx) => {
+                        const live = await tx.doc(LiveDoc, agent!.conversationId);
+                        const inbox = await tx.doc(InboxDoc, agent!.conversationId);
 
-                    target = await api.memo(
-                        targetKey,
-                        {
-                            run: subagentRunKey(live?.run),
-                            queued: (inbox?.items ?? [])
+                        return {
+                            run: subagentRunKey(live.run),
+                            queued: inbox.items
                                 .filter((item) => item.mode !== "write")
                                 .map((item) => Number(item.id)),
-                        },
-                        context,
-                    );
+                        };
+                    }, context);
+
+                    target = await api.memo(targetKey, snap, context);
                 }
 
-                const currentLive = await api.snapshot(LiveDoc, agent!.conversationId, context);
-                const currentInbox = await api.snapshot(InboxDoc, agent!.conversationId, context);
-                const currentRun = subagentRunKey(currentLive?.run);
+                const current = await api.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, agent!.conversationId);
+                    const inbox = await tx.doc(InboxDoc, agent!.conversationId);
+
+                    return {
+                        run: subagentRunKey(live.run),
+                        inputs: live.run?.inputs.map((item) => Number(item)) ?? [],
+                        queued: inbox.items
+                            .filter((item) => item.mode !== "write")
+                            .map((item) => Number(item.id)),
+                    };
+                }, context);
                 const targetQueued = new Set(target.queued);
-                const queuedStarted = (currentLive?.run?.inputs ?? []).some((item) =>
-                    targetQueued.has(Number(item)),
-                );
-                const queuedStillWaiting = (currentInbox?.items ?? []).some(
-                    (item) => item.mode !== "write" && targetQueued.has(Number(item.id)),
-                );
+                const queuedStarted = current.inputs.some((item) => targetQueued.has(item));
+                const queuedStillWaiting = current.queued.some((item) => targetQueued.has(item));
                 const shouldAbort =
-                    (target.run !== null && currentRun === target.run) ||
+                    (target.run !== null && current.run === target.run) ||
                     queuedStarted ||
-                    (currentRun === null && queuedStillWaiting);
+                    (current.run === null && queuedStillWaiting);
 
                 if (shouldAbort) {
                     // Its report says the parent stopped it, not a person.
