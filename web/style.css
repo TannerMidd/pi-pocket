@@ -7231,11 +7231,16 @@ pre.diff .del {
 
 .session-row.with-chips > .session {
     grid-area: 1 / 1 / 3 / 2;
-    /* A browser without subgrid (Chromium before 117, Safari before 16) drops the second: rows of its own keep the
-       title on the top line. */
-    grid-template-rows: calc(var(--row-line) - 2px) auto;
     grid-template-rows: subgrid;
     height: auto;
+}
+
+/* A browser without subgrid (Chromium before 117, Safari before 16): the button takes the title's line alone, as tall
+   as the title, and the chips go under it. Only the chips that do nothing open the session there. */
+@supports not (grid-template-rows: subgrid) {
+    .session-row.with-chips > .session {
+        grid-area: 1 / 1;
+    }
 }
 
 /* Positioned, so the chips are over the family's count (`.session-fold`), which reaches down past the title's line. */
