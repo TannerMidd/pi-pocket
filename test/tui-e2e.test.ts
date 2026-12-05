@@ -1021,25 +1021,10 @@ test("finding 19: opening picker unsubscribes session, updates Rex resume/idle, 
             "session finishing while user is in picker must show unread done badge",
         );
 
-        // Pressing Esc in empty full picker returns to the start screen; `s` reopens full list; `q` returns to previous session 1.
+        // Pressing Esc in the empty full list returns to previous session 1 (the person came here with Ctrl+O).
         h.feed("\x1b");
-        const backToStart = await h.flush();
-
-        assert.equal(
-            h.live.state.session,
-            undefined,
-            "Esc from full picker returns to start screen",
-        );
-        assert.match(backToStart.text, /Recent/, "start screen shows Recent section");
-        h.feed("s");
         await h.flush();
-        h.feed("q");
-        await h.flush();
-        assert.equal(
-            h.live.state.session,
-            1,
-            "q from full picker should return to previous session",
-        );
+        assert.equal(h.live.state.session, 1, "Esc from picker should return to previous session");
 
         // Opening a missing session must NOT leave the previous session's status/title behind!
         h.emitView(makeViewEvent(1, { title: "Active Work", busy: true }));

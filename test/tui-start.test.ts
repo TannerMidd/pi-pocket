@@ -366,33 +366,18 @@ test("start screen keys: Enter, s, /, Esc from full list, Ctrl+D quit, --session
         ]);
         await h.flush();
 
-        // Down + Enter opens session #22.
-        h.feed("\x1b[B");
-        h.feed("\r");
-        await h.flush();
-        assert.equal(h.live.state.session, 22, "Down + Enter on start screen opens second session");
+        // `s` opens the full list; with no previous session, Esc (empty filter) returns to the start screen.
+        h.feed("s");
+        const listAtStartup = await h.flush();
 
-        // Ctrl+O from inside a session opens the FULL LIST (not the start screen!).
-        h.emitView(makeViewEvent(22, { title: "Second Zebra" }));
-        await h.flush();
-        h.feed("\x0f"); // Ctrl+O
-        const fullList = await h.flush();
-
-        assert.match(fullList.text, /Recent \/ Folders/, "Ctrl+O from session opens full list");
-        assert.match(
-            fullList.plainLines.at(-1) ?? "",
-            /Esc start/,
-            "full list footer advertises Esc start",
-        );
-
-        // Esc with empty filter on full list returns to start screen.
+        assert.match(listAtStartup.text, /Recent \/ Folders/, "s opens the full list");
         h.feed("\x1b");
         const backStart = await h.flush();
 
         assert.doesNotMatch(
             backStart.text,
             /Recent \/ Folders/,
-            "Esc from full list returns to start screen",
+            "Esc from full list returns to start screen when no session was open",
         );
         assert.match(backStart.text, /1 · First Session/);
 
@@ -411,6 +396,51 @@ test("start screen keys: Enter, s, /, Esc from full list, Ctrl+D quit, --session
             !filtered.text.includes("First Session"),
             "typed filter hides non-matching sessions",
         );
+
+        // Esc clears the filter and stays on the full list; a second Esc returns to the start screen.
+        h.feed("\x1b");
+        const cleared = await h.flush();
+
+        assert.match(cleared.text, /Recent \/ Folders/, "first Esc clears the filter only");
+        h.feed("\x1b");
+        const startAgain = await h.flush();
+
+        assert.doesNotMatch(startAgain.text, /Recent \/ Folders/, "second Esc returns to start");
+
+        // Down + Enter opens session #22.
+        h.feed("\x1b[B");
+        h.feed("\r");
+        await h.flush();
+        assert.equal(h.live.state.session, 22, "Down + Enter on start screen opens second session");
+
+        // Ctrl+O from inside a session opens the FULL LIST (not the start screen!).
+        h.emitView(makeViewEvent(22, { title: "Second Zebra" }));
+        await h.flush();
+        h.feed("\x0f"); // Ctrl+O
+        const fullList = await h.flush();
+
+        assert.match(fullList.text, /Recent \/ Folders/, "Ctrl+O from session opens full list");
+        assert.match(
+            fullList.plainLines.at(-1) ?? "",
+            /Esc back/,
+            "full list footer advertises Esc back",
+        );
+
+        // Esc with empty filter returns to the session the person came from, so Ctrl+O, Esc is a safe round trip.
+        h.feed("\x1b");
+        await h.flush();
+        assert.equal(
+            h.live.state.session,
+            22,
+            "Esc from full list returns to the previous session",
+        );
+
+        // Ctrl+O again, then filter on the full list.
+        h.feed("\x0f");
+        await h.flush();
+        h.feed("/");
+        h.type("Zebra");
+        await h.flush();
 
         // Ctrl+D must NOT quit while filter is non-empty!
         h.feed("\x04");

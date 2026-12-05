@@ -63,7 +63,7 @@ You can pass a plain server URL or a one-time invite link (`pocket-tui login htt
     - **Session list:** aligned columns with live state indicators (`!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished/unseen, `◌` archived, `·` idle), grouped by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`g` or `Tab` toggles).
     - **Preview pane** (wide panes of 110+ columns, on both start screen and full list): a quiet right-hand panel that follows the selected session immediately using only the session list already in memory (title, state, tail-shortened `~` folder & worktree paths, branch, model, age, queued count, subagents, running tasks, people here, and any pending approval/question or failure text; unknown fields are omitted).
     - **Empty & no-match states:** a centered block with quick-start keys (`n` / `Ctrl+N`, `?`) when there are no sessions, or a clear no-match message with `Esc` to clear the filter.
-- Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; pressing `Esc` again with an empty filter returns to the start screen; search also matches archived sessions).
+- Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; pressing `Esc` again with an empty filter goes back to the session you came from, or to the start screen when none was open; search also matches archived sessions).
 - Press `m` (or `.`) to open the **action menu** with phone-friendly single-key shortcuts (`n` new session even when the list is empty, `r` rename, `x` archive/unarchive with confirmation, `a` toggle archived, `g` toggle grouping, `/` filter, `?` help, `q` quit). Desktop shortcuts (`Ctrl+N`, `Ctrl+R`/`F2`, `Ctrl+X`, `Ctrl+A`, `Ctrl+D`, `Tab`) also work directly.
 - Switching between sessions remembers your scroll position for each session during the run.
 
@@ -184,7 +184,7 @@ Every essential workflow works without `Ctrl`, `Alt`, or `Fn` keys (useful on iP
 | `r` / `Ctrl+R` (`F2`)           | Rename selected session                                 |
 | `x` / `Ctrl+X`                  | Archive or restore selected session (with confirmation) |
 | `a` / `Ctrl+A`                  | Show or hide archived sessions                          |
-| `Esc`                           | Clear filter, or return to the start screen             |
+| `Esc`                           | Clear filter, or go back (previous session, else start) |
 | `q`                             | Return to the open session (or start screen)            |
 | `Ctrl+D`                        | Quit when filter is empty                               |
 

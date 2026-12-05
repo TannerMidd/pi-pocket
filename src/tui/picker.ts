@@ -365,7 +365,8 @@ export class Picker implements Component, Focusable {
                 this.#resetCursor();
                 this.onChange();
             } else {
-                this.openStart();
+                // Back to the session the person came from (Ctrl+O), else to the start screen.
+                this.onBack();
             }
         } else if (this.filterActive) {
             if (matchesKey(data, "backspace")) {
