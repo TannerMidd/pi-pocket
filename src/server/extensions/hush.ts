@@ -285,7 +285,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "finalBeam",
             label: "Weigh each phrase again when it ends",
             description:
-                "When a phrase ends, Hush compares a few likely wordings of it and keeps the best, for fewer wrong words. Words still coming show as fast as before; each finished phrase takes about a quarter of a second longer. A change counts from the next dictation.",
+                "When a phrase ends, Hush compares a few likely wordings of it and keeps the best, for fewer wrong words. Words still coming show as fast as before; each finished phrase takes about a third of a second longer. A change counts from the next dictation.",
             type: "boolean",
             default: true,
         },
