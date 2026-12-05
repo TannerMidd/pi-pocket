@@ -8,13 +8,15 @@ A tool can start a session from the session that it runs in, send messages betwe
 
 A linked session is an ordinary session. The session list shows it under the session that started it (the source).
 
-- It works in `cwd` when supplied, otherwise the source's folder. It does not get a worktree of its own.
+- It works in `cwd` when supplied, otherwise the source's folder. Since 0.33.0, with `worktree: true` it works in a git worktree of its own made from that folder.
 - It starts with a copy of the source's agent settings. It does not get the source's history, plan mode, or budget. The source's budget covers it (see [Limits of a team](#limits-of-a-team)).
 - The link (`linkedFrom` in its session entry) gives no access, and owns nothing.
 
 ## Start a session
 
-`start(source, { title?, message, model?, thinking?, cwd? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+`start(source, { title?, message, model?, thinking?, cwd?, worktree? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
+
+- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400), and a start that fails removes the worktree.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -67,6 +69,10 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - When the session is idle, it has no run to stop: the call only withdraws what waits in its queue and stops its jobs.
 - It returns `{ busy, withdrawn, jobs }`: whether the session was working, how many agents' messages it withdrew, and the jobs it stopped (`id`, `command`).
 - Since 0.28.0. An older Pi Pocket has no `stop`, so a module checks for it and sets `minPocket` to `0.28.0` when it needs it. Before 0.33.0 any member of the team could stop another, the stop needed the turn and room under the spend limit, and it held agents' queued messages too.
+
+## The same-file note
+
+`changed(source, path)` (since 0.33.0) records that `source` changed the file at `path` with `edit` or `write`. It returns the other member of its team that changed the same file in the last hour, as `{ address, title, at }`, once for each file and pair, and only one that the person Pi works for sees. Paths count from the top folder of their git repository, so two worktrees of one repository match. Agent Teams calls it after each `edit` and `write`, and adds one line to the tool's result. It is kept in memory: a restart forgets older changes, and changes made with `bash` are not seen.
 
 ## Archive a session
 

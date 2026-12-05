@@ -18,7 +18,8 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
@@ -1263,6 +1264,106 @@ test("a worker in plan mode still reports its run's end", async () => {
     await app.linkedSessions.send(id, { to: address, message: "more work" }, "plan-more");
     await until(async () => (await reports(id, finished)).length === 2, "the report in plan mode");
     await app.commands.setPlan(target, owner(app), false);
+});
+
+/** A git repository with one commit, for worktrees. */
+function repository(name: string): string {
+    const repo = join(root, name);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+
+    mkdirSync(join(repo, "src"), { recursive: true });
+    git("init", "-q");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "T");
+    writeFileSync(join(repo, "src", "main.ts"), "export const answer = 1;\n");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+
+    return repo;
+}
+
+test("with worktree, a linked session works in a git worktree of its own, and its first message says so", async () => {
+    const repo = repository("linked-worktree-repo");
+    const id = await source();
+    const started = await app.linkedSessions.start(
+        id,
+        { message: "a task", cwd: repo, worktree: true },
+        "tree",
+    );
+    const tree = started.worktree!;
+
+    assert.match(tree.branch, /^pocket\//);
+    assert.ok(existsSync(join(tree.path, "src", "main.ts")), "the worktree has the repository");
+    assert.equal(app.sessionMeta(started.session)?.worktree?.branch, tree.branch);
+    assert.equal(app.cwdOf(started.session), tree.path);
+    assert.match(
+        execFileSync("git", ["branch", "--list", tree.branch], { cwd: repo, encoding: "utf8" }),
+        /pocket\//,
+    );
+    await until(
+        async () =>
+            (await modelTexts(app, started.session)).some((text) =>
+                text.includes(`You work in a git worktree of your own, on branch ${tree.branch}.`),
+            ),
+        "the first message",
+    );
+    // A repeat makes no second one.
+    assert.deepEqual(
+        await app.linkedSessions.start(
+            id,
+            { message: "a task", cwd: repo, worktree: true },
+            "tree",
+        ),
+        started,
+    );
+
+    // A folder that is not in a repository makes nothing.
+    const plain = join(root, "linked-plain-folder");
+    const before = app.sessions().length;
+
+    mkdirSync(plain, { recursive: true });
+    await assert.rejects(
+        app.linkedSessions.start(id, { message: "a task", cwd: plain, worktree: true }, "plain"),
+        { status: 400 },
+    );
+    assert.equal(app.sessions().length, before);
+});
+
+test("a team member that changes a file another changed gets a note once; one outside the team gets none", async () => {
+    const repo = repository("same-file-repo");
+    const id = await source();
+    const first = await app.linkedSessions.start(
+        id,
+        { title: "First", message: "a task", cwd: repo },
+        "a",
+    );
+    const second = await app.linkedSessions.start(
+        id,
+        { title: "Second", message: "a task", cwd: repo },
+        "b",
+    );
+    const tree = await app.linkedSessions.start(
+        id,
+        { message: "a task", cwd: repo, worktree: true },
+        "c",
+    );
+    const other = await source();
+
+    assert.equal(await app.linkedSessions.changed(first.session, "src/main.ts"), undefined);
+    const note = await app.linkedSessions.changed(second.session, join(repo, "src", "main.ts"));
+    const firstFromSecond = (await app.linkedSessions.list(second.session)).find(
+        (each) => each.title === "First",
+    );
+
+    assert.equal(note?.address, firstFromSecond?.address);
+    assert.equal(note?.title, "First");
+    // Once for each file and pair.
+    assert.equal(await app.linkedSessions.changed(second.session, "src/main.ts"), undefined);
+    // Another team changes the same file: no note.
+    await app.commands.configure(other, owner(app), { cwd: repo });
+    assert.equal(await app.linkedSessions.changed(other, "src/main.ts"), undefined);
+    // A worktree of the same repository: the path from the repository's top matches.
+    assert.equal((await app.linkedSessions.changed(tree.session, "src/main.ts"))?.title, "Second");
 });
 
 test("a key that already acted on one linked session is refused for another before anything changes", async () => {

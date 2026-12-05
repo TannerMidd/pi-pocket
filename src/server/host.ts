@@ -101,6 +101,8 @@ export interface LinkedSessionsApi {
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
+     * With `worktree` (since 0.33.0), it works in a git worktree of its own made from that folder, as a person's
+     * worktree session does, and the result names it.
      */
     start(
         source: ConversationId,
@@ -110,9 +112,15 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            worktree?: boolean;
         },
         key: string,
-    ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers?: boolean;
+        worktree?: { path: string; branch: string };
+    }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
      * `answers` says whether its final answer comes back to the source by itself (the source started it, and did not
@@ -157,6 +165,14 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /**
+     * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
+     * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
+     */
+    changed?(
+        source: ConversationId,
+        path: string,
+    ): Promise<{ address: string; title: string; at: number } | undefined>;
     /**
      * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0

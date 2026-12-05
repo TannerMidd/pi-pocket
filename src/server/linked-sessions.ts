@@ -3,6 +3,8 @@
  * at the target's next pause, and each one's final answer carried back to the session that started it.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -45,6 +47,24 @@ import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.
 const context = BACKGROUND_CONTEXT;
 
 type StartSettings = { cwd: string; model: ModelRef; thinkingLevel: ModelThinkingLevel };
+type StartRequest = {
+    title?: string;
+    message: string;
+    model?: string;
+    thinking?: string;
+    cwd?: string;
+    worktree?: boolean;
+};
+
+/** A start that a repeat already made: the worktree made for it is discarded (`SessionCommands.inPlace`). */
+class Made extends Error {
+    readonly session: ConversationId;
+
+    constructor(session: ConversationId) {
+        super("A repeat made this linked session already.");
+        this.session = session;
+    }
+}
 const settingsOf = (agent: AgentState) =>
     JSON.stringify({
         cwd: agent.cwd,
@@ -130,6 +150,37 @@ type RunEnd = {
     anchor: number;
     latest?: number;
 };
+
+/** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
+const CHANGED_MS = 60 * 60 * 1000;
+const KEEP_CHANGES = 2000;
+
+/** The top folder of the git repository that `folder` is in (a worktree's own), or `folder` when it is in none. */
+const tops = new Map<string, string>();
+
+function topOf(folder: string): string {
+    const known = tops.get(folder);
+
+    if (known !== undefined) {
+        return known;
+    }
+
+    let at = folder;
+
+    while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
+        at = dirname(at);
+    }
+
+    const top = existsSync(join(at, ".git")) ? at : folder;
+
+    if (tops.size >= KEEP_CHANGES) {
+        tops.clear();
+    }
+
+    tops.set(folder, top);
+
+    return top;
+}
 
 /** Entries that hold a message to Pi. */
 const INPUTS = new Set(["pi.user", UPLOAD_INPUT]);
@@ -273,6 +324,10 @@ export class LinkedSessions implements LinkedSessionsApi {
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
     #again = false;
+    /** Who in each team last changed each file with `edit` or `write`, by team and path from the repository's top. */
+    readonly #changes = new Map<string, { id: ConversationId; at: number }>();
+    /** The same-file notes given, one for each file and pair. */
+    readonly #noted = new Set<string>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -765,6 +820,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
                   : `its run was stopped${await this.#jobsLine(id)}`;
+        const worktree = app.sessionMeta(id)?.worktree;
         const label =
             end.outcome === "done" && answer?.stopReason === "stop" && end.answer !== undefined
                 ? await app.classifyRunOutcome(id, end.answer, text)
@@ -782,6 +838,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined,
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
+            worktree === undefined
+                ? undefined
+                : `Its work is on branch ${worktree.branch} in ${worktree.path}.`,
         );
         this.#owed.delete(owed);
     }
@@ -1114,6 +1173,62 @@ export class LinkedSessions implements LinkedSessionsApi {
         return true;
     }
 
+    /**
+     * Note that `source` changed the file at `path` with `edit` or `write`. Returns the other member of its team that
+     * changed the same file in the last hour, by `source`'s address for it: once for each file and pair, and only one
+     * that the person Pi works for sees. Paths count from the top folder of their repository, so two worktrees of one
+     * repository match. Kept in memory: a restart forgets older changes.
+     */
+    async changed(
+        source: ConversationId,
+        path: string,
+    ): Promise<{ address: string; title: string; at: number } | undefined> {
+        const app = this.#app;
+        const meta = app.sessionMeta(source);
+        const cwd = app.cwdOf(source);
+
+        if (meta === undefined || app.workspaceScheme(cwd) !== undefined) {
+            return undefined;
+        }
+
+        const file = resolve(cwd, path);
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${relative(topOf(dirname(file)), file)}`;
+        const now = app.now();
+        const last = this.#changes.get(key);
+
+        if (this.#changes.size >= KEEP_CHANGES) {
+            for (const [each, change] of this.#changes) {
+                if (now - change.at > CHANGED_MS) {
+                    this.#changes.delete(each);
+                }
+            }
+
+            this.#noted.clear();
+        }
+
+        this.#changes.set(key, { id: source, at: now });
+
+        const pair = `${key}:${String(source)}:${String(last?.id)}`;
+
+        if (
+            last === undefined ||
+            last.id === source ||
+            now - last.at > CHANGED_MS ||
+            this.#noted.has(pair) ||
+            !app.canSee(this.#person(source), last.id)
+        ) {
+            return undefined;
+        }
+
+        this.#noted.add(pair);
+
+        return {
+            address: await this.#address(source, Number(last.id)),
+            title: app.sessionMeta(last.id)?.title ?? "New session",
+            at: last.at,
+        };
+    }
+
     /** What `source` is in a team, for its prompt (`LinkedSessionsApi.role`). */
     role(source: ConversationId): "lead" | "worker" | "isolated" {
         if (this.#app.isIsolatedConversation(source)) {
@@ -1230,30 +1345,28 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** One call makes the session and sends its first message; its record makes a repeat do neither again. */
     async start(
         source: ConversationId,
-        request: {
-            title?: string;
-            message: string;
-            model?: string;
-            thinking?: string;
-            cwd?: string;
-        },
+        request: StartRequest,
         key: string,
-    ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers: boolean;
+        worktree?: { path: string; branch: string };
+    }> {
         return this.#start(source, request, key);
     }
 
     async #start(
         source: ConversationId,
-        request: {
-            title?: string;
-            message: string;
-            model?: string;
-            thinking?: string;
-            cwd?: string;
-        },
+        request: StartRequest,
         key: string,
         actor?: RequestActor,
-    ): Promise<{ session: ConversationId; address: string; answers: boolean }> {
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers: boolean;
+        worktree?: { path: string; branch: string };
+    }> {
         const app = this.#app;
 
         actor?.current();
@@ -1304,6 +1417,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 ? await this.#create(source, user, { ...request, title }, token, actor, approved)
                 : (previous.conversationId as unknown as ConversationId);
         const address = await this.#address(source, Number(session), actor);
+        const worktree = app.sessionMeta(session)?.worktree;
 
         await this.#deliver(
             source,
@@ -1315,10 +1429,22 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined,
             actor,
             approved,
+            undefined,
+            undefined,
+            worktree === undefined
+                ? undefined
+                : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
         );
         actor?.current();
 
-        return { session, address, answers: this.#leads(source, session) };
+        return {
+            session,
+            address,
+            answers: this.#leads(source, session),
+            ...(worktree === undefined
+                ? {}
+                : { worktree: { path: worktree.path, branch: worktree.branch } }),
+        };
     }
 
     /** Use the normal folder-picker validation for an explicit working directory. */
@@ -1435,7 +1561,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     async #create(
         source: ConversationId,
         user: User,
-        request: { title: string; model?: string; thinking?: string; cwd?: string },
+        request: StartRequest & { title: string },
         token: string,
         actor?: RequestActor,
         approved?: StartSettings,
@@ -1465,81 +1591,111 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(400, `The model ${spec} cannot be used now: ${problem}.`);
         }
 
-        const cwd = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));
+        const folder = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));
         const now = Date.now();
 
-        return app.harness.commit(async (tx) => {
-            let inherited = agent;
-
-            if (actor !== undefined) {
-                user = await this.#authorize(tx, source, actor);
-                inherited = JSON.parse(
-                    JSON.stringify(await tx.doc(AgentDoc, source)),
-                ) as AgentState;
-                actor.checkSource(inherited);
-
-                if (this.#selection(agent, request, true).thinking !== thinking) {
-                    throw new HttpError(
-                        409,
-                        "The selected model's thinking support changed. Try again.",
-                    );
-                }
-
-                if (
-                    user.sessions !== undefined ||
-                    app.sessionMeta(source)?.linkedFrom !== undefined
-                ) {
-                    throw new HttpError(403, "This person or source cannot start linked sessions.");
-                }
-            }
-
-            const receipt = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, now);
-
-            if (
-                actor !== undefined &&
-                receipt.by !== undefined &&
-                receipt.by !== actor.current().id
-            ) {
-                throw new HttpError(409, "This start key belongs to another person.");
-            }
-
-            if (receipt.conversationId !== undefined) {
-                return receipt.conversationId as unknown as ConversationId;
-            }
-
-            const sessions = await tx.doc(SessionsDoc);
-            const child = await tx.createConversation({ ownership: { kind: "ownerless" } });
-
-            Object.assign(await tx.doc(AgentDoc, child.id), inherited, {
-                cwd,
-                model,
-                thinkingLevel: thinking,
-            });
-            sessions.items[String(child.id)] = {
-                cwd,
+        try {
+            // With `worktree`, in a git worktree of its own, made as a person's worktree session is, and stored with it.
+            return await app.commands.inPlace(
+                folder,
+                request.worktree === true,
                 title,
-                createdAt: now,
-                updatedAt: now,
-                createdBy: user.id,
-                linkedFrom: { id: Number(source) },
-            };
-            receipt.conversationId = Number(child.id);
-            receipt.by = user.id;
+                ({ cwd, worktree }) =>
+                    app.harness.commit(async (tx) => {
+                        let inherited = agent;
 
-            if (actor !== undefined) {
-                await this.#authorize(tx, source, actor);
-                actor.checkSource(await tx.doc(AgentDoc, source));
+                        if (actor !== undefined) {
+                            user = await this.#authorize(tx, source, actor);
+                            inherited = JSON.parse(
+                                JSON.stringify(await tx.doc(AgentDoc, source)),
+                            ) as AgentState;
+                            actor.checkSource(inherited);
 
-                if (this.#selection(agent, request, true).thinking !== thinking) {
-                    throw new HttpError(
-                        409,
-                        "The selected model's thinking support changed. Try again.",
-                    );
-                }
+                            if (this.#selection(agent, request, true).thinking !== thinking) {
+                                throw new HttpError(
+                                    409,
+                                    "The selected model's thinking support changed. Try again.",
+                                );
+                            }
+
+                            if (
+                                user.sessions !== undefined ||
+                                app.sessionMeta(source)?.linkedFrom !== undefined
+                            ) {
+                                throw new HttpError(
+                                    403,
+                                    "This person or source cannot start linked sessions.",
+                                );
+                            }
+                        }
+
+                        const receipt = recordOf(
+                            await tx.doc(LinkedSessionCallsDoc, source),
+                            token,
+                            now,
+                        );
+
+                        if (
+                            actor !== undefined &&
+                            receipt.by !== undefined &&
+                            receipt.by !== actor.current().id
+                        ) {
+                            throw new HttpError(409, "This start key belongs to another person.");
+                        }
+
+                        if (receipt.conversationId !== undefined) {
+                            // A repeat made it already: a worktree made for this call goes again.
+                            if (worktree !== undefined) {
+                                throw new Made(receipt.conversationId as unknown as ConversationId);
+                            }
+
+                            return receipt.conversationId as unknown as ConversationId;
+                        }
+
+                        const sessions = await tx.doc(SessionsDoc);
+                        const child = await tx.createConversation({
+                            ownership: { kind: "ownerless" },
+                        });
+
+                        Object.assign(await tx.doc(AgentDoc, child.id), inherited, {
+                            cwd,
+                            model,
+                            thinkingLevel: thinking,
+                        });
+                        sessions.items[String(child.id)] = {
+                            cwd,
+                            title,
+                            createdAt: now,
+                            updatedAt: now,
+                            createdBy: user.id,
+                            linkedFrom: { id: Number(source) },
+                            ...(worktree === undefined ? {} : { worktree }),
+                        };
+                        receipt.conversationId = Number(child.id);
+                        receipt.by = user.id;
+
+                        if (actor !== undefined) {
+                            await this.#authorize(tx, source, actor);
+                            actor.checkSource(await tx.doc(AgentDoc, source));
+
+                            if (this.#selection(agent, request, true).thinking !== thinking) {
+                                throw new HttpError(
+                                    409,
+                                    "The selected model's thinking support changed. Try again.",
+                                );
+                            }
+                        }
+
+                        return child.id;
+                    }, actor?.context ?? context),
+            );
+        } catch (error) {
+            if (error instanceof Made) {
+                return error.session;
             }
 
-            return child.id;
-        }, actor?.context ?? context);
+            throw error;
+        }
     }
 
     /**
@@ -2020,6 +2176,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         approved?: StartSettings,
         ended?: "done" | "failed" | { stopped: string },
         outcomeLabel?: string,
+        note?: string,
     ): Promise<void> {
         const app = this.#app;
 
@@ -2074,7 +2231,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                   : ended === "failed"
                     ? `Linked session ${replyTo} failed: its run gave up, and the message it was working on was not answered. Below is why. Do not start it again on another model: tell the person, or send it the work again once the cause is fixed.`
                     : `Linked session ${replyTo} ${ended.stopped}`;
-        const text = `${preface}\n<linked-session-message>\n${defang(message)}\n</linked-session-message>${outcomeLabel === undefined ? "" : `\nReported outcome (Run outcomes classifier; not proof of success): ${outcomeLabel}.`}`;
+        const text = `${note === undefined ? preface : `${preface} ${note}`}\n<linked-session-message>\n${defang(message)}\n</linked-session-message>${outcomeLabel === undefined ? "" : `\nReported outcome (Run outcomes classifier; not proof of success): ${outcomeLabel}.`}`;
 
         let closeAdmission = () => {};
 
