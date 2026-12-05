@@ -249,6 +249,8 @@ export type WatchRequest = {
     byPi?: boolean;
     /** The same key sets up the same watch once: a tool call replayed after a restart finds it. */
     key?: string;
+    /** Stop automatically after waking the session once (useful when waiting on a single PR bot review). */
+    once?: boolean;
 };
 
 export class Watches {
@@ -530,7 +532,7 @@ export class Watches {
                 // The first look comes at once: checks may have failed already.
                 next: now,
                 sent: 0,
-                max: MAX_SENT,
+                max: request.once === true ? 1 : MAX_SENT,
                 since: new Date(now).toISOString(),
                 seen: [],
                 lastNewsAt: now,
@@ -969,6 +971,14 @@ export class Watches {
             item.conflictSha = state.conflictSha ?? item.conflictSha;
             item.lastNewsAt = app.now();
             item.errors = 0;
+
+            if (item.max === 1 && item.sent >= 1) {
+                item.status = "gave-up";
+                item.note = "woke once as asked";
+
+                return finished;
+            }
+
             delete item.note;
             item.next = app.now() + this.timing.soon;
 

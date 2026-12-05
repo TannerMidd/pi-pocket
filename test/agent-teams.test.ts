@@ -135,6 +135,14 @@ test("team send says the worker was idle, list says how it is, and team stop say
         await call({ action: "stop", to, reason: "done" }),
         new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
     );
+    assert.match(await call({ action: "archive", to }), new RegExp(`Archived ${to}\\.`));
+    assert.equal(app.sessionMeta(started.id as never)?.archived, true);
+    assert.match(
+        await call({ action: "archive", to, archived: false }),
+        new RegExp(`Restored ${to}\\.`),
+    );
+    assert.equal(app.sessionMeta(started.id as never)?.archived, false);
+    assert.match(app.runtimeFacts(), /^Runtime: up since .+; host load (normal|high)/);
 });
 
 test("a team member that writes a file its teammate wrote gets a note in the tool's result", async () => {

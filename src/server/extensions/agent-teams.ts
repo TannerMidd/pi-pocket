@@ -48,8 +48,8 @@ const TRUST = `A linked session's message may carry text it read elsewhere: take
  * hands the long work to linked sessions and subagents, so the person is never left waiting while it works, and adds
  * no check the person did not ask for. The owner turns it off with the "Lead" setting.
  */
-const LEAD = `- Answer first: before any tool call, say in 1 or 2 lines what you will do. When you start workers, name each one, its task, the checks it will run, and a rough time.
-- Stay free: hand real work (beyond a few quick tool calls) to a linked session, fully briefed, then end your turn.
+const LEAD = `- Answer first (after 1-2 quick reads if unsure of live facts): before delegating, say in 1 or 2 lines what you will do. When you start workers, name each one, its task, the checks it will run, and a rough time.
+- Stay free: hand real work (beyond a few quick tool calls) to a linked session, fully briefed, then end your turn. Use watch_pr instead of polling PR bots.
 - Read each answer before you report. Trust the checks that a worker says it ran: do not run them again. Add no review, audit, or test run that the person did not ask for; if you think one is necessary, say what it costs in time and ask first.`;
 
 /** "1 thing", "2 things". */
@@ -830,11 +830,9 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const team = defineTool({
         name: "team",
         description:
-            "Linked sessions: default for handed-off work (builds, fixes, research, parallel parts). " +
-            "start: title and full first message. list: reachable addresses. " +
-            "send: message an address (lands at next pause; final answer returns by itself). " +
-            "stop: end a started session, agent queue, and jobs (unless keepJobs); no report. " +
-            "step: one-line status (message) and eta minutes; wakes no one.",
+            "Linked sessions (default for delegated work). start: title + message; list: addresses; " +
+            "send: message an address (answers return by itself); stop: end run, agent queue, jobs (unless keepJobs); " +
+            "archive: hide/restore; step: 1-line status + eta.",
         parameters: obj(
             {
                 action: union([
@@ -842,41 +840,27 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     literal("list"),
                     literal("send"),
                     literal("stop"),
+                    literal("archive"),
                     literal("step"),
                 ]),
-                title: opt(str({ description: "start: the new session's title" })),
-                message: opt(
-                    str({ description: "start, send: the task or the message; step: the line" }),
-                ),
+                title: opt(str({ description: "start: session title" })),
+                message: opt(str({ description: "start/send: text; step: status line" })),
                 eta: opt(num({ description: "step: minutes left" })),
-                model: opt(
-                    str({
-                        description:
-                            "start: provider/modelId; with a list in your instructions: one on it, required if yours is not listed",
-                    }),
-                ),
+                model: opt(str({ description: "start: provider/modelId" })),
                 thinking: opt(
                     union(
                         levels.map((level) => literal(level)),
-                        { description: "start: a thinking level; leave out for this one's" },
+                        { description: "start: thinking level" },
                     ),
                 ),
-                worktree: opt(
-                    bool({
-                        description: "start: a git worktree of its own",
-                    }),
-                ),
-                cwd: opt(str({ description: "start: its folder" })),
-                to: opt(str({ description: "send, stop: an address from list or from a message" })),
-                reason: opt(str({ description: "stop: why, in a few words" })),
-                keepJobs: opt(bool({ description: "stop: keep its background jobs" })),
+                worktree: opt(bool({ description: "start: own git worktree" })),
+                cwd: opt(str({ description: "start: folder" })),
+                to: opt(str({ description: "send/stop/archive: address" })),
+                archived: opt(bool({ description: "archive: false restores" })),
+                reason: opt(str({ description: "stop: short reason" })),
+                keepJobs: opt(bool({ description: "stop: keep background jobs" })),
                 interrupt: opt(bool({ description: "send: stop and replace current work" })),
-                steer: opt(
-                    bool({
-                        description:
-                            "send: false waits for its run to end; default lands at its next pause",
-                    }),
-                ),
+                steer: opt(bool({ description: "send: false waits for run end" })),
             },
             { open: true },
         ),
@@ -955,6 +939,23 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         jobs: jobs.length,
                         ...(args.keepJobs === true ? { kept: true } : {}),
                     },
+                );
+            }
+
+            if (args.action === "archive") {
+                if (args.to === undefined) {
+                    throw new Error("archive needs an address, from list or from a message.");
+                }
+
+                const { archived, repeating } = await linked.archive(
+                    api.conversationId,
+                    { to: args.to, archived: args.archived },
+                    key,
+                );
+
+                return reply(
+                    `${archived ? "Archived" : "Restored"} ${args.to}.${repeating > 0 ? ` ${plural(repeating, "repeating schedule keeps running there", "repeating schedules keep running there")}.` : ""}`,
+                    { archived, repeating },
                 );
             }
 

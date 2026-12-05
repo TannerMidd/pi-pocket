@@ -127,6 +127,8 @@ export interface ToolJudgement {
 
 const SHELL_TOOLS = new Set(["bash", "background"]);
 const FILE_TOOLS = new Set(["write", "edit"]);
+/** Matches shell commands touching Pi Pocket's live SQLite database or its WAL/SHM sidecars. */
+const LIVE_DB_PATTERN = /\bpocket\.sqlite(?:-(?:wal|shm))?\b/i;
 
 /** What a call is about, for the block's message: its command, or its tool and path. */
 function subjectOf(tool: string, args: Record<string, unknown>): string {
@@ -553,6 +555,23 @@ export class LancetGuard {
                     source: "secret-files",
                     reason: `it would read a file Pi Pocket keeps secrets in (${secret})`,
                     terminate: false,
+                },
+            };
+        }
+
+        // Guard Pi Pocket's live SQLite database against unapproved shell copies/backups/edits under load,
+        // even when the optional ONNX classifier is not installed or disabled.
+        if (
+            SHELL_TOOLS.has(tool) &&
+            typeof args.command === "string" &&
+            LIVE_DB_PATTERN.test(args.command)
+        ) {
+            return {
+                subject: args.command,
+                decision: {
+                    action: "ask",
+                    source: "live-database",
+                    reason: "it touches Pi Pocket's live SQLite database (copying or modifying it while the server writes can stall the host or corrupt state)",
                 },
             };
         }

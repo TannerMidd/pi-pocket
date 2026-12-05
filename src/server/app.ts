@@ -7,9 +7,10 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { cpus, homedir, loadavg } from "node:os";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -285,6 +286,69 @@ type SubagentsValue = {
 };
 
 type SubagentsOf = { agents: Record<string, SubagentRecord>; reporting: Set<string> };
+
+/** Read the short 7-character git HEAD SHA of `dir` without spawning git (returns undefined outside a git checkout). */
+function readGitHeadSync(dir: string): string | undefined {
+    try {
+        const dotGitPath = join(dir, ".git");
+        let gitDir = dotGitPath;
+        let commonDir = dotGitPath;
+
+        try {
+            const pointer = readFileSync(dotGitPath, "utf8").trim();
+            const match = /^gitdir:\s*(.+)$/.exec(pointer);
+
+            if (match !== null) {
+                gitDir = resolve(dir, match[1]!.trim());
+
+                try {
+                    const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+
+                    commonDir = resolve(gitDir, common);
+                } catch {
+                    commonDir = gitDir;
+                }
+            }
+        } catch {
+            // `.git` is a directory, not a file.
+        }
+
+        const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+
+        if (head.startsWith("ref:")) {
+            const ref = head.slice(4).trim();
+
+            if (!ref.startsWith("refs/") || ref.includes("..")) {
+                return undefined;
+            }
+
+            const refPath = join(commonDir, ...ref.split("/"));
+
+            try {
+                const sha = readFileSync(refPath, "utf8").trim();
+
+                return /^[0-9a-f]{7,64}$/i.test(sha) ? sha.slice(0, 7) : undefined;
+            } catch {
+                // Packed ref fallback.
+                const packed = readFileSync(join(commonDir, "packed-refs"), "utf8");
+
+                for (const line of packed.split(/\r?\n/)) {
+                    if (line.endsWith(` ${ref}`)) {
+                        const sha = line.split(" ")[0] ?? "";
+
+                        return /^[0-9a-f]{7,64}$/i.test(sha) ? sha.slice(0, 7) : undefined;
+                    }
+                }
+
+                return undefined;
+            }
+        }
+
+        return /^[0-9a-f]{7,64}$/i.test(head) ? head.slice(0, 7) : undefined;
+    } catch {
+        return undefined;
+    }
+}
 
 export type { ArtifactOverviewEntry } from "./app/artifact-reads.ts";
 
@@ -606,6 +670,10 @@ export class PocketApp {
     /** Known models cached briefly for Pi Durable's frequent settings reads (`#harnessSettings`). */
     #modelCache:
         { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
+    /** Short git HEAD commit of `APP_ROOT` captured at server boot, for live `restart needed` runtime facts. */
+    readonly #bootHead: string | undefined;
+    /** Cached live runtime facts line (refreshed at most every 30s, bucketed to preserve prompt cache). */
+    #runtimeFactsCache: { at: number; text: string } | undefined;
     /**
      * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
      * Pi's runtime, and removing it puts back the one before.
@@ -619,6 +687,7 @@ export class PocketApp {
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
         this.#appRoot = options.appRoot ?? APP_ROOT;
+        this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
@@ -3756,6 +3825,35 @@ export class PocketApp {
         return asks;
     }
 
+    /**
+     * Compact cache-friendly runtime facts line for the system prompt: boot time (minute precision), running build vs
+     * git HEAD (`restart needed: yes/no`), and threshold-bucketed host load / active heavy jobs. Zero subprocesses.
+     */
+    runtimeFacts(): string {
+        const now = Date.now();
+
+        if (this.#runtimeFactsCache !== undefined && now - this.#runtimeFactsCache.at < 30_000) {
+            return this.#runtimeFactsCache.text;
+        }
+
+        const boot = new Date(this.startedAt).toISOString().slice(0, 16).replace("T", " ") + "Z";
+        const currentHead = readGitHeadSync(this.#appRoot);
+        const buildPart =
+            this.#bootHead === undefined
+                ? `build ${this.build.slice(0, 7)}`
+                : `build ${this.#bootHead} (restart needed: ${currentHead !== undefined && currentHead !== this.#bootHead ? "yes" : "no"})`;
+        const cores = Math.max(1, cpus().length);
+        const load1 = loadavg()[0] ?? 0;
+        const pressure = load1 > cores * 0.75 ? "high" : "normal";
+        const heavy = this.background.activeHeavyTurns();
+        const heavyPart = heavy > 0 ? `, heavy jobs active` : "";
+        const text = `Runtime: up since ${boot}, ${buildPart}; host load ${pressure}${heavyPart}.`;
+
+        this.#runtimeFactsCache = { at: now, text };
+
+        return text;
+    }
+
     /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
     setStep(id: ConversationId, step: SessionMeta["step"]): void {
         if (step === undefined) {
@@ -3825,6 +3923,11 @@ export class PocketApp {
                 const endedAt = this.#endedAt.get(Number(id) as unknown as ConversationId);
                 const counts = countSubagents(subagents.get(id) ?? []);
                 const background = this.#background.get(Number(id) as unknown as ConversationId);
+                const backgroundQueued =
+                    background !== undefined && background > 0
+                        ? this.background.queuedCount(Number(id) as unknown as ConversationId)
+                        : 0;
+                const spent = this.spend.sessionCost(Number(id) as unknown as ConversationId);
                 const failure = this.#failed.get(Number(id) as unknown as ConversationId);
                 const failedAgents = failedSubagents(subagents.get(id) ?? []);
                 const ask = asks.get(id);
@@ -3874,6 +3977,8 @@ export class PocketApp {
                     ...(chat === undefined ? {} : { chatAt: chat.at, chatBy: chat.userId }),
                     ...(counts === undefined ? {} : { subagents: counts }),
                     ...(background === undefined ? {} : { background }),
+                    ...(backgroundQueued > 0 ? { backgroundQueued } : {}),
+                    ...(spent >= 0.01 ? { spend: Math.round(spent * 100) / 100 } : {}),
                 };
             })
             .sort((a, b) => b.updatedAt - a.updatedAt);

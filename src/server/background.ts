@@ -679,6 +679,21 @@ export class BackgroundTasks {
         }
     }
 
+    /** How many heavy tasks currently wait for a turn in `conversationId` (checked only when it has running jobs). */
+    queuedCount(conversationId: ConversationId): number {
+        try {
+            return readdirSync(this.#dir(conversationId)).filter((name) => name.endsWith(".queued"))
+                .length;
+        } catch {
+            return 0;
+        }
+    }
+
+    /** Count of heavy slots currently held across the server (fast directory read for live runtime facts). */
+    activeHeavyTurns(): number {
+        return this.#turns().length;
+    }
+
     /**
      * The marker each heavy lock's last holder wrote in it, and since when. The locks are `heavy.<n>.lock` in the folder
      * of all sessions' logs. A lock let go keeps its last holder's marker.

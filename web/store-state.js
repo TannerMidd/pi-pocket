@@ -92,6 +92,7 @@ export const emptyView = () => ({
     watch: null,
     branch: null,
     subagentsHeld: null,
+    linkedReportsHeld: null,
     held: [],
 });
 

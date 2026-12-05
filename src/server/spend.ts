@@ -322,6 +322,11 @@ export class Spend {
         return undefined;
     }
 
+    /** Total spend recorded in memory for one conversation (including subagents when summed at root). */
+    sessionCost(id: ConversationId): number {
+        return this.#costs.get(id) ?? 0;
+    }
+
     /** Throw unless this person may start more work in this session. */
     check(user: User, id: ConversationId): void {
         const reached = this.#reached(id, user.id);

@@ -1031,6 +1031,17 @@ export class LinkedSessions implements LinkedSessionsApi {
         this.#owed.delete(owed);
     }
 
+    /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
+    heldFor(lead: ConversationId): string | undefined {
+        for (const owed of this.#owed.values()) {
+            if (owed.lead === lead) {
+                return this.#app.spend.heldBack(lead);
+            }
+        }
+
+        return undefined;
+    }
+
     /**
      * A report the lead did not take. One it may take later (a spend limit, someone else's turn: a 409) is owed and
      * tried again, with one notice; any other is lost, with a notice.
