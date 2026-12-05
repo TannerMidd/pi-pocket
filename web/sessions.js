@@ -728,7 +728,7 @@ function groupView(group, asking, all, expand = null) {
     };
 }
 
-async function dismissFailures(list) {
+export async function dismissFailures(list) {
     const runs = list.filter((session) => failedRun(session));
     const ids = runs.map((session) => session.id);
     const seen = seenSnapshot(ids);
@@ -1149,10 +1149,14 @@ function SessionRow({
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
+    // A card Pi waits on, when no call waits for approval there: it opens where the card is.
+    const card = need === "ask" && ask === undefined ? session.card : undefined;
     const names = (session.failedAgents ?? []).map((agent) => agent.name);
     const why =
         need === "ask"
-            ? ask && `${ask.tool} · ${ask.subject}`
+            ? ask
+                ? `${ask.tool} · ${ask.subject}`
+                : card && `Card · ${card.title}`
             : need === "failed"
               ? `Run failed${session.failure ? `: ${session.failure}` : ""}`
               : need === "agents"
@@ -1390,6 +1394,19 @@ function SessionRow({
                     onClick=${() => onReview(session.id)}
                 >
                     Review
+                </button>
+            </span>`
+        }
+        ${
+            card &&
+            html`<span class="session-quick" data-part="session-quick">
+                <button
+                    class="quick-pill attn"
+                    data-part="session-card"
+                    title="Open the card Pi waits on"
+                    onClick=${() => navigate(card.conversationId)}
+                >
+                    Open
                 </button>
             </span>`
         }

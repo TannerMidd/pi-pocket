@@ -1,5 +1,6 @@
 /** Agent Teams lets Pi start linked sessions, each an ordinary session of its own, and send them tasks, questions, and findings. */
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { bool, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
     defineDoc,
@@ -866,7 +867,11 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         ),
         replay: "safe",
         execute: async (args, api, context) => {
-            const reply = (said: string) => ({ output: [{ type: "text" as const, text: said }] });
+            // What the app shows on the call's line (`details`), never sent to the model: the session it is about, by id.
+            const reply = (said: string, details?: { [key: string]: JsonValue }) => ({
+                output: [{ type: "text" as const, text: said }],
+                ...(details === undefined ? {} : { details }),
+            });
             const key = `${api.taskId}:${api.callId}`;
 
             if (args.action === "list") {
@@ -893,6 +898,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
                 return reply(
                     found.length === 0 ? "No linked sessions yet." : found.map(line).join("\n"),
+                    { count: found.length },
                 );
             }
 
@@ -902,6 +908,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 const {
+                    session,
                     busy,
                     withdrawn = 0,
                     jobs = [],
@@ -927,6 +934,13 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         ...(args.keepJobs === true ? ["Its background jobs keep running."] : []),
                         "No report comes for this stop.",
                     ].join(" "),
+                    {
+                        ...(session === undefined ? {} : { session: Number(session) }),
+                        busy,
+                        withdrawn,
+                        jobs: jobs.length,
+                        ...(args.keepJobs === true ? { kept: true } : {}),
+                    },
                 );
             }
 
@@ -941,16 +955,20 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
                 await linked.step(api.conversationId, { text: args.message, eta: args.eta });
 
-                return reply("Step noted. It wakes no one: carry on.");
+                return reply(
+                    "Step noted. It wakes no one: carry on.",
+                    args.eta === undefined ? undefined : { eta: args.eta },
+                );
             }
 
             if (args.action === "start") {
                 let address: string;
+                let session: ConversationId;
                 let answers: boolean | undefined;
                 let worktree: { path: string; branch: string } | undefined;
 
                 try {
-                    ({ address, answers, worktree } = await linked.start(
+                    ({ session, address, answers, worktree } = await linked.start(
                         api.conversationId,
                         {
                             title: args.title,
@@ -991,11 +1009,13 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 if (answers === false) {
                     return reply(
                         `${started} Its final answer does not come to you by itself, because you turned the answers off: its first message asks it to send the answer, when you asked for one. Do not poll.`,
+                        { session: Number(session) },
                     );
                 }
 
                 return reply(
                     `${started} Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
+                    { session: Number(session) },
                 );
             }
 

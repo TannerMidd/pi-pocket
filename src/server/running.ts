@@ -31,6 +31,10 @@ export type RunningTask = {
     since?: number;
     /** Since when its subagent made no progress, once its stall watch told the parent (`extensions/subagents.ts`). */
     stalled?: number;
+    /** A heavy background task: it takes one of the machine's heavy turns, or waits for one (`status` is `queued`). */
+    heavy?: true;
+    /** For a heavy task that waits: the oldest one that has a turn now, by its session's title when this person may see it. */
+    waitsFor?: { title?: string; since: number };
 };
 
 export type RunningSession = {
@@ -57,6 +61,12 @@ export type BoardSession = RunningSession & {
     };
     /** The last message sent to it, which its run works on: who sent it, when, and its text, cut at `PROMPT_CHARS`. */
     prompt?: BoardPrompt;
+    /** The session that started it, as the session list shows it: the board shows a team under its lead. */
+    lead?: number;
+    /** When its run started, while it works: from its first entry, so a restart keeps it. */
+    runAt?: number;
+    /** The oldest card Pi waits on there, as the session list shows it: it needs a person. */
+    card?: { title: string; at: number; conversationId: number };
 };
 
 export type BoardPrompt = { text: string; from?: string; at?: number };
@@ -147,7 +157,11 @@ async function describeTask(
     app: PocketApp,
     node: TaskGraphNode,
     user: User,
-): Promise<Pick<RunningTask, "label" | "scheduleId"> | undefined> {
+): Promise<
+    | (Partial<Pick<RunningTask, "status" | "heavy" | "waitsFor">> &
+          Pick<RunningTask, "label" | "scheduleId">)
+    | undefined
+> {
     const id = node.conversationId;
 
     switch (node.kind) {
@@ -220,12 +234,25 @@ async function describeTask(
         case "pocket.background": {
             const item = await app.background.byTask(id, String(node.id));
 
-            return {
-                label:
-                    item === undefined
-                        ? "running a command in the background"
-                        : `running in the background: ${app.background.describe(id, item)}`,
-            };
+            if (item === undefined) {
+                return { label: "running a command in the background" };
+            }
+
+            const label = `running in the background: ${app.background.describe(id, item)}`;
+
+            // A heavy task waits for a turn: it says so, and for whose task, as the start's result does.
+            if (item.queued === true) {
+                const first = (await app.background.heavyTurns(id, user.id))[0];
+
+                return {
+                    label,
+                    status: "queued",
+                    heavy: true,
+                    ...(first === undefined ? {} : { waitsFor: first }),
+                };
+            }
+
+            return app.background.holdsTurn(id, item) ? { label, heavy: true } : { label };
         }
 
         case "pocket.shell": {
@@ -336,6 +363,7 @@ export async function runningNow(app: PocketApp, user: User): Promise<RunningSes
         (await session(node.conversationId)).tasks.push({
             id: Number(node.id),
             kind: node.kind,
+            // A heavy background task that waits for its turn says `queued` (`describeTask`).
             status: node.state.status,
             conversationId: Number(node.conversationId),
             since: since.get(String(node.id)) ?? Date.now(),
@@ -524,6 +552,8 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
         const pip = app.sessionMeta(id)?.pip !== undefined;
         const approval = oldest.get(session.id);
         const prompt = prompts[index];
+        // Only a lead this person may see (the session list hides one they may not).
+        const lead = meta?.linkedFrom?.id;
 
         return {
             ...session,
@@ -533,6 +563,9 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
             spent: app.spend.sessionSpent(id),
             ...(approval === undefined ? {} : { approval }),
             ...(prompt === undefined ? {} : { prompt }),
+            ...(lead === undefined ? {} : { lead }),
+            ...(meta?.runAt === undefined ? {} : { runAt: meta.runAt }),
+            ...(meta?.card === undefined ? {} : { card: meta.card }),
         };
     });
 

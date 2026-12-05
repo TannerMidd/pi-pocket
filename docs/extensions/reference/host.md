@@ -680,12 +680,17 @@ stop(
     source: ConversationId,
     request: { to: string; reason?: string; keepJobs?: boolean },
     key: string,
-): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+): Promise<{
+    session?: ConversationId;
+    busy: boolean;
+    withdrawn?: number;
+    jobs?: { id: string; command: string }[];
+}>;
 ```
 
 Since 0.28.0 · Experimental
 
-Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may (else 403), and it needs no turn, no plan mode off, and no room under a spend limit. The messages that agents queued there are withdrawn (`withdrawn` counts them); a person's own are held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. When the session is idle, it has no run to stop. `busy` is true when it was working. An older Pi Pocket has no `stop`: check for it, and set `minPocket` to `0.28.0` when you need it.
+Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may (else 403), and it needs no turn, no plan mode off, and no room under a spend limit. The messages that agents queued there are withdrawn (`withdrawn` counts them); a person's own are held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. When the session is idle, it has no run to stop. `busy` is true when it was working. Since 0.33.0, `session` is the session it stopped, for the app to name it on the call's line: do not give it to the model, which knows sessions by address only. An older Pi Pocket has no `stop`: check for it, and set `minPocket` to `0.28.0` when you need it.
 
 #### `linkedSessions.archive`
 

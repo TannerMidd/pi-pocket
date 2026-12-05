@@ -47,6 +47,7 @@ import { useDock } from "./dock.js";
 import { ComposerRow } from "./composer-more.js";
 import { defineItem } from "./slots.js";
 import { SubagentsBar } from "./subagents.js";
+import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
 import { prefs } from "./theme.js";
@@ -1377,6 +1378,7 @@ export function Composer() {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
+                <${TeamBar} />
                 <${SubagentsBar} />
             </div>
             <${ParentSessionButton} />
@@ -1404,6 +1406,7 @@ export function Composer() {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
+                <${TeamBar} />
                 <${SubagentsBar} />
             </div>
             <${ParentSessionButton} />
@@ -1564,6 +1567,7 @@ export function Composer() {
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
+            <${TeamBar} />
             <${SubagentsBar} />
             <${TrustBar} />
         </div>

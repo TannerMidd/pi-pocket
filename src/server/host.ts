@@ -137,13 +137,18 @@ export interface LinkedSessionsApi {
      * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
      * held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. Idle stops only jobs.
      * Returns whether it was working. Since 0.33.0: lead only, no plan, turn, or spend check, `reason`, `keepJobs`,
-     * `withdrawn`, and `jobs`.
+     * `withdrawn`, and `jobs`; `session`, the session it stopped, for the app to name it (never for the model).
      */
     stop(
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+    ): Promise<{
+        session?: ConversationId;
+        busy: boolean;
+        withdrawn?: number;
+        jobs?: { id: string; command: string }[];
+    }>;
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
      * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it

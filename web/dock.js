@@ -81,7 +81,10 @@ export function fitDock(dock) {
 
     const queue = dock.querySelector(":scope > .inbox");
     const count = dock.querySelector(":scope > .inbox-count");
-    const bar = dock.querySelector(":scope > .agents-bar");
+    // The Team bar and the subagents bar look alike: the one unfolded gets the room, the first when both are.
+    const bar =
+        dock.querySelector(":scope > .agents-bar.open") ??
+        dock.querySelector(":scope > .agents-bar");
     const list = bar?.querySelector(".agents-list");
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const together = shared(dock);

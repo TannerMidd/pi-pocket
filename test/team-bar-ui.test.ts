@@ -1,0 +1,277 @@
+// The Team bar (web/team-bar.js): a lead's workers above its message box, at phone width, in a real Chromium. A worker
+// at work shows its step and the minutes left; Stop asks once in the row, and the row then says who stopped it; a
+// worker's job stops from its row; the team tool's stop line names the worker; a list from an older server draws.
+import {
+    type App,
+    cleanUp,
+    lastText,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { Browsers } from "../src/server/browser.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import type { BrowserPage } from "../src/server/browser/page.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { createHandler } from "../src/server/http.ts";
+
+const real = {
+    skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
+};
+
+/** A worker asked to HOLD stays at work until it is stopped; a lead asked for a TEAM_CALL makes it; else "Done.". */
+const route: FauxResponseStep = (request, options) => {
+    const { text, role } = lastText(request as never);
+    const call = /TEAM_CALL (\{.*\})/.exec(text);
+
+    if (role === "user" && call !== null) {
+        return fauxAssistantMessage([fauxToolCall("team", JSON.parse(call[1]!))], {
+            stopReason: "toolUse",
+        });
+    }
+
+    if (role === "user" && text.includes("HOLD")) {
+        return new Promise((resolve) => {
+            options?.signal?.addEventListener("abort", () =>
+                resolve(fauxAssistantMessage([fauxText("cut")], { stopReason: "aborted" })),
+            );
+        });
+    }
+
+    return fauxAssistantMessage([fauxText("Done.")]);
+};
+
+let app: App;
+let server: Server;
+let browsers: Browsers;
+let page: BrowserPage;
+let base = "";
+
+async function inPage<T>(script: string): Promise<T> {
+    return JSON.parse(await page.evaluate(script)) as T;
+}
+
+const see = (script: string, what: string, timeoutMs = 10_000) =>
+    until(async () => (await inPage<boolean>(script)) === true, what, timeoutMs);
+
+const text = (selector: string) =>
+    inPage<string | null>(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(selector)})?.innerText ?? null)`,
+    );
+
+const click = (selector: string) =>
+    inPage(`document.querySelector(${JSON.stringify(selector)}).click(); return "null"`);
+
+before(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    app = await openApp(scriptedModel(route));
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "team-bar-ui-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+    page = await browsers.open(1);
+    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+    await see(
+        `return JSON.stringify((await import("/store.js")).store.state.me?.role === "owner")`,
+        "signed in",
+    );
+});
+
+after(async () => {
+    await browsers?.closeAll({ final: true });
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+test(
+    "at phone width, a worker's step and Stop show in its lead's Team bar, and its job stops from its row",
+    real,
+    async () => {
+        const lead = await newSession(app);
+
+        await say(app, lead, "Lead the team");
+        const { session: worker } = await app.linkedSessions.start(
+            lead,
+            { title: "Count the files", message: "HOLD until stopped" },
+            "team-bar-worker",
+        );
+
+        await until(() => app.isBusy(worker), "the worker at work");
+        await app.linkedSessions.step!(worker, { text: "Counting the files", eta: 5 });
+        await until(
+            () => app.sessions().find((each) => each.id === Number(worker))?.runAt !== undefined,
+            "its run's start in the list",
+        );
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${lead}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,
+            "the Team bar",
+        );
+
+        // Folded: the count, and the step of the one at work.
+        const label = await inPage<string>(
+            `return JSON.stringify(document.querySelector(".team-bar .agents-summary").getAttribute("aria-label"))`,
+        );
+
+        assert.match(label, /^Team: 1 works, at work \d+s?/);
+        assert.match(label, /Count the files: Counting the files/);
+
+        // Unfolded: a row with its step and the minutes left.
+        await click(".team-bar .agents-summary");
+        await see(
+            `return JSON.stringify(document.querySelector(".team-row.working .team-step-text")?.textContent === "Counting the files")`,
+            "the worker's step",
+        );
+        assert.match((await text(".team-row.working .team-eta")) ?? "", /^~[45] min left$/);
+        assert.match((await text(".team-row.working .agent-when")) ?? "", /^works \d+s$/);
+
+        // Stop asks once, in the row; with no job, there is nothing to tick.
+        await click(".team-row.working .agent-stop");
+        await see(
+            `return JSON.stringify(document.querySelector(".team-row .team-confirm") !== null)`,
+            "the confirm",
+        );
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".team-confirm input") !== null)`,
+            ),
+            false,
+        );
+        assert.match((await text(".team-confirm p")) ?? "", /Stop “Count the files”\?/);
+        await click(".team-confirm .button.danger");
+        await until(() => !app.isBusy(worker), "the worker to stop");
+        await see(
+            `return JSON.stringify(document.querySelector(".team-row.stopped .team-why")?.textContent === "Stopped by ${owner(app).name}.")`,
+            "who stopped it",
+        );
+
+        // A job of a stopped worker: its tag, then Stop asks for the job alone.
+        const job = await app.background.start(worker, {
+            command: "sleep 60",
+            quietMinutes: 0,
+            notify: false,
+            requestedBy: owner(app).id,
+        });
+
+        try {
+            await see(
+                `return JSON.stringify([...document.querySelectorAll(".team-row.stopped .team-tag")].some((tag) => tag.textContent === "1 job runs"))`,
+                "the job's tag",
+                20_000,
+            );
+            await click(".team-row.stopped .agent-stop");
+            await see(
+                `return JSON.stringify(/^Stop its job sleep 60\\?/.test(document.querySelector(".team-confirm p")?.textContent ?? ""))`,
+                "the job's confirm",
+            );
+            await click(".team-confirm .button.danger");
+            await until(
+                async () =>
+                    (await app.background.list(worker)).find((item) => item.id === job.id)
+                        ?.status !== "running",
+                "the job to stop",
+            );
+        } finally {
+            for (const item of await app.background.list(worker)) {
+                if (item.status === "running") {
+                    await app.background.stop(worker, item.id);
+                }
+            }
+        }
+
+        // The lead's own stop: its line names the worker and says what it did.
+        const to = (await app.linkedSessions.list(lead))[0]!.address;
+
+        await say(app, lead, `TEAM_CALL ${JSON.stringify({ action: "stop", to, reason: "done" })}`);
+        await until(() => !app.isBusy(lead), "the lead's call");
+        await see(
+            `return JSON.stringify([...document.querySelectorAll(".step-label")].some((label) => label.textContent === "stop session"))`,
+            "the stop line",
+        );
+        const line = await inPage<{ subject: string; meta: string }>(`
+        const head = [...document.querySelectorAll(".step-head")].find((each) => each.querySelector(".step-label")?.textContent === "stop session");
+        return JSON.stringify({ subject: head.querySelector(".step-subject").textContent, meta: head.querySelector(".step-meta")?.textContent ?? "" });
+    `);
+
+        assert.equal(line.subject, "Count the files · done");
+        assert.equal(line.meta, "was idle");
+
+        // A list from a server before 0.33 has no step, start, stop, or card: the bar still draws its rows.
+        await inPage(`
+        const { store } = await import("/store.js");
+        store.set({ teamOpen: ${Number(lead)}, sessions: [...store.state.sessions, { id: 987654, title: "Old worker", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, updatedAt: Date.now(), createdAt: Date.now() }] });
+        return "null";
+    `);
+        await see(
+            `return JSON.stringify([...document.querySelectorAll(".team-row.working .agent-when")].some((when) => when.textContent === "works"))`,
+            "the old worker's row",
+        );
+    },
+);
+
+test(
+    "a worker waiting on a card shows Open card in the bar and Open in Needs you",
+    real,
+    async () => {
+        const lead = (await newSession(app)) as ConversationId;
+
+        await say(app, lead, "Lead another team");
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${lead}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".composer textarea") !== null)`,
+            "the lead",
+        );
+        // A list the server sends as it would for a card that waits: the bar and the Priority list read the same fields.
+        await inPage(`
+        const { store } = await import("/store.js");
+        const now = Date.now();
+        store.set({ teamOpen: ${Number(lead)}, sessions: [...store.state.sessions, { id: 987655, title: "Release notes", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: true, card: { title: "Publish 0.33.0", at: now, conversationId: 987655 }, updatedAt: now, createdAt: now }] });
+        return "null";
+    `);
+        await see(
+            `return JSON.stringify(document.querySelector(".team-row.waiting .team-ask")?.textContent.includes("card: Publish 0.33.0") === true)`,
+            "the card in the row",
+        );
+        assert.equal(await text(".team-row.waiting .team-acts .button"), "Open card");
+
+        // Needs you, in the Priority list: the card's row opens where it waits.
+        await click('[aria-label^="Back to sessions"]');
+        await see(
+            `return JSON.stringify([...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim().startsWith("Priority")))`,
+            "the session list",
+        );
+        await inPage(
+            `[...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim().startsWith("Priority")).click(); return "null"`,
+        );
+        await see(
+            `return JSON.stringify(document.querySelector('.session-row[data-id="987655"] [data-part="session-card"]')?.textContent.trim() === "Open")`,
+            "the card's Open in Needs you",
+        );
+    },
+);

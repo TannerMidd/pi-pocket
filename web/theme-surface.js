@@ -256,6 +256,7 @@ export const PARTS = [
     "composer",
     "dock",
     "subagents-bar",
+    "team-bar",
     "message-box",
     "quote-strip",
     "quote-count",
