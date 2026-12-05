@@ -1410,7 +1410,8 @@ async function init() {
         const manifest = readManifest();
         const slimGraph = manifest?.slimGraph === true;
         const needsCache =
-            manifest?.preoptimized !== true || !existsSync(join(model, "vocab.json"));
+            manifest?.preoptimized !== true ||
+            (manifest?.arch !== "nemo-tdt" && !existsSync(join(model, "vocab.json")));
         let version = "unknown";
 
         if (needsCache) {

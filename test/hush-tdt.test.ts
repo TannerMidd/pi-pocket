@@ -62,11 +62,11 @@ test("a term's tokens get their bonus; a term left unfinished gives it back; one
     );
 
     const walk = (tokens: number[]) => {
-        let state = { node: trie.root, held: 0 };
+        let state = { node: trie.root, held: 0, safe: 0 };
         const bonuses: number[] = [];
 
         for (const id of tokens) {
-            const next = tdt.advanceTerm(trie, state.node, state.held, id);
+            const next = tdt.advanceTerm(trie, state.node, state.held, id, state.safe);
 
             bonuses.push(next.bonus);
             state = next;
@@ -188,4 +188,95 @@ test("a bias file that cannot be read, or names no term this vocabulary writes, 
         loaded.loadTermBias(join(scratch, "missing.json"), () => []),
         undefined,
     );
+});
+
+test("an everyday-word term on a longer term's path keeps only its own bonus", () => {
+    const trie = tdt.createTermTrie(
+        [{ ids: ids("▁P", "i"), confusable: true }, { ids: ids("▁P", "i", "▁the") }],
+        vocab.pieces,
+        { plain: 2, confusable: 1 },
+    );
+    const walk = (tokens: number[]) => {
+        let state = { node: trie.root, held: 0, safe: 0 };
+        let total = 0;
+
+        for (const id of tokens) {
+            state = tdt.advanceTerm(trie, state.node, state.held, id, state.safe);
+            total += state.bonus;
+        }
+
+        return total;
+    };
+
+    // "Pi" gets 2 a token on the plain path of "Pi the", but keeps 1 a token when it ends there: 2 in all.
+    assert.equal(walk(ids("▁P", "i", "▁N")), 2);
+    assert.equal(walk(ids("▁P", "i", "▁the")), 6, "the plain term keeps all of its own");
+    assert.equal(walk(ids("▁P", "i", "▁the", "s")), 2, "a word longer than it: Pi keeps its own");
+});
+
+/** A one-frame-at-a-time Parakeet stand-in whose joint gives each frame the same `row` of logits. */
+async function standIn(row: number[], frames = 2) {
+    const ort = createRequire(join(scratch, "runtime", "package.json"))("onnxruntime-node");
+    const sessions: Record<string, unknown> = {
+        "encoder-model.int4.onnx": {
+            run: async () => ({
+                outputs: new ort.Tensor("float32", new Float32Array(frames), [1, 1, frames]),
+                encoded_lengths: new ort.Tensor("int64", BigInt64Array.from([BigInt(frames)]), [1]),
+            }),
+        },
+        "decoder_joint-model.int8.onnx": {
+            inputMetadata: [{ name: "input_states_1", shape: [2, "batch", 1] }],
+            run: async (feeds: { targets: { dims: number[] } }) => {
+                const n = feeds.targets.dims[0]!;
+                const state = () => new ort.Tensor("float32", new Float32Array(2 * n), [2, n, 1]);
+
+                return {
+                    outputs: new ort.Tensor(
+                        "float32",
+                        Float32Array.from(
+                            { length: n * row.length },
+                            (_, i) => row[i % row.length]!,
+                        ),
+                        [n, 1, 1, row.length],
+                    ),
+                    output_states_1: state(),
+                    output_states_2: state(),
+                };
+            },
+        },
+    };
+
+    return tdt.loadTdt({
+        ort,
+        model: join(scratch, "model"),
+        manifest: { featuresSize: 128 },
+        threads: 1,
+        load: async (name: string) => sessions[name],
+    });
+}
+
+test("a blank's duration 0 counts as 1, so a blank that leads stays a blank in the beam too", async () => {
+    // Tokens: "▁zyzz" 0, the blank 2 ahead; durations: 0 far ahead of the rest, as on a frame of silence.
+    const row = Array.from({ length: 11 }, () => -10);
+
+    row[1] = 0;
+    row[10] = 2;
+
+    const loaded = await standIn([...row, 10, 0, 0, 0, 0]);
+
+    assert.equal(await loaded.recognise(new Float32Array(16_000).fill(0.5), undefined, 1), "");
+    assert.equal(await loaded.recognise(new Float32Array(16_000).fill(0.5), undefined, 4), "");
+});
+
+test("a short phrase the model is unsure of, or one of fillers only, is dropped", async () => {
+    // "▁zyzz" and the blank level: each "▁zyzz" has a log-probability of about -0.7, below the floor of -0.5.
+    const row = Array.from({ length: 11 }, () => -10);
+
+    row[1] = 0;
+    row[10] = 0;
+
+    const loaded = await standIn([...row, 0, 10, 0, 0, 0], 2);
+
+    assert.equal(await loaded.recognise(new Float32Array(16_000).fill(0.5), undefined, 1), "");
+    assert.ok(loaded.last.tokens > 0 && loaded.last.heard / loaded.last.tokens < -0.5);
 });

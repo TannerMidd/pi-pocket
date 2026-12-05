@@ -1106,7 +1106,7 @@ test(
             {
                 id: "accurate",
                 label: "Accurate",
-                engine: "Parakeet TDT",
+                engine: "Parakeet",
                 sizeMb: 344,
                 ramMb: 700,
                 installed,
@@ -1141,13 +1141,10 @@ test(
             ),
             "Lite, on disk: Moonshine · 74 MB · about 250 MB of memory",
         );
-        assert.match(
-            await textOf(tier("accurate")),
-            /Parakeet TDT · 344 MB · about 700 MB of memory/,
-        );
+        assert.match(await textOf(tier("accurate")), /Parakeet · 344 MB · about 700 MB of memory/);
         assert.match(
             await textOf(`${card("hush")}.querySelector(".models-facts")`),
-            /Engine ?Parakeet TDT/i,
+            /Engine ?Parakeet/i,
         );
         assert.match(await textOf(`${card("hush")}.querySelector(".models-credit")`), /CC-BY-4.0/);
 

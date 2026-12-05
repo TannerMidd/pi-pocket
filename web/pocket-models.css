@@ -462,8 +462,10 @@
         background var(--t-hover) var(--ease-out);
 }
 
-.models-tier:hover:not(:disabled) {
-    background: var(--hover);
+@media (hover: hover) {
+    .models-tier:not(.on, :disabled):hover {
+        background: var(--hover);
+    }
 }
 
 .models-tier.on {

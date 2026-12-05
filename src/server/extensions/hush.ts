@@ -103,6 +103,9 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     const stop = new AbortController();
     let failure: string | undefined;
     let installing: Promise<void> | undefined;
+    /** The tier that sets up now, or whose setup failed last: a status of another tier shows neither. */
+    let installingTier: TierId | undefined;
+    let failedTier: TierId | undefined;
     let step = "";
 
     /** The tier the owner chose (the `tier` setting), and its model's folder and release. */
@@ -136,12 +139,12 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         return {
             ...buildModelStatus({
                 unsupportedReason: unsupported,
-                installing: installing !== undefined,
+                installing: installing !== undefined && installingTier === tier,
                 step,
                 ready: installed(),
                 version: readInstalledVersion(modelDir(tier)),
                 latestVersion: pin.version,
-                failure,
+                failure: failedTier === tier ? failure : undefined,
                 model: folder,
                 sizeMb,
                 modelLabel,
@@ -165,7 +168,12 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     function setup(): Promise<void> {
         const tier = chosen();
 
-        installing ??= (async () => {
+        if (installing !== undefined) {
+            return installing;
+        }
+
+        installingTier = tier;
+        installing = (async () => {
             const model = modelDir(tier);
             const base = baseUrl(tier);
             const { files, pin, url, setupMinutes } = TIERS[tier];
@@ -218,15 +226,17 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 });
             }
 
-            // The engine starts again on the model just set up, once no dictation needs the one it runs.
-            swap = true;
+            // An engine on the model just replaced starts again on it, once no dictation needs the one it runs.
+            stale ||= engine.isRunning() && engineArgs[0] === model;
             swapWhenIdle();
         })()
             .catch((error: unknown) => {
                 failure = error instanceof Error ? error.message : String(error);
+                failedTier = tier;
             })
             .finally(() => {
                 installing = undefined;
+                installingTier = undefined;
 
                 // The owner chose another tier while this one set up: set that one up too.
                 if (failure === undefined && chosen() !== tier && !modelInstalled()) {
@@ -239,13 +249,24 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         return installing;
     }
 
-    /** The engine runs the chosen tier's model: a change of it waits until no dictation is open or answering. */
+    /**
+     * The engine runs the model it started on (`engineArgs[0]`, set as it starts). When the owner chooses another tier,
+     * or an update replaces the model (`stale`), it stops once no dictation is open, closing, or answering, and the next
+     * dictation starts it on the chosen tier's model.
+     */
     const engineArgs = [modelDir("lite"), join(home, "cache")];
-    let swap = false;
+    let stale = false;
+    let closing = 0;
 
     function swapWhenIdle(): void {
-        if (swap && streams.size === 0 && pending.size === 0) {
-            swap = false;
+        if (
+            engine.isRunning() &&
+            (stale || engineArgs[0] !== modelDir(chosen())) &&
+            streams.size === 0 &&
+            closing === 0 &&
+            pending.size === 0
+        ) {
+            stale = false;
             engine.quit();
         }
     }
@@ -300,6 +321,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     }): Promise<Heard> {
         if (!engine.isRunning()) {
             engineArgs[0] = modelDir(chosen());
+            stale = false;
         }
 
         await engine.start();
@@ -345,11 +367,17 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
         clearTimeout(stream.timer);
         streams.delete(id);
+        closing++;
         rest();
 
         const closed = stream.queue.then(() => ask({ op: "close", stream: id }));
 
-        void closed.finally(swapWhenIdle).catch(() => {});
+        void closed
+            .finally(() => {
+                closing--;
+                swapWhenIdle();
+            })
+            .catch(() => {});
 
         return closed;
     }
@@ -401,17 +429,18 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
         tierNow = tier;
         failure = undefined;
-        swap = true;
         swapWhenIdle();
 
-        const setUpBefore =
-            activeRuntime() !== undefined || TIER_IDS.some((id) => modelInstalled(id));
-
-        if (setUpBefore && !modelInstalled(tier) && unsupported === undefined) {
+        // Hush was set up before when a tier's model is on disk (a runtime alone may be Pulse Nano's).
+        if (
+            TIER_IDS.some((id) => modelInstalled(id)) &&
+            !modelInstalled(tier) &&
+            unsupported === undefined
+        ) {
             void setup();
-        } else {
-            changed();
         }
+
+        changed();
     });
 
     // People who can type in a message box use the mic: the owner, and guests who can steer.
@@ -453,7 +482,8 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 end,
             } = body as { stream?: unknown; pcm?: unknown; end?: unknown };
 
-            if (!installed()) {
+            // A dictation already open goes on while the owner switches to a tier that is still downloading.
+            if (!installed() && !(typeof asked === "string" && streams.has(asked))) {
                 throw web.error(
                     409,
                     "Hush is not set up. The owner sets it up in Menu → Pocket Models.",

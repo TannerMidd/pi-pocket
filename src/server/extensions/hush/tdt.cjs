@@ -48,6 +48,15 @@ const BEAM = Object.freeze({ width: 4 });
  */
 const TERM_BONUS = Object.freeze({ plain: 2, confusable: 1 });
 
+/**
+ * A phrase Hush drops: one that holds only fillers ("Um", "Mm-hmm", "Hmm"), or a short one (at most `maxTokens` tokens)
+ * whose tokens' mean log-probability is below `floor`. Parakeet writes such words for a cough, a breath, or a click
+ * that the voice detector let through (20 of 30 non-speech traps of Hush Bench before this, in streaming); the
+ * dictation of real words is far surer (5% of noisy dev phrases are below -0.27).
+ */
+const UNSURE = Object.freeze({ maxTokens: 3, floor: -0.5 });
+const FILLERS = /^(?:(?:u+h+|u+m+|h?m+|mm-hmm|uh-huh|a+h+|o+h+|e+r+m*|ugh|huh)[.,!?]*\s*)+$/i;
+
 /** Dispose an ONNX tensor and give its memory back now (see `dispose` in `engine.cjs`). */
 function dispose(tensor) {
     const buffer = tensor?.data?.buffer;
@@ -274,9 +283,10 @@ function readVocab(path) {
             continue;
         }
 
-        const id = Number(line.slice(at + 1));
+        const field = line.slice(at + 1).trim();
+        const id = Number(field);
 
-        if (!Number.isInteger(id) || id < 0 || id > 65_535) {
+        if (field === "" || !Number.isInteger(id) || id < 0 || id > 65_535) {
             throw new Error("vocab.txt has a line Hush does not know");
         }
 
@@ -352,10 +362,11 @@ function createVocab(pieces) {
 
 /**
  * The term bias for this vocabulary from `[{ ids, confusable? }]`: a trie of the terms' token ids. A node is `plain`
- * when a term that is not an everyday word runs through it, and `end` when a term ends there.
+ * when a term that is not an everyday word runs through it, `end` when a term ends there, and `endPlain` when such a
+ * term ends there; `depth` counts its tokens.
  */
 function createTermTrie(terms, pieces, bonus = TERM_BONUS) {
-    const root = { next: new Map(), plain: false, end: false };
+    const root = { next: new Map(), plain: false, end: false, endPlain: false, depth: 0 };
 
     for (const term of terms) {
         let node = root;
@@ -364,7 +375,13 @@ function createTermTrie(terms, pieces, bonus = TERM_BONUS) {
             let child = node.next.get(id);
 
             if (child === undefined) {
-                child = { next: new Map(), plain: false, end: false };
+                child = {
+                    next: new Map(),
+                    plain: false,
+                    end: false,
+                    endPlain: false,
+                    depth: node.depth + 1,
+                };
                 node.next.set(id, child);
             }
 
@@ -373,6 +390,7 @@ function createTermTrie(terms, pieces, bonus = TERM_BONUS) {
         }
 
         node.end = true;
+        node.endPlain ||= term.confusable !== true;
     }
 
     // A token that begins a word or is not a letter or digit ends the word before it: a term ends only there.
@@ -382,15 +400,23 @@ function createTermTrie(terms, pieces, bonus = TERM_BONUS) {
 }
 
 /**
- * The term bias after token `id`, from trie state `node` with `held` bonus not yet kept: `{ node, held, bonus }`, the
- * bonus to add to this token's score. A term that ended at `node` keeps its bonus when `id` begins the next word; a
- * term that `id` cannot continue gives back what it held; and `id` may begin a new term.
+ * What a term that ended at `node` gives back of the `held` bonus when it is kept: nothing for a term that is not an
+ * everyday word; for one that is ("Pi", whose path "Pi Pocket" shares), what it got above the confusable rate.
  */
-function advanceTerm(trie, node, held, id) {
-    let keep = held;
+const overpaid = (trie, node, held) =>
+    node.endPlain ? 0 : Math.max(0, held - node.depth * trie.bonus.confusable);
+
+/**
+ * The term bias after token `id`, from trie state `node` with `held` bonus, of which `safe` is kept whatever follows:
+ * `{ node, held, safe, bonus }`, with the bonus to add to this token's score. A term that ended at `node` keeps its
+ * share when `id` begins the next word, and a longer term may still go on from it; a path that `id` cannot continue
+ * gives back what is not kept; and `id` may begin a new term.
+ */
+function advanceTerm(trie, node, held, id, safe = 0) {
+    let kept = safe;
 
     if (node.end && trie.boundary[id]) {
-        keep = 0;
+        kept = held - overpaid(trie, node, held);
     }
 
     const child = node.next.get(id);
@@ -398,22 +424,28 @@ function advanceTerm(trie, node, held, id) {
     if (child !== undefined) {
         const add = child.plain ? trie.bonus.plain : trie.bonus.confusable;
 
-        return { node: child, held: keep + add, bonus: add };
+        return { node: child, held: held + add, safe: kept, bonus: add };
     }
 
+    const lost = held - kept;
     const start = trie.root.next.get(id);
 
     if (start !== undefined) {
         const add = start.plain ? trie.bonus.plain : trie.bonus.confusable;
 
-        return { node: start, held: add, bonus: add - keep };
+        return { node: start, held: add, safe: 0, bonus: add - lost };
     }
 
-    return { node: trie.root, held: 0, bonus: keep > 0 ? -keep : 0 };
+    return { node: trie.root, held: 0, safe: 0, bonus: lost > 0 ? -lost : 0 };
 }
 
-/** The bonus a hypothesis gives back when the phrase ends: all it holds, unless a term ended where it stands. */
-const unfinished = (hyp) => (hyp.node === undefined || hyp.node.end ? 0 : hyp.held);
+/** The bonus a hypothesis gives back when the phrase ends: what a term that ends there overpaid, else what is not kept. */
+const unfinished = (trie, hyp) =>
+    trie === undefined || hyp.node === undefined
+        ? 0
+        : hyp.node.end
+          ? overpaid(trie, hyp.node, hyp.held)
+          : hyp.held - hyp.safe;
 
 /** Log-softmax of `values[from..to)` into a new array. */
 function logSoftmax(values, from, to) {
@@ -503,6 +535,8 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
     const stateSize = layers * hidden;
     const tokens = vocab.pieces.length;
     let durations = 0;
+    /** The last phrase's token count, the sum of their log-probabilities without the term bonus, and its frames. */
+    let last = { tokens: 0, heard: 0, frames: 0 };
 
     /**
      * One batched decoder step: each hypothesis's last token and state, with encoder frame `frame` of `dim` numbers.
@@ -543,31 +577,33 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             }
         }
 
-        const logits = Float32Array.from(out.outputs.data);
-        const width = logits.length / n;
-        const states = [];
+        try {
+            const logits = Float32Array.from(out.outputs.data);
+            const width = logits.length / n;
+            const states = [];
 
-        for (let b = 0; b < n; b++) {
-            const n1 = new Float32Array(stateSize);
-            const n2 = new Float32Array(stateSize);
+            for (let b = 0; b < n; b++) {
+                const n1 = new Float32Array(stateSize);
+                const n2 = new Float32Array(stateSize);
 
-            for (let l = 0; l < layers; l++) {
-                const from = (l * n + b) * hidden;
+                for (let l = 0; l < layers; l++) {
+                    const from = (l * n + b) * hidden;
 
-                n1.set(out.output_states_1.data.subarray(from, from + hidden), l * hidden);
-                n2.set(out.output_states_2.data.subarray(from, from + hidden), l * hidden);
+                    n1.set(out.output_states_1.data.subarray(from, from + hidden), l * hidden);
+                    n2.set(out.output_states_2.data.subarray(from, from + hidden), l * hidden);
+                }
+
+                states.push({ s1: n1, s2: n2 });
             }
 
-            states.push({ s1: n1, s2: n2 });
+            durations = width - tokens;
+
+            return { logits, width, states };
+        } finally {
+            for (const tensor of Object.values(out)) {
+                dispose(tensor);
+            }
         }
-
-        for (const tensor of Object.values(out)) {
-            dispose(tensor);
-        }
-
-        durations = width - tokens;
-
-        return { logits, width, states };
     }
 
     /** Greedy TDT decoding, as NeMo's `greedy`: the best token and the best duration at each step. */
@@ -578,6 +614,7 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             s2: new Float32Array(stateSize),
         };
         const out = [];
+        let heard = 0;
         let t = 0;
         let here = 0;
 
@@ -605,6 +642,7 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
 
             if (id !== vocab.blank) {
                 out.push(id);
+                heard += logSoftmax(logits, 0, tokens)[id];
                 hyp = { last: id, ...states[0] };
                 here++;
             }
@@ -618,20 +656,25 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             }
         }
 
-        return out;
+        return { ids: out, heard };
     }
 
     /**
      * Beam search over tokens and durations. Each round expands, in one batched decoder step, the hypotheses that stand
-     * at the earliest frame: a blank moves 1 to 4 frames on; each of the `width` best tokens stays (duration 0) or
-     * moves on. Hypotheses with the same tokens at the same frame merge; the `width` best are kept. With `trie`, each
-     * token gets its term bonus (`advanceTerm`), and a term left unfinished at the end gives its bonus back.
+     * at the earliest frame: a blank moves 1 to 4 frames on (a blank's duration 0 counts as 1, as in greedy decoding);
+     * each of the `width` best tokens stays (duration 0) or moves on. A frame past the last is the last, so finished
+     * paths meet. Hypotheses with the same tokens at the same frame merge; of the ones with the same tokens at other
+     * frames, only the best stays, so that one wording cannot fill the beam with its durations; then the `width` best
+     * are kept. With `trie`, each token gets its term bonus (`advanceTerm`), and a term left unfinished at the end gives
+     * its bonus back.
      */
     async function beam(frames, count, dim, trie, width) {
         let hyps = [
             {
                 tokens: [],
+                key: "",
                 score: 0,
+                heard: 0,
                 t: 0,
                 here: 0,
                 last: vocab.blank,
@@ -639,6 +682,7 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 s2: new Float32Array(stateSize),
                 node: trie?.root,
                 held: 0,
+                safe: 0,
             },
         ];
         const limit = (count + 1) * (MAX_SYMBOLS_PER_FRAME + 1);
@@ -668,21 +712,30 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 const hyp = group[b];
                 const base = b * row;
                 const tokenLog = logSoftmax(logits, base, base + tokens);
-                const durationLog = logSoftmax(logits, base + tokens, base + row);
+                const durationLog =
+                    row > tokens ? logSoftmax(logits, base + tokens, base + row) : [0, 0];
+                const blankLog = tokenLog[vocab.blank];
 
                 for (let d = 1; d < durationLog.length; d++) {
                     next.push({
                         ...hyp,
-                        score: hyp.score + tokenLog[vocab.blank] + durationLog[d],
-                        t: hyp.t + d,
+                        score:
+                            hyp.score +
+                            blankLog +
+                            (d === 1 ? logAddExp(durationLog[0], durationLog[1]) : durationLog[d]),
+                        t: Math.min(count, hyp.t + d),
                         here: 0,
                     });
                 }
 
                 for (const id of topK(tokenLog, tokens, vocab.blank, width)) {
-                    const term = trie ? advanceTerm(trie, hyp.node, hyp.held, id) : undefined;
+                    const term = trie
+                        ? advanceTerm(trie, hyp.node, hyp.held, id, hyp.safe)
+                        : undefined;
                     const score = hyp.score + tokenLog[id] + (term?.bonus ?? 0);
+                    const heard = hyp.heard + tokenLog[id];
                     const extended = [...hyp.tokens, id];
+                    const key = `${hyp.key},${id}`;
 
                     for (let d = 0; d < durationLog.length; d++) {
                         if (d === 0 && hyp.here + 1 >= MAX_SYMBOLS_PER_FRAME) {
@@ -691,14 +744,17 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
 
                         next.push({
                             tokens: extended,
+                            key,
+                            heard,
                             score: score + durationLog[d],
-                            t: hyp.t + d,
+                            t: Math.min(count, hyp.t + d),
                             here: d === 0 ? hyp.here + 1 : 0,
                             last: id,
                             s1: states[b].s1,
                             s2: states[b].s2,
                             node: term?.node,
                             held: term?.held ?? 0,
+                            safe: term?.safe ?? 0,
                         });
                     }
                 }
@@ -707,30 +763,40 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
             const merged = new Map();
 
             for (const hyp of next) {
-                const key = `${hyp.t}:${hyp.tokens.join(",")}`;
-                const seen = merged.get(key);
+                const at = `${hyp.t}:${hyp.key}`;
+                const seen = merged.get(at);
 
                 if (seen === undefined) {
-                    merged.set(key, hyp);
+                    merged.set(at, hyp);
                 } else {
                     const score = logAddExp(seen.score, hyp.score);
 
-                    merged.set(key, { ...(hyp.score > seen.score ? hyp : seen), score });
+                    merged.set(at, { ...(hyp.score > seen.score ? hyp : seen), score });
                 }
             }
 
-            hyps = [...merged.values()].sort((a, b) => b.score - a.score).slice(0, width);
+            const wordings = new Map();
+
+            for (const hyp of merged.values()) {
+                const seen = wordings.get(hyp.key);
+
+                if (seen === undefined || hyp.score > seen.score) {
+                    wordings.set(hyp.key, hyp);
+                }
+            }
+
+            hyps = [...wordings.values()].sort((a, b) => b.score - a.score).slice(0, width);
         }
 
         let best = hyps[0];
 
         for (const hyp of hyps) {
-            if (hyp.score - unfinished(hyp) > best.score - unfinished(best)) {
+            if (hyp.score - unfinished(trie, hyp) > best.score - unfinished(trie, best)) {
                 best = hyp;
             }
         }
 
-        return best.tokens;
+        return { ids: best.tokens, heard: best.heard };
     }
 
     return {
@@ -739,6 +805,9 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
         /** The token count of the joint's duration head, once a step has run (5 for durations 0 to 4). */
         get durations() {
             return durations;
+        },
+        get last() {
+            return last;
         },
         /**
          * The term bias of `terms.json` in this vocabulary: each term whose text BPE-encodes and decodes back the same.
@@ -788,27 +857,41 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 dispose(length);
             }
 
-            const [, dim, steps] = out.outputs.dims;
-            const count = Math.min(Number(out.encoded_lengths.data[0]), steps);
-            const raw = out.outputs.data;
-            // Frame-major, so that each step reads one frame's numbers in a row.
-            const encoded = new Float32Array(count * dim);
+            let dim;
+            let count;
+            let encoded;
 
-            for (let d = 0; d < dim; d++) {
-                for (let t = 0; t < count; t++) {
-                    encoded[t * dim + d] = raw[d * steps + t];
+            try {
+                const steps = out.outputs.dims[2];
+                const raw = out.outputs.data;
+
+                dim = out.outputs.dims[1];
+                count = Math.min(Number(out.encoded_lengths.data[0]), steps);
+                // Frame-major, so that each step reads one frame's numbers in a row.
+                encoded = new Float32Array(count * dim);
+
+                for (let d = 0; d < dim; d++) {
+                    for (let t = 0; t < count; t++) {
+                        encoded[t * dim + d] = raw[d * steps + t];
+                    }
+                }
+            } finally {
+                for (const tensor of Object.values(out)) {
+                    dispose(tensor);
                 }
             }
 
-            dispose(out.outputs);
-            dispose(out.encoded_lengths);
-
-            const ids =
+            const { ids, heard } =
                 width > 1 || bias
                     ? await beam(encoded, count, dim, bias, Math.max(1, width))
                     : await greedy(encoded, count, dim);
 
-            return vocab.decode(ids);
+            last = { tokens: ids.length, heard, frames: count };
+
+            const text = vocab.decode(ids);
+            const unsure = ids.length <= UNSURE.maxTokens && heard / ids.length < UNSURE.floor;
+
+            return FILLERS.test(text) || unsure ? "" : text;
         },
     };
 }

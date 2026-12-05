@@ -469,7 +469,7 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             owner &&
             html`<${TierChoice}
                 status=${status}
-                disabled=${working || kind === "installing" || kind === "loading"}
+                disabled=${working || ["installing", "loading", "unavailable"].includes(kind)}
             />`
         }
         credit=${
@@ -483,7 +483,12 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             asking &&
             html`<${Confirm}
                 title=${`Remove ${name}'s model?`}
-                text=${removeWords(sizeMb)}
+                text=${removeWords(
+                    status?.tiers?.reduce(
+                        (sum, each) => sum + (each.installed ? each.sizeMb : 0),
+                        0,
+                    ) || sizeMb,
+                )}
                 yes="Remove"
                 onYes=${() => {
                     setConfirm(null);
