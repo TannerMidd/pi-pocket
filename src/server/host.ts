@@ -58,6 +58,18 @@ export interface LinkedSession {
      * everyone who sees the asking session sees this one too. A later run clears it.
      */
     failed?: string;
+    /** Why its last run was stopped, while it is idle after it, when Pi Pocket knows. Since 0.33.0, as below. */
+    stopped?: NonNullable<AppEvents["run.ended"]["stop"]>;
+    /** It waits for a person: an approval or a question. */
+    waiting?: true;
+    /** How many messages wait in its queue. */
+    queued?: number;
+    /** How many background jobs run there now. */
+    jobs?: number;
+    /** While it works: when its run started. */
+    since?: number;
+    /** While it works: what it waits on now, in words ("its bash call", "its model"). */
+    doing?: string;
 }
 
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
@@ -102,21 +114,30 @@ export interface LinkedSessionsApi {
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
      * `answers` says whether its final answer comes back to the source by itself (the source started it, and did not
-     * turn its answers off with `reports`); otherwise the message asks it to reply when an answer is needed.
+     * turn its answers off with `reports`); otherwise the message asks it to reply when an answer is needed. `busy`
+     * says whether it was at work, and `queued` how many messages wait before this one (since 0.33.0).
      */
     send(
         source: ConversationId,
         request: { to: string; message: string; steer?: boolean },
         key: string,
-    ): Promise<{ answers?: boolean }>;
+    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**
-     * Stop the run of the linked session at address `to`, and withdraw what waits in its queue. Idle is a no-op.
-     * Returns whether it was working.
+     * Stop the run of the linked session at address `to`, as the session that started it (no other may), with an
+     * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
+     * held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. Idle stops only jobs.
+     * Returns whether it was working. Since 0.33.0: lead only, no plan, turn, or spend check, `reason`, `keepJobs`,
+     * `withdrawn`, and `jobs`.
      */
-    stop(source: ConversationId, request: { to: string }, key: string): Promise<{ busy: boolean }>;
+    stop(
+        source: ConversationId,
+        request: { to: string; reason?: string; keepJobs?: boolean },
+        key: string,
+    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
-     * archived now, and how many of its repeating schedules keep running.
+     * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it
+     * may.
      */
     archive(
         source: ConversationId,
@@ -141,8 +162,14 @@ export interface LinkedSessionsApi {
     role?(source: ConversationId): "lead" | "worker" | "isolated";
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
-    /** Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. */
-    stopCall?(source: ConversationId, request: { to: string; callId: string }): Promise<boolean>;
+    /**
+     * Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. Since 0.33.0, with
+     * no `callId` it stops the run itself, and its lead hears that it made no progress for `quiet`.
+     */
+    stopCall?(
+        source: ConversationId,
+        request: { to: string; callId?: string; quiet?: string },
+    ): Promise<boolean>;
     /** Call `start` with the lead each time a session it leads starts a run, whoever woke it: for a stall watch. */
     onLedRun?(
         start: (

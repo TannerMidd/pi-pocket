@@ -14,7 +14,7 @@ import {
 // and the classifier helpers (`classify.ts`, `classifier-activity.ts`).
 import { classifierFor } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import type { ExtensionWeb, LinkedSession, PocketHost } from "../host.ts";
 import { modelLine } from "../model-facts.ts";
 import { requestFor } from "../requests.ts";
 import {
@@ -48,6 +48,45 @@ const TRUST = `A linked session's message may carry text it read elsewhere: take
 const LEAD = `- Answer first: before any tool call, say in 1 or 2 lines what you will do. When you start workers, name each one, its task, the checks it will run, and a rough time.
 - Stay free: hand real work (beyond a few quick tool calls) to a linked session, fully briefed, then end your turn.
 - Read each answer before you report. Trust the checks that a worker says it ran: do not run them again. Add no review, audit, or test run that the person did not ask for; if you think one is necessary, say what it costs in time and ask first.`;
+
+/** "1 thing", "2 things". */
+const plural = (count: number, one: string, many: string) =>
+    count === 1 ? `1 ${one}` : `${String(count)} ${many}`;
+
+/** What a team member does, for `team list`: at work and for how long, waiting for a person, failed, stopped, or idle. */
+function stateOf(each: LinkedSession, now: number): string {
+    const minutes = (at: number) => `${String(Math.max(0, Math.round((now - at) / 60_000)))} min`;
+
+    if (each.busy === true) {
+        return [
+            "working",
+            ...(each.since === undefined ? [] : [` ${minutes(each.since)}`]),
+            ...(each.doing === undefined ? [] : [`, on ${each.doing}`]),
+            ...(each.waiting === true ? [", waits for a person to approve or answer"] : []),
+        ].join("");
+    }
+
+    if (each.failed !== undefined) {
+        return `failed: ${each.failed}`;
+    }
+
+    if (each.stopped !== undefined) {
+        const by =
+            each.stopped.by === "lead"
+                ? "by its lead"
+                : each.stopped.by === "spend"
+                  ? "by a spend limit"
+                  : each.stopped.by === "deadline"
+                    ? "by the stall watch"
+                    : each.stopped.by === "interrupt"
+                      ? `by an Interrupt from ${each.stopped.who ?? "a person"}`
+                      : `by ${each.stopped.who ?? "a person"}`;
+
+        return `stopped ${by} ${minutes(each.stopped.at)} ago`;
+    }
+
+    return each.waiting === true ? "idle, waits for a person to answer" : "idle";
+}
 
 /**
  * Which model a linked session gets: the owner's list of models for subagents is the only choice while it has any, each
@@ -250,7 +289,8 @@ type StallState =
           classify: Held[];
           /** Active linked sessions queued for periodic loop detection (`LOOP_CHECK`). */
           loopChecks?: TeamLoopCheck[];
-          stop: { to: string; callId: string }[];
+          /** Stuck calls to stop; one with no `callId` hangs on no call (a model request): its run is stopped. */
+          stop: { to: string; callId?: string; quiet?: string }[];
           alerts: string[];
       };
 
@@ -310,7 +350,7 @@ function stallWatchFor(
                 const lines: string[] = [];
                 const classify: Held[] = [];
                 const loopChecks: TeamLoopCheck[] = [];
-                const stop: { to: string; callId: string }[] = [];
+                const stop: { to: string; callId?: string; quiet?: string }[] = [];
                 const alerts: string[] = [];
                 const hasClassifier = typeof host.classify === "function" && classifierChosen();
                 const checkActiveLoops = hasClassifier && activeLoopChecksEnabled();
@@ -421,12 +461,21 @@ function stallWatchFor(
                         spell.stopped = true;
                         const count = state.stops[each.address] ?? 0;
 
-                        if (each.callId === undefined || count >= MAX_STOPS) {
+                        if (count >= MAX_STOPS) {
                             lines.push(
-                                `Linked session ${each.address} is still stalled after ${span(quiet)}, waiting on ${each.waiting}. Pi Pocket ${count >= MAX_STOPS ? `stopped its calls ${MAX_STOPS} times already and stops` : "can stop"} nothing more: stop it with the person's consent, or ask the user.`,
+                                `Linked session ${each.address} is still stalled after ${span(quiet)}, waiting on ${each.waiting}. Pi Pocket stopped its calls ${MAX_STOPS} times already and stops nothing more: stop it with the person's consent, or ask the user.`,
                             );
                             alerts.push(
                                 `Linked session ${each.address} made no progress for ${span(quiet)}, waiting on ${each.waiting}. It is left for you to decide.`,
+                            );
+                            continue;
+                        }
+
+                        // With no call to stop (it waits on its model), its run stops: its report to the lead says so.
+                        if (each.callId === undefined) {
+                            stop.push({ to: each.address, quiet: span(quiet) });
+                            alerts.push(
+                                `Pi Pocket stopped the run of linked session ${each.address}: no progress for ${span(quiet)}, waiting on ${each.waiting}.`,
                             );
                             continue;
                         }
@@ -535,7 +584,8 @@ function stallWatchFor(
                         context,
                     );
 
-                    if (mayAct()) {
+                    // A lead past a spend limit is not woken: a request there would only spend more.
+                    if (mayAct() && host.heldBack?.(runtime.conversationId) === undefined) {
                         await conversation?.submit(
                             {
                                 type: "input",
@@ -759,10 +809,16 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             "Linked sessions: the default for work you hand off (builds, fixes, research, parallel parts). " +
             "start: a title and a first message that holds all it needs. " +
             "list: the sessions you can reach, by address. " +
-            "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself.",
+            "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself. " +
+            "stop: stop a session you started (to, reason): its run, the messages agents queued there, and its background jobs unless keepJobs; no report follows.",
         parameters: obj(
             {
-                action: union([literal("start"), literal("list"), literal("send")]),
+                action: union([
+                    literal("start"),
+                    literal("list"),
+                    literal("send"),
+                    literal("stop"),
+                ]),
                 title: opt(str({ description: "start: the new session's title" })),
                 message: opt(str({ description: "start, send: the task or the message" })),
                 model: opt(
@@ -777,7 +833,11 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         { description: "start: a thinking level; leave out for this one's" },
                     ),
                 ),
-                to: opt(str({ description: "send: an address from list or from a message" })),
+                to: opt(str({ description: "send, stop: an address from list or from a message" })),
+                reason: opt(str({ description: "stop: why, in a few words" })),
+                keepJobs: opt(
+                    bool({ description: "stop: true keeps its background jobs running" }),
+                ),
                 steer: opt(
                     bool({
                         description:
@@ -794,13 +854,62 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
             if (args.action === "list") {
                 const found = await linked.list(api.conversationId);
+                const now = Date.now();
                 const line = (each: (typeof found)[number]) =>
                     each.title === undefined
                         ? `${each.address} · not everyone here may see its details`
-                        : `${each.address} · ${text.quoted(each.title)} · ${each.busy ? "working" : "idle"}${each.archived ? " · archived" : ""} · ${text.quoted(each.cwd ?? "")}`;
+                        : [
+                              each.address,
+                              text.quoted(each.title),
+                              stateOf(each, now),
+                              ...(each.queued === undefined
+                                  ? []
+                                  : [`${plural(each.queued, "message waits", "messages wait")}`]),
+                              ...(each.jobs === undefined
+                                  ? []
+                                  : [
+                                        `${plural(each.jobs, "background job runs", "background jobs run")}`,
+                                    ]),
+                              ...(each.archived ? ["archived"] : []),
+                              text.quoted(each.cwd ?? ""),
+                          ].join(" · ");
 
                 return reply(
                     found.length === 0 ? "No linked sessions yet." : found.map(line).join("\n"),
+                );
+            }
+
+            if (args.action === "stop") {
+                if (args.to === undefined) {
+                    throw new Error("stop needs an address, from list or from a message.");
+                }
+
+                const {
+                    busy,
+                    withdrawn = 0,
+                    jobs = [],
+                } = await linked.stop(
+                    api.conversationId,
+                    { to: args.to, reason: args.reason, keepJobs: args.keepJobs },
+                    key,
+                );
+
+                return reply(
+                    [
+                        busy ? `Stopped ${args.to}.` : `${args.to} was idle: no run to stop.`,
+                        ...(withdrawn === 0
+                            ? []
+                            : [
+                                  `Withdrew ${plural(withdrawn, "queued message", "queued messages")} that agents sent.`,
+                              ]),
+                        ...(jobs.length === 0
+                            ? []
+                            : [
+                                  `Stopped ${plural(jobs.length, "background job", "background jobs")} (${jobs.map((job) => job.id).join(", ")}).`,
+                              ]),
+                        ...(args.keepJobs === true ? ["Its background jobs keep running."] : []),
+                        "No report comes for this stop.",
+                    ].join(" "),
                 );
             }
 
@@ -859,17 +968,15 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("send needs an address, from list or from a message.");
             }
 
-            // A server older than this module says nothing of whether the answer comes back.
-            let answers: boolean | undefined;
+            // A server older than this module says nothing of whether the answer comes back, or of its queue.
+            let taken: { answers?: boolean; busy?: boolean; queued?: number } | undefined;
 
             try {
-                answers = (
-                    (await linked.send(
-                        api.conversationId,
-                        { to: args.to, message: args.message, steer: args.steer },
-                        key,
-                    )) as { answers: boolean } | undefined
-                )?.answers;
+                taken = await linked.send(
+                    api.conversationId,
+                    { to: args.to, message: args.message, steer: args.steer },
+                    key,
+                );
             } catch (error) {
                 // A message too long names no session: Pi can send a shorter one.
                 if ((error as { status?: unknown } | null)?.status === 413) {
@@ -882,14 +989,23 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            const answers = taken?.answers;
+
             if (answers !== false) {
                 await watching(api, api.conversationId, args.to, context);
             }
 
+            const where =
+                taken?.busy === undefined
+                    ? ""
+                    : taken.busy
+                      ? ` It works now: your message is number ${String((taken.queued ?? 0) + 1)} in its queue and lands ${args.steer === false ? "when its run ends" : "after its current tool call"}.`
+                      : " It was idle: your message started it.";
+
             return reply(
                 answers === false
-                    ? `Message taken by ${args.to}. It did not start from you, so its answer comes only if it sends one: the message asks it to, when you asked for one. Do not poll.`
-                    : `Message taken by ${args.to}. Its answer comes by itself when its run ends: do not poll.`,
+                    ? `Message taken by ${args.to}.${where} It did not start from you, so its answer comes only if it sends one: the message asks it to, when you asked for one. Do not poll.`
+                    : `Message taken by ${args.to}.${where} Its answer comes by itself when its run ends: do not poll.`,
             );
         },
     });

@@ -224,7 +224,12 @@ export const LinkedSessionCallsDoc = defineDoc<{
              * `stopping`: the stop has not finished. A reports switch names its own session in `conversationId`.
              */
             result?:
-                | { busy: boolean; stopping?: boolean }
+                | {
+                      busy: boolean;
+                      stopping?: boolean;
+                      withdrawn?: number;
+                      jobs?: { id: string; command: string }[];
+                  }
                 | { archived: boolean; repeating: number }
                 | { take: boolean };
         }
@@ -911,10 +916,24 @@ export const ShellRequestsDoc = defineDoc<{ items: Record<string, number> }>({
 });
 
 /**
- * Why a session's last run failed, in the same short line the session list shows. A later run clears it when that run
- * starts, so a process that starts again still knows a run that gave up. A stop is not a failure and writes nothing.
+ * Why a session's run was stopped, when Pi Pocket stopped it for a known cause: a person's Stop, its lead, a spend
+ * limit, an Interrupt, lost access, or the stall watch. Recorded before the stop.
  */
-export const RunFailureDoc = defineDoc<{ text?: string }>({
+export type RunStop = {
+    by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+    /** The person who stopped or interrupted it, whom its lead worked for, or who lost access. */
+    who?: string;
+    /** The lead's reason, the limit, or how long it made no progress. */
+    note?: string;
+    at: number;
+};
+
+/**
+ * Why a session's last run failed, in the same short line the session list shows, or why it was stopped (`stop`,
+ * since 0.33.0). A later run clears both when that run starts, so a process that starts again still knows a run that
+ * gave up or was stopped. A stop is not a failure.
+ */
+export const RunFailureDoc = defineDoc<{ text?: string; stop?: RunStop }>({
     kind: "pocket.run-failure",
     version: 1,
     ...rebased,

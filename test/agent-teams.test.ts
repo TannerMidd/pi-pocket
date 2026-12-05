@@ -25,6 +25,15 @@ before(async () => {
 
         requests.push(JSON.stringify(request));
 
+        // A team call with the arguments the message gives, for the tool's own words.
+        const call = /TEAM_CALL (\{.*\})/.exec(text);
+
+        if (role === "user" && call !== null) {
+            return fauxAssistantMessage([fauxToolCall("team", JSON.parse(call[1]!))], {
+                stopReason: "toolUse",
+            });
+        }
+
         if (role === "user" && text.includes("START_A_TEAM")) {
             return fauxAssistantMessage(
                 [fauxToolCall("team", { action: "start", message: "Count the files." })],
@@ -75,6 +84,37 @@ test("the team tool and the linked message tell Pi that the answer comes by itse
     assert.match(target, /do not send routine progress/);
     assert.match(target, /your final answer reaches it by itself when your run ends/i);
     assert.match(target, /do not send it again or acknowledge/);
+});
+
+test("team send says the worker was idle, list says how it is, and team stop says what it stopped", async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "START_A_TEAM");
+    const started = app.sessions().find((session) => session.linkedFrom?.id === Number(id))!;
+
+    await until(() => !app.isBusy(started.id as never), "its first answer");
+    const to = (await app.linkedSessions.list(id))[0]!.address;
+
+    // What came after the call, its result among them: a report may land in between.
+    const call = async (args: object) => {
+        const before = (await modelTexts(app, id)).length;
+
+        await say(app, id, `TEAM_CALL ${JSON.stringify(args)}`);
+        await until(() => !app.isBusy(id), "the call");
+
+        return (await modelTexts(app, id)).slice(before).join("\n");
+    };
+
+    assert.match(await call({ action: "list" }), new RegExp(`${to} · .* · idle · `));
+    assert.match(
+        await call({ action: "send", to, message: "More, please." }),
+        /It was idle: your message started it\./,
+    );
+    await until(() => !app.isBusy(started.id as never), "its second answer");
+    assert.match(
+        await call({ action: "stop", to, reason: "done" }),
+        new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
+    );
 });
 
 test("agents write to each other in their person's language, ASD-STE100 in English: team messages, replies, and subagent tasks (#239)", async () => {

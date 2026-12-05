@@ -397,7 +397,8 @@ export class Spend {
             this.#stopping.add(id);
             app.notice("warning", `Pi stopped: ${why}.`, id);
             void app
-                .conversation(id)
+                .noteStop(id, { by: "spend", note: why })
+                .then(() => app.conversation(id))
                 .then((conversation) => conversation.abort(context))
                 .catch((error: unknown) => {
                     // The next count tries again.
