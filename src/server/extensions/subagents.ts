@@ -2076,7 +2076,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 const targetKey = `subagent.stop.target.${api.callId}`;
-                let target = await api.memo<{ run: string | null; queued: boolean }>(
+                let target = await api.memo<{ run: string | null; queued: number[] }>(
                     targetKey,
                     context,
                 );
@@ -2089,17 +2089,28 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                         targetKey,
                         {
                             run: subagentRunKey(live?.run),
-                            queued: (inbox?.items ?? []).some((item) => item.mode !== "write"),
+                            queued: (inbox?.items ?? [])
+                                .filter((item) => item.mode !== "write")
+                                .map((item) => Number(item.id)),
                         },
                         context,
                     );
                 }
 
                 const currentLive = await api.snapshot(LiveDoc, agent!.conversationId, context);
+                const currentInbox = await api.snapshot(InboxDoc, agent!.conversationId, context);
                 const currentRun = subagentRunKey(currentLive?.run);
+                const targetQueued = new Set(target.queued);
+                const queuedStarted = (currentLive?.run?.inputs ?? []).some((item) =>
+                    targetQueued.has(Number(item)),
+                );
+                const queuedStillWaiting = (currentInbox?.items ?? []).some(
+                    (item) => item.mode !== "write" && targetQueued.has(Number(item.id)),
+                );
                 const shouldAbort =
                     (target.run !== null && currentRun === target.run) ||
-                    (target.run === null && currentRun === null && target.queued);
+                    queuedStarted ||
+                    (currentRun === null && queuedStillWaiting);
 
                 if (shouldAbort) {
                     // Its report says the parent stopped it, not a person.
