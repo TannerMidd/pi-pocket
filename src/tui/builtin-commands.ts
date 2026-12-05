@@ -7,6 +7,7 @@ import type { SendMode } from "./composer.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
 import type { ModelSummary } from "./live.ts";
 import { copyToClipboard } from "./rex-bridge.ts";
+import type { ScopeResult } from "./scope.ts";
 import { fullEntryIdsToFetch } from "./session-controller.ts";
 import { type Approval, type Row, rowCopyText, type SessionView } from "./state.ts";
 
@@ -105,23 +106,17 @@ const SEND_MODE_ARGS: Record<string, SendMode> = {
     interrupt: "interrupt",
 };
 
-async function scopedCommand(
+async function flashCommandResult(
     host: BuiltinCommandHost,
-    work: (signal: AbortSignal) => Promise<unknown>,
+    name: string,
+    pending: Promise<ScopeResult<unknown> | undefined>,
     okMessage: string,
 ): Promise<void> {
-    const scope = host.live.scope;
-    const res = await scope.run(work(scope.signal));
+    const res = await pending;
 
-    if (res === undefined) {
-        return;
+    if (res !== undefined) {
+        host.flash(res.ok ? okMessage : `/${name}: ${(res.error as Error).message}`);
     }
-
-    if (!res.ok) {
-        throw res.error;
-    }
-
-    host.flash(okMessage);
 }
 
 const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
@@ -160,22 +155,31 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
             return;
         }
 
-        await scopedCommand(
+        await flashCommandResult(
             host,
-            (signal) => host.live.client.configure(session, { thinkingLevel: level }, signal),
+            "thinking",
+            host.live.scope.call((signal) =>
+                host.live.client.configure(session, { thinkingLevel: level }, signal),
+            ),
             `Thinking: ${level}`,
         );
     },
     compact: (host, session, arg) =>
-        scopedCommand(
+        flashCommandResult(
             host,
-            (signal) => host.live.client.compact(session, arg || undefined, signal),
+            "compact",
+            host.live.scope.call((signal) =>
+                host.live.client.compact(session, arg || undefined, signal),
+            ),
             "Compacting context…",
         ),
     reset: (host, session, arg) =>
-        scopedCommand(
+        flashCommandResult(
             host,
-            (signal) => host.live.client.reset(session, arg || undefined, signal),
+            "reset",
+            host.live.scope.call((signal) =>
+                host.live.client.reset(session, arg || undefined, signal),
+            ),
             "Started a new context.",
         ),
     new: async (host, _session, arg) => {
@@ -206,9 +210,12 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
                 `Folder: ${tilde(view?.agent?.cwd ?? view?.cwd ?? "", host.live.state.server?.home)}`,
             );
         } else {
-            await scopedCommand(
+            await flashCommandResult(
                 host,
-                (signal) => host.live.client.configure(session, { cwd: arg }, signal),
+                "cwd",
+                host.live.scope.call((signal) =>
+                    host.live.client.configure(session, { cwd: arg }, signal),
+                ),
                 `Changed folder to ${arg}`,
             );
         }
@@ -216,9 +223,10 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
     plan: (host, session) => {
         const next = !(host.live.state.view?.plan.on ?? false);
 
-        return scopedCommand(
+        return flashCommandResult(
             host,
-            (signal) => host.live.client.setPlan(session, next, signal),
+            "plan",
+            host.live.scope.call((signal) => host.live.client.setPlan(session, next, signal)),
             next ? "Plan mode is on." : "Plan mode is off.",
         );
     },
@@ -230,9 +238,12 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
                 inst ? `Instructions: ${inst.slice(0, 80)}` : "No session instructions set.",
             );
         } else {
-            await scopedCommand(
+            await flashCommandResult(
                 host,
-                (signal) => host.live.client.setInstructions(session, arg, signal),
+                "instructions",
+                host.live.scope.call((signal) =>
+                    host.live.client.setInstructions(session, arg, signal),
+                ),
                 "Updated session instructions.",
             );
         }
@@ -241,9 +252,10 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
         if (arg === "") {
             host.flash("Usage: /until <command>");
         } else {
-            await scopedCommand(
+            await flashCommandResult(
                 host,
-                (signal) => host.live.client.setGoal(session, arg, signal),
+                "until",
+                host.live.scope.call((signal) => host.live.client.setGoal(session, arg, signal)),
                 `Goal set: ${arg}`,
             );
         }
@@ -348,14 +360,12 @@ export async function runBuiltinSlashCommand(
         return;
     }
 
-    const scope = host.live.scope;
-
-    try {
+    const res = await host.live.scope.call(async () => {
         await handler(host, session, arg);
-    } catch (error) {
-        if (scope.alive) {
-            host.flash(`/${command.name}: ${(error as Error).message}`);
-        }
+    });
+
+    if (res !== undefined && !res.ok) {
+        host.flash(`/${command.name}: ${(res.error as Error).message}`);
     }
 }
 
@@ -380,25 +390,23 @@ function truncationWarning(row: Row): string | undefined {
 }
 
 /**
- * Copy `row` to the clipboard, fetching its full entry from the server first when clipped/partial (finding 25),
- * guarding against late overwrites and cross-session row-key collisions (finding 51), and clearly warning when
- * copied content remains truncated.
+ * Copy `row` to the clipboard, fetching its full entry from the server first when clipped/partial,
+ * cancelling any older copy via a child scope, and warning when copied content remains truncated.
  */
 export async function copyRowWithFetch(host: ScreenActionsHost, row: Row): Promise<void> {
-    const scope = host.live.scope;
-    const gen = host.nextCopyGeneration();
+    const copyScope = host.beginCopyScope();
     let target = row;
     let fetchError: string | undefined;
 
     if (fullEntryIdsToFetch(row).length > 0) {
         host.flash("Fetching full entry for copy…");
-        const res = await host.sessions.fetchFullIfNeeded(row);
+        const res = await copyScope.call(() => host.sessions.fetchFullIfNeeded(row, copyScope));
 
-        if (!scope.alive || !host.isCopyGenerationCurrent(gen)) {
+        if (res === undefined || !res.ok) {
             return;
         }
 
-        fetchError = res.error;
+        fetchError = res.value.error;
         const refreshed = host.getTranscriptRows().find((candidate) => candidate.key === row.key);
 
         if (refreshed !== undefined) {
@@ -409,20 +417,18 @@ export async function copyRowWithFetch(host: ScreenActionsHost, row: Row): Promi
     const text = rowCopyText(target);
 
     if (text === "") {
-        if (scope.alive && host.isCopyGenerationCurrent(gen)) {
-            host.flash("Nothing to copy.");
-        }
+        host.flash("Nothing to copy.");
 
         return;
     }
 
-    const copyResult = await scope.run(
+    const copyResult = await copyScope.call(() =>
         Promise.resolve(
             host.copyToClipboard !== undefined ? host.copyToClipboard(text) : copyToClipboard(text),
         ),
     );
 
-    if (copyResult === undefined || !copyResult.ok || !host.isCopyGenerationCurrent(gen)) {
+    if (copyResult === undefined || !copyResult.ok) {
         return;
     }
 

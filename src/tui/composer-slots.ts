@@ -51,7 +51,6 @@ export interface DraftSlotHandle {
     readonly sending: boolean;
     readonly revision: number;
     readonly sendMode: SendMode;
-    readonly sendModeRevision: number;
     readonly attachments: readonly UploadedAttachment[];
     readonly pendingUploads: readonly PendingUpload[];
 }
@@ -64,7 +63,6 @@ export interface SessionDraftSlot {
     attachments: UploadedAttachment[];
     pendingUploads: PendingUpload[];
     sendMode: SendMode;
-    sendModeRevision: number;
     sending: boolean;
     revision: number;
     seededHistory: boolean;

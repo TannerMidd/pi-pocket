@@ -2,7 +2,27 @@
  * Shared types and pure state helpers for `Live` (`ModelSummary`, `SessionSummary`, `LiveState`, `newestFirst`,
  * `isSessionUnread`, and running-shell reconciliation).
  */
+import type { Scope, ScopeResult } from "./scope.ts";
 import type { SessionView } from "./state.ts";
+
+export interface LiveRequestHandlers<T, A = void> {
+    /** Request lifetime scope (defaults to `authScope`; use a child scope for abortable uploads). */
+    scope?: Scope;
+    /** Durable client-state update run only while the request scope stays alive. */
+    apply?: (result: ScopeResult<T>) => A;
+    /** Screen feedback (flash, focus, scroll) run only while the session scope active at call time stays alive. */
+    feedback?: (result: ScopeResult<T>, applied: A) => void;
+    /** Render or cleanup hook run after `apply`/`feedback` while the request scope stays alive. */
+    finally?: () => void;
+}
+
+export interface HelloPayload {
+    user?: LiveState["me"];
+    users?: { id: string; name: string; role: string }[];
+    models?: ModelSummary[];
+    server?: ServerInfo;
+    folderFavorites?: string[];
+}
 
 /** One model returned in `hello.models`. */
 export interface ModelSummary {
@@ -108,10 +128,8 @@ export interface LiveState {
     /** The session asked for, and its view once it came. */
     session: number | undefined;
     view: SessionView | undefined;
-    /** The authenticated person ID (`me.id`) that `view` belongs to (finding 37). */
+    /** The authenticated person ID (`me.id`) that `view` belongs to. */
     viewPersonId: string | undefined;
-    /** Incremented on every identity loss, credential reload, or switch to another person (finding 37). */
-    authGeneration: number;
     /** Live presence (who is here and typing) for the open session. */
     presence: PresencePerson[];
     /** Running `!`/`!!` shell tasks tracked per session (finding 26). */
@@ -144,7 +162,6 @@ export function createInitialLiveState(now: number): LiveState {
         session: undefined,
         view: undefined,
         viewPersonId: undefined,
-        authGeneration: 0,
         presence: [],
         runningShells: [],
         seenAt: new Map(),
@@ -185,8 +202,52 @@ export interface CompletedShellInfo {
     code?: number;
 }
 
+/** Apply non-identity metadata from a `hello` payload into `state`, returning any new server clock offset. */
+export function applyHelloMetadata(
+    state: LiveState,
+    hello: HelloPayload,
+    localNow: number,
+    hasServerClock: boolean,
+): { clockOffset?: number; hasServerClock: boolean } {
+    state.users = Array.isArray(hello.users) ? hello.users : state.users;
+    state.models = Array.isArray(hello.models) ? hello.models : state.models;
+    state.folderFavorites = Array.isArray(hello.folderFavorites)
+        ? hello.folderFavorites
+        : state.folderFavorites;
+
+    if (hello.server !== undefined) {
+        state.server = hello.server;
+
+        if (typeof hello.server.now === "number") {
+            if (!hasServerClock) {
+                state.sinceServer = hello.server.now;
+            }
+
+            return { clockOffset: hello.server.now - localNow, hasServerClock: true };
+        }
+    }
+
+    return { hasServerClock };
+}
+
+/** Record completed shell entries from `source` into `completedByTask`. */
+export function indexCompletedShells(
+    source: Iterable<SessionView["entries"] extends Map<number, infer E> ? E : never>,
+    completedByTask: Map<number, CompletedShellInfo>,
+): void {
+    for (const entry of source) {
+        if (entry.kind === "shell" && entry.taskId !== undefined) {
+            completedByTask.set(entry.taskId, {
+                command: entry.command,
+                status: entry.status,
+                ...(entry.code === undefined ? {} : { code: entry.code }),
+            });
+        }
+    }
+}
+
 /**
- * Reconcile tracked running shell tasks against an incrementally maintained completion index (findings 20, 52 & 56),
+ * Reconcile tracked running shell tasks against an incrementally maintained completion index,
  * avoiding full-history entry scans on unrelated live deltas.
  */
 export function reconcileRunningShells(

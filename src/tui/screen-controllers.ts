@@ -13,6 +13,7 @@ import { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
 import { type CopyResult, type ScreenMode } from "./rex-bridge.ts";
 import { sanitizeLine } from "./sanitize.ts";
+import type { Scope } from "./scope.ts";
 import { SessionController } from "./session-controller.ts";
 import type { PagingScrollView, ScrollAnchor, TranscriptView } from "./transcript.ts";
 import type { WaitingCard } from "./waiting-card.ts";
@@ -28,8 +29,7 @@ export interface ScreenControllerDeps {
     readonly localCwd: string;
     readonly keyOverrides?: KeyOverrides;
     performCopy(text: string): Promise<CopyResult>;
-    nextCopyGeneration(): number;
-    isCopyGenerationCurrent(gen: number): boolean;
+    beginCopyScope(): Scope;
     getMode(): ScreenMode;
     getHelpContext(): KeyContext;
     getFocusGeneration(): number;
@@ -179,8 +179,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         showPicker: () => deps.showPicker(),
         flash,
         requestRender,
-        nextCopyGeneration: () => deps.nextCopyGeneration(),
-        isCopyGenerationCurrent: (gen) => deps.isCopyGenerationCurrent(gen),
+        beginCopyScope: () => deps.beginCopyScope(),
         copyToClipboard: (text) => deps.performCopy(text),
     });
 

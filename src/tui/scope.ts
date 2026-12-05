@@ -1,8 +1,8 @@
 /**
  * Cancellation and lifetime scope for async work in pocket-tui.
- * Each scope owns an `AbortController` and optionally inherits from a parent scope (e.g. open session -> auth
- * generation -> overlay). Closing a scope aborts its signal, closes its children, runs cleanup callbacks once,
- * and turns every `run()` continuation into a no-op.
+ * Each scope owns an `AbortController` and optionally inherits from a parent scope (e.g. auth scope -> session
+ * scope -> overlay/copy scope). Closing a scope aborts its signal, closes its children, runs cleanup callbacks once,
+ * and turns every `call()` continuation into a no-op.
  */
 export type ScopeResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
@@ -87,12 +87,16 @@ export class Scope {
     }
 
     /**
-     * Single continuation gate: awaits `promise` and returns its outcome ONLY while this scope stays alive.
-     * Returns `undefined` when the scope closed before or as the promise settled (swallowing stale errors).
+     * Single entry point for gated async work: invokes `work` with this scope's `AbortSignal` and returns its outcome
+     * ONLY while this scope stays alive. Returns `undefined` if already closed or closed before `work` settles.
      */
-    async run<T>(promise: Promise<T>): Promise<ScopeResult<T> | undefined> {
+    async call<T>(work: (signal: AbortSignal) => Promise<T>): Promise<ScopeResult<T> | undefined> {
+        if (this.#closed) {
+            return undefined;
+        }
+
         try {
-            const value = await promise;
+            const value = await work(this.#abort.signal);
 
             return this.#closed ? undefined : { ok: true, value };
         } catch (error) {

@@ -198,7 +198,7 @@ export class DetailOverlay implements Component, Focusable {
         this.#fetchError = undefined;
         this.#onRender();
 
-        const res = await this.#scope.run(this.#fetchFull(row));
+        const res = await this.#scope.call(() => this.#fetchFull(row));
 
         if (res === undefined) {
             return;

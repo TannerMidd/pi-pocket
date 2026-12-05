@@ -121,7 +121,6 @@ export class Composer {
             attachments: [],
             pendingUploads: [],
             sendMode: "steer",
-            sendModeRevision: 0,
             sending: false,
             revision: 0,
             seededHistory: false,
@@ -345,7 +344,6 @@ export class Composer {
         }
 
         slot.sendMode = mode;
-        slot.sendModeRevision++;
         this.#refreshIfActive(slot);
 
         return mode;

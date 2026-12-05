@@ -281,6 +281,8 @@ Pane titles continue to flow through `pocket-tui`'s existing OSC 2 title sequenc
 - Draws with `@earendil-works/pi-tui` on the alternate screen, keeping the terminal's own background so text remains readable on both dark and light themes.
 - Source files live in `src/tui/` (see [map.md](map.md#processes)).
 
+Every asynchronous call and reset follows one lifetime rule (`src/tui/scope.ts`, `src/tui/live.ts`): state that belongs to a signed-in person lives under `live.authScope`, and screen effects (flashes, focus, overlays, paging, caches) live under its child `live.scope` for the open session. Every async request starts through `scope.call((signal) => ...)` or `live.request(work, { apply, feedback })`, and every reset registers on `scope.onClose(...)`; no continuation runs after its scope closes.
+
 ## What it does not do yet
 
 - Inline rendering of images, artifacts, designs, `ui` surfaces, and the built-in browser panel (shows clickable OSC 8 links to the web app instead).

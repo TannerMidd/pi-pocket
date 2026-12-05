@@ -26,7 +26,7 @@ import {
 } from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import type { Scope } from "./scope.ts";
+import type { Scope, ScopeResult } from "./scope.ts";
 import { readLocalFileBounded } from "./session-controller.ts";
 import type { Row, SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
@@ -182,13 +182,9 @@ export class OverlayLaunchers {
     }
 
     async createSession(cwd: string, worktree: boolean): Promise<void> {
-        const scope = this.#host.live.scope;
-        const res = await scope.run(
-            this.#host.live.client.createSession(
-                { cwd, ...(worktree ? { worktree: true } : {}) },
-                scope.signal,
-            ),
-        );
+        const { live } = this.#host;
+        const opts = { cwd, ...(worktree ? { worktree: true } : {}) };
+        const res = await live.scope.call((s) => live.client.createSession(opts, s));
 
         if (res === undefined) {
             return;
@@ -222,13 +218,12 @@ export class OverlayLaunchers {
         );
     }
 
-    async #scopedFlash<T>(
-        work: (signal: AbortSignal) => Promise<T>,
+    async #flash<T>(
+        pending: Promise<ScopeResult<T> | undefined>,
         okMessage: string | ((value: T) => string),
         errPrefix = "",
     ): Promise<void> {
-        const scope = this.#host.live.scope;
-        const res = await scope.run(work(scope.signal));
+        const res = await pending;
 
         if (res === undefined) {
             return;
@@ -244,9 +239,11 @@ export class OverlayLaunchers {
         this.#render();
     }
 
-    async renameSession(id: number, title: string): Promise<void> {
-        await this.#scopedFlash(
-            (signal) => this.#host.live.client.updateSession(id, { title }, signal),
+    renameSession(id: number, title: string): Promise<void> {
+        const { live } = this.#host;
+
+        return this.#flash(
+            live.scope.call((s) => live.client.updateSession(id, { title }, s)),
             `Renamed #${id}.`,
             "Could not rename: ",
         );
@@ -273,9 +270,11 @@ export class OverlayLaunchers {
         );
     }
 
-    async #setArchived(id: number, archived: boolean): Promise<void> {
-        await this.#scopedFlash(
-            (signal) => this.#host.live.client.updateSession(id, { archived }, signal),
+    #setArchived(id: number, archived: boolean): Promise<void> {
+        const { live } = this.#host;
+
+        return this.#flash(
+            live.scope.call((s) => live.client.updateSession(id, { archived }, s)),
             archived ? `Archived #${id}.` : `Restored #${id}.`,
             "Could not update session: ",
         );
@@ -308,18 +307,15 @@ export class OverlayLaunchers {
         );
     }
 
-    async applyModel(session: number, model: ModelSummary, thinkingLevel?: string): Promise<void> {
-        await this.#scopedFlash(
-            (signal) =>
-                // Finding 31: omit thinkingLevel unless explicitly changed so the server preserves its remembered level.
-                this.#host.live.client.configure(
-                    session,
-                    {
-                        model: { provider: model.provider, modelId: model.id },
-                        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-                    },
-                    signal,
-                ),
+    applyModel(session: number, model: ModelSummary, thinkingLevel?: string): Promise<void> {
+        const { live } = this.#host;
+        const patch = {
+            model: { provider: model.provider, modelId: model.id },
+            ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        };
+
+        return this.#flash(
+            live.scope.call((s) => live.client.configure(session, patch, s)),
             thinkingLevel === undefined
                 ? `Model: ${shortModelName(model.name)}`
                 : `Model: ${shortModelName(model.name)} (thinking: ${thinkingLevel})`,
@@ -328,14 +324,15 @@ export class OverlayLaunchers {
     }
 
     openQueueOverlay(): void {
-        const session = this.#host.live.state.session;
+        const { live } = this.#host;
+        const session = live.state.session;
 
         if (session === undefined) {
             return;
         }
 
         const getEntries = (): QueueEntry[] => {
-            const view = this.#host.live.state.view;
+            const view = live.state.view;
 
             return view === undefined
                 ? []
@@ -351,35 +348,41 @@ export class OverlayLaunchers {
                     onEditQueued: (item) => {
                         this.#close();
                         void this.#editPending(session, "queued", (s) =>
-                            this.#host.live.client.editQueued(session, item.id, s),
+                            live.client.editQueued(session, item.id, s),
                         );
                     },
                     onWithdrawQueued: (item) =>
-                        void this.#scopedFlash(
-                            (s) => this.#host.live.client.withdrawQueued(session, item.id, s),
+                        void this.#flash(
+                            live.scope.call((s) => live.client.withdrawQueued(session, item.id, s)),
                             "Withdrawn from queue.",
                         ),
                     onMoveQueued: (item, nextMode) =>
-                        void this.#scopedFlash(
-                            (s) => this.#host.live.client.moveQueued(session, item.id, nextMode, s),
+                        void this.#flash(
+                            live.scope.call((s) =>
+                                live.client.moveQueued(session, item.id, nextMode, s),
+                            ),
                             `Moved to ${nextMode === "steer" ? "steer" : "follow-up"}.`,
                         ),
                     onEditHeld: (item) => {
                         this.#close();
                         void this.#editPending(session, "held", (s) =>
-                            this.#host.live.client.heldAction(session, "edit", item.key, s),
+                            live.client.heldAction(session, "edit", item.key, s),
                         );
                     },
                     onDropHeld: (item) =>
-                        void this.#scopedFlash(
-                            (s) => this.#host.live.client.heldAction(session, "drop", item.key, s),
+                        void this.#flash(
+                            live.scope.call((s) =>
+                                live.client.heldAction(session, "drop", item.key, s),
+                            ),
                             "Dropped held message.",
                         ),
                     onSendAllHeld: () => {
                         this.#close();
-                        void this.#scopedFlash(
-                            (s) => this.#host.live.client.heldAction(session, "send", undefined, s),
-                            (res) => `Sent ${res.sent ?? 0} held message(s).`,
+                        void this.#flash(
+                            live.scope.call((s) =>
+                                live.client.heldAction(session, "send", undefined, s),
+                            ),
+                            (v) => `Sent ${v.sent ?? 0} held message(s).`,
                         );
                     },
                     onClose: this.#close,
@@ -401,42 +404,38 @@ export class OverlayLaunchers {
             signal: AbortSignal,
         ) => Promise<{ text?: string; attachments?: readonly UploadedAttachment[] }>,
     ): Promise<void> {
-        const authScope = this.#host.live.authScope;
-        const uiScope = this.#host.live.scope;
-        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+        const { live, composer } = this.#host;
+        const slot = composer.slotFor(this.#host.draftKey(session));
         const revision = slot.revision;
-        const res = await authScope.run(fetch(authScope.signal));
 
-        if (res === undefined) {
-            return;
-        }
+        await live.request(fetch, {
+            apply: (res) =>
+                res.ok
+                    ? composer.applyQueuedEdit(
+                          slot,
+                          { text: res.value.text ?? "", attachments: res.value.attachments ?? [] },
+                          revision,
+                      )
+                    : undefined,
+            feedback: (res, outcome) => {
+                if (!res.ok) {
+                    this.#host.flash((res.error as Error).message);
+                    this.#render();
 
-        if (!res.ok) {
-            if (uiScope.alive) {
-                this.#host.flash((res.error as Error).message);
-                this.#host.requestRender();
-            }
+                    return;
+                }
 
-            return;
-        }
-
-        const outcome = this.#host.composer.applyQueuedEdit(
-            slot,
-            { text: res.value.text ?? "", attachments: res.value.attachments ?? [] },
-            revision,
-        );
-
-        if (uiScope.alive) {
-            this.#host.focusComposer();
-            this.#host.flash(
-                outcome === "stashed-previous"
-                    ? `Loaded ${label} message; previous draft saved aside (/restore-draft).`
-                    : outcome === "stashed-incoming"
-                      ? `Kept your newer typing; ${label} message saved aside (/restore-draft).`
-                      : `Moved ${label} message into composer.`,
-            );
-            this.#render();
-        }
+                this.#host.focusComposer();
+                this.#host.flash(
+                    outcome === "stashed-previous"
+                        ? `Loaded ${label} message; previous draft saved aside (/restore-draft).`
+                        : outcome === "stashed-incoming"
+                          ? `Kept your newer typing; ${label} message saved aside (/restore-draft).`
+                          : `Moved ${label} message into composer.`,
+                );
+                this.#render();
+            },
+        });
     }
 
     openAttachPrompt(initialValue?: string): void {
@@ -467,21 +466,20 @@ export class OverlayLaunchers {
     }
 
     async attachLocalFile(fullPath: string, maxBytes?: number): Promise<void> {
-        const session = this.#host.live.state.session;
+        const { live, composer } = this.#host;
+        const session = live.state.session;
 
         if (session === undefined) {
             return;
         }
 
-        const authScope = this.#host.live.authScope;
-        const uiScope = this.#host.live.scope;
-        const uploadScope = authScope.child();
-        const slot = this.#host.composer.slotFor(this.#host.draftKey(session));
+        const uploadScope = live.authScope.child();
+        const slot = composer.slotFor(this.#host.draftKey(session));
         const draftId = slot.draftId;
         const name = basename(fullPath) || "attachment";
         const uploadId = randomUUID();
 
-        this.#host.composer.addPendingUploadToDraft(slot, draftId, {
+        composer.addPendingUploadToDraft(slot, draftId, {
             id: uploadId,
             name,
             resolvedPath: fullPath,
@@ -490,41 +488,43 @@ export class OverlayLaunchers {
         this.#host.flash(`Uploading ${fullPath}…`);
         this.#render();
 
-        const res = await uploadScope.run(
-            readLocalFileBounded(fullPath, {
-                ...(maxBytes === undefined ? {} : { maxBytes }),
-                signal: uploadScope.signal,
-            }).then((bytes) =>
-                this.#host.live.client.uploadFile(
-                    session,
-                    name,
-                    bytes,
-                    "application/octet-stream",
-                    uploadScope.signal,
+        await live.request(
+            (signal) =>
+                readLocalFileBounded(fullPath, {
+                    ...(maxBytes === undefined ? {} : { maxBytes }),
+                    signal,
+                }).then((bytes) =>
+                    live.client.uploadFile(
+                        session,
+                        name,
+                        bytes,
+                        "application/octet-stream",
+                        signal,
+                    ),
                 ),
-            ),
+            {
+                scope: uploadScope,
+                apply: (res) => {
+                    composer.removePendingUploadFromSlot(slot, uploadId);
+
+                    return res.ok
+                        ? composer.addAttachmentToDraft(slot, draftId, res.value)
+                        : undefined;
+                },
+                feedback: (res, placed) => {
+                    if (!res.ok) {
+                        if (slot.draftId === draftId) {
+                            this.#host.flash(
+                                `Could not attach file: ${(res.error as Error).message}`,
+                            );
+                        }
+                    } else if (placed === "active") {
+                        this.#host.flash(`Attached ${res.value.name} (${fullPath}).`);
+                    }
+                },
+                finally: this.#render,
+            },
         );
-
-        if (!authScope.alive) {
-            return;
-        }
-
-        this.#host.composer.removePendingUploadFromSlot(slot, uploadId);
-
-        if (res !== undefined) {
-            if (!res.ok) {
-                if (uiScope.alive && slot.draftId === draftId) {
-                    this.#host.flash(`Could not attach file: ${(res.error as Error).message}`);
-                }
-            } else if (
-                this.#host.composer.addAttachmentToDraft(slot, draftId, res.value) === "active" &&
-                uiScope.alive
-            ) {
-                this.#host.flash(`Attached ${res.value.name} (${fullPath}).`);
-            }
-        }
-
-        this.#render();
     }
 
     openSubagentsOverlay(): void {

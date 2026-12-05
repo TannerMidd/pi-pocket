@@ -58,13 +58,13 @@ export class BackgroundOverlay implements Component, Focusable {
     }
 
     async #refresh(): Promise<void> {
-        const scope = this.#scope;
-
         this.#loading = true;
         this.#error = undefined;
         this.#onRender();
 
-        const res = await scope.run(this.#client.backgroundTasks(this.#session, scope.signal));
+        const res = await this.#scope.call((signal) =>
+            this.#client.backgroundTasks(this.#session, signal),
+        );
 
         if (res === undefined) {
             return;
@@ -107,8 +107,8 @@ export class BackgroundOverlay implements Component, Focusable {
         this.#outputText = "Loading output…";
         this.#onRender();
 
-        const res = await outputScope.run(
-            this.#client.backgroundOutput(this.#session, task.id, 3000, outputScope.signal),
+        const res = await outputScope.call((signal) =>
+            this.#client.backgroundOutput(this.#session, task.id, 3000, signal),
         );
 
         if (res === undefined) {
@@ -128,10 +128,9 @@ export class BackgroundOverlay implements Component, Focusable {
             return;
         }
 
-        const scope = this.#scope;
         const label = sanitizeLine(task.command.replace(/\s+/g, " "));
-        const res = await scope.run(
-            this.#client.stopBackgroundTask(this.#session, task.taskId ?? task.id, scope.signal),
+        const res = await this.#scope.call((signal) =>
+            this.#client.stopBackgroundTask(this.#session, task.taskId ?? task.id, signal),
         );
 
         if (res === undefined) {

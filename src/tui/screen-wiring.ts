@@ -348,17 +348,12 @@ export function syncPickerState(picker: Picker, state: LiveState, serverBase: st
     picker.loaded = state.sessionsLoaded;
 }
 
-/** Clear all person-scoped drafts, overlays, approvals, transcript rows, picker filter, and caches on identity change. */
+/** Clear person-scoped drafts, overlays, picker filter, and focus on auth-scope close. */
 export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | "session"): void {
     refs.overlays.closeAll();
     refs.composer.clearAllSlots();
     refs.composer.setSubmitAllowed(false);
-    refs.card.clearSecrets();
-    refs.card.showAll([]);
-    refs.transcript.resetSessionState();
-    refs.transcript.setParts([], []);
-    refs.sessions.resetIdentityState();
-    // Finding 67: reset picker filter, cursor, and selection on auth change so recovery `r` is never intercepted.
+    // Reset picker filter, cursor, and selection on auth change so recovery `r` is never intercepted.
     refs.picker.resetSelection();
 
     if (mode === "picker") {
@@ -367,8 +362,11 @@ export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | 
         refs.picker.pocketVersion = undefined;
         refs.picker.models = [];
         refs.picker.loaded = false;
-        refs.tui.setFocus(refs.picker);
-    } else {
+
+        if (!refs.live.stopped) {
+            refs.tui.setFocus(refs.picker);
+        }
+    } else if (!refs.live.stopped) {
         refs.tui.setFocus(refs.composer.editor);
     }
 }

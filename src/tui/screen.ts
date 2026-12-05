@@ -25,6 +25,7 @@ import {
     type ScreenMode,
 } from "./rex-bridge.ts";
 import { validateHttpUrl } from "./sanitize.ts";
+import type { Scope } from "./scope.ts";
 import { createScreenControllers } from "./screen-controllers.ts";
 import {
     createScreenCopyHandler,
@@ -109,10 +110,7 @@ export class Screen {
     #cardFor: string | undefined;
     #replacedWaitNotice: string | undefined;
     #focusGeneration = 0;
-    #copyGeneration = 0;
-    #lastPersonId = "";
-    #lastAuthGeneration = 0;
-    #hadAuthenticatedPerson = false;
+    #copyScope: Scope | undefined;
     #pendingAnchor: { anchor: ScrollAnchor; expectedScrollSeq: number } | undefined;
     #spinnerTick = 0;
     #spinnerTimer: TimerHandle | undefined;
@@ -165,11 +163,17 @@ export class Screen {
             // Finding 47: mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
             copyOnSelect: effectiveClipboardPolicy !== "off",
             copySelection: async (text) => {
-                // Finding 51: a newer selection copy supersedes any earlier in-flight full-entry row copy.
-                this.#copyGeneration++;
-                const res = await performCopy(text);
+                // Supersede any earlier in-flight full-entry row copy when mouse selection copies.
+                const copyScope = this.#beginCopyScope();
+                const res = await copyScope.call(() => performCopy(text));
 
-                return res.status === "copied" && !res.truncated ? true : res.message;
+                if (res === undefined || !res.ok) {
+                    return true;
+                }
+
+                return res.value.status === "copied" && !res.value.truncated
+                    ? true
+                    : res.value.message;
             },
             openUrl: (url) => {
                 const valid = validateHttpUrl(url);
@@ -200,8 +204,7 @@ export class Screen {
             localCwd: options.localCwd ?? process.cwd(),
             ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
             performCopy,
-            nextCopyGeneration: () => ++this.#copyGeneration,
-            isCopyGenerationCurrent: (gen) => this.#copyGeneration === gen,
+            beginCopyScope: () => this.#beginCopyScope(),
             getMode: () => this.#mode,
             getHelpContext: () => this.#focusContext(),
             getFocusGeneration: () => this.#focusGeneration,
@@ -272,6 +275,40 @@ export class Screen {
             handleKey: (data) => this.#key(data),
             onLiveChange: () => this.#onLiveChange(),
         });
+
+        this.#live.onSessionScope((scope) => {
+            scope.onClose(() => {
+                this.#pendingAnchor = undefined;
+                this.#card.clearSecrets();
+                this.#card.showAll([]);
+                this.#cardFor = undefined;
+                this.#replacedWaitNotice = undefined;
+                this.#transcript.resetSessionState();
+                this.#transcript.setParts([], []);
+            });
+        });
+        this.#live.onAuthScope((scope) => {
+            scope.onClose(() => {
+                this.#focusGeneration++;
+                resetScreenForIdentityChange(this.#refs, this.#mode);
+            });
+        });
+
+        this.#live.onFirstAuth = (personId) => {
+            this.#composer.rekeyPrefix(
+                `${this.#live.client.base}\0\0`,
+                `${this.#live.client.base}\0${personId}\0`,
+            );
+        };
+    }
+
+    #beginCopyScope(): Scope {
+        this.#copyScope?.close();
+        const next = this.#live.scope.child();
+
+        this.#copyScope = next;
+
+        return next;
     }
 
     start(session: number | undefined): void {
@@ -300,11 +337,6 @@ export class Screen {
         this.#composer.selectSession(this.#draftKey(id));
 
         if (!sameSession) {
-            this.#card.clearSecrets();
-            this.#card.showAll([]);
-            this.#cardFor = undefined;
-            this.#replacedWaitNotice = undefined;
-            this.#transcript.resetSessionState();
             this.#rex.reportResume(id);
         }
 
@@ -333,11 +365,6 @@ export class Screen {
 
         this.#mode = "picker";
         this.#focusGeneration++;
-        this.#pendingAnchor = undefined;
-        this.#card.clearSecrets();
-        this.#card.showAll([]);
-        this.#cardFor = undefined;
-        this.#replacedWaitNotice = undefined;
         this.#picker.resetSelection(view);
 
         this.#live.open(undefined);
@@ -502,40 +529,8 @@ export class Screen {
         this.#lastChangedEntries = view?.entries;
         this.#lastChangedOrder = view?.order;
 
-        const personId = state.me?.id ?? "";
-        const authChanged = state.authGeneration !== this.#lastAuthGeneration;
-        const identityChanged =
-            authChanged || (this.#lastPersonId !== "" && personId !== this.#lastPersonId);
-
-        if (identityChanged) {
-            this.#lastAuthGeneration = state.authGeneration;
-            this.#lastPersonId = personId;
-
-            if (personId !== "") {
-                this.#hadAuthenticatedPerson = true;
-            }
-
-            this.#cardFor = undefined;
-            this.#replacedWaitNotice = undefined;
-            this.#pendingAnchor = undefined;
-            this.#focusGeneration++;
-            resetScreenForIdentityChange(this.#refs, this.#mode);
-        } else if (personId !== "" && this.#lastPersonId === "") {
-            if (!this.#hadAuthenticatedPerson) {
-                this.#composer.rekeyPrefix(
-                    `${this.#live.client.base}\0\0`,
-                    `${this.#live.client.base}\0${personId}\0`,
-                );
-            } else {
-                this.#composer.clearAllSlots();
-            }
-
-            this.#lastPersonId = personId;
-            this.#hadAuthenticatedPerson = true;
-        }
-
         if (state.session !== undefined) {
-            this.#composer.selectSession(this.#draftKey(state.session, personId));
+            this.#composer.selectSession(this.#draftKey(state.session));
         }
 
         this.#composer.setSubmitAllowed(this.#live.isSessionAuthenticated(state.session));

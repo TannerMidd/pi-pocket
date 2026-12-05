@@ -65,7 +65,6 @@ export class SessionController {
     readonly #clock: Clock;
     readonly #scrollPositions = new Map<number, SavedScroll>();
     #pendingScrollRestore: ({ session: number } & SavedScroll) | undefined;
-    #sessionScope: Scope | undefined;
     #sessionState: OpenSessionState = {};
     #lastTypingSent = 0;
     #typingActive = false;
@@ -75,38 +74,37 @@ export class SessionController {
         this.#live = live;
         this.#hooks = hooks;
         this.#clock = clock;
+        live.onSessionScope((scope) => {
+            scope.onClose(() => {
+                this.#sessionState = {};
+            });
+        });
+        live.onAuthScope((scope) => {
+            scope.onClose(() => {
+                this.resetIdentityState();
+            });
+        });
     }
 
-    /** Return transient per-open-session state, rebuilding it from empty whenever the active scope changes. */
-    #state(): OpenSessionState {
-        if (this.#sessionScope !== this.#live.scope) {
-            this.#sessionScope = this.#live.scope;
-            this.#sessionState = {};
-        }
-
-        return this.#sessionState;
-    }
-
-    /** Clear all person/session-scoped caches and scroll memory on identity loss or change (finding 37). */
+    /** Clear all person/session-scoped caches and scroll memory on identity loss or change. */
     resetIdentityState(): void {
         this.#scrollPositions.clear();
         this.#pendingScrollRestore = undefined;
-        this.#sessionScope = this.#live.scope;
         this.#sessionState = {};
         this.#typingActive = false;
         this.#typingSession = undefined;
         this.#lastTypingSent = 0;
     }
 
-    /** Clear any outgoing typing indicator on session or mode change (finding 44). */
+    /** Clear any outgoing typing indicator on session or mode change. */
     clearTyping(): void {
         if (this.#typingActive && this.#typingSession !== undefined) {
             const prev = this.#typingSession;
 
             if (!this.#live.state.signIn && this.#live.state.me?.id) {
-                void this.#live.client
-                    .setTyping(prev, null, this.#live.authScope.signal)
-                    .catch(() => {});
+                void this.#live.authScope.call((signal) =>
+                    this.#live.client.setTyping(prev, null, signal),
+                );
             }
         }
 
@@ -146,7 +144,6 @@ export class SessionController {
             this.#pendingScrollRestore =
                 saved === undefined ? undefined : { session: id, ...saved };
             this.#live.open(id);
-            this.#state();
         }
 
         return { sameSession, hasSavedScroll: this.#pendingScrollRestore !== undefined };
@@ -182,7 +179,7 @@ export class SessionController {
         expectedScrollSeq: number,
     ): Promise<void> {
         const scope = this.#live.scope;
-        const s = this.#state();
+        const s = this.#sessionState;
         const targetId = anchor.entryId;
         const viewNow = this.#live.state.view;
 
@@ -213,14 +210,8 @@ export class SessionController {
         for (let pages = 0; pages < 12; pages++) {
             const view = this.#live.state.view;
 
-            if (
-                !scope.alive ||
-                view?.id !== sessionId ||
-                this.#hooks.getScrollSeq() !== expectedScrollSeq
-            ) {
-                if (scope.alive) {
-                    s.loadingEarlierSession = undefined;
-                }
+            if (view?.id !== sessionId || this.#hooks.getScrollSeq() !== expectedScrollSeq) {
+                s.loadingEarlierSession = undefined;
 
                 return;
             }
@@ -235,13 +226,14 @@ export class SessionController {
                 break;
             }
 
-            const res = await scope.run(
-                this.#live.client.loadEarlier(
-                    sessionId,
-                    view.order[start]!,
-                    80,
-                    scope.signal,
-                ) as Promise<ClientEntry[]>,
+            const res = await scope.call(
+                (signal) =>
+                    this.#live.client.loadEarlier(
+                        sessionId,
+                        view.order[start]!,
+                        80,
+                        signal,
+                    ) as Promise<ClientEntry[]>,
             );
 
             if (res === undefined) {
@@ -296,7 +288,7 @@ export class SessionController {
 
     /** Load the next page of earlier entries when scrolled near the top of a long session. */
     maybeLoadEarlier(userInitiated = false): void {
-        const s = this.#state();
+        const s = this.#sessionState;
 
         if (userInitiated) {
             s.latchedPage = undefined;
@@ -340,10 +332,11 @@ export class SessionController {
         const prevScrollSeq = this.#hooks.getScrollSeq();
         const prevLines = this.#hooks.getTranscriptLineCount();
         const prevTop = this.#hooks.getScrollState().scrollTop;
-        const res = await scope.run(
-            this.#live.client.loadEarlier(sessionId, before, 80, scope.signal) as Promise<
-                ClientEntry[]
-            >,
+        const res = await scope.call(
+            (signal) =>
+                this.#live.client.loadEarlier(sessionId, before, 80, signal) as Promise<
+                    ClientEntry[]
+                >,
         );
 
         if (res === undefined) {
@@ -401,8 +394,10 @@ export class SessionController {
     }
 
     /** Fetch the full entry from the server when a partial or clipped row is expanded, viewed, or copied. */
-    async fetchFullIfNeeded(row: Row): Promise<{ fetched: boolean; error?: string }> {
-        const scope = this.#live.scope;
+    async fetchFullIfNeeded(
+        row: Row,
+        scope: Scope = this.#live.scope,
+    ): Promise<{ fetched: boolean; error?: string }> {
         const session = this.#live.state.session;
 
         if (session === undefined) {
@@ -419,11 +414,11 @@ export class SessionController {
         let lastError: string | undefined;
 
         for (const entryId of ids) {
-            const res = await scope.run(
+            const res = await scope.call((signal) =>
                 this.#live.client.api<ClientEntry>(
                     `c/${session}/entry/${entryId}`,
                     undefined,
-                    scope.signal,
+                    signal,
                 ),
             );
 
@@ -451,7 +446,7 @@ export class SessionController {
         const state = this.#live.state;
         const session = state.session;
         const cwd = state.view?.agent?.cwd ?? state.view?.cwd ?? "";
-        const s = this.#state();
+        const s = this.#sessionState;
 
         if (
             session !== undefined &&
@@ -489,7 +484,7 @@ export class SessionController {
 
         s.promptsCache = { session, cwd, at: this.#clock.now(), list: prev };
 
-        const res = await scope.run(this.#live.client.prompts(session, scope.signal));
+        const res = await scope.call((signal) => this.#live.client.prompts(session, signal));
 
         if (res === undefined || !res.ok) {
             return;
@@ -501,7 +496,7 @@ export class SessionController {
     /** Load and cache workspace file paths for `@` completion in the open session. */
     async loadSessionFiles(): Promise<readonly string[]> {
         const scope = this.#live.scope;
-        const s = this.#state();
+        const s = this.#sessionState;
         const session = this.#live.state.session;
         const cwd = this.#live.state.view?.agent?.cwd ?? this.#live.state.view?.cwd ?? "";
 
@@ -524,7 +519,7 @@ export class SessionController {
             cached !== undefined && cached.session === session && cached.cwd === cwd
                 ? cached.version
                 : undefined;
-        const res = await scope.run(this.#live.client.files(session, since, scope.signal));
+        const res = await scope.call((signal) => this.#live.client.files(session, since, signal));
 
         if (res === undefined) {
             return [];
@@ -569,12 +564,12 @@ export class SessionController {
                 this.#typingActive = true;
                 this.#typingSession = session;
                 this.#lastTypingSent = now;
-                void this.#live.client.setTyping(session, "pi", scope.signal).catch(() => {});
+                void scope.call((signal) => this.#live.client.setTyping(session, "pi", signal));
             }
         } else if (this.#typingActive) {
             this.#typingActive = false;
             this.#typingSession = undefined;
-            void this.#live.client.setTyping(session, null, scope.signal).catch(() => {});
+            void scope.call((signal) => this.#live.client.setTyping(session, null, signal));
         }
     }
 }

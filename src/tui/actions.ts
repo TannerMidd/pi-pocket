@@ -18,6 +18,7 @@ import type { Composer, DraftSlotHandle, FailedOperation } from "./composer.ts";
 import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { type CopyResult, formatPeopleSummary } from "./rex-bridge.ts";
+import type { Scope } from "./scope.ts";
 import type { SessionController } from "./session-controller.ts";
 import type { Approval, Row } from "./state.ts";
 
@@ -48,8 +49,7 @@ export interface ScreenActionsHost {
     showPicker(): void;
     flash(message: string): void;
     requestRender(): void;
-    nextCopyGeneration(): number;
-    isCopyGenerationCurrent(gen: number): boolean;
+    beginCopyScope(): Scope;
     copyToClipboard?(text: string): Promise<CopyResult | void> | CopyResult | void;
 }
 
@@ -300,11 +300,13 @@ export class ScreenActions {
     }
 
     async #runOperation(
-        slot: DraftSlotHandle,
         op: FailedOperation,
-        authScope: { alive: boolean; signal: AbortSignal },
-        uiScope: { alive: boolean },
-    ): Promise<void> {
+        signal: AbortSignal,
+    ): Promise<
+        | { kind: "shell"; taskId: number }
+        | { kind: "extension"; toast?: string }
+        | { kind: "submit" }
+    > {
         const client = this.#host.live.client;
 
         if (op.kind === "shell") {
@@ -313,29 +315,12 @@ export class ScreenActions {
                 op.command,
                 op.context,
                 op.requestId,
-                authScope.signal,
+                signal,
             );
 
             assertFiniteId(res?.taskId);
 
-            if (authScope.alive) {
-                this.#host.live.trackRunningShell({
-                    sessionId: op.sessionId,
-                    taskId: res.taskId,
-                    command: op.command,
-                    context: op.context,
-                });
-
-                if (uiScope.alive) {
-                    this.#host.flash(
-                        op.context
-                            ? `Running !${op.command} (/stop-shell to stop)`
-                            : `Running !!${op.command} (visible to people, not sent to Pi · /stop-shell to stop)`,
-                    );
-                }
-            }
-
-            return;
+            return { kind: "shell", taskId: res.taskId };
         }
 
         if (op.kind === "extension") {
@@ -344,24 +329,19 @@ export class ScreenActions {
                 op.commandId,
                 op.args,
                 op.requestId,
-                authScope.signal,
+                signal,
             );
 
             assertFiniteId(res?.taskId);
 
-            if (
-                authScope.alive &&
-                uiScope.alive &&
-                res.type === "toast" &&
-                typeof res.message === "string"
-            ) {
-                this.#host.flash(res.message);
-            }
-
-            return;
+            return {
+                kind: "extension",
+                ...(res.type === "toast" && typeof res.message === "string"
+                    ? { toast: res.message }
+                    : {}),
+            };
         }
 
-        const rev = slot.sendModeRevision;
         const res = await client.submit(
             op.sessionId,
             op.text,
@@ -370,19 +350,12 @@ export class ScreenActions {
                 ...(op.mode === undefined ? {} : { mode: op.mode }),
                 ...(op.attachments.length === 0 ? {} : { attachments: [...op.attachments] }),
             },
-            authScope.signal,
+            signal,
         );
 
         assertFiniteId(res?.submissionId);
 
-        if (
-            authScope.alive &&
-            op.mode === "interrupt" &&
-            slot.sendModeRevision === rev &&
-            slot.sendMode === "interrupt"
-        ) {
-            this.#host.composer.setSlotSendMode(slot, "steer");
-        }
+        return { kind: "submit" };
     }
 
     async #executeOperation(
@@ -390,9 +363,6 @@ export class ScreenActions {
         op: FailedOperation,
         options: { fromRetryQueue: boolean; clearEditorFirst: boolean },
     ): Promise<void> {
-        const authScope = this.#host.live.authScope;
-        const uiScope = this.#host.live.scope;
-
         if (options.clearEditorFirst) {
             this.#host.composer.setSlotText(slot, "");
 
@@ -410,49 +380,62 @@ export class ScreenActions {
 
         this.#host.requestRender();
 
-        const res = await authScope.run(this.#runOperation(slot, op, authScope, uiScope));
+        await this.#host.live.request((signal) => this.#runOperation(op, signal), {
+            apply: (res): string | undefined => {
+                this.#host.composer.setSlotSending(slot, false);
 
-        if (res === undefined) {
-            return;
-        }
+                if (res.ok) {
+                    if (res.value.kind === "shell" && op.kind === "shell") {
+                        this.#host.live.trackRunningShell({
+                            sessionId: op.sessionId,
+                            taskId: res.value.taskId,
+                            command: op.command,
+                            context: op.context,
+                        });
 
-        this.#host.composer.setSlotSending(slot, false);
+                        return op.context
+                            ? `Running !${op.command} (/stop-shell to stop)`
+                            : `Running !!${op.command} (visible to people, not sent to Pi · /stop-shell to stop)`;
+                    }
 
-        if (!res.ok) {
-            const error = res.error;
-            // Finding 69: network errors (0) and gateway/timeout 5xx/408 leave commit outcome unknown; keep requestId.
-            const uncertain =
-                error instanceof ApiError && UNCERTAIN_HTTP_STATUSES.has(error.status);
-            const errMsg = (error as Error).message;
-            const failedOp: FailedOperation = {
-                ...op,
-                requestId: uncertain ? op.requestId : randomUUID(),
-                uncertain,
-                error: errMsg,
-            };
-            const placed: "editor" | "queued" = options.fromRetryQueue
-                ? (this.#host.composer.restorePendingRetry(slot, failedOp), "queued")
-                : this.#host.composer.recordFailedOperation(slot, failedOp);
+                    if (res.value.kind === "extension") {
+                        return res.value.toast;
+                    }
 
-            if (uiScope.alive) {
-                this.#host.flash(formatFailedOpFlash(op, placed, uncertain, errMsg));
-            }
-        }
+                    if (
+                        op.kind === "submit" &&
+                        op.mode === "interrupt" &&
+                        slot.sendMode === "interrupt"
+                    ) {
+                        this.#host.composer.setSlotSendMode(slot, "steer");
+                    }
 
-        this.#host.requestRender();
-    }
+                    return undefined;
+                }
 
-    async #scopedNotice(
-        work: (signal: AbortSignal) => Promise<unknown>,
-        okMessage: string,
-        errPrefix: string,
-    ): Promise<void> {
-        const scope = this.#host.live.scope;
-        const res = await scope.run(work(scope.signal));
+                const error = res.error;
+                const uncertain =
+                    error instanceof ApiError && UNCERTAIN_HTTP_STATUSES.has(error.status);
+                const errMsg = (error as Error).message;
+                const failedOp: FailedOperation = {
+                    ...op,
+                    requestId: uncertain ? op.requestId : randomUUID(),
+                    uncertain,
+                    error: errMsg,
+                };
+                const placed: "editor" | "queued" = options.fromRetryQueue
+                    ? (this.#host.composer.restorePendingRetry(slot, failedOp), "queued")
+                    : this.#host.composer.recordFailedOperation(slot, failedOp);
 
-        if (res !== undefined) {
-            this.#host.flash(res.ok ? okMessage : `${errPrefix}${(res.error as Error).message}`);
-        }
+                return formatFailedOpFlash(op, placed, uncertain, errMsg);
+            },
+            feedback: (_res, flashMsg) => {
+                if (flashMsg !== undefined) {
+                    this.#host.flash(flashMsg);
+                }
+            },
+            finally: () => this.#host.requestRender(),
+        });
     }
 
     async stopRun(expectedSessionId?: number): Promise<void> {
@@ -478,16 +461,22 @@ export class ScreenActions {
             return;
         }
 
-        await this.#scopedNotice(
-            (signal) => this.#host.live.client.stop(session, signal),
-            shells.length > 0
-                ? "Stopping Pi… (running shell stays active; use /stop-shell to stop it)"
-                : "Stopping Pi…",
-            "Cannot stop Pi: ",
+        const res = await this.#host.live.scope.call((signal) =>
+            this.#host.live.client.stop(session, signal),
         );
+
+        if (res !== undefined) {
+            this.#host.flash(
+                res.ok
+                    ? shells.length > 0
+                        ? "Stopping Pi… (running shell stays active; use /stop-shell to stop it)"
+                        : "Stopping Pi…"
+                    : `Cannot stop Pi: ${(res.error as Error).message}`,
+            );
+        }
     }
 
-    /** Stop a running `!` / `!!` shell task separately from stopping Pi (findings 26 & 50). */
+    /** Stop a running `!` / `!!` shell task separately from stopping Pi. */
     async stopShell(taskId?: number, sessionId?: number): Promise<void> {
         const session = sessionId ?? this.#host.live.state.session;
 
@@ -511,11 +500,17 @@ export class ScreenActions {
             return;
         }
 
-        await this.#scopedNotice(
-            (signal) => this.#host.live.client.stopShell(session, target.taskId, signal),
-            `Stopping shell: $ ${target.command}`,
-            "Cannot stop shell: ",
+        const res = await this.#host.live.scope.call((signal) =>
+            this.#host.live.client.stopShell(session, target.taskId, signal),
         );
+
+        if (res !== undefined) {
+            this.#host.flash(
+                res.ok
+                    ? `Stopping shell: $ ${target.command}`
+                    : `Cannot stop shell: ${(res.error as Error).message}`,
+            );
+        }
     }
 
     /** Decline the currently displayed waiting approval or ask card (printable phone path, finding 27). */
@@ -565,8 +560,8 @@ export class ScreenActions {
         this.#answering.add(approval.id);
         this.#host.requestRender();
 
-        const res = await scope.run(
-            this.#host.live.client.answer(approval.id, allow, values, scope.signal),
+        const res = await scope.call((signal) =>
+            this.#host.live.client.answer(approval.id, allow, values, signal),
         );
 
         unsub();

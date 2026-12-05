@@ -128,8 +128,8 @@ export class NewSessionOverlay implements Component, Focusable {
         this.#error = undefined;
         this.#onRender();
 
-        const res = await browseScope.run(
-            this.#client.listFolders(path, false, browseScope.signal),
+        const res = await browseScope.call((signal) =>
+            this.#client.listFolders(path, false, signal),
         );
 
         if (res === undefined) {
