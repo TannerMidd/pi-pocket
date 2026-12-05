@@ -26,6 +26,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import {
     HeldDoc,
     LinkedSessionCallsDoc,
+    RunFailureDoc,
     type SessionMeta,
     SubagentsDoc,
     TurnsDoc,
@@ -384,7 +385,7 @@ test("a linked session that fails or is stopped says so to the session that star
         await until(() => isolated.isBusy(second.session), "the run to start");
         await isolated.commands.abort(second.session, owner(isolated));
         const stopped = new RegExp(
-            `Linked session \\S+ was stopped by ${owner(isolated).name}\\. Do not send it the work again unless the person asks`,
+            `Linked session \\S+ was stopped by “${owner(isolated).name}”\\. Do not send it the work again unless the person asks`,
         );
 
         await until(async () => (await texts(origin, stopped)).length === 1, "the stop report");
@@ -906,12 +907,16 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
                 ),
             "the job to stop",
         );
-        assert.deepEqual(isolated.runStop(session), {
-            by: "lead",
-            who: person.name,
-            note: "no longer needed",
-            at: isolated.runStop(session)!.at,
-        });
+        const { by, who, note } = isolated.runStop(session)!;
+
+        assert.deepEqual(
+            { by, who, note },
+            {
+                by: "lead",
+                who: person.name,
+                note: "no longer needed",
+            },
+        );
         // The run's end is seen at once: a report would be on its way by now.
         await new Promise((resolve) => setTimeout(resolve, 300));
         assert.equal(
@@ -941,6 +946,49 @@ test("a lead's stop withdraws what agents queued, holds a person's own message, 
         );
         assert.equal((await isolated.linkedSessions.list(origin))[0]!.jobs, 1);
         await isolated.background.stop(session, kept.id);
+    } finally {
+        await isolated.close();
+    }
+});
+
+test("why a run stops holds for that run alone: one that ends by itself keeps no stop", async () => {
+    const isolated = await openApp(
+        scriptedModel((request) =>
+            lastText(request as never).text.includes("SLOW_A_BIT")
+                ? new Promise((resolve) => {
+                      setTimeout(() => resolve(fauxAssistantMessage([fauxText("Done.")])), 400);
+                  })
+                : fauxAssistantMessage([fauxText("Done.")]),
+        ),
+        join(root, "stale-stop-data"),
+    );
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session } = await isolated.linkedSessions.start(
+            origin,
+            { message: "SLOW_A_BIT" },
+            "slow",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        await isolated.noteStop(session, { by: "person", who: "Nobody" });
+        await until(() => !isolated.isBusy(session), "the run to answer");
+        assert.equal(isolated.runStop(session), undefined);
+        await until(
+            async () =>
+                (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop ===
+                undefined,
+            "the stored stop to clear",
+        );
+        // An idle session records none.
+        await isolated.noteStop(session, { by: "person", who: "Nobody" });
+        assert.equal(
+            (await isolated.harness.snapshot(RunFailureDoc, session, context))?.stop,
+            undefined,
+        );
     } finally {
         await isolated.close();
     }
@@ -980,7 +1028,7 @@ test("a person's Stop and an Interrupt each tell the lead, with the jobs that st
             mode: "interrupt",
         });
         const interrupted = new RegExp(
-            `was stopped by an Interrupt from ${person.name}, and works on the new message now`,
+            `was stopped by an Interrupt from “${person.name}”, and works on the new message now`,
         );
 
         await until(
@@ -999,7 +1047,7 @@ test("a person's Stop and an Interrupt each tell the lead, with the jobs that st
         });
 
         await first.commands.abort(session, person);
-        const stopped = new RegExp(`was stopped by ${person.name}\\.`);
+        const stopped = new RegExp(`was stopped by “${person.name}”\\.`);
 
         await until(
             async () => (await texts(first, origin, stopped)).length === 1,

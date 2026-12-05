@@ -35,7 +35,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
-import { defang, INVISIBLE_CLASS } from "./fence.ts";
+import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
 import { requestFor } from "./requests.ts";
@@ -112,19 +112,21 @@ const running = (job: BackgroundTask) => job.status === "running" || job.status 
  * Each starts with "was stopped", as the app shows such a report.
  */
 function stoppedWords(stop: RunStop | undefined): string {
-    const who = stop?.who ?? "a person";
+    // Outside the fence: a person's name and a note are data, quoted.
+    const who = stop?.who === undefined ? "a person" : quoted(stop.who, 60);
+    const note = stop?.note === undefined ? "" : quoted(stop.note);
 
     switch (stop?.by) {
         case "person":
             return `was stopped by ${who}. Do not send it the work again unless the person asks.`;
         case "spend":
-            return `was stopped: a spend limit was reached${stop.note === undefined ? "" : ` (${stop.note})`}. Tell the person.`;
+            return `was stopped: a spend limit was reached${note === "" ? "" : ` (${note})`}. Tell the person.`;
         case "interrupt":
             return `was stopped by an Interrupt from ${who}, and works on the new message now.`;
         case "access":
             return `was stopped: ${who} can no longer use it.`;
         case "deadline":
-            return `was stopped by Pi Pocket: it made no progress${stop.note === undefined ? "" : ` for ${stop.note}`}. Send it the work again if it is still needed.`;
+            return `was stopped by Pi Pocket: it made no progress${note === "" ? "" : ` for ${note}`}. Send it the work again if it is still needed.`;
         default:
             return "was stopped before it answered. Send it the work again if it is still needed.";
     }

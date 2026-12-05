@@ -73,6 +73,7 @@ function delivery(kind: Delivery) {
         requireDriver: PocketApp.prototype.requireDriver,
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
+        isBusy: () => false,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {} },

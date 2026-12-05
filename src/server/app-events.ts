@@ -49,6 +49,7 @@ export interface AppEvents {
             by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
             who?: string;
             note?: string;
+            run?: number;
             at: number;
         };
     };

@@ -161,7 +161,7 @@ test("a linked session that hangs on its model past the hard limit has its run s
     await until(() => !app.isBusy(target), "its run stopped");
     await until(
         async () =>
-            (await told(id)).includes("was stopped by Pi Pocket: it made no progress for 1 h"),
+            (await told(id)).includes("was stopped by Pi Pocket: it made no progress for “1 h”"),
         "the lead told why",
     );
     assert.equal(app.runStop(target)?.by, "deadline");

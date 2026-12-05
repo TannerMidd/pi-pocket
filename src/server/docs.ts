@@ -925,6 +925,8 @@ export type RunStop = {
     who?: string;
     /** The lead's reason, the limit, or how long it made no progress. */
     note?: string;
+    /** The run it stops (its task id): a stop holds for that run alone. */
+    run?: number;
     at: number;
 };
 

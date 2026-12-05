@@ -690,6 +690,7 @@ export class RunQueue {
                     (await tx.doc(RunFailureDoc, id)).stop = {
                         by: "interrupt",
                         ...(who === undefined ? {} : { who }),
+                        run,
                         at: app.now(),
                     };
                 }

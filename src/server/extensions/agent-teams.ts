@@ -53,8 +53,11 @@ const LEAD = `- Answer first: before any tool call, say in 1 or 2 lines what you
 const plural = (count: number, one: string, many: string) =>
     count === 1 ? `1 ${one}` : `${String(count)} ${many}`;
 
-/** What a team member does, for `team list`: at work and for how long, waiting for a person, failed, stopped, or idle. */
-function stateOf(each: LinkedSession, now: number): string {
+/**
+ * What a team member does, for `team list`: at work and for how long, waiting for a person, failed, stopped, or idle.
+ * Text from elsewhere goes through `quote`.
+ */
+function stateOf(each: LinkedSession, now: number, quote: (text: string) => string): string {
     const minutes = (at: number) => `${String(Math.max(0, Math.round((now - at) / 60_000)))} min`;
 
     if (each.busy === true) {
@@ -67,10 +70,11 @@ function stateOf(each: LinkedSession, now: number): string {
     }
 
     if (each.failed !== undefined) {
-        return `failed: ${each.failed}`;
+        return `failed: ${quote(each.failed)}`;
     }
 
     if (each.stopped !== undefined) {
+        const who = each.stopped.who === undefined ? "a person" : quote(each.stopped.who);
         const by =
             each.stopped.by === "lead"
                 ? "by its lead"
@@ -79,8 +83,10 @@ function stateOf(each: LinkedSession, now: number): string {
                   : each.stopped.by === "deadline"
                     ? "by the stall watch"
                     : each.stopped.by === "interrupt"
-                      ? `by an Interrupt from ${each.stopped.who ?? "a person"}`
-                      : `by ${each.stopped.who ?? "a person"}`;
+                      ? `by an Interrupt from ${who}`
+                      : each.stopped.by === "access"
+                        ? `as ${who} lost access`
+                        : `by ${who}`;
 
         return `stopped ${by} ${minutes(each.stopped.at)} ago`;
     }
@@ -810,7 +816,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             "start: a title and a first message that holds all it needs. " +
             "list: the sessions you can reach, by address. " +
             "send: a message to an address, taken at its next pause; returns once taken, not answered. Its final answer comes back by itself. " +
-            "stop: stop a session you started (to, reason): its run, the messages agents queued there, and its background jobs unless keepJobs; no report follows.",
+            "stop: end a session you started: its run, agents' queued messages, and its jobs (unless keepJobs); no report follows.",
         parameters: obj(
             {
                 action: union([
@@ -835,9 +841,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 ),
                 to: opt(str({ description: "send, stop: an address from list or from a message" })),
                 reason: opt(str({ description: "stop: why, in a few words" })),
-                keepJobs: opt(
-                    bool({ description: "stop: true keeps its background jobs running" }),
-                ),
+                keepJobs: opt(bool({ description: "stop: keep its background jobs" })),
                 steer: opt(
                     bool({
                         description:
@@ -861,7 +865,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         : [
                               each.address,
                               text.quoted(each.title),
-                              stateOf(each, now),
+                              stateOf(each, now, (said) => text.quoted(said, 80)),
                               ...(each.queued === undefined
                                   ? []
                                   : [`${plural(each.queued, "message waits", "messages wait")}`]),
