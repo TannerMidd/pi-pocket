@@ -3,13 +3,15 @@
  * that says it takes it, and the resume command (OSC 7577), sent only with the token the terminal gave. Each writer
  * takes the function that writes, so the tests read the bytes.
  */
+import {
+    formatProgramResume,
+    formatProgramResumeClear,
+    type ProgramResumeCommand,
+} from "@earendil-works/pi-tui";
 import { accessSync, constants, realpathSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
     DEVICE_ATTRIBUTES_QUERY,
-    type ResumeCommand,
-    resumeClear,
-    resumeReport,
     sameReport,
     STATUS_QUERY,
     type StatusReport,
@@ -140,7 +142,7 @@ export class ResumeOutput {
     readonly #pid: number;
     readonly #now: () => number;
     #last: string | undefined;
-    #command: ResumeCommand | undefined;
+    #command: ProgramResumeCommand | undefined;
 
     constructor(
         write: (bytes: string) => void,
@@ -166,7 +168,7 @@ export class ResumeOutput {
      * Report `command`, unless it is the one reported last. A command the protocol cannot carry clears the record
      * instead, so the terminal does not bring back an older one.
      */
-    report(command: ResumeCommand): void {
+    report(command: ProgramResumeCommand): void {
         const key = JSON.stringify(command);
 
         if (this.#token === undefined || key === this.#last) {
@@ -175,7 +177,10 @@ export class ResumeOutput {
 
         this.#last = key;
         this.#command = command;
-        this.#write(resumeReport(command, this.#sender()) ?? resumeClear(this.#sender()));
+        this.#write(
+            formatProgramResume(command, this.#sender()) ??
+                formatProgramResumeClear(this.#sender()),
+        );
     }
 
     /** Report the last command again, with the time now: after a stop and continue, another program may have reported. */
@@ -196,7 +201,7 @@ export class ResumeOutput {
 
         this.#last = undefined;
         this.#command = undefined;
-        this.#write(resumeClear(this.#sender()));
+        this.#write(formatProgramResumeClear(this.#sender()));
     }
 }
 

@@ -185,11 +185,17 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         "Retry a failed send, shell, or extension command unchanged (/retry drop clears)",
         { action: "retryFailed", match: ["alt+r"], menu: { key: "r", label: "Retry failed send" } },
     ),
-    b("session", "Alt+F / /find", "find", "Search loaded transcript entries and jump to a match", {
-        action: "openFind",
-        match: ["alt+f"],
-        menu: { key: "/", label: "Find in transcript" },
-    }),
+    b(
+        "session",
+        "Alt+F / /find",
+        "find",
+        "Search loaded transcript entries and jump to a match (or Ctrl+Shift+F)",
+        {
+            action: "openFind",
+            match: ["alt+f", "ctrl+shift+f"],
+            menu: { key: "/", label: "Find in transcript" },
+        },
+    ),
     b(
         "session",
         "Alt+S / /subagents",

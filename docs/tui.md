@@ -127,6 +127,7 @@ Press `?` (when the composer or picker filter is empty) or `F1` from anywhere to
 | `Ctrl+Q`                                          | Manage queued and held messages                              |
 | `Ctrl+T`                                          | Cycle busy send mode (`steer` / `queue` / `interrupt`)       |
 | `Ctrl+↑` / `Ctrl+↓` (`Alt+↑` / `Alt+↓`)           | Move transcript entry selection without leaving composer     |
+| `Alt+F` (`Ctrl+Shift+F` / `/find`)                | Search loaded transcript entries and jump to a match         |
 | `Alt+E` (`Ctrl+E` when empty)                     | Expand or fold the selected (or latest) tool call or thought |
 | `Alt+A` (`Ctrl+U` when empty)                     | Attach a local file by path                                  |
 | `Ctrl+K` (when empty)                             | Remove last attachment chip                                  |

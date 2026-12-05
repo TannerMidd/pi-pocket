@@ -1,6 +1,6 @@
 /**
  * Virtualized transcript viewport primitives: `PagingScrollView`, `RowHeightIndex` (O(1) prefix-summed block height
- * table), and `createVirtualLines` (O(1) `readonly string[]` proxy so streaming never concatenates 20,000+ entries).
+ * table), and `asReadonlyLineArray` (O(1) `readonly string[]` adapter so streaming never concatenates 20,000+ entries).
  */
 import { ScrollView } from "@earendil-works/pi-tui";
 

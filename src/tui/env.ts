@@ -8,8 +8,8 @@ export const POCKET_TOKEN_ENV = "PI_POCKET_TOKEN";
 export const POCKET_URL_ENV = "PI_POCKET_URL";
 export const RESUME_TOKEN_ENV = "OSC7577_TOKEN";
 
-/** Same token shape enforced by OSC 7577 (`src/tui/rex.ts`). */
-const RESUME_TOKEN_SHAPE = /^[A-Za-z0-9_-]{22,64}$/;
+/** Token shape enforced by OSC 7577 (22 to 64 base64url-style characters). */
+export const RESUME_TOKEN_SHAPE = /^[A-Za-z0-9_-]{22,64}$/;
 
 export interface EnvSecrets {
     pocketToken: string | undefined;

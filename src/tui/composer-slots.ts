@@ -36,9 +36,14 @@ export function configureEditorKeybindings(): void {
     setKeybindings(
         new KeybindingsManager(TUI_KEYBINDINGS, {
             "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"],
-            // Finding 16: keep Ctrl+Up/Down free for transcript entry selection (Ctrl+Shift+Up/Down still jumps prompts).
-            "tui.altScreen.previousPrompt": ["ctrl+shift+up"],
-            "tui.altScreen.nextPrompt": ["ctrl+shift+down"],
+            // Unbind pi-tui's prompt jump and alt-screen search so they never scan every line of a long
+            // virtualized transcript (pocket-tui uses Ctrl+Up/Down selection and its own /find overlay instead).
+            "tui.altScreen.previousPrompt": [],
+            "tui.altScreen.nextPrompt": [],
+            "tui.altScreen.search": [],
+            "tui.altScreen.searchNext": [],
+            "tui.altScreen.searchPrevious": [],
+            "tui.altScreen.searchClose": [],
         }),
     );
 }

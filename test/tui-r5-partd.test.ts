@@ -5,15 +5,26 @@
  * - FindOverlay match caching across redraws & navigation
  * - SubagentTranscriptOverlay reusing TranscriptView line source
  */
+import { type Component, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { configureEditorKeybindings } from "../src/tui/composer-slots.ts";
 import { FindOverlay } from "../src/tui/find-overlay.ts";
 import { ScrollableList } from "../src/tui/list-view.ts";
 import type { Row } from "../src/tui/state.ts";
 import { SubagentTranscriptOverlay } from "../src/tui/subagents-overlay.ts";
-import { asReadonlyLineArray, type VirtualLineSource } from "../src/tui/transcript-virtual.ts";
+import {
+    asReadonlyLineArray,
+    PagingScrollView,
+    type VirtualLineSource,
+} from "../src/tui/transcript-virtual.ts";
 import { TranscriptView } from "../src/tui/transcript.ts";
-import { FakePocketClient, makeViewEvent } from "./tui-e2e-harness.ts";
+import {
+    createScreenHarness,
+    FakePocketClient,
+    FakeTerminal,
+    makeViewEvent,
+} from "./tui-e2e-harness.ts";
 
 test("Part D: asReadonlyLineArray honors length, indexing, slice, iteration, and never calls materialize on reads", () => {
     let materializeCalls = 0;
@@ -189,4 +200,151 @@ test("Part D: SubagentTranscriptOverlay reuses TranscriptView and scrolls withou
 
     assert.match(frameTop, /subagent line 1\b/);
     viewer.dispose();
+});
+
+test("pi-tui line-source contract: TuiAltScreen and PagingScrollView only use supported array ops and stay O(viewport)", async () => {
+    configureEditorKeybindings();
+    const supportedProps = new Set<string | symbol>(["length", "slice", Symbol.iterator]);
+    const unsupportedAccessed: string[] = [];
+    let materializeCalls = 0;
+    let lineAtCalls = 0;
+    const totalLines = 10_000;
+
+    const source: VirtualLineSource = {
+        length: totalLines,
+        lineAt(index) {
+            lineAtCalls++;
+
+            return index >= 0 && index < totalLines ? `virtual-line-${index}` : undefined;
+        },
+        slice(start = 0, end = totalLines) {
+            const out: string[] = [];
+
+            for (let i = start; i < end; i++) {
+                out.push(this.lineAt(i) ?? "");
+            }
+
+            return out;
+        },
+        materialize() {
+            materializeCalls++;
+
+            return Array.from({ length: totalLines }, (_, i) => `virtual-line-${i}`);
+        },
+    };
+
+    const guarded = new Proxy(asReadonlyLineArray(source), {
+        get(target, prop, receiver) {
+            const isIndex =
+                typeof prop === "string" &&
+                Number.isInteger(Number(prop)) &&
+                Number(prop) >= 0 &&
+                String(Number(prop)) === prop;
+
+            if (!isIndex && !supportedProps.has(prop)) {
+                unsupportedAccessed.push(String(prop));
+            }
+
+            return Reflect.get(target, prop, receiver);
+        },
+    });
+
+    const child: Component = {
+        render: () => guarded,
+        invalidate() {},
+    };
+    const scroll = new PagingScrollView(child, {
+        follow: "end",
+        primary: true,
+        overscroll: "chain",
+        scrollbar: "auto",
+    });
+    const terminal = new FakeTerminal(80, 20);
+    const tui = new TuiAltScreen(terminal, true, undefined, {
+        mouse: true,
+        copyOnSelect: false,
+    });
+
+    tui.setLayoutRoot(
+        new VStack([{ component: scroll, basis: 0, grow: 1, shrink: 1, minSize: 1 }]),
+    );
+    tui.start();
+
+    try {
+        const settle = async () => {
+            await new Promise((r) => setImmediate(r));
+            await new Promise((r) => setImmediate(r));
+        };
+
+        await settle();
+
+        // Exercise scrolling, jump to top/end, resize, and unbound prompt-jump / search keys.
+        terminal.feed("\x1b[5~"); // PgUp
+        terminal.feed("\x1b[6~"); // PgDn
+        terminal.feed("\x1b[1;5H"); // Ctrl+Home
+        terminal.feed("\x1b[1;5F"); // Ctrl+End
+        terminal.feed("\x1b[1;6A"); // Ctrl+Shift+Up (must stay unbound — no full scan)
+        terminal.feed("\x1b[1;6B"); // Ctrl+Shift+Down (must stay unbound — no full scan)
+        terminal.feed("\x1b[70;6u"); // Kitty Ctrl+Shift+F (unbound from pi-tui's full-scan search)
+        terminal.resize(60, 16);
+        await settle();
+
+        assert.deepEqual(
+            unsupportedAccessed,
+            [],
+            `pi-tui accessed unsupported array properties on asReadonlyLineArray: ${unsupportedAccessed.join(", ")}`,
+        );
+        assert.equal(
+            materializeCalls,
+            0,
+            "pi-tui must never materialize all lines during render/scroll/navigation",
+        );
+        assert.ok(
+            lineAtCalls < 500,
+            `expected O(viewport) line reads across 10,000 lines, got ${lineAtCalls}`,
+        );
+    } finally {
+        tui.stop({ preserveScreen: true });
+    }
+});
+
+test("Ctrl+Shift+F opens pocket-tui FindOverlay and Ctrl+Shift+Up/Down do not trigger pi-tui prompt scan", async () => {
+    const h = createScreenHarness({ cols: 90, rows: 24 });
+
+    try {
+        h.start(1);
+        h.emitHello();
+        h.emitView(
+            makeViewEvent(1, {
+                title: "Search Routing",
+                order: [1, 2],
+                entries: [
+                    { id: 1, kind: "user", text: "first needle token", images: 0 },
+                    {
+                        id: 2,
+                        kind: "assistant",
+                        blocks: [{ type: "text", text: "second response" }],
+                        stopReason: "stop",
+                    },
+                ],
+            }),
+        );
+        await h.flush();
+
+        // Ctrl+Shift+Up and Ctrl+Shift+Down are unbound from pi-tui's prompt jump.
+        h.feed("\x1b[1;6A");
+        h.feed("\x1b[1;6B");
+        await h.flush();
+        assert.equal(h.screen.overlays.open, false);
+
+        // Ctrl+Shift+F routes to pocket-tui's FindOverlay (not pi-tui's built-in search).
+        h.feed("\x1b[70;6u");
+        const findFrame = await h.flush();
+
+        assert.equal(h.screen.overlays.open, true);
+        assert.ok(h.screen.overlays.topComponent instanceof FindOverlay);
+        assert.match(findFrame.text, /Find in transcript/);
+    } finally {
+        h.stop();
+    }
 });

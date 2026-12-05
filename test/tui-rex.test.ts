@@ -1,5 +1,9 @@
 // pocket-tui's terminal protocols (`src/tui/rex.ts`, `src/tui/terminal.ts`): the Program Status reports (OSC 7501) and
 // the Program Resume reports (OSC 7577), byte for byte, with the examples of the specs as test vectors.
+import {
+    formatProgramResume as resumeReport,
+    formatProgramResumeClear as resumeClear,
+} from "@earendil-works/pi-tui";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -7,9 +11,7 @@ import {
     oneLine,
     RESUME_TOKEN_ENV,
     resumeArgv,
-    resumeClear,
     resumeMac,
-    resumeReport,
     statusReport,
     statusSupport,
     takeResumeToken,
