@@ -102,7 +102,9 @@ export function fitDock(dock) {
     const countHeight = count ? 1.5 * rem : 0;
     const listAll = list?.scrollHeight ?? 0;
     // One whole row, and the line above the rows.
-    const listLeast = list ? Math.min(listAll, height(list.querySelector(".agent-row")) + 1) : 0;
+    const listLeast = list
+        ? Math.min(listAll, height(list.querySelector(".agent-row, .team-finished")) + 1)
+        : 0;
     const least = list
         ? listLeast + (queue ? countHeight : 0)
         : queue

@@ -1,5 +1,5 @@
-// The subagents bar in a real browser at phone size where this machine has Chromium: it says what works, Stop stops
-// one, and a person's message that looks like a report stays theirs.
+// The work bar's subagents in a real browser at phone size where this machine has Chromium: it says what works, Stop
+// stops one, finished ones are one line, and a person's message that looks like a report stays theirs.
 import {
     type App,
     cleanUp,
@@ -169,30 +169,42 @@ after(async () => {
     cleanUp();
 });
 
-test("the bar says what works; Stop stops one", real, async () => {
+test("the work bar says what works; Stop asks once and stops one; then no bar", real, async () => {
     const id = await started(0);
 
-    await says(".agents-count", /^1 working · 1 done$/);
-    // The top bar's count unfolds it: a row each.
+    // Done work is not counted: it is the Finished line.
+    await says(".agents-count", /^1 works$/);
+    // The top bar's count unfolds it: a row for the one at work, and the finished one in a line.
     await settled();
     await page.click({ selector: '.topbar [title="Subagents working"]' });
     await see(
-        `return JSON.stringify(document.querySelectorAll(".agent-row").length === 2)`,
-        "a row each",
+        `return JSON.stringify(document.querySelectorAll(".team-row").length === 1)`,
+        "a row for the one at work",
     );
-    // Each row says the model it runs on: the session's own, so with no "↗".
+    await says(".team-finished-words", /^Finished: 1 done$/);
+    // Its row says the model it runs on: the session's own, so with no "↗".
     const models = await inPage<string[]>(
-        `return JSON.stringify([...document.querySelectorAll(".agent-row .agent-model")].map((tag) => tag.textContent.trim()))`,
+        `return JSON.stringify([...document.querySelectorAll(".team-row .agent-model")].map((tag) => tag.textContent.trim()))`,
     );
 
-    assert.equal(models.length, 2, "a model on each row");
+    assert.equal(models.length, 1, "a model on the row");
     assert.ok(
         models.every((text) => text !== "" && !text.startsWith("↗")),
         `the session's own model: ${models.join(", ")}`,
     );
     await settled();
     await page.click({ label: "Stop slow" });
-    await says(".agents-count", /^1 stopped · 1 done$/, 15_000);
+    await see(
+        `return JSON.stringify(document.querySelector(".team-confirm") !== null)`,
+        "the confirm",
+    );
+    await page.click({ selector: ".team-confirm .button.danger" });
+    // Nothing runs and nothing needs anyone: no bar.
+    await see(
+        `return JSON.stringify(document.querySelector(".team-bar") === null)`,
+        "no bar",
+        15_000,
+    );
     // The subagent itself: its run ended (the parent had not been working since it started them).
     const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 
@@ -200,54 +212,46 @@ test("the bar says what works; Stop stops one", real, async () => {
 });
 
 test(
-    "a finished row hides for everyone with its ×, and shows again once opened",
+    "finished subagents are one line: Show lists them, Clear puts them away in this browser",
     real,
     async () => {
         const id = await started(0);
 
-        await says(".agents-count", /^1 working · 1 done$/);
+        await says(".agents-count", /^1 works$/);
         await settled();
         await page.click({ selector: '.topbar [title="Subagents working"]' });
-        await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-row").length === 2)`,
-            "a row each",
-        );
-        // Only the finished one has × once its report reaches Pi; the working one has Stop.
-        await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-hide").length > 0)`,
-            "Hide once reported",
-        );
-        assert.equal(
-            await inPage<string[]>(
-                `return JSON.stringify([...document.querySelectorAll(".agent-hide")].map((button) => button.getAttribute("aria-label")))`,
-            ).then((labels) => labels.join()),
-            "Hide quick",
-        );
-        await shot("1-before");
+        await says(".team-finished-words", /^Finished: 1 done$/);
+        await shot("1-finished");
         await settled();
-        await page.click({ label: "Hide quick" });
-        await says(".agents-count", /^1 subagent working$/);
-        await see(
-            `return JSON.stringify(document.querySelectorAll(".agent-row").length === 1)`,
-            "the finished row gone",
+        await inPage(
+            `[...document.querySelectorAll(".team-finished .team-link")].find((button) => button.textContent.trim() === "Show").click(); return "null"`,
         );
-        await shot("2-hidden");
+        await see(
+            `return JSON.stringify([...document.querySelectorAll(".team-fin-row")].map((row) => row.textContent.replace(/\\s+/g, " ").trim()).some((text) => /^✓\\s*quick\\s*done/.test(text)))`,
+            "the finished row",
+        );
+        await shot("2-shown");
+        await settled();
+        await inPage(
+            `[...document.querySelectorAll(".team-finished .team-link")].find((button) => button.textContent.trim() === "Clear").click(); return "null"`,
+        );
+        await see(
+            `return JSON.stringify(document.querySelector(".team-finished") === null && document.querySelectorAll(".team-row").length === 1)`,
+            "the finished line put away",
+        );
+        await shot("3-cleared");
         const quick = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.quick!;
 
-        assert.equal(typeof quick.hiddenAt, "number", "hidden on the server, for everyone");
-        // Opened from the board, it shows in the bar again.
-        await page.evaluate(
-            `(await import("/subagents.js")).openSubagent(${Number(quick.conversationId)}); return "true"`,
-        );
-        await until(
-            async () =>
-                (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.quick!.hiddenAt ===
-                undefined,
-            "shown again",
-        );
+        assert.equal(quick.hiddenAt, undefined, "only in this browser, not for everyone");
+        // It stays put away after a reload.
         await page.navigate(`${base}/s/${id}`);
-        await says(".agents-count", /^1 working · 1 done$/);
-        await shot("3-back");
+        await says(".agents-count", /^1 works$/);
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".team-finished") === null)`,
+            ),
+            true,
+        );
         const slow = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.slow!;
 
         await app.commands.abort(slow.conversationId, owner(app));

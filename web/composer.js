@@ -46,7 +46,6 @@ import {
 import { useDock } from "./dock.js";
 import { ComposerRow } from "./composer-more.js";
 import { defineItem } from "./slots.js";
-import { SubagentsBar } from "./subagents.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
@@ -1379,7 +1378,6 @@ export function Composer() {
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
                 <${TeamBar} />
-                <${SubagentsBar} />
             </div>
             <${ParentSessionButton} />
             <div class="view-only workspace-unavailable" data-part="workspace-unavailable">
@@ -1407,7 +1405,6 @@ export function Composer() {
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
                 <${TeamBar} />
-                <${SubagentsBar} />
             </div>
             <${ParentSessionButton} />
             <div class="view-only">
@@ -1568,7 +1565,6 @@ export function Composer() {
             <${GoalBar} />
             <${WatchBar} />
             <${TeamBar} />
-            <${SubagentsBar} />
             <${TrustBar} />
         </div>
         <${ParentSessionButton} />

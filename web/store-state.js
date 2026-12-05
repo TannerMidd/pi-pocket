@@ -165,8 +165,8 @@ export const store = {
         templates: null,
         /** Whether Pi trusts a conversation's project, for its own skills (`trust.js`): `{ conversationId, cwd, info }`. */
         trust: null,
-        /** The conversation whose subagents bar shows a row for each subagent (`subagents.js`); null for none. */
-        subagentsOpen: null,
+        /** The conversation whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`); null for none. */
+        teamOpen: null,
         /**
          * What shows in the conversation's place: `"subagents"`, the subagents board (`subagents-board.js`), or
          * `"running"`, the Running now board (`running-board.js`); false for neither.
