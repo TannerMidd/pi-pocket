@@ -561,9 +561,11 @@ test("finding 51: late full-entry fetch never overwrites a newer clipboard copy 
             text: string;
         }>("api");
 
-        // Move into transcript (Tab), move up to clipped call row A (rows: [call c1, user FULL_ROW_B]), press c.
+        // Move into transcript (Tab), move up to activity group, open it, move down to clipped call c1, press c.
         h.feed("\t"); // focuses transcript (bottom row = user FULL_ROW_B)
-        h.feed("\x1b[A"); // Up to call c1
+        h.feed("\x1b[A"); // Up to activity group
+        h.feed("\r"); // open activity group
+        h.feed("\x1b[B"); // Down to call c1 step
         await h.flush();
         h.feed("c"); // starts delayed copy of clipped A
         await h.flush();
@@ -626,6 +628,9 @@ test("finding 51: late full-entry fetch never overwrites a newer clipboard copy 
             text: string;
         }>("api");
 
+        // Group atop:0 is already open from Part 1, so Up selects its clipped call c2 step directly.
+        h.feed("\x1b[A"); // select call c2
+        await h.flush();
         h.feed("c"); // start delayed copy of session 1's call:c2
         await h.flush();
 

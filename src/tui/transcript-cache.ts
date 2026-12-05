@@ -6,17 +6,19 @@ import type { Row } from "./row-helpers.ts";
 
 /** Whether a row can be opened/folded inline. */
 export function isExpandable(row: Row): boolean {
-    if (row.kind === "call" || row.kind === "thinking") {
+    if (row.kind === "activity" || row.kind === "call" || row.kind === "thinking") {
         return true;
     }
 
     return row.kind === "note" && row.output !== undefined && row.output !== "";
 }
 
-/** Whether a row animates on spinner ticks (running tool call or live thinking). */
+/** Whether a row animates on spinner ticks (live activity group, running tool call, or live thinking). */
 export function isAnimatedRow(row: Row): boolean {
     return (
-        (row.kind === "call" && row.state === "running") || (row.kind === "thinking" && row.live)
+        (row.kind === "activity" && row.live) ||
+        (row.kind === "call" && row.state === "running") ||
+        (row.kind === "thinking" && row.live)
     );
 }
 
@@ -50,7 +52,8 @@ export function sameRowContent(a: Row, b: Row): boolean {
                 a.text === o.text &&
                 a.live === o.live &&
                 a.redacted === o.redacted &&
-                a.partial === o.partial
+                a.partial === o.partial &&
+                a.groupKey === o.groupKey
             );
         }
 
@@ -66,8 +69,42 @@ export function sameRowContent(a: Row, b: Row): boolean {
                 a.partial === o.partial &&
                 a.durationMs === o.durationMs &&
                 a.link === o.link &&
+                a.groupKey === o.groupKey &&
                 a.args === o.args
             );
+        }
+
+        case "activity": {
+            const o = b as Extract<Row, { kind: "activity" }>;
+
+            if (
+                a.summary !== o.summary ||
+                a.failedCount !== o.failedCount ||
+                a.durationMs !== o.durationMs ||
+                a.live !== o.live ||
+                a.loneThought !== o.loneThought ||
+                a.steps.length !== o.steps.length
+            ) {
+                return false;
+            }
+
+            if ((a.currentStep === undefined) !== (o.currentStep === undefined)) {
+                return false;
+            }
+
+            if (
+                a.currentStep !== undefined &&
+                o.currentStep !== undefined &&
+                !sameRowContent(a.currentStep, o.currentStep)
+            ) {
+                return false;
+            }
+
+            if (a.loneThought && a.steps[0] !== undefined && o.steps[0] !== undefined) {
+                return sameRowContent(a.steps[0], o.steps[0]);
+            }
+
+            return true;
         }
 
         case "note": {
@@ -92,6 +129,7 @@ export interface CachedRow {
     multiplayer: boolean;
     me: string;
     tick: number;
+    tightTop: boolean;
     lines: string[];
 }
 
@@ -115,9 +153,11 @@ export class TranscriptRowCache {
             multiplayer: boolean;
             me: string;
             tick: number;
+            tightTop?: boolean;
         },
     ): CachedRow {
         const tick = isAnimatedRow(row) ? options.tick : 0;
+        const tightTop = options.tightTop === true;
         const drawn = this.#drawn.get(row.key);
 
         if (
@@ -128,6 +168,7 @@ export class TranscriptRowCache {
             drawn.multiplayer === options.multiplayer &&
             drawn.me === options.me &&
             drawn.tick === tick &&
+            drawn.tightTop === tightTop &&
             sameRowContent(drawn.row, row)
         ) {
             return drawn;
@@ -141,6 +182,7 @@ export class TranscriptRowCache {
             multiplayer: options.multiplayer,
             me: options.me,
             tick,
+            tightTop,
             lines: renderRow(row, width, {
                 me: options.me,
                 multiplayer: options.multiplayer,
@@ -148,6 +190,7 @@ export class TranscriptRowCache {
                 selected: options.selected,
                 expanded: options.expanded,
                 tick,
+                tightTop,
             }),
         };
 

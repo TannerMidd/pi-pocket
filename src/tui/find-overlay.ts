@@ -35,16 +35,22 @@ export function findTranscriptMatches(rows: readonly Row[], query: string): Find
 
     const matches: FindMatch[] = [];
 
-    for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]!;
+    const seenKeys = new Set<string>();
+
+    const addMatch = (row: Row, rowIndex: number) => {
+        if (seenKeys.has(row.key)) {
+            return;
+        }
+
         const text = rowCopyText(row);
         const lower = text.toLowerCase();
         const at = lower.indexOf(needle);
 
         if (at === -1) {
-            continue;
+            return;
         }
 
+        seenKeys.add(row.key);
         const flat = sanitizeLine(text.replace(/\s+/g, " "));
         const snippetStart = Math.max(0, at - 24);
         const rawSnippet = flat.slice(snippetStart, snippetStart + 120);
@@ -52,13 +58,43 @@ export function findTranscriptMatches(rows: readonly Row[], query: string): Find
         const label =
             row.kind === "call"
                 ? row.name
-                : row.kind === "user"
-                  ? "you"
-                  : row.kind === "assistant"
-                    ? "pi"
-                    : row.kind;
+                : row.kind === "activity"
+                  ? row.loneThought
+                      ? "thinking"
+                      : "activity"
+                  : row.kind === "user"
+                    ? "you"
+                    : row.kind === "assistant"
+                      ? "pi"
+                      : row.kind;
 
-        matches.push({ row, rowIndex: i, label, snippet });
+        matches.push({ row, rowIndex, label, snippet });
+    };
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+
+        if (row.kind === "activity") {
+            if (row.loneThought) {
+                addMatch(row, i);
+                continue;
+            }
+
+            // Search each step inside the group (even when folded) so jumping opens the group straight to the step.
+            const before = matches.length;
+
+            for (let j = 0; j < row.steps.length; j++) {
+                addMatch(row.steps[j]!, i);
+            }
+
+            if (matches.length === before) {
+                addMatch(row, i);
+            }
+
+            continue;
+        }
+
+        addMatch(row, i);
     }
 
     return matches;

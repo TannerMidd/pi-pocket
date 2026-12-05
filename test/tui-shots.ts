@@ -1,5 +1,5 @@
 /**
- * Screenshot harness for pocket-tui: starts `test/tui-demo.ts` on a free port in 18800..18849, drives scripted
+ * Screenshot harness for pocket-tui: starts `test/tui-demo.ts` on a free port in 18850..18899, drives scripted
  * scenarios across 3 tmux pane sizes (44x30, 80x24, 120x40), converts captured ANSI (truecolor + 256 + 16-color) to
  * HTML, and writes one self-contained gallery (`index.html`) with a Dark / Light terminal background toggle.
  *
@@ -78,12 +78,27 @@ const SCENARIOS: readonly ScenarioMeta[] = [
     {
         id: "tools-folded",
         title: "Tool calls (folded)",
-        note: "Multi-tool run with read, bash, edit, and a failed bash call",
+        note: "Multi-tool run folded into one calm activity group line with failed count",
     },
     {
         id: "tools-expanded",
-        title: "Tool calls (expanded)",
-        note: "Expanded tool call showing full arguments and output",
+        title: "Tool calls (open group)",
+        note: "Open activity group listing short step descriptions with status and duration",
+    },
+    {
+        id: "heavy",
+        title: "Heavy turn (folded)",
+        note: "Realistic 45-tool working turn folded into 2 calm activity groups around Pi's prose",
+    },
+    {
+        id: "heavy-open",
+        title: "Heavy turn (open group)",
+        note: "One activity group opened inside the 45-tool turn showing short steps and browser web links",
+    },
+    {
+        id: "heavy-working",
+        title: "Heavy turn (working)",
+        note: "Halfway through a 45-tool turn: quiet working mark, count so far, and only the current step",
     },
     {
         id: "thinking-folded",
@@ -166,6 +181,7 @@ interface DemoManifest {
     sessions: {
         markdown: number;
         tools: number;
+        heavy: number;
         approval: number;
         ask: number;
         subagents: number;
@@ -188,8 +204,8 @@ interface CapturedShot {
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const LOOPBACK = process.platform === "darwin" ? "127.0.0.1" : "127.0.0.2";
-const PORT_MIN = 18800;
-const PORT_MAX = 18849;
+const PORT_MIN = 18850;
+const PORT_MAX = 18899;
 
 // ─── Utilities ───────────────────────────────────────────────────────────────
 
@@ -843,26 +859,54 @@ async function runSizeSessionScenarios(
     sendKeys(tmuxSession, "Escape");
     await sleep(120);
 
-    // 8. Tool calls (folded + expanded)
+    // 8. Tool calls (folded group + open group)
     const toolsFolded = await switchToSession(
         tmuxSession,
         "Debug checkout",
-        (p) => p.includes("bash") && p.includes("edit") && (p.includes("✗") || p.includes("read")),
+        (p) =>
+            p.includes("▸") &&
+            p.includes("1 failed") &&
+            (p.includes("502 Bad Gateway") || p.includes("Read 1 file")),
         "tools-folded",
     );
 
     record("tools-folded", toolsFolded);
 
-    // Expand the latest tool call (the failed bash call, or edit call)
+    // Open the activity group (Ctrl+E opens the latest folded activity group)
     sendKeys(tmuxSession, "C-e");
     const toolsExpanded = await settlePane(
         tmuxSession,
-        (p) =>
-            p.includes("▾") || p.includes("FAIL test/checkout.test.ts") || p.includes("sameSite"),
+        (p) => p.includes("▾") && p.includes("bash") && p.includes("edit") && p.includes("✗"),
         "tools-expanded",
     );
 
     record("tools-expanded", toolsExpanded);
+
+    // 8b. Heavy 45-tool turn (folded + one group open)
+    const heavyFolded = await switchToSession(
+        tmuxSession,
+        "Polish theme",
+        (p) =>
+            p.includes("▸") &&
+            p.includes("2 failed") &&
+            p.includes("1 failed") &&
+            (p.includes("preview harness") || p.includes("theme palette")),
+        "heavy",
+    );
+
+    record("heavy", heavyFolded);
+
+    // Open Group 2 (latest activity group) to show short steps, thought line, and browser web links
+    sendKeys(tmuxSession, "C-e");
+    const heavyOpen = await settlePane(
+        tmuxSession,
+        (p) =>
+            (p.includes("browser") || p.includes("bash")) &&
+            (p.includes("↗ web:") || p.includes("thought") || p.includes("▾")),
+        "heavy-open",
+    );
+
+    record("heavy-open", heavyOpen);
 
     // 9. Approval waiting
     const approvalShot = await switchToSession(
@@ -1000,7 +1044,26 @@ async function runSizeSessionScenarios(
     sendKeys(tmuxSession, "C-c");
     await sleep(120);
 
-    // 18. Queue while Pi works (submit `slow 10`, queue a follow-up, open queue overlay while still working)
+    // 18. Heavy turn paused halfway while Pi still works (live count + single current step)
+    sendLiteral(tmuxSession, "heavy-working");
+    sendKeys(tmuxSession, "Enter");
+    const heavyWorkingShot = await waitForPane(
+        tmuxSession,
+        (p) => p.includes("2 failed") && p.includes("1 failed") && p.includes("grep -n 'palette'"),
+        "heavy-working",
+        20_000,
+    );
+
+    record("heavy-working", heavyWorkingShot);
+    sendKeys(tmuxSession, "Escape");
+    await waitForPane(
+        tmuxSession,
+        (p) => p.includes("● ready"),
+        "heavy-working stopped cleanly",
+        10_000,
+    );
+
+    // 19. Queue while Pi works (submit `slow 10`, queue a follow-up, open queue overlay while still working)
     sendLiteral(tmuxSession, "slow 10");
     sendKeys(tmuxSession, "Enter");
     await waitForPane(

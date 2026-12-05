@@ -238,7 +238,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         "session",
         "Alt+E / Ctrl+E",
         "expand",
-        "Open or fold the selected (or latest) tool call or thought inline",
+        "Open or fold the selected (or latest) activity group, tool step, or thought",
         { action: "toggleExpand", match: ["alt+e"], matchWhenEmpty: ["ctrl+e"] },
     ),
     b(
@@ -277,9 +277,15 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         },
     ),
     b("transcript", "c", "copy", "Fetch full entry and copy to clipboard", { footerOrder: 3 }),
-    b("transcript", "Enter", "toggle", "Expand/fold tool call or thought inline (or open detail)", {
-        footerOrder: 4,
-    }),
+    b(
+        "transcript",
+        "Enter / →←",
+        "open",
+        "Open or close an activity group; Enter on a step opens detail (e/Space expands inline)",
+        {
+            footerOrder: 4,
+        },
+    ),
     b("transcript", "m", "menu", "Open session action menu (also .)", {
         footerOrder: 5,
         pinFooter: true,

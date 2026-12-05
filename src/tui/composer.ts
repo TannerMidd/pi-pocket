@@ -53,8 +53,10 @@ export class Composer {
     #busy = false;
     #waiting = false;
     #submitAllowed = false;
+    #sendModeExplicit = false;
     #runningShells: RunningShellBadge[] = [];
     #suppressRevision = false;
+    onStatusChange?: () => void;
 
     constructor(tui: TUI, onSubmit: (text: string) => void) {
         configureEditorKeybindings();
@@ -178,6 +180,7 @@ export class Composer {
         const slot = this.#getOrCreateSlot(key);
 
         this.#activeSlot = slot;
+        this.#sendModeExplicit = false;
         this.#syncSubmitLock(slot);
         this.editor.switchTo(slot.editor);
         this.#refreshChips();
@@ -197,6 +200,7 @@ export class Composer {
         const fresh = this.#getOrCreateSlot(DEFAULT_DRAFT_KEY);
 
         this.#activeSlot = fresh;
+        this.#sendModeExplicit = false;
         this.#runningShells = [];
         this.queue.items = [];
         this.editor.switchTo(fresh.editor);
@@ -246,14 +250,28 @@ export class Composer {
         return this.#active.sendMode;
     }
 
-    cycleSendMode(): SendMode {
-        const next =
-            SEND_MODES[(SEND_MODES.indexOf(this.#active.sendMode) + 1) % SEND_MODES.length]!;
+    /** Send mode state for the quiet status line (explicitly touched or draft has content). */
+    statusModeInfo(): { sendMode: SendMode; hasDraft: boolean; explicit: boolean } {
+        const s = this.#active;
 
-        return this.setSlotSendMode(this.#active, next);
+        return {
+            sendMode: s.sendMode,
+            hasDraft: s.editor.getText().trim() !== "" || s.attachments.length > 0,
+            explicit: this.#sendModeExplicit,
+        };
+    }
+
+    cycleSendMode(): SendMode {
+        return this.setSendMode(
+            SEND_MODES[(SEND_MODES.indexOf(this.#active.sendMode) + 1) % SEND_MODES.length]!,
+        );
     }
 
     setSendMode(mode: SendMode): SendMode {
+        if (this.#busy) {
+            this.#sendModeExplicit = true;
+        }
+
         return this.setSlotSendMode(this.#active, mode);
     }
 
@@ -282,24 +300,23 @@ export class Composer {
     }
 
     setBusy(busy: boolean): void {
-        const slot = this.#active;
+        if (!busy) {
+            this.#sendModeExplicit = false;
 
-        if (!busy && slot.sendMode === "interrupt") {
-            slot.sendMode = "steer";
+            if (this.#active.sendMode === "interrupt") {
+                this.#active.sendMode = "steer";
+            }
         }
 
         this.#busy = busy;
         this.#refreshChips();
     }
 
-    /** Track whether a waiting approval/question card is currently displayed (suppresses duplicate mode strip). */
     setWaiting(waiting: boolean): void {
-        if (this.#waiting === waiting) {
-            return;
+        if (this.#waiting !== waiting) {
+            this.#waiting = waiting;
+            this.#refreshChips();
         }
-
-        this.#waiting = waiting;
-        this.#refreshChips();
     }
 
     isSending(key: string = this.#activeKey): boolean {
@@ -536,6 +553,7 @@ export class Composer {
             stashedDrafts: slot.stashedDrafts,
             runningShells: this.#runningShells,
         });
+        this.onStatusChange?.();
     }
 
     setQueue(inbox: readonly Queued[], held: readonly HeldMessage[] = []): void {
@@ -553,6 +571,7 @@ export class Composer {
 
     setText(text: string, key: string = this.#activeKey): void {
         this.#setTextQuietly(this.#getOrCreateSlot(key), text);
+        this.onStatusChange?.();
     }
 
     isShowingAutocomplete(): boolean {

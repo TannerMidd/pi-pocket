@@ -274,7 +274,15 @@ export class TranscriptIndex {
 
             this.committedKeyToIndex.set(row.key, i);
 
-            if (
+            if (row.kind === "activity") {
+                for (let j = 0; j < row.entryIds.length; j++) {
+                    const id = row.entryIds[j]!;
+
+                    if (!this.committedEntryIdToIndex.has(id)) {
+                        this.committedEntryIdToIndex.set(id, i);
+                    }
+                }
+            } else if (
                 "entryId" in row &&
                 row.entryId !== undefined &&
                 !this.committedEntryIdToIndex.has(row.entryId)

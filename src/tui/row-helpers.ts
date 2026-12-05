@@ -2,26 +2,18 @@
  * Transcript `Row` types, web-only tool registry, tool-call summary extraction, and plain-text clipboard export.
  */
 import type { ClientBlock } from "../server/projection.ts";
+import { describeToolStep } from "./step-describe.ts";
 
 /** A tool call's state, as one word on its line. */
 export type CallState =
     "pending" | "running" | "approval" | "question" | "done" | "failed" | "stopped";
 
-/** One thing the transcript shows. */
-export type Row =
-    | {
-          kind: "user";
-          key: string;
-          entryId: number;
-          text: string;
-          from?: string;
-          extra?: string;
-          at?: number;
-      }
-    | { kind: "assistant"; key: string; entryId?: number; text: string; live: boolean; at?: number }
+/** A thinking or tool-call step belonging to an activity group. */
+export type ActivityStepRow =
     | {
           kind: "thinking";
           key: string;
+          groupKey?: string;
           entryId?: number;
           text: string;
           live: boolean;
@@ -31,6 +23,7 @@ export type Row =
     | {
           kind: "call";
           key: string;
+          groupKey?: string;
           callId: string;
           entryId?: number;
           resultEntryId?: number;
@@ -45,6 +38,36 @@ export type Row =
           durationMs?: number;
           at?: number;
           link?: string;
+      };
+
+/** One thing the transcript shows. */
+export type Row =
+    | {
+          kind: "user";
+          key: string;
+          entryId: number;
+          text: string;
+          from?: string;
+          extra?: string;
+          at?: number;
+      }
+    | { kind: "assistant"; key: string; entryId?: number; text: string; live: boolean; at?: number }
+    | ActivityStepRow
+    | {
+          kind: "activity";
+          key: string;
+          entryId?: number;
+          entryIds: readonly number[];
+          /** Group wording produced by `summarize` in `web/turns.js`. */
+          summary: string;
+          steps: readonly ActivityStepRow[];
+          failedCount: number;
+          durationMs?: number;
+          live: boolean;
+          /** True when the group contains only one thought (opens straight to its words). */
+          loneThought: boolean;
+          /** Active step shown under the folded group line while Pi still works in this group. */
+          currentStep?: ActivityStepRow;
       }
     | {
           kind: "note";
@@ -63,6 +86,7 @@ export type Row =
  */
 export const WEB_ONLY_TOOLS = new Set([
     "artifact",
+    "artifact_inline",
     "design_preview",
     "design_export",
     "design_system",
@@ -76,32 +100,9 @@ export function sessionLink(base: string, id: number): string {
     return `${base.replace(/\/+$/, "")}/s/${id}`;
 }
 
-/** The arguments of a call as a few words: what it runs, reads, or writes. */
+/** The arguments of a call as a short description: what it runs, reads, edits, or browses. */
 export function callSummary(name: string, args: Record<string, unknown>): string {
-    const pick = (...keys: string[]) => {
-        for (const key of keys) {
-            const value = args[key];
-
-            if (typeof value === "string" && value.trim() !== "") {
-                return value;
-            }
-        }
-
-        return undefined;
-    };
-
-    const questions = args.questions;
-
-    if (Array.isArray(questions) && typeof questions[0]?.question === "string") {
-        return String(questions[0].question).replace(/\s+/g, " ").trim();
-    }
-
-    const text =
-        pick("command", "path", "file", "url", "title", "action", "query", "pattern", "name") ??
-        Object.values(args).find((value): value is string => typeof value === "string") ??
-        "";
-
-    return text.replace(/\s+/g, " ").trim() || (name === "ui" ? "a card" : "");
+    return describeToolStep(name, args);
 }
 
 /** Plain text representation of a row for copying to the clipboard. */
@@ -129,6 +130,24 @@ export function rowCopyText(row: Row): string {
 
             if (row.result !== undefined && row.result !== "") {
                 parts.push(row.result);
+            }
+
+            return parts.join("\n\n");
+        }
+
+        case "activity": {
+            if (row.loneThought && row.steps[0]?.kind === "thinking") {
+                return row.steps[0].text;
+            }
+
+            const parts = [row.summary];
+
+            for (const step of row.steps) {
+                const text = rowCopyText(step);
+
+                if (text !== "") {
+                    parts.push(text);
+                }
             }
 
             return parts.join("\n\n");

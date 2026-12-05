@@ -220,7 +220,25 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     const rows = transcript(view, BASE);
     const none = createTheme("none");
 
-    const thinking = rows.find((row) => row.kind === "thinking")!;
+    const group = rows.find((row) => row.kind === "activity")!;
+
+    assert.equal(group.kind, "activity");
+    assert.equal(group.summary, "Thought, ran 1 command");
+    assert.equal(group.durationMs, 2400);
+
+    const foldedGroup = renderRow(group, 80, {
+        me: "Alice",
+        multiplayer: false,
+        selected: false,
+        expanded: false,
+        tick: 0,
+        activeTheme: none,
+    });
+
+    assert.equal(foldedGroup.length, 1);
+    assert.match(stripTerminalSequences(foldedGroup[0]!), /▸ Thought, ran 1 command · 2\.4s/);
+
+    const thinking = group.steps.find((step) => step.kind === "thinking")!;
     const foldedThinking = renderRow(thinking, 60, {
         me: "Alice",
         multiplayer: false,
@@ -231,7 +249,7 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     });
 
     assert.equal(foldedThinking.length, 1);
-    assert.match(stripTerminalSequences(foldedThinking[0]!), /▸.*thought \(2 lines\)/);
+    assert.match(stripTerminalSequences(foldedThinking[0]!), /thought · 2 lines/);
 
     const openThinking = renderRow(thinking, 60, {
         me: "Alice",
@@ -244,7 +262,7 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
 
     assert.ok(openThinking.some((line) => line.includes("Let me inspect the test suite.")));
 
-    const call = rows.find((row) => row.kind === "call")!;
+    const call = group.steps.find((step) => step.kind === "call")!;
 
     assert.equal(call.kind, "call");
     assert.equal(call.durationMs, 2400);
@@ -259,7 +277,7 @@ test("transcript renderers draw Markdown, folded/expanded thinking, and tool cal
     });
 
     assert.equal(foldedCall.length, 1);
-    assert.match(stripTerminalSequences(foldedCall[0]!), /bash.*npm test.*2\.4s/);
+    assert.match(stripTerminalSequences(foldedCall[0]!), /bash npm test · 2\.4s/);
 
     const openCall = renderRow(call, 80, {
         me: "Alice",
@@ -506,9 +524,24 @@ test("slash commands, ! / !! shell commands, @ mentions, model picker, queue, an
         sendMode: "followUp",
     });
 
-    assert.equal(chips.length, 2);
+    assert.equal(chips.length, 1);
     assert.ok(stripTerminalSequences(chips[0]!).includes("notes.txt"));
-    assert.ok(stripTerminalSequences(chips[1]!).includes("queue"));
+
+    const busyStatus = stripTerminalSequences(
+        formatStatusStrip(
+            {
+                connection: "open",
+                signIn: false,
+                error: undefined,
+                missing: undefined,
+                view: sampleView({ live: { busy: true } }),
+            },
+            80,
+            { tick: 0, sendMode: "followUp", showSendMode: true, activeTheme: createTheme("none") },
+        ),
+    );
+
+    assert.ok(busyStatus.includes("mode: queue"));
 });
 
 test("transcript view caches frames in O(1) across repeated renders with thousands of entries", () => {

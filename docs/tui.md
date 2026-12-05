@@ -77,13 +77,15 @@ Lists the current session's folder, your server-synced favorite folders (`★`),
 
 - **Header:** one calm Tokyo Night surface bar with session title, git branch (`⎇`), shortened `~` folder, and active model chip. Gracefully hides secondary fields down to 40 columns.
 - **Transcript:**
-    - User messages have a colored left bar (`┃`), author label in multiplayer sessions, and quiet `HH:MM` timestamps.
-    - Assistant responses render full Markdown (headings, lists, quotes, width-fitting tables, inline code, and syntax-highlighted fenced code blocks).
-    - Thinking blocks start folded to one dim line (`▸ thought`) and expand on selection.
-    - Tool calls show icon/spinner, tool name, argument summary, state, and duration on one compact row. Expanding inline (`Enter` in transcript focus or `Alt+E`) shows a preview; press `v` (`Alt+V` or `/view`) for the scrollable **full-entry detail pager** which fetches untruncated arguments/output from the server on demand.
-    - Web-only results (artifacts, designs, browser panel, `ui` cards, images) display a clickable OSC 8 link to the session in the web app. Bare URLs in messages and notices are also OSC 8 hyperlinks.
+    - User messages start each turn with one blank line above, a colored left bar (`┃`), author label in multiplayer sessions, and quiet `HH:MM` timestamps.
+    - Assistant prose keeps the normal text color with one blank line above and below so Pi's words stand out, rendering full Markdown (headings, lists, quotes, width-fitting tables, inline code, and syntax-highlighted fenced code blocks).
+    - **Activity groups:** runs of thinking and tool calls between pieces of Pi's prose fold into one muted summary line using the same wording as the web app (`▸ Ran 9 commands, read 1 file, used the browser · 3 failed · 1m52s`), with the failed count in error color only when non-zero. Empty thoughts never show; thoughts with text count in the group (and a lone thought opens straight to its words).
+    - While Pi still works in a group, the folded group line shows a quiet spinner and count so far, with only the single current step underneath; finished steps fold into the count. Failed steps stay folded inside the group count rather than forcing the group open.
+    - Open or close a group with `Enter`, `→` / `←` (in transcript focus), or `Alt+E` / `Ctrl+E`. Inside an open group, each step is one line with a state mark, tool name, shortened description (trimmed shell command, tail-shortened path, or browser action + target), and duration. Press `Enter` or `v` on a step for the scrollable **full-entry detail pager** (fetching untruncated arguments/output on demand), or `e` / `Space` / `Alt+E` to expand the step inline.
+    - Web-only results (artifacts, designs, browser panel, `ui` cards, images) display their clickable `↗ web:` OSC 8 link only inside an open group or the detail view (never in the folded transcript; the footer keeps one session link). Bare URLs in messages and notices are also OSC 8 hyperlinks.
+    - `/find` (`Alt+F`) searches inside folded activity groups too: jumping to a match opens its group and selects the matching step.
     - Long sessions connect on protocol 6 (newest entries first, incremental `orderFrom` deltas) and page earlier entries automatically as you scroll up (`PgUp` / `Ctrl+Home` / selecting near top) without losing your scroll anchor.
-- **Status strip:** priority-ordered single line showing animated spinner / run state, `↓ Latest · Ctrl+End` when scrolled up, running `!` shell count, model & thinking level, context %, cost, queued count, active subagents, running background tasks, and who is here or typing.
+- **Status line:** one quiet priority-ordered line above the composer showing run state / spinner, waiting counts, `↓ Latest · Ctrl+End` when scrolled up, busy send mode (`mode: steer` / `queue` / `interrupt`, shown only while Pi works and you have typed, have a queue, or pressed `Ctrl+T`), running `!` shell count, muted context % and cost, queued count, active subagents, running background tasks, and who is here or typing (the active model stays in the header without repeating below).
 - **Waiting card:** lists every pending tool approval and `ask` question card (`←`/`→` or `[`/`]` switches between multiple pending cards), marks who must act and disables ineligible actions, supports `y`/`n` for approvals and arrows/`Space`/`Enter`/`Ctrl+D` for `ask` forms (with masked input for `secret` fields and non-empty validation).
 - **Composer:**
     - Multi-line input: `Enter` sends; `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, or `\` + `Enter` inserts a newline (so multi-line works in Rex, `tmux`, and every terminal).
@@ -119,26 +121,26 @@ Press `?` (when the composer or picker filter is empty) or `F1` from anywhere to
 
 ### Session (composer focused)
 
-| Key                                               | Action                                                       |
-| ------------------------------------------------- | ------------------------------------------------------------ |
-| `Enter`                                           | Send message (or run `/` command, `!` / `!!` shell command)  |
-| `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, `\`+`Enter` | Insert a newline                                             |
-| `Esc`                                             | Clear transcript selection, or stop Pi while it works        |
-| `Tab`                                             | Cycle focus: composer → waiting card (if any) → transcript   |
-| `Ctrl+L`                                          | Model and thinking-level picker                              |
-| `Ctrl+Q`                                          | Manage queued and held messages                              |
-| `Ctrl+T`                                          | Cycle busy send mode (`steer` / `queue` / `interrupt`)       |
-| `Ctrl+↑` / `Ctrl+↓` (`Alt+↑` / `Alt+↓`)           | Move transcript entry selection without leaving composer     |
-| `Alt+F` (`Ctrl+Shift+F` / `/find`)                | Search loaded transcript entries and jump to a match         |
-| `Alt+E` (`Ctrl+E` when empty)                     | Expand or fold the selected (or latest) tool call or thought |
-| `Alt+A` (`Ctrl+U` when empty)                     | Attach a local file by path                                  |
-| `Ctrl+K` (when empty)                             | Remove last attachment chip                                  |
-| `Alt+S`                                           | Open subagents overlay                                       |
-| `Alt+G`                                           | Open background tasks overlay                                |
-| `Alt+P`                                           | Show who is present and typing                               |
-| `PgUp` / `PgDn`, `Ctrl+Home` / `Ctrl+End`         | Scroll transcript (loads earlier pages near top)             |
-| `↑` (when empty)                                  | Recall earlier messages from history                         |
-| `Ctrl+D` (when empty)                             | Quit                                                         |
+| Key                                               | Action                                                                 |
+| ------------------------------------------------- | ---------------------------------------------------------------------- |
+| `Enter`                                           | Send message (or run `/` command, `!` / `!!` shell command)            |
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, `\`+`Enter` | Insert a newline                                                       |
+| `Esc`                                             | Clear transcript selection, or stop Pi while it works                  |
+| `Tab`                                             | Cycle focus: composer → waiting card (if any) → transcript             |
+| `Ctrl+L`                                          | Model and thinking-level picker                                        |
+| `Ctrl+Q`                                          | Manage queued and held messages                                        |
+| `Ctrl+T`                                          | Cycle busy send mode (`steer` / `queue` / `interrupt`)                 |
+| `Ctrl+↑` / `Ctrl+↓` (`Alt+↑` / `Alt+↓`)           | Move transcript entry selection without leaving composer               |
+| `Alt+F` (`Ctrl+Shift+F` / `/find`)                | Search loaded transcript entries and jump to a match                   |
+| `Alt+E` (`Ctrl+E` when empty)                     | Open or fold the selected (or latest) activity group, step, or thought |
+| `Alt+A` (`Ctrl+U` when empty)                     | Attach a local file by path                                            |
+| `Ctrl+K` (when empty)                             | Remove last attachment chip                                            |
+| `Alt+S`                                           | Open subagents overlay                                                 |
+| `Alt+G`                                           | Open background tasks overlay                                          |
+| `Alt+P`                                           | Show who is present and typing                                         |
+| `PgUp` / `PgDn`, `Ctrl+Home` / `Ctrl+End`         | Scroll transcript (loads earlier pages near top)                       |
+| `↑` (when empty)                                  | Recall earlier messages from history                                   |
+| `Ctrl+D` (when empty)                             | Quit                                                                   |
 
 ### Phone & modifier-free use (defaults)
 
@@ -150,15 +152,17 @@ Every essential workflow works without `Ctrl`, `Alt`, or `Fn` keys (useful on iP
 
 ### Transcript focused
 
-| Key                    | Action                                                               |
-| ---------------------- | -------------------------------------------------------------------- |
-| `↑`/`↓` or `k`/`j`     | Select previous or next entry                                        |
-| `u`/`d`, `g`/`G`       | Page up/down or jump to top/end without `PgUp`/`Ctrl`                |
-| `Enter`, `Space`, `e`  | Expand or fold selected tool call, thinking block, or command output |
-| `v`                    | Open full-entry scrollable detail pager (fetches untruncated data)   |
-| `c` or `y`             | Fetch full entry and copy to clipboard (warns if still cut)          |
-| `m` or `.`             | Open phone-friendly session action menu                              |
-| `Tab`, `Esc`, `i`, `q` | Return focus to the composer                                         |
+| Key                    | Action                                                                           |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `↑`/`↓` or `k`/`j`     | Select previous or next entry                                                    |
+| `u`/`d`, `g`/`G`       | Page up/down or jump to top/end without `PgUp`/`Ctrl`                            |
+| `Enter`                | Open/close an activity group, or open detail view on a step inside an open group |
+| `→` / `←`              | Open a folded group (or step inline) / close an open group (or step)             |
+| `Space`, `e`           | Open/close a group, or expand/fold a step, thinking block, or command output     |
+| `v`                    | Open full-entry scrollable detail pager (fetches untruncated data)               |
+| `c` or `y`             | Fetch full entry and copy to clipboard (warns if still cut)                      |
+| `m` or `.`             | Open phone-friendly session action menu                                          |
+| `Tab`, `Esc`, `i`, `q` | Return focus to the composer                                                     |
 
 ### Start screen
 

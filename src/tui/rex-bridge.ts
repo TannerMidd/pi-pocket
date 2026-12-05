@@ -5,6 +5,7 @@
  */
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
+import type { SendMode } from "./composer-strips.ts";
 import { sanitizeChildEnv } from "./env.ts";
 import { defined } from "./format.ts";
 import { type HerdrReporter, mapProgramStatusToHerdr } from "./herdr.ts";
@@ -50,6 +51,10 @@ export function deriveStatusStripOptions(
         cardFocused?: boolean | undefined;
         replacedWaitNotice?: string | undefined;
         sessionsKey?: string | undefined;
+        sendMode?: SendMode | undefined;
+        hasDraft?: boolean | undefined;
+        sendModeExplicit?: boolean | undefined;
+        showSendMode?: boolean | undefined;
     } = {},
 ): StatusStripOptions {
     const summary = state.sessions.find((session) => session.id === state.session);
@@ -73,6 +78,13 @@ export function deriveStatusStripOptions(
     const peopleCount =
         state.presence.length > 0 ? state.presence.length : (state.view?.viewers.length ?? 0);
 
+    const hasQueue = (state.view?.inbox.length ?? 0) + (state.view?.held.length ?? 0) > 0;
+    const showSendMode =
+        extra.showSendMode ??
+        (state.view?.live.busy === true &&
+            state.view.approvals.length === 0 &&
+            (extra.hasDraft === true || hasQueue || extra.sendModeExplicit === true));
+
     return {
         tick,
         backgroundCount,
@@ -81,8 +93,14 @@ export function deriveStatusStripOptions(
         otherWaitingCount,
         peopleCount,
         scrolledUp,
-        ...extra,
-        typingText,
+        ...defined({
+            cardFocused: extra.cardFocused,
+            replacedWaitNotice: extra.replacedWaitNotice,
+            sessionsKey: extra.sessionsKey,
+            sendMode: extra.sendMode,
+            typingText,
+        }),
+        ...(showSendMode ? { showSendMode: true } : {}),
     };
 }
 

@@ -39,7 +39,9 @@ export function tilde(path: string, home = homedir()): string {
 
 /** Truncate `text` to `maxWidth` visible columns using a single-character ellipsis (`…`). */
 export function truncate(text: string, maxWidth: number): string {
-    return truncateToWidth(text, maxWidth, "…");
+    const out = truncateToWidth(text, maxWidth, "…");
+
+    return text.includes("\x1b") ? out : out.replaceAll("\x1b[0m", "");
 }
 
 /**

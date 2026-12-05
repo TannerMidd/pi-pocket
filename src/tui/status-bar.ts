@@ -3,7 +3,8 @@
  * context-aware key footer (reads from `keys.ts`).
  */
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
-import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
+import type { SendMode } from "./composer-strips.ts";
+import { fitSegments, formatCost, Line, spinnerFrame, spread } from "./format.ts";
 import { effectiveActionHint, footerHints } from "./keys.ts";
 import type { KeyContext, KeyOverrides } from "./key-bindings.ts";
 import type { LiveState } from "./live-types.ts";
@@ -23,6 +24,8 @@ export interface StatusStripOptions {
     typingText?: string | undefined;
     peopleCount?: number;
     scrolledUp?: boolean;
+    sendMode?: SendMode;
+    showSendMode?: boolean;
     activeTheme?: TuiTheme;
 }
 
@@ -117,6 +120,23 @@ export function formatStatusStrip(
         segments.push(t.accent("↓ Latest · Ctrl+End"));
     }
 
+    // Send mode shows on the same quiet line only while Pi works AND the person typed, has a queue, or pressed Ctrl+T.
+    if (view.live.busy && waiting === undefined && options.showSendMode === true) {
+        const mode = options.sendMode ?? "steer";
+        const label =
+            mode === "steer"
+                ? t.warning("steer")
+                : mode === "followUp"
+                  ? t.accent("queue")
+                  : t.danger("interrupt");
+
+        segments.push(
+            width >= 64
+                ? `${t.muted("mode:")} ${label} ${t.faint("(Ctrl+T)")}`
+                : `${t.muted("mode:")} ${label}`,
+        );
+    }
+
     if ((options.shellCount ?? 0) > 0) {
         segments.push(t.warning(`⚙ ${options.shellCount} shell`));
     }
@@ -125,21 +145,7 @@ export function formatStatusStrip(
         segments.push(t.magenta("plan"));
     }
 
-    // 2. Model & thinking level.
-    const modelRaw = view.agent?.modelName ?? view.agent?.model?.modelId;
-
-    if (modelRaw !== undefined) {
-        const thinking =
-            view.agent?.reasoning === true &&
-            view.agent.thinkingLevel !== "" &&
-            view.agent.thinkingLevel !== "off"
-                ? ` ${t.magenta(sanitizeLine(view.agent.thinkingLevel))}`
-                : "";
-
-        segments.push(`${t.muted(shortModelName(sanitizeLine(modelRaw)))}${thinking}`);
-    }
-
-    // 3. Context %.
+    // Context % (muted; warning/danger when high). Model is already shown in the header.
     const windowSize = view.agent?.contextWindow;
     const usedTokens = view.stats?.contextTokens;
 
@@ -151,7 +157,7 @@ export function formatStatusStrip(
         segments.push(styled);
     }
 
-    // 4. Cost.
+    // Cost (muted).
     if (view.stats?.cost !== undefined && view.stats.cost > 0) {
         segments.push(t.muted(formatCost(view.stats.cost)));
     }

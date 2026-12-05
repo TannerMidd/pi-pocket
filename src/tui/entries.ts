@@ -1,22 +1,24 @@
 /**
  * Entry renderers for the transcript: user messages (with left bar and author), full Markdown assistant responses
- * (with syntax-highlighted code blocks), foldable thinking rows, compact expandable tool calls with spinner and
- * duration, quiet timestamps, notices, errors, and web link-outs.
+ * (with blank lines above and below so Pi's words stand out), foldable activity groups and open steps, quiet
+ * timestamps, notices, and errors.
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
-    formatDuration,
-    formatTime,
-    linkifyUrls,
-    spinnerFrame,
-    spread,
-    truncate,
-    wrapIndented,
-} from "./format.ts";
+    pushCappedRailLines,
+    renderActivityRow,
+    renderCallStepRow,
+    renderLinkOut,
+    renderThinkingStepRow,
+    withSelection,
+} from "./activity-render.ts";
+import { formatTime, linkifyUrls, spread, truncate, wrapIndented } from "./format.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
-import type { CallState, Row } from "./row-helpers.ts";
+import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import type { Row } from "./row-helpers.ts";
 import { theme, type TuiTheme } from "./theme.ts";
+
+export { renderActivityRow, renderLinkOut };
 
 export interface StreamingMarkdownCache {
     prefixText: string;
@@ -31,31 +33,9 @@ export interface EntryRenderOptions {
     selected: boolean;
     expanded: boolean;
     tick: number;
+    /** True when the immediately preceding row already ended with a blank spacer line (avoids double blanks). */
+    tightTop?: boolean;
     activeTheme?: TuiTheme;
-}
-
-const MAX_EXPANDED_LINES = 24;
-const MAX_ARG_VALUE_CHARS = 240;
-
-/** Prefix a row's rendered lines with a subtle selection gutter when selected. */
-function withSelection(lines: string[], selected: boolean, t: TuiTheme): string[] {
-    if (!selected) {
-        return lines;
-    }
-
-    const mark = t.accent("▎");
-
-    return lines.map((line, index) => {
-        if (index === 0 && line === "") {
-            return "";
-        }
-
-        if (line.startsWith(" ")) {
-            return `${mark}${line.slice(1)}`;
-        }
-
-        return `${mark}${line}`;
-    });
 }
 
 /** Format a quiet right-aligned timestamp when `at` is known and width allows. */
@@ -71,7 +51,10 @@ function timeStamp(at: number | undefined, width: number, t: TuiTheme): string {
 export function renderUserRow(
     row: Extract<Row, { kind: "user" }>,
     width: number,
-    options: Pick<EntryRenderOptions, "me" | "multiplayer" | "selected" | "activeTheme">,
+    options: Pick<
+        EntryRenderOptions,
+        "me" | "multiplayer" | "selected" | "tightTop" | "activeTheme"
+    >,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const isOther = row.from !== undefined && row.from !== "" && row.from !== options.me;
@@ -89,7 +72,7 @@ export function renderUserRow(
           ? t.accent(t.bold(safeFrom))
           : "";
     const stamp = timeStamp(row.at, contentWidth, t);
-    const lines: string[] = [""];
+    const lines: string[] = options.tightTop === true ? [] : [""];
 
     if (whoLabel !== "") {
         lines.push(spread(`  ${bar} ${whoLabel}`, stamp, contentWidth));
@@ -161,11 +144,14 @@ export function splitStreamingMarkdown(text: string): { prefix: string; tail: st
     };
 }
 
-/** Render an assistant Markdown row, reusing cached stable prefixes while streaming. */
+/** Render an assistant Markdown row with one blank line above and below so Pi's words stand out. */
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,
-    options: Pick<EntryRenderOptions, "streamingMarkdownCache" | "selected" | "activeTheme">,
+    options: Pick<
+        EntryRenderOptions,
+        "streamingMarkdownCache" | "selected" | "tightTop" | "activeTheme"
+    >,
 ): string[] {
     const t = options.activeTheme ?? theme;
     const safeText = sanitizeMultiline(row.text);
@@ -226,126 +212,26 @@ export function renderAssistantRow(
         }
     }
 
-    const out = [""];
+    const out: string[] = options.tightTop === true ? [] : [""];
 
     for (let i = 0; i < rendered.length; i++) {
         out.push(rendered[i]!);
     }
 
+    if (rendered.length > 0 && rendered.at(-1) !== "") {
+        out.push("");
+    }
+
     return withSelection(out, options.selected, t);
 }
 
-/** Append wrapped lines inside a muted left rail, capped to `MAX_EXPANDED_LINES` with a `… N more` footer. */
-function pushCappedRailLines(
-    lines: string[],
-    text: string,
-    inner: number,
-    rail: string,
-    style: (s: string) => string,
-    t: TuiTheme,
-    maxRawLines?: number,
-): void {
-    const rawLines = text.split("\n");
-    const source = maxRawLines === undefined ? rawLines : rawLines.slice(0, maxRawLines);
-    const wrapped = source.flatMap((line) => wrapTextWithAnsi(line, inner));
-
-    for (const line of wrapped.slice(0, MAX_EXPANDED_LINES)) {
-        lines.push(`${rail}${style(line)}`);
-    }
-
-    const hidden =
-        Math.max(0, wrapped.length - MAX_EXPANDED_LINES) +
-        (maxRawLines === undefined ? 0 : Math.max(0, rawLines.length - maxRawLines));
-
-    if (hidden > 0) {
-        lines.push(`${rail}${t.faint(`… ${hidden} more line${hidden === 1 ? "" : "s"}`)}`);
-    }
-}
-
-/** Render a thinking row: folded to one quiet dim line by default, expandable to show the thought. */
+/** Render a thinking row: folded to one quiet muted line by default, expandable to show the thought. */
 export function renderThinkingRow(
     row: Extract<Row, { kind: "thinking" }>,
     width: number,
     options: Pick<EntryRenderOptions, "selected" | "expanded" | "tick" | "activeTheme">,
 ): string[] {
-    const t = options.activeTheme ?? theme;
-    const chevron = options.expanded ? "▾" : "▸";
-    const lineCount = row.text === "" ? 0 : row.text.trim().split("\n").length;
-    const label = row.live
-        ? `${spinnerFrame(options.tick)} thinking…`
-        : row.redacted === true
-          ? "thought (redacted)"
-          : row.partial === true && row.text === ""
-            ? "thought (press Enter to load)"
-            : lineCount <= 1
-              ? "thought"
-              : `thought (${lineCount} lines)`;
-    const contentWidth = Math.max(12, width - 1);
-    const header = truncate(`  ${t.faint(chevron)} ${t.muted(t.italic(label))}`, contentWidth);
-
-    if (!options.expanded) {
-        return withSelection([header], options.selected, t);
-    }
-
-    const lines = [header];
-    const bodyText = sanitizeMultiline(row.text).trim();
-
-    if (bodyText === "") {
-        lines.push(t.muted(t.italic(row.redacted ? "    (redacted)" : "    (loading…)")));
-    } else {
-        pushCappedRailLines(
-            lines,
-            bodyText,
-            Math.max(10, width - 6),
-            `    ${t.faint("│")} `,
-            (s) => t.muted(t.italic(s)),
-            t,
-        );
-    }
-
-    return withSelection(lines, options.selected, t);
-}
-
-/** Render a web-app link-out line under a web-only tool call or media item. */
-export function renderLinkOut(url: string, width: number, activeTheme: TuiTheme = theme): string[] {
-    const cleanUrl = sanitizeLine(url);
-    const label = "    ↗ web:";
-    const link = safeHyperlink(cleanUrl, cleanUrl);
-
-    if (label.length + 1 + cleanUrl.length <= width) {
-        return [activeTheme.muted(`${label} ${activeTheme.accent(link)}`)];
-    }
-
-    return [activeTheme.muted(label), activeTheme.accent(`      ${link}`)];
-}
-
-function callIcon(
-    state: CallState,
-    tick: number,
-    t: TuiTheme,
-): [string, (text: string) => string, string] {
-    switch (state) {
-        case "pending":
-            return ["·", t.muted, ""];
-
-        case "running":
-            return [spinnerFrame(tick), t.warning, "running"];
-
-        case "approval":
-            return ["!", t.warning, "approval"];
-
-        case "question":
-            return ["?", t.magenta, "asks"];
-
-        case "done":
-            return ["✓", t.success, ""];
-
-        case "failed":
-            return ["✗", t.danger, "failed"];
-
-        case "stopped":
-            return ["■", t.muted, "stopped"];
-    }
+    return renderThinkingStepRow(row, width, options);
 }
 
 /** Render a compact tool call row, expandable to inspect its arguments and result output. */
@@ -354,85 +240,7 @@ export function renderCallRow(
     width: number,
     options: Pick<EntryRenderOptions, "selected" | "expanded" | "tick" | "activeTheme">,
 ): string[] {
-    const t = options.activeTheme ?? theme;
-    const [mark, color, stateWord] = callIcon(row.state, options.tick, t);
-    const chevron = options.expanded ? "▾" : "▸";
-    const safeName = sanitizeLine(row.name);
-    const safeSummary = sanitizeLine(row.summary);
-    const summary = safeSummary === "" ? "" : ` ${t.muted(safeSummary)}`;
-    const head = `  ${t.faint(chevron)} ${color(mark)} ${t.bold(safeName)}${summary}`;
-    const duration =
-        row.durationMs !== undefined && row.durationMs > 0
-            ? t.faint(formatDuration(row.durationMs))
-            : "";
-    const contentWidth = Math.max(12, width - 1);
-    const rightParts = [
-        stateWord === "" ? "" : color(stateWord),
-        contentWidth >= 48 ? duration : "",
-    ].filter(Boolean);
-    const tail = rightParts.join(t.faint(" · "));
-    const lines = [spread(head, tail, contentWidth)];
-
-    if (options.expanded) {
-        const inner = Math.max(10, contentWidth - 7);
-        const rail = `    ${t.faint("│")} `;
-
-        // Arguments section
-        const entries = Object.entries(row.args);
-
-        if (entries.length > 0) {
-            lines.push(`${rail}${t.muted(t.bold("args"))}`);
-
-            for (const [key, value] of entries) {
-                const safeKey = sanitizeLine(key);
-                const raw = sanitizeMultiline(
-                    typeof value === "string" ? value : JSON.stringify(value),
-                );
-                const clippedLen = row.argsClipped?.[key];
-                const shown =
-                    raw.length > MAX_ARG_VALUE_CHARS
-                        ? `${raw.slice(0, MAX_ARG_VALUE_CHARS)}… (+${raw.length - MAX_ARG_VALUE_CHARS} chars)`
-                        : raw;
-                const clippedNote =
-                    clippedLen !== undefined && clippedLen > raw.length
-                        ? ` (${clippedLen - raw.length} more chars on server)`
-                        : "";
-                const full = `${t.cyan(safeKey)}${t.faint("=")}${shown.replace(/\n/g, "↵")}${t.faint(clippedNote)}`;
-
-                for (const line of wrapTextWithAnsi(full, inner)) {
-                    lines.push(`${rail}${line}`);
-                }
-            }
-        }
-
-        // Result / live output section
-        if (row.result !== undefined && row.result !== "") {
-            lines.push(`${rail}${t.muted(t.bold(row.state === "running" ? "output" : "result"))}`);
-            pushCappedRailLines(
-                lines,
-                sanitizeMultiline(row.result),
-                inner,
-                rail,
-                row.state === "failed" ? t.danger : t.muted,
-                t,
-                MAX_EXPANDED_LINES * 2,
-            );
-
-            if (row.resultClipped !== undefined && row.resultClipped > row.result.length) {
-                lines.push(
-                    `${rail}${t.faint(`(${row.resultClipped - row.result.length} more chars clipped)`)}`,
-                );
-            }
-        } else if (row.partial === true) {
-            lines.push(`${rail}${t.faint("loading full call…")}`);
-        }
-    }
-
-    if (row.link !== undefined) {
-        lines.push(...renderLinkOut(row.link, width, t));
-    }
-
-    return withSelection(lines, options.selected, t);
+    return renderCallStepRow(row, width, options);
 }
 
 /** Render a quiet notice row (and optional expandable output for `!` / `/` entries). */
@@ -495,6 +303,9 @@ export function renderRow(row: Row, width: number, options: EntryRenderOptions):
 
         case "assistant":
             return renderAssistantRow(row, width, options);
+
+        case "activity":
+            return renderActivityRow(row, width, options);
 
         case "thinking":
             return renderThinkingRow(row, width, options);

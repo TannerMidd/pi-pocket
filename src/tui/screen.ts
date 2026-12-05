@@ -214,6 +214,7 @@ export class Screen {
                 this.#pendingAnchor = { anchor, expectedScrollSeq };
             },
             onViewMutated: () => this.#changed(),
+            onComposerChange: () => this.#refreshStatusStrip(),
             updateFooter: () => this.#updateFooter(),
         });
 
@@ -407,11 +408,15 @@ export class Screen {
 
     #refreshStatusStrip(): void {
         const sessionsKey = effectiveActionHint("sessions", this.#options.keyOverrides);
+        const modeInfo = this.#composer.statusModeInfo();
 
         this.#statusStrip.update(
             this.#live.state,
             deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp(), {
                 cardFocused: this.#currentFocus() === "card",
+                sendMode: modeInfo.sendMode,
+                hasDraft: modeInfo.hasDraft,
+                sendModeExplicit: modeInfo.explicit,
                 replacedWaitNotice: this.#replacedWaitNotice,
                 sessionsKey,
             }),

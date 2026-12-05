@@ -15,8 +15,10 @@
  *   ask        calls the `ask` tool to show a multi-question card
  *   error      returns a model error response
  *   slow [sec] pauses before answering (default 4s) so the working state and queue can be exercised
- *   subagent   spawns two subagents (`audit-auth` and `perf-check`)
- *   background starts a background shell watcher task
+ *   subagent      spawns two subagents (`audit-auth` and `perf-check`)
+ *   background    starts a background shell watcher task
+ *   heavy         realistic ~45-tool working turn (long piped bash, read, browser, 3 failures, thoughts, 2 prose blocks)
+ *   heavy-working same heavy turn paused halfway while Pi is still running a bash step
  */
 // helpers.ts first: it points Pi's folder at a temporary one before anything from src/ loads.
 import {
@@ -28,7 +30,6 @@ import {
     loadTools,
     loopback,
     newSession,
-    offerSubagents,
     openApp,
     owner,
     recordCost,
@@ -62,7 +63,7 @@ function parseCli(argv: readonly string[]): {
     manifest?: string;
     empty: boolean;
 } {
-    let port = 18800;
+    let port = 18850;
     let host = loopback;
     let manifest: string | undefined;
     let empty = false;
@@ -413,6 +414,233 @@ const ASK_QUESTIONS = [
     },
 ];
 
+const HEAVY_MID_PROSE =
+    "Now I'll build a preview harness: a separate preview session with a copy of the config, rendered to HTML so I can inspect it. Next I'll capture screenshots and audit each surface token.";
+
+const HEAVY_FINAL_PROSE =
+    "Updated the theme palette and verified the preview output across both dark and light backgrounds. Every surface, accent, and muted label now meets contrast targets cleanly.";
+
+const HEAVY_THOUGHT_1 = `Checking the existing theme configuration and palette keys.
+Comparing surface0, surface1, and accent tokens against Tokyo Night defaults.
+Two config probes failed as expected on fresh hosts; continuing with the bundled defaults.`;
+
+const HEAVY_THOUGHT_2 = `Preview screenshots captured cleanly in the temporary harness.
+1. Panel background and border tokens align with the terminal surface.
+2. Muted status text stays legible on both dark and light palettes.
+3. Red error badges stand out only when a step actually fails.
+4. Command previews drop noisy prefixes and pipes cleanly.
+5. Header already names the active model so status stays single-line.
+6. Ready to finish the final token audit and wrap up.`;
+
+function heavyGroup1Batch1() {
+    return fauxAssistantMessage(
+        [
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command:
+                    "cat /tmp/nonexistent-theme-sync 2>/dev/null; ls -la /tmp | grep -v '/$' | head -30; echo 'missing sync file' >&2; exit 1",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'theme config --help' 2>&1; ls /tmp 2>/dev/null | head -30",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'config check ok' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("read", { path: "src/session.ts", offset: 1, limit: 35 }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command:
+                    "cd /tmp; printf 'surface0\\nsurface1\\naccent\\n' | grep -n 'surface' | head -60",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; printf 'a\\nb\\nc\\n' | sed -n 1,20p 2>&1 | head -30",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'check dark tokens' 2>&1 | tail -5",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'check light tokens' 2>&1 | tail -5",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'audit sidebar palette' 2>&1 | head -20",
+            }),
+        ],
+        { stopReason: "toolUse" },
+    );
+}
+
+function heavyGroup1Batch2() {
+    return fauxAssistantMessage(
+        [
+            fauxThinking(HEAVY_THOUGHT_1),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'palette diff failed: unknown key' >&2; exit 2",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'inspect default-config' 2>&1 | sed -n 1,40p | head -30",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify accent contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify border contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify muted contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify faint contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify warning contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'verify danger contrast' 2>&1 | head -20",
+            }),
+            fauxThinking(""),
+            fauxToolCall("read", { path: "src/checkout.ts", offset: 1, limit: 20 }),
+        ],
+        { stopReason: "toolUse" },
+    );
+}
+
+function heavyGroup2Batch1() {
+    return fauxAssistantMessage(
+        [
+            fauxText(HEAVY_MID_PROSE),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command:
+                    "cd /tmp; cat > /tmp/preview-scene.sh <<'EOF'\n#!/bin/sh\n# Build a realistic preview scene\necho 'palette preview ready'\nEOF",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command:
+                    "export PREVIEW_SESSION=theme PREVIEW_CONFIG=/tmp/preview.toml; echo 'pane layout ok' 2>&1 | sed -n 1,40p",
+            }),
+            fauxThinking(""),
+            fauxToolCall("browser", { action: "viewport", viewport: "1440x900" }),
+            fauxThinking(""),
+            fauxToolCall("browser", { action: "navigate", url: "file:///tmp/hp/shot.html" }),
+            fauxThinking(""),
+            fauxToolCall("browser", { action: "screenshot" }),
+            fauxThinking(HEAVY_THOUGHT_2),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'scan theme.rs structs' 2>&1 | head -60",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'scan state.rs palette' 2>&1 | head -60",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'scan sidebar.rs colors' 2>&1 | head -60",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'scan panes.rs surface_dim' 2>&1 | head -60",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'tree query failed: missing key' >&2; exit 1",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'check header chip contrast' 2>&1 | head -30",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'check status line width 44' 2>&1 | head -30",
+            }),
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; echo 'check footer link wrap' 2>&1 | head -30",
+            }),
+        ],
+        { stopReason: "toolUse" },
+    );
+}
+
+function heavyGroup2Batch2(working: boolean) {
+    const calls = [
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify prose blank lines' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify group summary text' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify empty thoughts hidden' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify error badge color' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify open group steps' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify detail overlay args' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify find jump to step' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify NO_COLOR output' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify 40 col narrow fit' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify 120 col desktop fit' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify 200 col ultrawide' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("bash", {
+            command: "cd /tmp; echo 'verify keyboard fold/open' 2>&1 | head -20",
+        }),
+        fauxThinking(""),
+        fauxToolCall("read", { path: "README.md", offset: 1, limit: 20 }),
+    ];
+
+    if (!working) {
+        calls.push(
+            fauxThinking(""),
+            fauxToolCall("bash", {
+                command: "cd /tmp; grep -n 'palette' /tmp/preview-scene.sh 2>&1 | head -30",
+            }),
+        );
+    }
+
+    return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+}
+
 // ─── Scripted model router ───────────────────────────────────────────────────
 
 interface DemoContext {
@@ -499,8 +727,40 @@ const route: FauxResponseStep = async (request) => {
     const lastUser = (userMessages(req).at(-1) ?? "").replace(/^\[from: [^\]]+\] /, "").trim();
     const lower = lastUser.toLowerCase();
 
-    // Multi-step tool run ("tools" / "debug")
+    // Multi-step tool run ("heavy", "heavy-working", "tools" / "debug")
     if (role === "toolResult") {
+        if (lower.includes("heavy-working") || lower.includes("heavy")) {
+            const working = lower.includes("heavy-working");
+            const resultsSoFar = countToolResultsSinceLastUser(req);
+
+            if (resultsSoFar <= 9) {
+                return heavyGroup1Batch2();
+            }
+
+            if (resultsSoFar <= 18) {
+                return heavyGroup2Batch1();
+            }
+
+            if (resultsSoFar <= 31) {
+                return heavyGroup2Batch2(working);
+            }
+
+            if (working && resultsSoFar <= 44) {
+                return fauxAssistantMessage(
+                    [
+                        fauxThinking(""),
+                        fauxToolCall("bash", {
+                            command:
+                                "cd /tmp; grep -n 'palette' /tmp/preview-scene.sh 2>&1 | head -30 && sleep 25",
+                        }),
+                    ],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            return fauxAssistantMessage([fauxText(HEAVY_FINAL_PROSE)]);
+        }
+
         if (lower.includes("tools") || lower.includes("debug")) {
             const resultsSoFar = countToolResultsSinceLastUser(req);
 
@@ -577,6 +837,10 @@ const route: FauxResponseStep = async (request) => {
 
     if (lower.includes("thinking") || lower.includes("reason")) {
         return fauxAssistantMessage([fauxThinking(THINKING_TEXT), fauxText(THINKING_ANSWER)]);
+    }
+
+    if (lower.includes("heavy-working") || lower.includes("heavy")) {
+        return heavyGroup1Batch1();
     }
 
     if (lower.includes("tools") || lower.includes("debug")) {
@@ -681,7 +945,7 @@ const route: FauxResponseStep = async (request) => {
 
     return fauxAssistantMessage([
         fauxText(
-            `Echo: ${stripped}\n\nTry a demo keyword: \`markdown\`, \`long\`, \`thinking\`, \`tools\`, \`approval\`, \`ask\`, \`error\`, \`slow 4\`, \`subagent\`, or \`background\`.`,
+            `Echo: ${stripped}\n\nTry a demo keyword: \`markdown\`, \`long\`, \`thinking\`, \`tools\`, \`heavy\`, \`heavy-working\`, \`approval\`, \`ask\`, \`error\`, \`slow 4\`, \`subagent\`, or \`background\`.`,
         ),
     ]);
 };
@@ -692,8 +956,59 @@ const { port, host, manifest, empty } = parseCli(process.argv.slice(2));
 const model = scriptedModel(route);
 const app = await openApp(model);
 
+// Stub `app.browsers.open` in the throwaway demo server so `browser` calls succeed in <1ms without launching Chromium.
+const TINY_PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+let demoBrowserUrl = "file:///tmp/hp/shot.html";
+
+let demoBrowserViewport = { width: 1440, height: 900 };
+
+app.browsers.open = (async () => ({
+    logSeq: 0,
+    get url() {
+        return demoBrowserUrl;
+    },
+    get viewport() {
+        return demoBrowserViewport;
+    },
+    title: "Theme Preview",
+    navigate: async (url: string) => {
+        demoBrowserUrl = url;
+
+        return { status: 200 };
+    },
+    setViewport: async (vp: { width: number; height: number }) => {
+        demoBrowserViewport = vp;
+    },
+    screenshot: async () => ({
+        data: TINY_PNG,
+        mimeType: "image/png",
+        width: 1440,
+        height: 900,
+        scale: 1,
+    }),
+    logs: () => [],
+    clearLogs: () => {},
+    snapshot: async () => ({
+        lines: "",
+        scrollY: 0,
+        scrollHeight: 900,
+        innerHeight: 900,
+        truncated: false,
+    }),
+})) as unknown as typeof app.browsers.open;
+
 demo.app = app;
-offerSubagents(app);
+const baseCreateSession = app.commands.createSession.bind(app.commands);
+
+app.commands.createSession = async (...args: Parameters<typeof baseCreateSession>) => {
+    const created = await baseCreateSession(...args);
+
+    await loadTools(app, created.id, "subagent", "browser");
+
+    return created;
+};
+
 app.background.timing = { look: 50, grace: 400, starting: 300, sweep: 60_000 };
 
 // Track the last submitted conversation so keyword `approval` knows where to attach its waiting card.
@@ -800,6 +1115,12 @@ if (!empty) {
     await say(app, toolsId, "Run tools to inspect session.ts, edit sameSite, and run tests.");
     await recordCost(app, toolsId, 0.23);
 
+    // 8b. Heavy 45-tool working turn session (folded activity groups showcase)
+    const heavyId = await createTitledSession(shopWeb, "Polish theme (heavy)");
+
+    await say(app, heavyId, "Run heavy theme polish and preview harness.");
+    await recordCost(app, heavyId, 0.77);
+
     // 9. Rich Markdown & Thinking session (newest, first in Recent picker)
     const markdownId = await createTitledSession(shopWeb, "Checkout v2 architecture");
 
@@ -807,10 +1128,11 @@ if (!empty) {
     await say(app, markdownId, "Now use thinking to analyze the OAuth cookie drop.");
     await recordCost(app, markdownId, 0.37);
 
-    seededBgIds.push(bgId, subagentsId, markdownId, toolsId);
+    seededBgIds.push(bgId, subagentsId, markdownId, toolsId, heavyId);
     sessions = {
         markdown: Number(markdownId),
         tools: Number(toolsId),
+        heavy: Number(heavyId),
         approval: Number(approvalId),
         ask: Number(askId),
         subagents: Number(subagentsId),

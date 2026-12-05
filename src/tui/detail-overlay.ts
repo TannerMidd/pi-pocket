@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { formatDuration } from "./format.ts";
 import { frameBox, stepPagerScroll } from "./overlays.ts";
-import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
+import { safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import { Scope } from "./scope.ts";
 import { fullEntryIdsToFetch } from "./local-attach.ts";
 import type { Row } from "./row-helpers.ts";
@@ -84,6 +84,53 @@ export function formatRowDetailLines(row: Row, inner: number): string[] {
                             : ""),
                 );
                 pushWrapped(row.result, row.state === "failed" ? theme.danger : (s) => s);
+            }
+
+            if (row.link !== undefined) {
+                const cleanUrl = sanitizeLine(row.link);
+
+                out.push("");
+                out.push(theme.muted(`web: ${theme.accent(safeHyperlink(cleanUrl, cleanUrl))}`));
+            }
+
+            break;
+        }
+
+        case "activity": {
+            if (row.loneThought && row.steps[0]?.kind === "thinking") {
+                return formatRowDetailLines(row.steps[0], inner);
+            }
+
+            const meta = [
+                row.failedCount > 0 ? `${row.failedCount} failed` : "",
+                row.durationMs !== undefined && row.durationMs > 0
+                    ? formatDuration(row.durationMs)
+                    : "",
+            ]
+                .filter(Boolean)
+                .join(" · ");
+
+            out.push(theme.bold(`${sanitizeLine(row.summary)}${meta === "" ? "" : ` (${meta})`}`));
+
+            for (const step of row.steps) {
+                out.push("");
+
+                if (step.kind === "thinking") {
+                    const count = step.text.trim() === "" ? 0 : step.text.trim().split("\n").length;
+
+                    out.push(theme.muted(count > 1 ? `· thought (${count} lines)` : "· thought"));
+                } else {
+                    const stepDur =
+                        step.durationMs !== undefined && step.durationMs > 0
+                            ? ` · ${formatDuration(step.durationMs)}`
+                            : "";
+                    const mark = step.state === "failed" ? "✗" : step.state === "done" ? "✓" : "·";
+
+                    pushWrapped(
+                        `${mark} ${sanitizeLine(step.name)} ${sanitizeLine(step.summary)}${stepDur}`.trim(),
+                        step.state === "failed" ? theme.danger : (s) => s,
+                    );
+                }
             }
 
             break;
@@ -294,11 +341,15 @@ export class DetailOverlay implements Component, Focusable {
         const title =
             row.kind === "call"
                 ? `Detail: ${sanitizeLine(row.name)}`
-                : row.kind === "thinking"
-                  ? "Detail: thought"
-                  : row.kind === "note"
-                    ? "Detail: entry"
-                    : `Detail: ${row.kind}`;
+                : row.kind === "activity"
+                  ? row.loneThought
+                      ? "Detail: thought"
+                      : "Detail: activity"
+                  : row.kind === "thinking"
+                    ? "Detail: thought"
+                    : row.kind === "note"
+                      ? "Detail: entry"
+                      : `Detail: ${row.kind}`;
         const footer = [
             "↑↓/PgUp/PgDn scroll",
             "c copy",

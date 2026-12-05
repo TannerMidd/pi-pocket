@@ -1,46 +1,249 @@
 /**
- * Pure projection of a `SessionView` into transcript rows (`Row[]`), plus helpers for tool-call summaries and
- * plain-text clipboard export.
+ * Pure projection of a `SessionView` into transcript rows (`Row[]`), reusing `web/turns.js` (`itemsOf`, `summarize`,
+ * `STOPPED`) so thinking and tool calls between pieces of Pi's prose fold into activity groups with identical wording
+ * to the web app while keeping O(1) committed-prefix caching and sparse live overrides.
  */
-import type { ClientBlock, ClientEntry, ClientToolSlot } from "../server/projection.ts";
-import { defined } from "./format.ts";
+import type { ClientEntry, ClientToolSlot } from "../server/projection.ts";
 import {
+    type ActivityRow,
+    buildActivityRow,
+    prepareCommittedAssistant,
+    prepareLiveBlocks,
+    sameActivityRow,
+    type ToolResultEntry,
+} from "./activity-model.ts";
+import {
+    type ActivityStepRow,
+    blocksText,
     type CallState,
     callSummary,
     type Row,
+    rowCopyText,
     sessionLink,
     WEB_ONLY_TOOLS,
 } from "./row-helpers.ts";
 import { type Approval, loadedFrom, type SessionView } from "./state.ts";
+import {
+    isTranscriptEntry,
+    itemsOf,
+    type TurnItem,
+    type TurnItemsState,
+    type TurnStep,
+} from "./turns.ts";
 
-/** The state of a call that has no result yet, from the live run and the calls waiting for a person. */
-function openCallState(
-    callId: string,
-    slots: Map<string, ClientToolSlot>,
-    waiting: Map<string, Approval>,
-    busy: boolean,
-): CallState {
-    const approval = waiting.get(callId);
+export {
+    type ActivityStepRow,
+    blocksText,
+    type CallState,
+    callSummary,
+    type Row,
+    rowCopyText,
+    sessionLink,
+    WEB_ONLY_TOOLS,
+};
 
-    if (approval !== undefined) {
-        return approval.form === undefined ? "approval" : "question";
+const EMPTY_SLOTS = new Map<string, ClientToolSlot>();
+const EMPTY_WAITING = new Map<string, Approval>();
+
+function projectEntryRow(entry: ClientEntry, link: string): Row | undefined {
+    const key = String(entry.id);
+
+    switch (entry.kind) {
+        case "user": {
+            const extra = [
+                entry.images > 0
+                    ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${link})`
+                    : "",
+                (entry.files ?? []).length > 0 ? `files: ${entry.files!.join(", ")}` : "",
+            ]
+                .filter(Boolean)
+                .join(" · ");
+
+            return {
+                kind: "user",
+                key,
+                entryId: entry.id,
+                text: entry.text,
+                ...(entry.from === undefined ? {} : { from: entry.from }),
+                ...(extra === "" ? {} : { extra }),
+                ...(entry.at === undefined ? {} : { at: entry.at }),
+            };
+        }
+
+        case "compaction": {
+            const hasSummary = entry.summary.trim() !== "";
+
+            return {
+                kind: "note",
+                key,
+                entryId: entry.id,
+                text: hasSummary
+                    ? "The context was compacted (Enter/v for summary)."
+                    : "The context was compacted.",
+                ...(hasSummary ? { output: entry.summary } : {}),
+            };
+        }
+
+        case "reset": {
+            const hasNote = entry.text !== undefined && entry.text.trim() !== "";
+
+            return {
+                kind: "note",
+                key,
+                entryId: entry.id,
+                text: hasNote
+                    ? "A new context started (Enter/v for note)."
+                    : "A new context started.",
+                ...(hasNote ? { output: entry.text! } : {}),
+            };
+        }
+
+        case "shell":
+            return {
+                kind: "note",
+                key,
+                entryId: entry.id,
+                text: `$ ${entry.command}${entry.code === undefined ? ` (${entry.status})` : entry.code === 0 ? "" : ` (exit ${entry.code})`}`,
+                ...(entry.output === "" ? {} : { output: entry.output }),
+                ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
+            };
+
+        case "command":
+            return {
+                kind: "note",
+                key,
+                entryId: entry.id,
+                text: `/${entry.command}`,
+                ...(entry.output === "" ? {} : { output: entry.output }),
+                ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
+            };
+
+        case "note":
+            return {
+                kind: "note",
+                key,
+                entryId: entry.id,
+                text: `${entry.name}: ${entry.text}`,
+            };
+
+        case "turnNote":
+            return { kind: "note", key, entryId: entry.id, text: entry.text };
+
+        case "fromPi":
+            return { kind: "note", key, entryId: entry.id, text: `From Pi: ${entry.title}` };
+
+        default:
+            return undefined;
     }
-
-    const slot = slots.get(callId);
-
-    if (slot !== undefined) {
-        return slot.status === "pending" ? "pending" : slot.status === "done" ? "done" : "running";
-    }
-
-    return busy ? "pending" : "stopped";
 }
 
-interface OpenCallRef {
+interface MutableGroupRef {
     rowIndex: number;
-    entryId: number;
     key: string;
-    at?: number;
-    block: Extract<ClientBlock, { type: "toolCall" }>;
+    anchors: readonly number[];
+    rawSteps: readonly TurnStep[];
+    isTrailingOpen: boolean;
+}
+
+function appendTurnItem(
+    out: Row[],
+    item: TurnItem,
+    options: {
+        results: ReadonlyMap<string, ToolResultEntry>;
+        slots: ReadonlyMap<string, ClientToolSlot>;
+        waiting: ReadonlyMap<string, Approval>;
+        busy: boolean;
+        link: string;
+        isLastItem: boolean;
+        streamingReply: boolean;
+        mutableGroups?: MutableGroupRef[];
+        openGroupKey?: string | null;
+    },
+): void {
+    if (item.type === "mark") {
+        return;
+    }
+
+    if (item.type === "row") {
+        const row = projectEntryRow(item.entry, options.link);
+
+        if (row !== undefined) {
+            out.push(row);
+        }
+
+        return;
+    }
+
+    if (item.type === "reply") {
+        const text = item.blocks.map((each) => each.block.text).join("");
+        const entryId = item.entry.id;
+        const entryAt = item.entry.at;
+
+        if (text.trim() !== "") {
+            out.push({
+                kind: "assistant",
+                key: item.key,
+                ...(entryId === undefined ? {} : { entryId }),
+                text,
+                live: options.streamingReply || item.blocks.some((each) => each.growing),
+                ...(entryAt === undefined ? {} : { at: entryAt }),
+            });
+        }
+
+        if (item.end && entryId !== undefined) {
+            if (item.entry.stopReason === "error" || item.entry.error !== undefined) {
+                out.push({
+                    kind: "error",
+                    key: `${entryId}:e`,
+                    entryId,
+                    text: item.entry.error ?? "The model request failed.",
+                    ...(entryAt === undefined ? {} : { at: entryAt }),
+                });
+            } else if (item.entry.stopReason === "aborted") {
+                out.push({
+                    kind: "note",
+                    key: `${entryId}:a`,
+                    entryId,
+                    text: "Stopped.",
+                });
+            }
+        }
+
+        return;
+    }
+
+    const rawSteps = item.type === "inline" ? [item.step] : item.steps;
+    const isTrailingOpen =
+        item.type === "activity" &&
+        options.openGroupKey !== null &&
+        item.key === options.openGroupKey;
+    const hasOpenCalls = rawSteps.some(
+        (step) => step.block.type === "toolCall" && !options.results.has(step.block.id),
+    );
+    const rowIndex = out.length;
+    const row = buildActivityRow({
+        key: item.key,
+        anchors: item.anchors,
+        rawSteps,
+        results: options.results,
+        slots: options.slots,
+        waiting: options.waiting,
+        busy: options.busy,
+        isTrailing: options.isLastItem,
+        link: options.link,
+    });
+
+    out.push(row);
+
+    if (options.mutableGroups !== undefined && (hasOpenCalls || isTrailingOpen)) {
+        options.mutableGroups.push({
+            rowIndex,
+            key: item.key,
+            anchors: item.anchors,
+            rawSteps,
+            isTrailingOpen,
+        });
+    }
 }
 
 interface CommittedProjection {
@@ -48,165 +251,23 @@ interface CommittedProjection {
     base: string;
     link: string;
     rows: Row[];
-    results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
-    openCalls: OpenCallRef[];
+    results: Map<string, ToolResultEntry>;
+    itemsState: TurnItemsState;
+    mutableGroups: MutableGroupRef[];
     overrides: Map<number, Row>;
     overrideVersion: number;
 }
 
 const committedCache = new WeakMap<Map<number, ClientEntry>, CommittedProjection>();
 
-function buildCallRow(
-    key: string,
-    block: Extract<ClientBlock, { type: "toolCall" }>,
-    context: {
-        entryId?: number;
-        at?: number;
-        results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
-        slots: Map<string, ClientToolSlot>;
-        waiting: Map<string, Approval>;
-        busy: boolean;
-        link: string;
-    },
-): Extract<Row, { kind: "call" }> {
-    const result = context.results.get(block.id);
-    const slot = context.slots.get(block.id);
-    const state: CallState =
-        result === undefined
-            ? openCallState(block.id, context.slots, context.waiting, context.busy)
-            : result.isError
-              ? "failed"
-              : "done";
-    const images = (result?.images ?? 0) > 0;
-    const durationMs =
-        result?.at !== undefined && context.at !== undefined && result.at >= context.at
-            ? result.at - context.at
-            : undefined;
-    const resultText = result !== undefined ? result.text : slot?.output;
-
-    return {
-        kind: "call",
-        key: `${key}:c:${block.id}`,
-        callId: block.id,
-        name: block.name,
-        summary: callSummary(block.name, block.args),
-        state,
-        args: block.args,
-        ...defined({
-            entryId: context.entryId,
-            resultEntryId: result?.id,
-            argsClipped: block.clipped,
-            result: resultText,
-            resultClipped: result?.clipped,
-            durationMs,
-            at: context.at,
-        }),
-        ...(block.partial === true || result?.partial === true ? { partial: true } : {}),
-        ...(WEB_ONLY_TOOLS.has(block.name) || images ? { link: context.link } : {}),
-    };
-}
-
-/** The rows of `blocks`, an answer of Pi's, given the results that came for its calls. */
-function blockRows(
-    key: string,
-    blocks: readonly ClientBlock[],
-    live: boolean,
-    context: {
-        entryId?: number;
-        at?: number;
-        results: Map<string, Extract<ClientEntry, { kind: "toolResult" }>>;
-        slots: Map<string, ClientToolSlot>;
-        waiting: Map<string, Approval>;
-        busy: boolean;
-        link: string;
-    },
-    openCalls?: OpenCallRef[],
-    baseRowOffset = 0,
-): Row[] {
-    const rows: Row[] = [];
-    let text = "";
-    let part = 0;
-
-    const flush = () => {
-        if (text.trim() !== "") {
-            rows.push({
-                kind: "assistant",
-                key: `${key}:${part++}`,
-                text,
-                live,
-                ...defined({ entryId: context.entryId, at: part > 1 ? undefined : context.at }),
-            });
-        }
-
-        text = "";
-    };
-
-    for (const [atIndex, block] of blocks.entries()) {
-        if (block.type === "text") {
-            text += block.text;
-            continue;
-        }
-
-        flush();
-
-        if (block.type === "thinking") {
-            const isLiveThinking = live && atIndex === blocks.length - 1;
-
-            if (
-                isLiveThinking ||
-                block.text.trim() !== "" ||
-                block.redacted === true ||
-                block.partial === true
-            ) {
-                rows.push({
-                    kind: "thinking",
-                    key: `${key}:t${atIndex}`,
-                    text: block.text,
-                    live: isLiveThinking,
-                    ...defined({ entryId: context.entryId }),
-                    ...(block.redacted === true ? { redacted: true } : {}),
-                    ...(block.partial === true ? { partial: true } : {}),
-                });
-            }
-
-            continue;
-        }
-
-        if (
-            openCalls !== undefined &&
-            context.entryId !== undefined &&
-            !context.results.has(block.id)
-        ) {
-            openCalls.push({
-                rowIndex: baseRowOffset + rows.length,
-                entryId: context.entryId,
-                key,
-                ...(context.at === undefined ? {} : { at: context.at }),
-                block,
-            });
-        }
-
-        rows.push(buildCallRow(key, block, context));
-    }
-
-    flush();
-
-    return rows;
-}
-
-function getCommittedProjection(
-    view: SessionView,
-    base: string,
-    slots: Map<string, ClientToolSlot>,
-    waiting: Map<string, Approval>,
-): CommittedProjection {
+function getCommittedProjection(view: SessionView, base: string): CommittedProjection {
     const cached = committedCache.get(view.entries);
 
     if (cached !== undefined && cached.order === view.order && cached.base === base) {
         return cached;
     }
 
-    const results = new Map<string, Extract<ClientEntry, { kind: "toolResult" }>>();
+    const results = new Map<string, ToolResultEntry>();
 
     for (const entry of view.entries.values()) {
         if (entry.kind === "toolResult") {
@@ -215,15 +276,8 @@ function getCommittedProjection(
     }
 
     const link = sessionLink(base, view.id);
-    const baseContext = {
-        results,
-        slots,
-        waiting,
-        busy: view.live.busy,
-        link,
-    };
     const rows: Row[] = [];
-    const openCalls: OpenCallRef[] = [];
+    const mutableGroups: MutableGroupRef[] = [];
     const startIndex = loadedFrom(view);
 
     if (startIndex > 0) {
@@ -234,154 +288,32 @@ function getCommittedProjection(
         });
     }
 
-    for (let idx = startIndex; idx < view.order.length; idx++) {
-        const id = view.order[idx]!;
-        const entry = view.entries.get(id);
+    const timelineEntries: ClientEntry[] = [];
 
-        if (entry === undefined) {
+    for (let idx = startIndex; idx < view.order.length; idx++) {
+        const entry = view.entries.get(view.order[idx]!);
+
+        if (entry === undefined || !isTranscriptEntry(entry)) {
             continue;
         }
 
-        const key = String(id);
+        timelineEntries.push(entry.kind === "assistant" ? prepareCommittedAssistant(entry) : entry);
+    }
 
-        switch (entry.kind) {
-            case "user": {
-                const extra = [
-                    entry.images > 0
-                        ? `${entry.images} image${entry.images === 1 ? "" : "s"} (open in the web app: ${link})`
-                        : "",
-                    (entry.files ?? []).length > 0 ? `files: ${entry.files!.join(", ")}` : "",
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
+    const items = itemsOf(timelineEntries, null);
 
-                rows.push({
-                    kind: "user",
-                    key,
-                    entryId: entry.id,
-                    text: entry.text,
-                    ...defined({ from: entry.from, at: entry.at }),
-                    ...(extra === "" ? {} : { extra }),
-                });
-                break;
-            }
-
-            case "assistant":
-                rows.push(
-                    ...blockRows(
-                        key,
-                        entry.blocks,
-                        false,
-                        {
-                            ...baseContext,
-                            entryId: entry.id,
-                            ...(entry.at === undefined ? {} : { at: entry.at }),
-                        },
-                        openCalls,
-                        rows.length,
-                    ),
-                );
-
-                if (entry.stopReason === "error" || entry.error !== undefined) {
-                    rows.push({
-                        kind: "error",
-                        key: `${key}:e`,
-                        entryId: entry.id,
-                        text: entry.error ?? "The model request failed.",
-                        ...(entry.at === undefined ? {} : { at: entry.at }),
-                    });
-                } else if (entry.stopReason === "aborted") {
-                    rows.push({
-                        kind: "note",
-                        key: `${key}:a`,
-                        entryId: entry.id,
-                        text: "Stopped.",
-                    });
-                }
-
-                break;
-
-            case "compaction": {
-                const hasSummary = entry.summary.trim() !== "";
-
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: hasSummary
-                        ? "The context was compacted (Enter/v for summary)."
-                        : "The context was compacted.",
-                    ...(hasSummary ? { output: entry.summary } : {}),
-                });
-                break;
-            }
-
-            case "reset": {
-                const hasNote = entry.text !== undefined && entry.text.trim() !== "";
-
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: hasNote
-                        ? "A new context started (Enter/v for note)."
-                        : "A new context started.",
-                    ...(hasNote ? { output: entry.text! } : {}),
-                });
-                break;
-            }
-
-            case "shell":
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: `$ ${entry.command}${entry.code === undefined ? ` (${entry.status})` : entry.code === 0 ? "" : ` (exit ${entry.code})`}`,
-                    ...defined({
-                        output: entry.output === "" ? undefined : entry.output,
-                        truncated: entry.truncated,
-                    }),
-                });
-                break;
-
-            case "command":
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: `/${entry.command}`,
-                    ...defined({
-                        output: entry.output === "" ? undefined : entry.output,
-                        truncated: entry.truncated,
-                    }),
-                });
-                break;
-
-            case "note":
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: `${entry.name}: ${entry.text}`,
-                });
-                break;
-
-            case "turnNote":
-                rows.push({ kind: "note", key, entryId: entry.id, text: entry.text });
-                break;
-
-            case "fromPi":
-                rows.push({
-                    kind: "note",
-                    key,
-                    entryId: entry.id,
-                    text: `From Pi: ${entry.title}`,
-                });
-                break;
-
-            default:
-                break;
-        }
+    for (let i = 0; i < items.length; i++) {
+        appendTurnItem(rows, items[i]!, {
+            results,
+            slots: EMPTY_SLOTS,
+            waiting: EMPTY_WAITING,
+            busy: false,
+            link,
+            isLastItem: i === items.length - 1,
+            streamingReply: false,
+            mutableGroups,
+            openGroupKey: items.state.open,
+        });
     }
 
     const projection: CommittedProjection = {
@@ -390,7 +322,8 @@ function getCommittedProjection(
         link,
         rows,
         results,
-        openCalls,
+        itemsState: items.state,
+        mutableGroups,
         overrides: new Map(),
         overrideVersion: 0,
     };
@@ -401,10 +334,10 @@ function getCommittedProjection(
 }
 
 /**
- * Project `view` into its stable committed prefix (`committed`), sparse open-call overrides (`committedOverrides`),
+ * Project `view` into its stable committed prefix (`committed`), sparse live-group overrides (`committedOverrides`),
  * and live streaming tail (`live`).
- * Keeps `committed` array identity stable even while an open committed tool call's live output
- * changes, so lookup maps and the height index never rebuild on tool deltas.
+ * Findings 20 & 52: keeps `committed` array identity stable even while an open group's live step or tool output
+ * changes, so lookup maps and the height index never rebuild on live deltas.
  */
 export function transcriptParts(
     view: SessionView,
@@ -421,52 +354,39 @@ export function transcriptParts(
             each.callId === undefined ? [] : [[each.callId, each] as const],
         ),
     );
-    const cached = getCommittedProjection(view, base, slots, waiting);
+    const cached = getCommittedProjection(view, base);
+    const liveMessage = view.live.generation?.message;
+    const liveBlocks =
+        liveMessage === undefined ? [] : prepareLiveBlocks(liveMessage.blocks, view.live.busy);
+    const liveItems =
+        liveBlocks.length > 0
+            ? itemsOf([], { kind: "assistant", blocks: liveBlocks }, { from: cached.itemsState })
+            : [];
 
-    // Only inspect committed tool calls that don't yet have a toolResult (typically 0–3 calls).
-    if (cached.openCalls.length > 0) {
-        let changed = false;
+    let trailingContinuation: readonly TurnStep[] | undefined;
+    let remainingLiveItems: readonly TurnItem[] = liveItems;
 
-        for (const open of cached.openCalls) {
-            const prev = (cached.overrides.get(open.rowIndex) ??
-                cached.rows[open.rowIndex]) as Extract<Row, { kind: "call" }>;
-            const nextState = openCallState(open.block.id, slots, waiting, view.live.busy);
-            const nextResult = slots.get(open.block.id)?.output;
-
-            if (prev.state !== nextState || prev.result !== nextResult) {
-                cached.overrides.set(
-                    open.rowIndex,
-                    buildCallRow(open.key, open.block, {
-                        entryId: open.entryId,
-                        ...(open.at === undefined ? {} : { at: open.at }),
-                        results: cached.results,
-                        slots,
-                        waiting,
-                        busy: view.live.busy,
-                        link: cached.link,
-                    }),
-                );
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            cached.overrideVersion++;
-        }
+    if (
+        cached.itemsState.open !== null &&
+        liveItems[0]?.type === "activity" &&
+        liveItems[0].key === cached.itemsState.open
+    ) {
+        trailingContinuation = liveItems[0].steps;
+        remainingLiveItems = liveItems.slice(1);
     }
 
     const live: Row[] = [];
-    const baseContext = {
-        results: cached.results,
-        slots,
-        waiting,
-        busy: view.live.busy,
-        link: cached.link,
-    };
-    const message = view.live.generation?.message;
 
-    if (message !== undefined) {
-        live.push(...blockRows("live", message.blocks, true, baseContext));
+    for (let i = 0; i < remainingLiveItems.length; i++) {
+        appendTurnItem(live, remainingLiveItems[i]!, {
+            results: cached.results,
+            slots,
+            waiting,
+            busy: view.live.busy,
+            link: cached.link,
+            isLastItem: i === remainingLiveItems.length - 1,
+            streamingReply: true,
+        });
     }
 
     const retry = view.live.generation?.retry;
@@ -481,6 +401,51 @@ export function transcriptParts(
             key: "live:limit",
             text: `Waiting for ${view.live.limit.provider}'s limit: ${view.live.limit.reason}`,
         });
+    }
+
+    const hasLiveAfterCommitted = live.length > 0;
+    const hasPartialMessage = liveBlocks.length > 0;
+
+    // Only inspect the 0–1 committed activity groups that are open or trailing (O(1) regardless of history size).
+    if (cached.mutableGroups.length > 0) {
+        let changed = false;
+
+        for (const ref of cached.mutableGroups) {
+            const baseSteps = hasPartialMessage
+                ? ref.rawSteps.map((step) => (step.canRun ? { ...step, canRun: false } : step))
+                : ref.rawSteps;
+            const rawSteps =
+                ref.isTrailingOpen && trailingContinuation !== undefined
+                    ? [...baseSteps, ...trailingContinuation]
+                    : baseSteps;
+            const nextRow = buildActivityRow({
+                key: ref.key,
+                anchors: ref.anchors,
+                rawSteps,
+                results: cached.results,
+                slots,
+                waiting,
+                busy: view.live.busy,
+                isTrailing: ref.isTrailingOpen && !hasLiveAfterCommitted,
+                link: cached.link,
+            });
+            const baseRow = cached.rows[ref.rowIndex] as ActivityRow;
+            const prevRow = (cached.overrides.get(ref.rowIndex) ?? baseRow) as ActivityRow;
+
+            if (!sameActivityRow(prevRow, nextRow)) {
+                if (sameActivityRow(baseRow, nextRow)) {
+                    cached.overrides.delete(ref.rowIndex);
+                } else {
+                    cached.overrides.set(ref.rowIndex, nextRow);
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            cached.overrideVersion++;
+        }
     }
 
     return {

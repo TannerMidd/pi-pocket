@@ -213,30 +213,6 @@ export function buildComposerStripItems(options: {
         });
     }
 
-    // Hide the busy send-mode strip while a waiting approval/question banner is active (calmer design).
-    if (options.busy && options.waiting !== true) {
-        const label =
-            options.sendMode === "steer"
-                ? theme.warning("steer")
-                : options.sendMode === "followUp"
-                  ? theme.accent("queue")
-                  : theme.danger("interrupt");
-        const hint =
-            options.sendMode === "steer"
-                ? "after current tool"
-                : options.sendMode === "followUp"
-                  ? "after Pi finishes"
-                  : "stop now, then send";
-
-        items.push({
-            firstPrefix: "  ",
-            contPrefix: "    ",
-            text: `${theme.faint("mode:")} ${label} ${theme.faint(`(${hint} · Ctrl+T)`)}`,
-            narrowText: `${theme.faint("mode:")} ${label} ${theme.faint("· Ctrl+T switch")}`,
-            narrowThreshold: 48,
-        });
-    }
-
     return items;
 }
 

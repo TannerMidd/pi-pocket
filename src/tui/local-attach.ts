@@ -45,6 +45,14 @@ export function shouldLoadEarlier(
 
 /** Return the entry ids that must be fetched in full when `row` is expanded, viewed in detail, or copied. */
 export function fullEntryIdsToFetch(row: Row): number[] {
+    if (row.kind === "activity") {
+        if (row.loneThought && row.steps[0] !== undefined) {
+            return fullEntryIdsToFetch(row.steps[0]);
+        }
+
+        return [];
+    }
+
     const ids: number[] = [];
 
     if (row.kind === "thinking" && row.partial === true && row.entryId !== undefined) {

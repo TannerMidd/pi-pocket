@@ -142,7 +142,7 @@ test("the live message grows from what changed, and one that does not fit asks f
 
     assert.deepEqual(transcript(grown, BASE).at(-1), {
         kind: "assistant",
-        key: "live:0",
+        key: "rtop:0",
         text: "Hello",
         live: true,
     });
@@ -210,10 +210,14 @@ test("the transcript shows each call as one line with its state, and links what 
         }),
     )!;
     const rows = transcript(shown, BASE);
-    const calls = rows.flatMap((row) =>
-        row.kind === "call" ? [[row.name, row.summary, row.state, row.link]] : [],
+    const groups = rows.filter((row) => row.kind === "activity");
+    const calls = groups.flatMap((group) =>
+        group.steps.flatMap((step) =>
+            step.kind === "call" ? [[step.name, step.summary, step.state, step.link]] : [],
+        ),
     );
 
+    assert.equal(groups.length, 2, "thought before prose and calls after prose form two groups");
     assert.deepEqual(calls, [
         ["bash", "npm test", "done", undefined],
         ["read", "/x.ts", "failed", undefined],
@@ -223,9 +227,18 @@ test("the transcript shows each call as one line with its state, and links what 
         ["ask", "Which one?", "question", undefined],
     ]);
     assert.deepEqual(
-        rows.filter((row) => row.kind === "thinking"),
-        [{ kind: "thinking", key: "2:t0", entryId: 2, text: "hmm", live: false }],
-        "a finished thought shows folded and can be opened",
+        groups.flatMap((group) => group.steps.filter((step) => step.kind === "thinking")),
+        [
+            {
+                kind: "thinking",
+                key: "a1:0:t:start:0",
+                groupKey: "a1:0",
+                entryId: 2,
+                text: "hmm",
+                live: false,
+            },
+        ],
+        "a finished thought with text stays in its activity group and can be opened",
     );
     assert.deepEqual(rows.at(-1), {
         kind: "user",
@@ -240,7 +253,11 @@ test("the transcript shows each call as one line with its state, and links what 
 
     assert.deepEqual(
         transcript(ended, BASE).flatMap((row) =>
-            row.kind === "call" && row.state === "stopped" ? [row.summary] : [],
+            row.kind === "activity"
+                ? row.steps.flatMap((step) =>
+                      step.kind === "call" && step.state === "stopped" ? [step.summary] : [],
+                  )
+                : [],
         ),
         ["/y.ts", "rm -rf /", "Which one?"],
     );

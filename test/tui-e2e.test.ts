@@ -1478,10 +1478,14 @@ test("finding 25: detail pager fetches full entry and copy fetches full entry or
         );
         await h.flush();
 
-        // Tab to transcript, move up to the clipped bash tool call, press `v` -> opens DetailOverlay and fetches full!
+        // Tab to transcript, select the activity group containing the clipped bash call, open it, move to bash step, press `v` -> opens DetailOverlay and fetches full!
         h.feed("\t");
         await h.flush();
-        h.feed("k"); // select call-1
+        h.feed("k"); // select activity group
+        await h.flush();
+        h.feed("\r"); // open activity group
+        await h.flush();
+        h.feed("j"); // select call-1 step inside open group
         await h.flush();
         h.feed("v");
         const detail = await h.flush();

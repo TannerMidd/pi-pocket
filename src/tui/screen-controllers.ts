@@ -42,6 +42,7 @@ export interface ScreenControllerDeps {
     openSessionActionMenu(): void;
     schedulePostLayoutAnchor(anchor: ScrollAnchor, expectedScrollSeq: number): void;
     onViewMutated(): void;
+    onComposerChange?(): void;
     updateFooter(): void;
 }
 
@@ -91,7 +92,13 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
     const composer = new Composer(tui, (text) => void actions.send(text));
 
     composer.editor.onBeforeSubmit = (text) => actions.canSubmitActiveDraft(text);
-    composer.editor.onChange = (text) => sessions.onComposerChange(text);
+
+    composer.editor.onChange = (text) => {
+        sessions.onComposerChange(text);
+        deps.onComposerChange?.();
+    };
+
+    composer.onStatusChange = () => deps.onComposerChange?.();
     composer.setAutocompleteProvider(
         new PocketAutocompleteProvider(
             () => sessions.slashCommands(),

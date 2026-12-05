@@ -110,6 +110,18 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
     transcript.onToggleExpand = (row, expanded) => {
         if (expanded) {
             void sessions.fetchFullIfNeeded(row);
+
+            if (row.kind === "activity" && !row.loneThought) {
+                const idx = transcript.selectedIndex;
+                const bounds = idx === -1 ? undefined : transcript.boundsForIndex(idx);
+
+                if (
+                    bounds !== undefined &&
+                    transcript.lineCount > Math.max(1, scroll.viewportHeight)
+                ) {
+                    scroll.scrollTo(Math.max(0, bounds.start - 1), { disableFollow: true });
+                }
+            }
         }
 
         tui.requestRender();
