@@ -1,7 +1,7 @@
 /**
- * The card for calls waiting on a person: lists all pending approvals/asks (finding 23), distinguishes allow/answer
- * vs decline rights, marks who must act, masks secret fields (findings 3, 40, 41), revokes stale consent on ID
- * replacement (finding 4), scopes pending submission tokens (finding 42), and enforces non-empty ask answers.
+ * The card for calls waiting on a person: lists all pending approvals/asks, distinguishes allow/answer
+ * vs decline rights, marks who must act, masks secret fields, revokes stale consent on ID
+ * replacement, scopes pending submission tokens, and enforces non-empty ask answers.
  */
 import {
     type Component,
@@ -16,15 +16,12 @@ import {
     type ApprovalContext,
     type ApprovalRights,
     approvalRights,
-    type ApprovalUser,
     type FieldInput,
     MaskedInput,
 } from "./masked-input.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { Approval } from "./state.ts";
 import { type FieldAnswer, renderWaitingCard } from "./waiting-card-render.ts";
-
-export { type ApprovalContext, type ApprovalRights, approvalRights, type ApprovalUser };
 
 /**
  * Displays all pending calls waiting for a person, switching between them with `←`/`→` or `[`/`]`, honoring
@@ -33,7 +30,7 @@ export { type ApprovalContext, type ApprovalRights, approvalRights, type Approva
 export class WaitingCard implements Component, Focusable {
     #focused = false;
     /**
-     * Finding 4 & 64: the exact approval/question ID explicitly reviewed by the user (Tab into card or cycling).
+     * The exact approval/question ID explicitly reviewed by the user (Tab into card or cycling).
      * Invalidated on any replacement regardless of focus/overlays; focus gain alone never grants review.
      */
     #reviewedApprovalId: string | undefined;
@@ -79,7 +76,7 @@ export class WaitingCard implements Component, Focusable {
         this.#reviewedApprovalId = undefined;
     }
 
-    /** Scoped pending token for an in-flight answer submission (finding 42: older finishes cannot clear newer ones). */
+    /** Scoped pending token for an in-flight answer submission (older finishes cannot clear newer ones). */
     beginPending(approvalId: string): symbol {
         const token = Symbol(approvalId);
         let set = this.#pendingTokens.get(approvalId);
@@ -134,7 +131,7 @@ export class WaitingCard implements Component, Focusable {
 
     /**
      * Drop all buffered form answers (including secret values) and rebuild an empty field 0 when an ask card
-     * remains active so a subsequent attempt stays editable (findings 3 & 40).
+     * remains active so a subsequent attempt stays editable.
      */
     resetForm(): void {
         this.#typing?.clear();
@@ -163,7 +160,7 @@ export class WaitingCard implements Component, Focusable {
         this.resetForm();
     }
 
-    /** Show all pending approvals in `approvals`, defaulting to the first actionable one (finding 23). */
+    /** Show all pending approvals in `approvals`, defaulting to the first actionable one. */
     showAll(approvals: readonly Approval[], context: ApprovalContext = {}): void {
         this.#approvals = approvals;
         this.#context = context;
@@ -191,7 +188,7 @@ export class WaitingCard implements Component, Focusable {
         this.#selectedId = target?.id;
         this.#activate(target);
 
-        // Findings 4 & 64: invalidate reviewed ID whenever the active approval changes, regardless of focus/modals.
+        // Invalidate reviewed ID whenever the active approval changes, regardless of focus/modals.
         if (
             this.#reviewedApprovalId !== undefined &&
             this.approval?.id !== this.#reviewedApprovalId
@@ -398,7 +395,7 @@ export class WaitingCard implements Component, Focusable {
             }
         }
 
-        // Findings 4 & 64: refuse all decisions while pending or unless this exact approval/question ID was reviewed.
+        // Refuse all decisions while pending or unless this exact approval/question ID was reviewed.
         if (this.isPending || !this.isReviewed) {
             if (!repeat && matchesKey(data, "escape")) {
                 this.onLeave();
@@ -443,7 +440,7 @@ export class WaitingCard implements Component, Focusable {
         }
 
         if (this.#typing !== undefined) {
-            // Finding 70: never advance or submit a typed ask field on Kitty key repeats.
+            // Never advance or submit a typed ask field on Kitty key repeats.
             if (repeat && (matchesKey(data, "enter") || matchesKey(data, "escape"))) {
                 return;
             }
@@ -471,7 +468,7 @@ export class WaitingCard implements Component, Focusable {
                 this.onLeave();
             }
         } else if (!repeat && (data === "d" || data === "x") && rights.canDecline) {
-            // Finding 27: printable decline on choice ask fields so phone users do not need Ctrl+D.
+            // Printable decline on choice ask fields so phone users do not need Ctrl+D.
             this.resetForm();
             this.onAnswer(approval, false);
         } else if (matchesKey(data, "up") || data === "k") {

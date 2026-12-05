@@ -1,9 +1,10 @@
 /**
  * CLI auth, origin-policy, and interactive/piped stdin prompt helpers extracted from `main.ts`
- * (findings 9, 11, 34, 45).
+ *.
  */
 import { userInfo } from "node:os";
-import { PocketClient, redeemInvite, tokenOfLoginLink } from "./client.ts";
+import { PocketClient } from "./client.ts";
+import { redeemInvite, tokenOfLoginLink } from "./sse.ts";
 import { allowInsecureHttpForOrigin, credentialsFile, saveToken } from "./credentials.ts";
 import { sanitizeLine } from "./sanitize.ts";
 
@@ -94,7 +95,7 @@ export function carriesCredentials(raw: string): boolean {
 }
 
 /**
- * Single buffered line reader for non-TTY stdin (finding 34): preserves bytes after the first newline across
+ * Single buffered line reader for non-TTY stdin: preserves bytes after the first newline across
  * multiple prompts (e.g. invite URL followed by name) without leaking listeners.
  */
 export class NonTtyLineReader {
@@ -306,7 +307,7 @@ export async function runLogin(
 
     saveToken(base, token);
 
-    // Finding 45: persist explicit --allow-insecure-http consent strictly for this non-loopback origin
+    // Persist explicit --allow-insecure-http consent strictly for this non-loopback origin
     // in the non-secret profile so Rex can resume this saved login safely in a fresh shell.
     if (allowInsecureHttp && base.startsWith("http://") && !isLoopbackHost(link.hostname)) {
         allowInsecureHttpForOrigin(base);

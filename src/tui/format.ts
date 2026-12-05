@@ -17,6 +17,21 @@ export function spinnerFrame(tick: number): string {
     return SPINNER_FRAMES[Math.abs(tick) % SPINNER_FRAMES.length]!;
 }
 
+/** Strip `undefined` entries so optional-property objects stay exact without per-field conditional spreads. */
+export function defined<T extends Record<string, unknown>>(
+    obj: T,
+): { [K in keyof T]?: Exclude<T[K], undefined> } {
+    const out: Record<string, unknown> = {};
+
+    for (const [key, value] of Object.entries(obj)) {
+        if (value !== undefined) {
+            out[key] = value;
+        }
+    }
+
+    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
+}
+
 /** A folder with the home folder as `~`. */
 export function tilde(path: string, home = homedir()): string {
     return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;

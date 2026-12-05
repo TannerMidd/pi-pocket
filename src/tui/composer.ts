@@ -26,34 +26,17 @@ import {
 import {
     buildComposerStripItems,
     buildQueueStripItems,
-    type ComposerStripItem,
     type FailedOperation,
-    formatComposerChips,
     IndentedStrip,
     type PendingUpload,
     type RunningShellBadge,
     SEND_MODES,
     type SendMode,
     type StashedDraft,
-    stripSenderPrefix,
 } from "./composer-strips.ts";
 import { sanitizeMultiline } from "./sanitize.ts";
 import type { HeldMessage, Queued } from "./state.ts";
 import { theme } from "./theme.ts";
-
-export {
-    buildComposerStripItems,
-    type ComposerStripItem,
-    type DraftSlotHandle,
-    EditorSlot,
-    type FailedOperation,
-    formatComposerChips,
-    type PendingUpload,
-    type RunningShellBadge,
-    type SendMode,
-    type StashedDraft,
-    stripSenderPrefix,
-};
 
 const DEFAULT_DRAFT_KEY = "__default__";
 
@@ -150,7 +133,7 @@ export class Composer {
                 }
             }
 
-            // Finding 44: compare stable slot identity rather than the creation key, so typing indicators survive rekey.
+            // Compare stable slot identity rather than the creation key, so typing indicators survive rekey.
             if (capturedSlot === this.#activeSlot) {
                 this.editor.onChange?.(text);
             }
@@ -165,12 +148,12 @@ export class Composer {
         return this.#activeSlot;
     }
 
-    /** Stable handle for the currently active or named session slot (survives `rekeySession`; finding 38). */
+    /** Stable handle for the currently active or named session slot (survives `rekeySession`). */
     slotFor(key: string = this.#activeKey): DraftSlotHandle {
         return this.#getOrCreateSlot(key);
     }
 
-    /** Enable or disable editor submission based on authenticated view readiness (findings 37 & 38). */
+    /** Enable or disable editor submission based on authenticated view readiness. */
     setSubmitAllowed(allowed: boolean): void {
         if (this.#submitAllowed === allowed) {
             return;
@@ -202,7 +185,7 @@ export class Composer {
 
     /**
      * Immediately clear all draft slots, attachments, pending uploads, and retries on identity loss or change
-     * (finding 37). Retired slots stay marked `disposed` so in-flight responses can never resurrect prior-user drafts.
+     *. Retired slots stay marked `disposed` so in-flight responses can never resurrect prior-user drafts.
      */
     clearAllSlots(): void {
         for (const slot of this.#slots.values()) {
@@ -222,7 +205,7 @@ export class Composer {
 
     /**
      * Re-key all initial pre-hello anonymous slots in place so drafts typed across sessions before first hello
-     * survive login without losing slot identity (findings 38, 44 & 73).
+     * survive login without losing slot identity.
      */
     rekeyPrefix(oldPrefix: string, newPrefix: string): void {
         if (oldPrefix === newPrefix) {
@@ -323,7 +306,7 @@ export class Composer {
         return this.#getOrCreateSlot(key).sending;
     }
 
-    /** Lock or unlock submission on a stable slot handle (finding 38: survives rekey without stranding the lock). */
+    /** Lock or unlock submission on a stable slot handle (survives rekey without stranding the lock). */
     setSlotSending(handle: DraftSlotHandle, sending: boolean): void {
         const slot = handle as SessionDraftSlot;
 

@@ -10,7 +10,7 @@ import { bootstrapSecrets } from "./bootstrap-env.ts";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { failCli, isLoopbackHost, NonTtyLineReader, runLogin, serverUrl } from "./cli-auth.ts";
+import { failCli, isLoopbackHost, runLogin, serverUrl } from "./cli-auth.ts";
 import { PocketClient } from "./client.ts";
 import {
     allowInsecureHttpForOrigin,
@@ -28,8 +28,6 @@ import { resumeArgv } from "./rex.ts";
 import type { ClipboardPolicy } from "./rex-bridge.ts";
 import { Screen } from "./screen.ts";
 import { onPath, probeStatusSupport, ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
-
-export { isLoopbackHost, NonTtyLineReader };
 
 const HELP = `pocket-tui: Pi Pocket in a terminal.
 
@@ -73,7 +71,7 @@ async function run(
         envUrlRaw ??
         lastServer() ??
         failCli("No server: give --url, or run pocket-tui login.");
-    // Finding 45: honor explicit per-origin insecure-HTTP consent stored in the non-secret profile on resume,
+    // Honor explicit per-origin insecure-HTTP consent stored in the non-secret profile on resume,
     // without weakening HTTPS-by-default for any other origin.
     const originConsent = isInsecureHttpAllowedForOrigin(rawTarget);
     const effectiveAllowHttp = allowInsecureHttp || originConsent;
@@ -195,14 +193,14 @@ async function run(
     replayProbeLeftover(process.stdin, probe.leftover);
 }
 
-/** Build the OSC 7577 resume argv for a saved profile (finding 78: never serialize `--allow-insecure-http`). */
+/** Build the OSC 7577 resume argv for a saved profile (never serialize `--allow-insecure-http`). */
 export function buildResumeArgv(
     options: Parameters<typeof resumeArgv>[0] & { allowInsecureHttp?: boolean | undefined },
 ): string[] {
     return resumeArgv(options);
 }
 
-/** Replay ordinary bytes typed during the startup status probe into `stdin` (finding 34). */
+/** Replay ordinary bytes typed during the startup status probe into `stdin`. */
 export function replayProbeLeftover(
     stdin: { emit(event: "data", chunk: Buffer): boolean },
     leftover: string,

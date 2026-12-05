@@ -5,28 +5,14 @@
 import type { ClientEntry } from "../server/projection.ts";
 import { type Clock, systemClock } from "./clock.ts";
 import { allSlashCommands, type PromptCommand, type SlashCommandDef } from "./commands.ts";
+import { defined } from "./format.ts";
 import type { Live } from "./live.ts";
-import {
-    fullEntryIdsToFetch,
-    MAX_ATTACH_BYTES,
-    readLocalFileBounded,
-    resolveLocalAttachPath,
-    shouldLoadEarlier,
-    userHistoryMessages,
-} from "./local-attach.ts";
-import type { ScreenMode } from "./rex-bridge.ts";
+import { fullEntryIdsToFetch, shouldLoadEarlier } from "./local-attach.ts";
+import type { ScreenMode } from "./status-tracker.ts";
 import type { Scope } from "./scope.ts";
-import { loadedFrom, mergeEarlierEntries, mergeFullEntry, type Row } from "./state.ts";
-import type { ScrollAnchor } from "./transcript.ts";
-
-export {
-    fullEntryIdsToFetch,
-    MAX_ATTACH_BYTES,
-    readLocalFileBounded,
-    resolveLocalAttachPath,
-    shouldLoadEarlier,
-    userHistoryMessages,
-};
+import type { Row } from "./row-helpers.ts";
+import { loadedFrom, mergeEarlierEntries, mergeFullEntry } from "./state.ts";
+import type { ScrollAnchor } from "./transcript-virtual.ts";
 
 export interface SavedScroll {
     scrollTop: number;
@@ -38,7 +24,7 @@ interface OpenSessionState {
     promptsCache?: { session: number; cwd: string; at: number; list: PromptCommand[] };
     filesCache?: { session: number; cwd: string; version: string; at: number; files: string[] };
     loadingEarlierSession?: number;
-    /** Finding 43: latch failed or no-progress page loads until explicit new user scroll/key input. */
+    /** Latch failed or no-progress page loads until explicit new user scroll/key input. */
     latchedPage?: { sessionId: number; before: number; reason: "error" | "empty" };
 }
 
@@ -124,7 +110,7 @@ export class SessionController {
             this.#scrollPositions.set(current, {
                 scrollTop: scroll.scrollTop,
                 followingEnd: scroll.followingEnd,
-                ...(anchor === undefined ? {} : { anchor }),
+                ...defined({ anchor }),
             });
         }
     }
@@ -165,13 +151,13 @@ export class SessionController {
         return {
             scrollTop: restore.scrollTop,
             followingEnd: restore.followingEnd,
-            ...(restore.anchor === undefined ? {} : { anchor: restore.anchor }),
+            ...defined({ anchor: restore.anchor }),
         };
     }
 
     /**
      * When returning to a session whose saved anchor entry lies before the initially loaded tail, page backward until
-     * that entry is loaded, then restore the exact entry anchor after layout (finding 17).
+     * that entry is loaded, then restore the exact entry anchor after layout.
      */
     async restoreAnchorWithPaging(
         sessionId: number,
@@ -308,7 +294,7 @@ export class SessionController {
             return;
         }
 
-        // Finding 43: never auto-retry a failed or no-progress page on layout passes; wait for new user input.
+        // Never auto-retry a failed or no-progress page on layout passes; wait for new user input.
         if (
             !userInitiated &&
             s.latchedPage !== undefined &&
@@ -346,7 +332,7 @@ export class SessionController {
         s.loadingEarlierSession = undefined;
 
         if (!res.ok) {
-            // Findings 17 & 43: latch this failed page and surface ONE clear error until new user input retries.
+            // Latch this failed page and surface ONE clear error until new user input retries.
             s.latchedPage = { sessionId, before, reason: "error" };
             this.#hooks.flash(
                 `Failed to load earlier entries: ${(res.error as Error).message} (scroll up / PgUp to retry)`,
@@ -367,7 +353,7 @@ export class SessionController {
         const merged = earlier.length === 0 ? view : mergeEarlierEntries(view, earlier);
 
         if (earlier.length === 0 || loadedFrom(merged) >= prevStart) {
-            // Finding 43: guard against empty or no-progress pages causing repeated layout-driven loads.
+            // Guard against empty or no-progress pages causing repeated layout-driven loads.
             s.latchedPage = { sessionId, before, reason: "empty" };
 
             return;
@@ -377,7 +363,7 @@ export class SessionController {
         this.#live.state.view = merged;
         this.#hooks.onViewMutated();
 
-        // Finding 17: only restore anchor if the person did not scroll while waiting; restore after layout
+        // Only restore anchor if the person did not scroll while waiting; restore after layout
         // at the actual content width so ScrollView.scrollTo does not clamp against the previous height.
         if (this.#hooks.getScrollSeq() === prevScrollSeq) {
             if (anchor !== undefined) {

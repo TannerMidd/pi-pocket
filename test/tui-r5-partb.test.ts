@@ -13,7 +13,7 @@ import { replayProbeLeftover } from "../src/tui/main.ts";
 import { renderMarkdown } from "../src/tui/markdown.ts";
 import { approvalRights } from "../src/tui/masked-input.ts";
 import { resumeArgv } from "../src/tui/rex.ts";
-import type { Row } from "../src/tui/state.ts";
+import type { Row } from "../src/tui/row-helpers.ts";
 import { SubagentTranscriptOverlay } from "../src/tui/subagents-overlay.ts";
 import { createTheme } from "../src/tui/theme.ts";
 import { TranscriptView } from "../src/tui/transcript.ts";

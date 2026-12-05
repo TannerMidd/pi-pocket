@@ -12,7 +12,7 @@ import { renderBrandBlock } from "../src/tui/home-brand.ts";
 import { renderEmptyState } from "../src/tui/home-empty.ts";
 import { renderSessionPreview } from "../src/tui/home-preview.ts";
 import { formatHomeSummary, summarizeSessions } from "../src/tui/home-summary.ts";
-import type { SessionSummary } from "../src/tui/live.ts";
+import type { SessionSummary } from "../src/tui/live-types.ts";
 import { Picker } from "../src/tui/picker.ts";
 import { formatFooter } from "../src/tui/status-bar.ts";
 import { createTheme } from "../src/tui/theme.ts";
@@ -42,6 +42,7 @@ function makeSessions(now: number): SessionSummary[] {
                 tool: "bash",
                 subject: "git push origin release/v2.4",
                 reason: "Remote push requires owner approval",
+                requestedBy: "u1",
                 at: now - 10_000,
                 count: 1,
             },
@@ -64,6 +65,7 @@ function makeSessions(now: number): SessionSummary[] {
                 tool: "ask",
                 subject: "Rollout strategy",
                 reason: "Choose canary percentage",
+                requestedBy: "u1",
                 form: true,
                 at: now - 30_000,
                 count: 2,

@@ -3,13 +3,14 @@
  * Kept independent of `ProcessTerminal` / `TuiAltScreen` so focus rules and key bindings can be unit-tested directly.
  */
 import { isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
-import { type KeyOverrides, matchBindingAction, type ScreenActionId } from "./keys.ts";
-import type { ScreenMode } from "./rex-bridge.ts";
+import type { KeyOverrides, ScreenActionId } from "./key-bindings.ts";
+import { matchBindingAction } from "./keys.ts";
+import type { ScreenMode } from "./status-tracker.ts";
 
 export type FocusTarget = "composer" | "card" | "transcript";
 
 /**
- * Next focus target when pressing `Tab` inside a session (finding 24):
+ * Next focus target when pressing `Tab` inside a session:
  * composer -> waiting card (if any) -> transcript (if rows) -> composer.
  */
 export function nextFocusTarget(
@@ -58,7 +59,7 @@ export function canTriggerQuestionHelp(
 export interface KeyRouteContext {
     mode: ScreenMode;
     overlayOpen: boolean;
-    /** True when the topmost overlay is specifically HelpOverlay (finding 36: F1 toggles Help, not unrelated dialogs). */
+    /** True when the topmost overlay is specifically HelpOverlay (F1 toggles Help, not unrelated dialogs). */
     helpOverlayOpen?: boolean;
     focus: FocusTarget;
     pickerFilter: string;
@@ -73,7 +74,7 @@ export interface KeyRouteContext {
     busy: boolean;
     signIn?: boolean;
     disconnected?: boolean;
-    keyOverrides?: KeyOverrides;
+    keyOverrides?: KeyOverrides | undefined;
 
     markSeen(): void;
     reconnect?(): void;
@@ -146,7 +147,7 @@ export function routeScreenKey(
     data: string,
     ctx: KeyRouteContext,
 ): { consume?: boolean } | undefined {
-    // Finding 13: Kitty key-release events must never trigger global shortcuts or mark runs seen.
+    // Kitty key-release events must never trigger global shortcuts or mark runs seen.
     if (isKeyRelease(data)) {
         return { consume: true };
     }
@@ -181,7 +182,7 @@ export function routeScreenKey(
     const overrides = ctx.keyOverrides ?? {};
     const composerEmpty = ctx.composerText === "";
 
-    // Finding 36: F1 help binding comes from the single KEY_BINDINGS table and only closes HelpOverlay (not unrelated dialogs).
+    // F1 help binding comes from the single KEY_BINDINGS table and only closes HelpOverlay (not unrelated dialogs).
     const helpBinding = matchBindingAction(
         data,
         "global",
@@ -213,7 +214,7 @@ export function routeScreenKey(
         return undefined;
     }
 
-    // Finding 18 & calmer design: after 401 sign-in failure or lost connection, `r` retries when not typing.
+    // After a 401 sign-in failure or lost connection, `r` retries when not typing.
     if (
         (ctx.signIn === true || ctx.disconnected === true) &&
         data === "r" &&
@@ -288,7 +289,7 @@ export function routeScreenKey(
         ctx.scheduleLoadEarlier();
     }
 
-    // Finding 36: dispatch all session shortcuts directly from the single KEY_BINDINGS table.
+    // Dispatch all session shortcuts directly from the single KEY_BINDINGS table.
     const sessionBinding = matchBindingAction(
         data,
         "session",
@@ -328,7 +329,7 @@ export function routeScreenKey(
     }
 
     if (matchesKey(data, "escape") && ctx.focus === "composer") {
-        // Finding 24: popups own Escape dismissal first so Esc never stops a busy run when closing autocomplete.
+        // Popups own Escape dismissal first so Esc never stops a busy run when closing autocomplete.
         if (ctx.composerAutocompleteOpen) {
             return undefined;
         }

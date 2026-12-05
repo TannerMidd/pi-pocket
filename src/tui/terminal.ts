@@ -20,7 +20,7 @@ import {
     terminalTitle,
 } from "./rex.ts";
 
-/** Strip recognized OSC 7501 and DA1 probe replies, returning any ordinary user input typed during startup (finding 34). */
+/** Strip recognized OSC 7501 and DA1 probe replies, returning any ordinary user input typed during startup. */
 export function extractProbeLeftover(raw: string): string {
     return raw
         .replace(/\x1b\]7501;\?[^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
@@ -36,7 +36,7 @@ export interface StatusProbeResult {
 }
 
 /**
- * Ask the terminal whether it takes OSC 7501, before the screen starts (finding 34):
+ * Ask the terminal whether it takes OSC 7501, before the screen starts:
  * - honors `Ctrl+C` (`\x03`) immediately instead of swallowing it during the timeout
  * - preserves any non-protocol user typing in `leftover` so startup input is never lost
  * - `POCKET_TUI_STATUS=1` or `0` decides without asking

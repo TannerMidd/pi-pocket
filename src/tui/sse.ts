@@ -21,7 +21,7 @@ export class EventParser {
         const out: ServerEvent[] = [];
         const combined = this.#rest + text;
 
-        // Finding 30: retain a trailing CR until the next chunk arrives so a CRLF split across chunks
+        // Retain a trailing CR until the next chunk arrives so a CRLF split across chunks
         // never manufactures an empty line and resets the event type mid-frame.
         let body = combined;
         let holdCr = false;

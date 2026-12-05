@@ -1,6 +1,6 @@
 /**
- * Reusable viewport-windowed list controller (`ScrollableList`) shared across overlays (finding 22) and a
- * phone-friendly printable action menu overlay (`ActionMenuOverlay`, finding 27).
+ * Reusable viewport-windowed list controller (`ScrollableList`) shared across overlays and a
+ * phone-friendly printable action menu overlay (`ActionMenuOverlay`).
  */
 import {
     type Component,
@@ -27,7 +27,7 @@ export type PresentedResolution<T> =
 /**
  * Shared viewport-windowed selection state for list overlays:
  * - tracks selection by stable item ID across live updates/reorders
- * - tracks the last presented item ID so actions never hit a silent replacement before repaint (finding 49)
+ * - tracks the last presented item ID so actions never hit a silent replacement before repaint
  * - clamps after list shrinkage
  * - keeps the selected item (including multi-line items) visible inside the measured available height
  */
@@ -76,7 +76,7 @@ export class ScrollableList<T> {
     }
 
     /**
-     * Resolve an action target against the item ID last presented on screen (finding 49).
+     * Resolve an action target against the item ID last presented on screen.
      * If the displayed item disappeared before a repaint, syncs selection to the replacement for the next frame
      * and returns `{ status: "vanished" }` without updating `#renderedSelectedId` until the next `render()`.
      */
@@ -271,7 +271,7 @@ export interface ActionMenuItem {
 }
 
 /**
- * Phone-friendly printable action menu overlay (finding 27): lists state-appropriate actions reachable via
+ * Phone-friendly printable action menu overlay: lists state-appropriate actions reachable via
  * single printable keys or `↑↓`/`jk` + `Enter`, windowed with `ScrollableList`.
  */
 export class ActionMenuOverlay implements Component, Focusable {

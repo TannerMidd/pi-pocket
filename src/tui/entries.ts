@@ -15,7 +15,7 @@ import {
 } from "./format.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { safeHyperlink, sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
-import type { CallState, Row } from "./state.ts";
+import type { CallState, Row } from "./row-helpers.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
 export interface StreamingMarkdownCache {
@@ -120,7 +120,7 @@ export function renderUserRow(
 
 /**
  * Split streaming Markdown into a stable completed prefix (all blocks before the last blank line outside any open
- * fenced code block) and the growing live tail. Allows live streaming tokens to re-parse only the tail (finding 20).
+ * fenced code block) and the growing live tail. Allows live streaming tokens to re-parse only the tail.
  */
 export function splitStreamingMarkdown(text: string): { prefix: string; tail: string } {
     let inFence = false;
@@ -161,7 +161,7 @@ export function splitStreamingMarkdown(text: string): { prefix: string; tail: st
     };
 }
 
-/** Render an assistant Markdown row, reusing cached stable prefixes while streaming (finding 20 + Part B). */
+/** Render an assistant Markdown row, reusing cached stable prefixes while streaming. */
 export function renderAssistantRow(
     row: Extract<Row, { kind: "assistant" }>,
     width: number,

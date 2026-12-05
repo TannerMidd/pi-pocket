@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 import type { ClientEntry } from "../src/server/projection.ts";
-import { applyView, type SessionView, transcriptParts, type ViewEvent } from "../src/tui/state.ts";
+import { applyView, type SessionView, type ViewEvent } from "../src/tui/state.ts";
+import { transcriptParts } from "../src/tui/transcript-rows.ts";
 import { TranscriptView } from "../src/tui/transcript.ts";
 import { createScreenHarness, makeViewEvent } from "./tui-e2e-harness.ts";
 

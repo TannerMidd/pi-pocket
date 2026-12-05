@@ -1,6 +1,6 @@
 /**
  * Approval rights calculation (`approvalRights`) and masked non-history secret input (`MaskedInput`) with
- * bracketed-paste support for `WaitingCard` (findings 3, 23, 41).
+ * bracketed-paste support for `WaitingCard`.
  */
 import { type Component, decodeKittyPrintable, matchesKey } from "@earendil-works/pi-tui";
 import { truncate } from "./format.ts";
@@ -28,7 +28,7 @@ export interface ApprovalRights {
 }
 
 /**
- * Determine whether `me` may allow/answer or decline `approval` (findings 23 & 54).
+ * Determine whether `me` may allow/answer or decline `approval`.
  * Mirrors `PocketApp.cannotAllow` (`src/server/app.ts:3657-3688`): never invents an owner fallback for an
  * unattributed ask or allows before identity/requester steering rights are known.
  */
@@ -119,7 +119,7 @@ export interface FieldInput extends Component {
 }
 
 /**
- * Masked, non-history single-line input for `AskField.secret` fields (findings 3 & 41): never renders, logs, or
+ * Masked, non-history single-line input for `AskField.secret` fields: never renders, logs, or
  * exposes the raw secret string to any renderer, kill-ring, or history, handles bracketed paste across chunks,
  * and clears immediately on submit or cancel.
  */
@@ -145,7 +145,7 @@ export class MaskedInput implements FieldInput {
     }
 
     handleInput(data: string): void {
-        // Finding 41: parse bracketed paste (\x1b[200~ ... \x1b[201~) across single or split chunks as one
+        // Parse bracketed paste (\x1b[200~... \x1b[201~) across single or split chunks as one
         // single-line masked input operation instead of discarding ESC-prefixed chunks.
         if (this.#inPaste || data.includes("\x1b[200~")) {
             let rest = data;

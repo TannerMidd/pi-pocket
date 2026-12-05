@@ -4,10 +4,11 @@
  */
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { fitSegments, formatCost, Line, shortModelName, spinnerFrame, spread } from "./format.ts";
-import { effectiveActionHint, footerHints, type KeyContext, type KeyOverrides } from "./keys.ts";
-import type { LiveState } from "./live.ts";
+import { effectiveActionHint, footerHints } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./key-bindings.ts";
+import type { LiveState } from "./live-types.ts";
 import { safeHyperlink, sanitizeLine } from "./sanitize.ts";
-import { sessionLink } from "./state.ts";
+import { sessionLink } from "./row-helpers.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
 export interface StatusStripOptions {
@@ -16,10 +17,10 @@ export interface StatusStripOptions {
     shellCount?: number;
     subagentCount?: number;
     otherWaitingCount?: number;
-    cardFocused?: boolean;
-    replacedWaitNotice?: string;
-    sessionsKey?: string;
-    typingText?: string;
+    cardFocused?: boolean | undefined;
+    replacedWaitNotice?: string | undefined;
+    sessionsKey?: string | undefined;
+    typingText?: string | undefined;
     peopleCount?: number;
     scrolledUp?: boolean;
     activeTheme?: TuiTheme;
@@ -215,13 +216,13 @@ export function formatFooter(
     options: {
         busy?: boolean;
         connectionState?: "open" | "connecting" | "closed" | "signIn";
-        webUrl?: string;
+        webUrl?: string | undefined;
         width: number;
         activeTheme?: TuiTheme;
-        keyOverrides?: KeyOverrides;
-        cardRights?: { canAllow: boolean; canDecline: boolean };
-        pickerState?: PickerFooterState;
-        startInfo?: StartFooterInfo;
+        keyOverrides?: KeyOverrides | undefined;
+        cardRights?: { canAllow: boolean; canDecline: boolean } | undefined;
+        pickerState?: PickerFooterState | undefined;
+        startInfo?: StartFooterInfo | undefined;
     },
 ): string {
     const t = options.activeTheme ?? theme;
@@ -254,36 +255,22 @@ export function formatFooter(
         }
 
         const range = shown <= 1 ? "1" : `1-${Math.min(9, shown)}`;
-        const fullSegments = [
-            `${t.bold(range)} open`,
-            `${t.bold("s")} all sessions (${total})`,
-            `${t.bold("n")} new`,
-            `${t.bold("?")} help`,
+        const tail = [`${t.bold("n")} new`, `${t.bold("?")} help`];
+        const variants = [
+            [`${t.bold(range)} open`, `${t.bold("s")} all sessions (${total})`, ...tail],
+            [`${t.bold(range)} open`, `${t.bold("s")} all (${total})`, ...tail],
+            [t.bold(range), `${t.bold("s")} all (${total})`, ...tail],
         ];
 
-        if (visibleWidth(fullSegments.join(sep)) <= hintBudget) {
-            return `${leftPad}${fullSegments.join(sep)}`;
+        for (const candidate of variants.slice(0, 2)) {
+            const joined = candidate.join(sep);
+
+            if (visibleWidth(joined) <= hintBudget) {
+                return `${leftPad}${joined}`;
+            }
         }
 
-        const compactSegments = [
-            `${t.bold(range)} open`,
-            `${t.bold("s")} all (${total})`,
-            `${t.bold("n")} new`,
-            `${t.bold("?")} help`,
-        ];
-
-        if (visibleWidth(compactSegments.join(sep)) <= hintBudget) {
-            return `${leftPad}${compactSegments.join(sep)}`;
-        }
-
-        const tightSegments = [
-            t.bold(range),
-            `${t.bold("s")} all (${total})`,
-            `${t.bold("n")} new`,
-            `${t.bold("?")} help`,
-        ];
-
-        return `${leftPad}${fitSegments(tightSegments, sep, hintBudget)}`;
+        return `${leftPad}${fitSegments(variants[2]!, sep, hintBudget)}`;
     }
 
     if (
@@ -326,15 +313,15 @@ export function formatFooter(
             : `${leftPad}${hints}`;
     }
 
-    // Finding 35: use default terminal foreground for critical footer key/label text so contrast holds on dark & light.
+    // Use default terminal foreground for critical footer key/label text so contrast holds on dark & light.
     const hints = footerHints(context, {
         busy: options.busy === true,
         maxWidth: hintBudget,
         styleKey: (key) => t.bold(key),
         styleLabel: (label) => label,
         sep,
-        ...(options.keyOverrides === undefined ? {} : { overrides: options.keyOverrides }),
-        ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
+        overrides: options.keyOverrides,
+        cardRights: options.cardRights,
     });
 
     return showLink
@@ -351,10 +338,10 @@ export class StatusBar implements Component {
         state: LiveState,
         base: string,
         options: {
-            keyOverrides?: KeyOverrides;
-            cardRights?: { canAllow: boolean; canDecline: boolean };
-            pickerState?: PickerFooterState;
-            startInfo?: StartFooterInfo;
+            keyOverrides?: KeyOverrides | undefined;
+            cardRights?: { canAllow: boolean; canDecline: boolean } | undefined;
+            pickerState?: PickerFooterState | undefined;
+            startInfo?: StartFooterInfo | undefined;
         } = {},
     ): void {
         const connectionState = state.signIn ? "signIn" : state.connection;
@@ -365,18 +352,7 @@ export class StatusBar implements Component {
                 : undefined;
 
         this.#line.draw = (width) =>
-            formatFooter(context, {
-                busy,
-                connectionState,
-                ...(webUrl === undefined ? {} : { webUrl }),
-                width,
-                ...(options.keyOverrides === undefined
-                    ? {}
-                    : { keyOverrides: options.keyOverrides }),
-                ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
-                ...(options.pickerState === undefined ? {} : { pickerState: options.pickerState }),
-                ...(options.startInfo === undefined ? {} : { startInfo: options.startInfo }),
-            });
+            formatFooter(context, { busy, connectionState, width, webUrl, ...options });
     }
 
     render(width: number): readonly string[] {

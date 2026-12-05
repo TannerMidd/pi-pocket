@@ -7,6 +7,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { POCKET_TOKEN_ENV, RESUME_TOKEN_ENV } from "./env.ts";
+import { defined } from "./format.ts";
 import { oneLine } from "./rex.ts";
 import type { ProgramStatusSnapshot } from "./status-tracker.ts";
 
@@ -303,9 +304,11 @@ function normalizePayload(payload: HerdrStatePayload): HerdrStatePayload {
 
     return {
         state: payload.state,
-        ...(cleanMessage !== undefined && cleanMessage !== "" ? { message: cleanMessage } : {}),
-        ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-        ...(validResume === undefined ? {} : { resumeArgv: validResume }),
+        ...defined({
+            message: cleanMessage === "" ? undefined : cleanMessage,
+            sessionId: payload.sessionId,
+            resumeArgv: validResume,
+        }),
     };
 }
 

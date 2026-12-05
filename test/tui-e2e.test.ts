@@ -1054,7 +1054,7 @@ test("finding 21: attachments resolve against local launch folder, preview path,
     const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { tmpdir } = await import("node:os");
-    const { readLocalFileBounded } = await import("../src/tui/session-controller.ts");
+    const { readLocalFileBounded } = await import("../src/tui/local-attach.ts");
 
     // A long folder name, so the path wraps in the 80-column preview on every system (macOS temp paths always do).
     const localDir = mkdtempSync(

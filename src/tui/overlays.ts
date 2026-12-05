@@ -16,9 +16,10 @@ import {
     wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { fitSegments, tilde, truncate, wrapIndented } from "./format.ts";
-import { helpBindings, type KeyBinding, type KeyContext } from "./keys.ts";
+import { helpBindings } from "./keys.ts";
+import type { KeyBinding, KeyContext } from "./key-bindings.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { resolveLocalAttachPath } from "./session-controller.ts";
+import { resolveLocalAttachPath } from "./local-attach.ts";
 import type { Scope } from "./scope.ts";
 import { theme } from "./theme.ts";
 
@@ -296,7 +297,7 @@ export class HelpOverlay implements Component, Focusable {
             for (const binding of group) {
                 if (inner < 40 || visibleWidth(binding.key) > keyWidth) {
                     rows.push(theme.cyan(theme.bold(binding.key)));
-                    // Finding 35: keep descriptions in default terminal foreground for high contrast on dark & light.
+                    // Keep descriptions in default terminal foreground for high contrast on dark & light.
                     rows.push(...wrapIndented(binding.description, "  ", "  ", inner));
                 } else {
                     const keyCol = `${theme.cyan(theme.bold(binding.key.padEnd(keyWidth)))} `;
@@ -417,7 +418,7 @@ export class InputOverlay implements Component, Focusable {
         });
 
         if (options.initialValue !== undefined) {
-            // Finding 1: sanitize untrusted initial text (such as a session title) before entering the editable buffer.
+            // Sanitize untrusted initial text (such as a session title) before entering the editable buffer.
             this.#input.setValue(sanitizeLine(options.initialValue));
         }
 
@@ -440,7 +441,7 @@ export class InputOverlay implements Component, Focusable {
 }
 
 /**
- * Local file attachment dialog (finding 21): resolves relative paths against the local launch directory (never the
+ * Local file attachment dialog: resolves relative paths against the local launch directory (never the
  * server's workspace path), clearly labels local vs server folder, and previews the exact resolved path before upload.
  */
 export class AttachOverlay implements Component, Focusable {
@@ -533,7 +534,7 @@ export class AttachOverlay implements Component, Focusable {
             const resolved = resolveLocalAttachPath(raw, this.#localCwd);
 
             body.push("");
-            // Finding 21: wrap resolved path instead of truncating so the distinguishing basename stays visible at 44 cols.
+            // Wrap resolved path instead of truncating so the distinguishing basename stays visible at 44 cols.
             body.push(
                 ...wrapIndented(
                     sanitizeLine(resolved),

@@ -1,8 +1,8 @@
 /**
- * Per-row rendered-line cache and row-classification helpers for `TranscriptView` (finding 20).
+ * Per-row rendered-line cache and row-classification helpers for `TranscriptView`.
  */
 import { renderRow, type StreamingMarkdownCache } from "./entries.ts";
-import type { Row } from "./state.ts";
+import type { Row } from "./row-helpers.ts";
 
 /** Whether a row can be opened/folded inline. */
 export function isExpandable(row: Row): boolean {

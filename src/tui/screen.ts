@@ -9,7 +9,8 @@ import type { Composer } from "./composer.ts";
 import { Header } from "./header.ts";
 import type { HerdrReporter } from "./herdr.ts";
 import type { FocusTarget } from "./key-router.ts";
-import { effectiveActionHint, type KeyContext, type KeyOverrides } from "./keys.ts";
+import { effectiveActionHint } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./key-bindings.ts";
 import type { Live } from "./live.ts";
 import { OverlayManager } from "./overlays.ts";
 import { Picker, type PickerView } from "./picker.ts";
@@ -22,8 +23,8 @@ import {
     type NativeClipboardLike,
     openUrl,
     RexBridge,
-    type ScreenMode,
 } from "./rex-bridge.ts";
+import type { ScreenMode } from "./status-tracker.ts";
 import { validateHttpUrl } from "./sanitize.ts";
 import type { Scope } from "./scope.ts";
 import { createScreenControllers } from "./screen-controllers.ts";
@@ -47,11 +48,9 @@ import type { SessionController } from "./session-controller.ts";
 import { StatusBar, StatusStrip } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
 import { theme } from "./theme.ts";
-import { PagingScrollView, type ScrollAnchor, TranscriptView } from "./transcript.ts";
+import { PagingScrollView, type ScrollAnchor } from "./transcript-virtual.ts";
+import { TranscriptView } from "./transcript.ts";
 import { WaitingCard } from "./waiting-card.ts";
-
-export { ago } from "./format.ts";
-export { filterSessions } from "./picker.ts";
 
 export interface ScreenOptions {
     live: Live;
@@ -77,9 +76,9 @@ export interface ScreenOptions {
     copyToClipboard?: (text: string) => Promise<CopyResult | void> | CopyResult | void;
     /** Optional injected native clipboard backend (for deterministic testing without touching OS clipboard). */
     nativeClipboard?: NativeClipboardLike;
-    /** Clipboard policy override (`terminal` | `native` | `both` | `off`, findings 29 & 47). */
+    /** Clipboard policy override (`terminal` | `native` | `both` | `off`). */
     clipboardPolicy?: ClipboardPolicy;
-    /** Optional keybinding overrides parsed from `POCKET_TUI_KEYS` (findings 27 & 36). */
+    /** Optional keybinding overrides parsed from `POCKET_TUI_KEYS`. */
     keyOverrides?: KeyOverrides;
     /** Local launch directory for resolving relative local file attachments (defaults to process.cwd()). */
     localCwd?: string;
@@ -134,8 +133,8 @@ export class Screen {
         this.#rex = new RexBridge({
             status: options.status,
             resume: options.resume,
-            ...(options.title === undefined ? {} : { title: options.title }),
-            ...(options.herdr === undefined ? {} : { herdr: options.herdr }),
+            title: options.title,
+            herdr: options.herdr,
             resumeCommand: options.resumeCommand,
         });
         const baseTerminal = options.terminal ?? new ProcessTerminal();
@@ -149,18 +148,14 @@ export class Screen {
             policy: effectiveClipboardPolicy,
             terminal,
             usesProcessTerminal: this.#usesProcessTerminal,
-            ...(options.copyToClipboard === undefined
-                ? {}
-                : { copyOverride: options.copyToClipboard }),
-            ...(options.nativeClipboard === undefined
-                ? {}
-                : { nativeClipboard: options.nativeClipboard }),
+            copyOverride: options.copyToClipboard,
+            nativeClipboard: options.nativeClipboard,
         });
 
         this.tui = new TuiAltScreen(terminal, true, undefined, {
             mouse: options.mouse === true,
             wheelScrollLines: "auto",
-            // Finding 47: mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
+            // Mouse text selection must obey clipboard opt-out and the UTF-8 size limit.
             copyOnSelect: effectiveClipboardPolicy !== "off",
             copySelection: async (text) => {
                 // Supersede any earlier in-flight full-entry row copy when mouse selection copies.
@@ -202,7 +197,7 @@ export class Screen {
             card: this.#card,
             clock: this.#clock,
             localCwd: options.localCwd ?? process.cwd(),
-            ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
+            keyOverrides: options.keyOverrides,
             performCopy,
             beginCopyScope: () => this.#beginCopyScope(),
             getMode: () => this.#mode,
@@ -237,7 +232,7 @@ export class Screen {
             sessions: this.#sessions,
             launchers: controllers.launchers,
             actions: controllers.actions,
-            ...(options.keyOverrides === undefined ? {} : { keyOverrides: options.keyOverrides }),
+            keyOverrides: options.keyOverrides,
             draftKey: (id) => this.#draftKey(id),
             openSession: (id) => this.openSession(id),
             showPicker: () => this.#showPicker(),
@@ -417,10 +412,8 @@ export class Screen {
             this.#live.state,
             deriveStatusStripOptions(this.#live.state, this.#spinnerTick, this.#isScrolledUp(), {
                 cardFocused: this.#currentFocus() === "card",
-                ...(this.#replacedWaitNotice === undefined
-                    ? {}
-                    : { replacedWaitNotice: this.#replacedWaitNotice }),
-                ...(sessionsKey === undefined ? {} : { sessionsKey }),
+                replacedWaitNotice: this.#replacedWaitNotice,
+                sessionsKey,
             }),
         );
     }
@@ -489,7 +482,7 @@ export class Screen {
         });
     }
 
-    /** Coalesce rapid live-only streaming updates in the same tick into one draw (finding 20). */
+    /** Coalesce rapid live-only streaming updates in the same tick into one draw. */
     #onLiveChange(): void {
         const state = this.#live.state;
         const view = state.view;
@@ -574,7 +567,7 @@ export class Screen {
         this.overlays.closeAll();
         this.#live.stop();
         this.#rex.stop();
-        // Finding 10: preserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
+        // PreserveScreen avoids reprinting composer, queue, and pending cards into primary scrollback.
         this.tui.stop({ preserveScreen: true });
     }
 

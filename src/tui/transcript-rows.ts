@@ -3,26 +3,15 @@
  * plain-text clipboard export.
  */
 import type { ClientBlock, ClientEntry, ClientToolSlot } from "../server/projection.ts";
+import { defined } from "./format.ts";
 import {
-    blocksText,
     type CallState,
     callSummary,
     type Row,
-    rowCopyText,
     sessionLink,
     WEB_ONLY_TOOLS,
 } from "./row-helpers.ts";
 import { type Approval, loadedFrom, type SessionView } from "./state.ts";
-
-export {
-    blocksText,
-    type CallState,
-    callSummary,
-    type Row,
-    rowCopyText,
-    sessionLink,
-    WEB_ONLY_TOOLS,
-};
 
 /** The state of a call that has no result yet, from the live run and the calls waiting for a person. */
 function openCallState(
@@ -99,18 +88,20 @@ function buildCallRow(
         kind: "call",
         key: `${key}:c:${block.id}`,
         callId: block.id,
-        ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
-        ...(result === undefined ? {} : { resultEntryId: result.id }),
         name: block.name,
         summary: callSummary(block.name, block.args),
         state,
         args: block.args,
-        ...(block.clipped === undefined ? {} : { argsClipped: block.clipped }),
-        ...(resultText === undefined ? {} : { result: resultText }),
-        ...(result?.clipped === undefined ? {} : { resultClipped: result.clipped }),
+        ...defined({
+            entryId: context.entryId,
+            resultEntryId: result?.id,
+            argsClipped: block.clipped,
+            result: resultText,
+            resultClipped: result?.clipped,
+            durationMs,
+            at: context.at,
+        }),
         ...(block.partial === true || result?.partial === true ? { partial: true } : {}),
-        ...(durationMs === undefined ? {} : { durationMs }),
-        ...(context.at === undefined ? {} : { at: context.at }),
         ...(WEB_ONLY_TOOLS.has(block.name) || images ? { link: context.link } : {}),
     };
 }
@@ -141,10 +132,9 @@ function blockRows(
             rows.push({
                 kind: "assistant",
                 key: `${key}:${part++}`,
-                ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
                 text,
                 live,
-                ...(context.at === undefined || part > 1 ? {} : { at: context.at }),
+                ...defined({ entryId: context.entryId, at: part > 1 ? undefined : context.at }),
             });
         }
 
@@ -171,9 +161,9 @@ function blockRows(
                 rows.push({
                     kind: "thinking",
                     key: `${key}:t${atIndex}`,
-                    ...(context.entryId === undefined ? {} : { entryId: context.entryId }),
                     text: block.text,
                     live: isLiveThinking,
+                    ...defined({ entryId: context.entryId }),
                     ...(block.redacted === true ? { redacted: true } : {}),
                     ...(block.partial === true ? { partial: true } : {}),
                 });
@@ -270,9 +260,8 @@ function getCommittedProjection(
                     key,
                     entryId: entry.id,
                     text: entry.text,
-                    ...(entry.from === undefined ? {} : { from: entry.from }),
+                    ...defined({ from: entry.from, at: entry.at }),
                     ...(extra === "" ? {} : { extra }),
-                    ...(entry.at === undefined ? {} : { at: entry.at }),
                 });
                 break;
             }
@@ -348,8 +337,10 @@ function getCommittedProjection(
                     key,
                     entryId: entry.id,
                     text: `$ ${entry.command}${entry.code === undefined ? ` (${entry.status})` : entry.code === 0 ? "" : ` (exit ${entry.code})`}`,
-                    ...(entry.output === "" ? {} : { output: entry.output }),
-                    ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
+                    ...defined({
+                        output: entry.output === "" ? undefined : entry.output,
+                        truncated: entry.truncated,
+                    }),
                 });
                 break;
 
@@ -359,8 +350,10 @@ function getCommittedProjection(
                     key,
                     entryId: entry.id,
                     text: `/${entry.command}`,
-                    ...(entry.output === "" ? {} : { output: entry.output }),
-                    ...(entry.truncated === undefined ? {} : { truncated: entry.truncated }),
+                    ...defined({
+                        output: entry.output === "" ? undefined : entry.output,
+                        truncated: entry.truncated,
+                    }),
                 });
                 break;
 
@@ -410,7 +403,7 @@ function getCommittedProjection(
 /**
  * Project `view` into its stable committed prefix (`committed`), sparse open-call overrides (`committedOverrides`),
  * and live streaming tail (`live`).
- * Findings 20 & 52: keeps `committed` array identity stable even while an open committed tool call's live output
+ * Keeps `committed` array identity stable even while an open committed tool call's live output
  * changes, so lookup maps and the height index never rebuild on tool deltas.
  */
 export function transcriptParts(

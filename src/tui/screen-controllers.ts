@@ -7,15 +7,17 @@ import { ScreenActions } from "./actions.ts";
 import type { Clock } from "./clock.ts";
 import { PocketAutocompleteProvider } from "./commands.ts";
 import { Composer } from "./composer.ts";
-import type { KeyContext, KeyOverrides } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./key-bindings.ts";
 import type { Live } from "./live.ts";
 import { OverlayLaunchers } from "./overlay-launchers.ts";
 import type { OverlayManager } from "./overlays.ts";
-import { type CopyResult, type ScreenMode } from "./rex-bridge.ts";
+import type { CopyResult } from "./rex-bridge.ts";
+import type { ScreenMode } from "./status-tracker.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { Scope } from "./scope.ts";
 import { SessionController } from "./session-controller.ts";
-import type { PagingScrollView, ScrollAnchor, TranscriptView } from "./transcript.ts";
+import type { PagingScrollView, ScrollAnchor } from "./transcript-virtual.ts";
+import type { TranscriptView } from "./transcript.ts";
 import type { WaitingCard } from "./waiting-card.ts";
 
 export interface ScreenControllerDeps {
@@ -27,7 +29,7 @@ export interface ScreenControllerDeps {
     readonly card: WaitingCard;
     readonly clock: Clock;
     readonly localCwd: string;
-    readonly keyOverrides?: KeyOverrides;
+    readonly keyOverrides?: KeyOverrides | undefined;
     performCopy(text: string): Promise<CopyResult>;
     beginCopyScope(): Scope;
     getMode(): ScreenMode;
@@ -102,7 +104,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         overlays,
         composer,
         localCwd: deps.localCwd,
-        ...(deps.keyOverrides === undefined ? {} : { keyOverrides: deps.keyOverrides }),
+        keyOverrides: deps.keyOverrides,
         getHelpContext: () => deps.getHelpContext(),
         draftKey: (id) => deps.draftKey(id),
         focusComposer: () => {
@@ -116,7 +118,7 @@ export function createScreenControllers(deps: ScreenControllerDeps): ScreenContr
         getRowByKey: (key) => transcript.rowByKey(key),
         jumpToRow: (row) => {
             if (transcript.selectKey(row.key)) {
-                // Finding 53: anchor jump target across layout measurement so neighbor wrap changes never push it off-screen.
+                // Anchor jump target across layout measurement so neighbor wrap changes never push it off-screen.
                 deps.schedulePostLayoutAnchor(
                     {
                         rowKey: row.key,

@@ -14,7 +14,7 @@ import type { ScreenActions } from "./actions.ts";
 import type { Composer } from "./composer.ts";
 import type { Header } from "./header.ts";
 import { type FocusTarget, type KeyRouteContext, routeScreenKey } from "./key-router.ts";
-import type { KeyOverrides } from "./keys.ts";
+import type { KeyOverrides } from "./key-bindings.ts";
 import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { HelpOverlay, type OverlayManager } from "./overlays.ts";
@@ -25,12 +25,13 @@ import {
     copyToClipboard,
     type NativeClipboardLike,
     type RexBridge,
-    type ScreenMode,
 } from "./rex-bridge.ts";
+import type { ScreenMode } from "./status-tracker.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { SessionController } from "./session-controller.ts";
 import type { StatusBar, StatusStrip } from "./status-bar.ts";
-import type { PagingScrollView, TranscriptView } from "./transcript.ts";
+import type { PagingScrollView } from "./transcript-virtual.ts";
+import type { TranscriptView } from "./transcript.ts";
 import type { WaitingCard } from "./waiting-card.ts";
 
 /** Shared references to `Screen`'s live components and controllers, passed once across screen helpers. */
@@ -47,7 +48,7 @@ export interface ScreenRefs {
     readonly sessions: SessionController;
     readonly launchers: OverlayLaunchers;
     readonly actions: ScreenActions;
-    readonly keyOverrides?: KeyOverrides;
+    readonly keyOverrides?: KeyOverrides | undefined;
     draftKey(sessionId: number): string;
     openSession(id: number): void;
     showPicker(): void;
@@ -55,13 +56,13 @@ export interface ScreenRefs {
     quit(): void;
 }
 
-/** Build the policy-aware clipboard copy handler shared by row copy and mouse selection (findings 29 & 47). */
+/** Build the policy-aware clipboard copy handler shared by row copy and mouse selection. */
 export function createScreenCopyHandler(options: {
     policy: ClipboardPolicy;
     terminal: Terminal;
     usesProcessTerminal: boolean;
-    copyOverride?: (text: string) => Promise<CopyResult | void> | CopyResult | void;
-    nativeClipboard?: NativeClipboardLike;
+    copyOverride?: ((text: string) => Promise<CopyResult | void> | CopyResult | void) | undefined;
+    nativeClipboard?: NativeClipboardLike | undefined;
 }): (text: string) => Promise<CopyResult> {
     return async (text: string): Promise<CopyResult> => {
         if (options.policy === "off") {
@@ -182,7 +183,7 @@ export function buildScreenKeyContext(
         busy: refs.live.state.view?.live.busy === true,
         signIn: refs.live.state.signIn,
         disconnected: refs.live.state.connection === "closed",
-        ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+        keyOverrides: refs.keyOverrides,
         markSeen: () => refs.rex.markSeen(state.mode, refs.live.state),
         reconnect: () => {
             if (refs.live.state.signIn) {
@@ -262,7 +263,7 @@ export function buildScreenKeyContext(
 }
 
 /**
- * Guard unauthenticated Enter submissions (findings 37 & 38) and route screen key events via `routeScreenKey`.
+ * Guard unauthenticated Enter submissions and route screen key events via `routeScreenKey`.
  */
 export function dispatchScreenKey(
     data: string,

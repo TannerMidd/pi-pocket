@@ -1,6 +1,6 @@
 /**
  * Per-session composer slot primitives: `EditorSlot` focusable facade, keybinding setup, and slot-level draft,
- * retry, stash, and recovery mutations (findings 5, 7, 14, 37, 38, 39, 44).
+ * retry, stash, and recovery mutations.
  */
 import {
     type Component,
@@ -21,7 +21,7 @@ import { sanitizeMultiline } from "./sanitize.ts";
 let keybindingsConfigured = false;
 let draftSeq = 1;
 
-/** Allocate a unique stable ID for a single draft (composer text, queue edit, or stashed draft; finding 65). */
+/** Allocate a unique stable ID for a single draft (composer text, queue edit, or stashed draft). */
 export function nextDraftId(): string {
     return `draft-${draftSeq++}`;
 }
@@ -48,7 +48,7 @@ export function configureEditorKeybindings(): void {
     );
 }
 
-/** Stable per-session composer slot object that survives key rekeying (findings 38, 44 & 65). */
+/** Stable per-session composer slot object that survives key rekeying. */
 export interface DraftSlotHandle {
     readonly editor: Editor;
     readonly disposed: boolean;
@@ -81,7 +81,7 @@ export class EditorSlot implements Component, Focusable {
     #focused = false;
     #current: Editor;
     onChange?: (text: string) => void;
-    /** Optional pre-submit gate (finding 48: prevents `Editor.submitValue()` from clearing draft/cursor/undo). */
+    /** Optional pre-submit gate (prevents `Editor.submitValue` from clearing draft/cursor/undo). */
     onBeforeSubmit?: (text: string) => boolean;
 
     constructor(initial: Editor) {
@@ -149,7 +149,7 @@ export class EditorSlot implements Component, Focusable {
 }
 
 /**
- * Record a failed operation on `slot` (findings 14 & 39): restores into an empty editor (binding an immutable
+ * Record a failed operation on `slot`: restores into an empty editor (binding an immutable
  * `editorRetry` for uncertain failures), or queues as a separate unchanged retry item when the editor is non-empty.
  */
 export function recordFailedOpOnSlot(
@@ -187,7 +187,7 @@ export function recordFailedOpOnSlot(
     return "queued";
 }
 
-/** Match and consume `slot.editorRetry` when `submittedText` and `attachments` are unchanged (finding 14). */
+/** Match and consume `slot.editorRetry` when `submittedText` and `attachments` are unchanged. */
 export function takeMatchingEditorRetryFromSlot(
     slot: SessionDraftSlot,
     submittedText: string,
@@ -263,7 +263,7 @@ function findDraft(
 
 /**
  * Apply a queued/held message edit into `slot` without ever destroying an existing non-empty draft or its
- * attachments (findings 1, 5, 65 & 68).
+ * attachments.
  */
 export function applyQueuedEditToSlot(
     slot: SessionDraftSlot,
@@ -362,7 +362,7 @@ export function restoreStashedDraftOnSlot(
     return next;
 }
 
-/** Attach a pending upload strictly to the originating `draftId` (active or stashed; finding 65). */
+/** Attach a pending upload strictly to the originating `draftId` (active or stashed). */
 export function addPendingUploadToDraft(
     slot: SessionDraftSlot,
     draftId: string,
@@ -420,7 +420,7 @@ export function addAttachmentToDraft(
     return "stashed";
 }
 
-/** Dispose a retired slot, aborting uploads and wiping drafts/retries/stashes (finding 37). */
+/** Dispose a retired slot, aborting uploads and wiping drafts/retries/stashes. */
 export function disposeSlot(
     slot: SessionDraftSlot,
     setTextQuietly: (slot: SessionDraftSlot, text: string) => void,
@@ -474,7 +474,7 @@ export function removeLastSlotAttachment(slot: SessionDraftSlot): UploadedAttach
     return removed;
 }
 
-/** Seed ↑ history once per session from the person's earlier messages, sanitized (finding 1). */
+/** Seed ↑ history once per session from the person's earlier messages, sanitized. */
 export function seedSlotHistory(slot: SessionDraftSlot, messages: readonly string[]): void {
     if (slot.seededHistory) {
         return;

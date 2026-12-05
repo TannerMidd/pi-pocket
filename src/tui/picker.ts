@@ -9,50 +9,38 @@ import {
     isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
-import { padToWidth, spread, truncate } from "./format.ts";
-import { formatHeader } from "./header.ts";
-import { type HomeBrandInfo, renderBrandBlock, shouldShowBrandBlock } from "./home-brand.ts";
+import { spread } from "./format.ts";
+import {
+    compactHomeHeader,
+    type HomeBrandInfo,
+    renderBrandBlock,
+    shouldShowBrandBlock,
+} from "./home-brand.ts";
 import { renderEmptyState } from "./home-empty.ts";
-import { computeHomeLayout, renderSessionPreview } from "./home-preview.ts";
+import { computeHomeLayout, renderSplitPreviewBody } from "./home-preview.ts";
 import { HomeStartModel, type StartTargetResolution } from "./home-start.ts";
 import { formatHomeSummary, summarizeSessions } from "./home-summary.ts";
-import { isSessionUnread, type ModelSummary, type SessionSummary } from "./live.ts";
+import { isSessionUnread, type ModelSummary, type SessionSummary } from "./live-types.ts";
 import {
-    dayBucket,
     filterSessions,
     groupSessions,
     type PickerGroupMode,
     type PickerRenderRow,
     renderPickerListRows,
-    type SessionGroup,
-    type SessionVisualState,
-    sessionVisualState,
-    todayStart,
 } from "./picker-model.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { theme, type TuiTheme } from "./theme.ts";
-
-export {
-    dayBucket,
-    filterSessions,
-    groupSessions,
-    type PickerGroupMode,
-    type SessionGroup,
-    type SessionVisualState,
-    sessionVisualState,
-    todayStart,
-};
 
 export type PickerView = "start" | "list";
 
 export class Picker implements Component, Focusable {
     focused = false;
-    // Finding 16: capture PgUp/PgDn/Home/End so the session list scrolls instead of the hidden transcript viewport.
+    // Capture PgUp/PgDn/Home/End so the session list scrolls instead of the hidden transcript viewport.
     readonly capturesViewportInput = true;
     /** Active home view: calm initial `start` screen or full searchable `list`. */
     view: PickerView = "list";
     filter = "";
-    /** Explicit filter input mode (finding 27): `/` enters filter mode; otherwise printable keys run picker actions. */
+    /** Explicit filter input mode: `/` enters filter mode; otherwise printable keys run picker actions. */
     filterActive = false;
     cursor = 0;
     groupMode: PickerGroupMode = "recent";
@@ -61,6 +49,8 @@ export class Picker implements Component, Focusable {
     serverHome: string | undefined;
     serverBase: string | undefined;
     me: { id: string; name: string; role: string } | undefined;
+    users: readonly { id: string; name: string; role: string }[] = [];
+    approvalRule: string | undefined;
     pocketVersion: string | undefined;
     connection: "connecting" | "open" | "closed" = "open";
     signIn = false;
@@ -78,7 +68,7 @@ export class Picker implements Component, Focusable {
     readonly #start = new HomeStartModel();
     #top = 0;
     #selectedId: number | undefined;
-    /** Session ID most recently shown as highlighted to the user (finding 8: cancel action if it vanished before repaint). */
+    /** Session ID most recently shown as highlighted to the user (cancel action if it vanished before repaint). */
     #renderedSelectedId: number | undefined;
     onPick: (session: SessionSummary) => void = () => {};
     onBack: () => void = () => {};
@@ -139,8 +129,17 @@ export class Picker implements Component, Focusable {
         this.onChange();
     }
 
+    #syncStartContext(): void {
+        this.#start.approvalContext = {
+            me: this.me,
+            users: this.users,
+            approvalRule: this.approvalRule,
+        };
+    }
+
     /** Active counts for the start screen footer (`totalActive` and number of shown start slots). */
     startCounts(): { totalActive: number; shownCount: number } {
+        this.#syncStartContext();
         const plan = this.#start.plan(this.sessions);
 
         return { totalActive: plan.totalActive, shownCount: plan.selectable.length };
@@ -161,7 +160,7 @@ export class Picker implements Component, Focusable {
     }
 
     /**
-     * Single source of truth for both displayed rows and selectable session order (finding 8).
+     * Single source of truth for both displayed rows and selectable session order.
      * In Folders mode, `selectable` matches the grouped visual sequence rather than ungrouped recency.
      */
     #layout(now = this.now()): { renderRows: PickerRenderRow[]; selectable: SessionSummary[] } {
@@ -244,6 +243,8 @@ export class Picker implements Component, Focusable {
 
     selectedSession(): SessionSummary | undefined {
         if (this.view === "start") {
+            this.#syncStartContext();
+
             return this.#start.selectedSession(this.sessions);
         }
 
@@ -253,7 +254,7 @@ export class Picker implements Component, Focusable {
     }
 
     /**
-     * Resolve a session-targeted action (`Enter`, rename, archive) safely (finding 8):
+     * Resolve a session-targeted action (`Enter`, rename, archive) safely:
      * if the session ID highlighted in the last rendered frame vanished before repaint, cancel the action,
      * establish the new selection on screen first, and notify the user.
      */
@@ -308,6 +309,7 @@ export class Picker implements Component, Focusable {
         const repeat = isKeyRepeat(data);
 
         if (this.view === "start") {
+            this.#syncStartContext();
             this.#start.handleInput(data, repeat, this.sessions, {
                 onTarget: (res) => this.#applyStartTarget(res),
                 onOpenList: (withFilter) => this.openList(withFilter),
@@ -384,7 +386,7 @@ export class Picker implements Component, Focusable {
                 this.onChange();
             }
         } else if (data === "j" || data === "k") {
-            // Finding 27: phone-friendly printable keys in picker browse mode (no Ctrl/Alt required).
+            // Phone-friendly printable keys in picker browse mode (no Ctrl/Alt required).
             this.#step(data === "j" ? 1 : -1, selectable);
         } else if (!repeat) {
             if (data === "/") {
@@ -414,14 +416,16 @@ export class Picker implements Component, Focusable {
         const t = this.activeTheme;
         const pickerHeight = Math.max(4, this.height());
         const brandInfo: HomeBrandInfo = {
-            ...(this.serverBase === undefined ? {} : { serverBase: this.serverBase }),
-            ...(this.me === undefined ? {} : { me: this.me }),
-            ...(this.pocketVersion === undefined ? {} : { pocketVersion: this.pocketVersion }),
+            serverBase: this.serverBase,
+            me: this.me,
+            pocketVersion: this.pocketVersion,
             connection: this.connection,
             signIn: this.signIn,
         };
 
         if (this.view === "start") {
+            this.#syncStartContext();
+
             return this.#start.render({
                 width,
                 pickerHeight,
@@ -482,23 +486,7 @@ export class Picker implements Component, Focusable {
         });
         const topLines = showBrand
             ? brandLines
-            : [
-                  formatHeader(
-                      "picker",
-                      {
-                          connection: this.connection,
-                          signIn: this.signIn,
-                          error: undefined,
-                          me: this.me,
-                          session: undefined,
-                          missing: undefined,
-                          view: undefined,
-                      },
-                      width,
-                      t,
-                  ),
-                  ...(summaryLine === "" ? [""] : []),
-              ];
+            : [compactHomeHeader(brandInfo, width, t), ...(summaryLine === "" ? [""] : [])];
         const chromeLines = [...topLines, ...tailChrome];
         const bodyHeight = Math.max(3, pickerHeight - chromeLines.length);
 
@@ -561,23 +549,13 @@ export class Picker implements Component, Focusable {
             return [...chromeLines, ...listLines].slice(0, pickerHeight);
         }
 
-        const previewLines = renderSessionPreview(synced, layout.previewWidth, bodyHeight, {
+        const bodyLines = renderSplitPreviewBody(listLines, synced, layout, bodyHeight, {
             now,
-            ...(this.serverHome === undefined ? {} : { serverHome: this.serverHome }),
+            serverHome: this.serverHome,
             unread: isSessionUnread(synced, this.seenAt, this.sinceServer),
             models: this.models,
             activeTheme: t,
         });
-        const divider = ` ${t.faint("│")} `;
-        const bodyLines: string[] = [];
-
-        // Run the vertical panel divider down the full height of the list region to the footer.
-        for (let i = 0; i < bodyHeight; i++) {
-            const leftCell = padToWidth(listLines[i] ?? "", listWidth);
-            const rightCell = truncate(previewLines[i] ?? "", layout.previewWidth);
-
-            bodyLines.push(`${leftCell}${divider}${rightCell}`);
-        }
 
         return [...chromeLines, ...bodyLines].slice(0, pickerHeight);
     }

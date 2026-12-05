@@ -11,7 +11,7 @@ import test from "node:test";
 import { configureEditorKeybindings } from "../src/tui/composer-slots.ts";
 import { FindOverlay } from "../src/tui/find-overlay.ts";
 import { ScrollableList } from "../src/tui/list-view.ts";
-import type { Row } from "../src/tui/state.ts";
+import type { Row } from "../src/tui/row-helpers.ts";
 import { SubagentTranscriptOverlay } from "../src/tui/subagents-overlay.ts";
 import {
     asReadonlyLineArray,

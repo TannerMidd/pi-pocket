@@ -1,5 +1,5 @@
 /**
- * Loaded-transcript search overlay (`/find`, finding 32): searches user/assistant messages, thoughts, tool calls,
+ * Loaded-transcript search overlay (`/find`): searches user/assistant messages, thoughts, tool calls,
  * and shell/command entries case-insensitively inside our shared `ScrollableList`, and jumps directly to the
  * selected entry in the transcript.
  */
@@ -15,7 +15,7 @@ import { spread, truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import { type Row, rowCopyText } from "./state.ts";
+import { type Row, rowCopyText } from "./row-helpers.ts";
 import { theme } from "./theme.ts";
 
 export interface FindMatch {

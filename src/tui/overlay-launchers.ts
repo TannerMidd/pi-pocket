@@ -11,10 +11,12 @@ import type { UploadedAttachment } from "./client.ts";
 import type { Composer } from "./composer.ts";
 import { DetailOverlay } from "./detail-overlay.ts";
 import { FindOverlay } from "./find-overlay.ts";
-import { shortModelName } from "./format.ts";
-import { helpBindings, type KeyContext, type KeyOverrides } from "./keys.ts";
+import { defined, shortModelName } from "./format.ts";
+import { helpBindings } from "./keys.ts";
+import type { KeyContext, KeyOverrides } from "./key-bindings.ts";
 import { type ActionMenuItem, ActionMenuOverlay } from "./list-view.ts";
-import type { Live, ModelSummary, SessionSummary } from "./live.ts";
+import type { Live } from "./live.ts";
+import type { ModelSummary, SessionSummary } from "./live-types.ts";
 import { ModelPickerOverlay } from "./model-picker.ts";
 import { NewSessionOverlay } from "./new-session.ts";
 import {
@@ -26,18 +28,19 @@ import {
 } from "./overlays.ts";
 import { type QueueEntry, QueueOverlay } from "./queue-overlay.ts";
 import { sanitizeLine } from "./sanitize.ts";
-import type { Scope, ScopeResult } from "./scope.ts";
-import { readLocalFileBounded } from "./session-controller.ts";
-import type { Row, SubagentSummary } from "./state.ts";
+import type { Scope } from "./scope.ts";
+import { readLocalFileBounded } from "./local-attach.ts";
+import type { Row } from "./row-helpers.ts";
+import type { SubagentSummary } from "./state.ts";
 import { SubagentsOverlay, SubagentTranscriptOverlay } from "./subagents-overlay.ts";
 
 export interface OverlayHost {
     readonly live: Live;
     readonly overlays: OverlayManager;
     readonly composer: Composer;
-    /** Local working directory where pocket-tui was launched (finding 21: never use remote server cwd). */
+    /** Local working directory where pocket-tui was launched (never use remote server cwd). */
     readonly localCwd: string;
-    readonly keyOverrides?: KeyOverrides;
+    readonly keyOverrides?: KeyOverrides | undefined;
     getHelpContext?(): KeyContext;
     draftKey(sessionId: number): string;
     focusComposer(): void;
@@ -66,8 +69,13 @@ export class OverlayLaunchers {
         return () => Math.max(4, Math.floor(this.#host.getTerminalRows() * 0.82) - chrome);
     }
 
-    #open(build: (scope: Scope) => Component, options: OverlayOptions, child = false): void {
-        if (this.#host.overlays.open) {
+    #open(
+        build: (scope: Scope) => Component,
+        options: OverlayOptions,
+        child = false,
+        allowStacked = false,
+    ): void {
+        if (!allowStacked && this.#host.overlays.open) {
             return;
         }
 
@@ -122,7 +130,7 @@ export class OverlayLaunchers {
             () =>
                 new FindOverlay({
                     getRows: () => this.#host.getTranscriptRows(),
-                    ...(initialQuery === undefined ? {} : { initialQuery }),
+                    ...defined({ initialQuery }),
                     onJump: (row) => {
                         this.#close();
                         this.#host.jumpToRow(row);
@@ -165,8 +173,7 @@ export class OverlayLaunchers {
                     scope,
                     favorites: state.folderFavorites,
                     recent,
-                    ...(initialCwd === undefined ? {} : { initialCwd }),
-                    ...(state.server?.home === undefined ? {} : { home: state.server.home }),
+                    ...defined({ initialCwd, home: state.server?.home }),
                     onCreate: (cwd, worktree) => {
                         this.#close();
                         void this.createSession(cwd, worktree);
@@ -219,11 +226,11 @@ export class OverlayLaunchers {
     }
 
     async #flash<T>(
-        pending: Promise<ScopeResult<T> | undefined>,
+        work: (signal: AbortSignal) => Promise<T>,
         okMessage: string | ((value: T) => string),
         errPrefix = "",
     ): Promise<void> {
-        const res = await pending;
+        const res = await this.#host.live.scope.call(work);
 
         if (res === undefined) {
             return;
@@ -240,10 +247,8 @@ export class OverlayLaunchers {
     }
 
     renameSession(id: number, title: string): Promise<void> {
-        const { live } = this.#host;
-
         return this.#flash(
-            live.scope.call((s) => live.client.updateSession(id, { title }, s)),
+            (s) => this.#host.live.client.updateSession(id, { title }, s),
             `Renamed #${id}.`,
             "Could not rename: ",
         );
@@ -271,10 +276,8 @@ export class OverlayLaunchers {
     }
 
     #setArchived(id: number, archived: boolean): Promise<void> {
-        const { live } = this.#host;
-
         return this.#flash(
-            live.scope.call((s) => live.client.updateSession(id, { archived }, s)),
+            (s) => this.#host.live.client.updateSession(id, { archived }, s),
             archived ? `Archived #${id}.` : `Restored #${id}.`,
             "Could not update session: ",
         );
@@ -294,7 +297,7 @@ export class OverlayLaunchers {
                     models: state.models,
                     currentModel: state.view?.agent?.model ?? null,
                     currentThinking: state.view?.agent?.thinkingLevel ?? "off",
-                    ...(initialQuery === undefined ? {} : { initialQuery }),
+                    ...defined({ initialQuery }),
                     onSelect: (model, thinkingLevel) => {
                         this.#host.overlays.closeTop();
                         void this.applyModel(session, model, thinkingLevel);
@@ -308,14 +311,13 @@ export class OverlayLaunchers {
     }
 
     applyModel(session: number, model: ModelSummary, thinkingLevel?: string): Promise<void> {
-        const { live } = this.#host;
         const patch = {
             model: { provider: model.provider, modelId: model.id },
-            ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+            ...defined({ thinkingLevel }),
         };
 
         return this.#flash(
-            live.scope.call((s) => live.client.configure(session, patch, s)),
+            (s) => this.#host.live.client.configure(session, patch, s),
             thinkingLevel === undefined
                 ? `Model: ${shortModelName(model.name)}`
                 : `Model: ${shortModelName(model.name)} (thinking: ${thinkingLevel})`,
@@ -353,14 +355,12 @@ export class OverlayLaunchers {
                     },
                     onWithdrawQueued: (item) =>
                         void this.#flash(
-                            live.scope.call((s) => live.client.withdrawQueued(session, item.id, s)),
+                            (s) => live.client.withdrawQueued(session, item.id, s),
                             "Withdrawn from queue.",
                         ),
                     onMoveQueued: (item, nextMode) =>
                         void this.#flash(
-                            live.scope.call((s) =>
-                                live.client.moveQueued(session, item.id, nextMode, s),
-                            ),
+                            (s) => live.client.moveQueued(session, item.id, nextMode, s),
                             `Moved to ${nextMode === "steer" ? "steer" : "follow-up"}.`,
                         ),
                     onEditHeld: (item) => {
@@ -371,17 +371,13 @@ export class OverlayLaunchers {
                     },
                     onDropHeld: (item) =>
                         void this.#flash(
-                            live.scope.call((s) =>
-                                live.client.heldAction(session, "drop", item.key, s),
-                            ),
+                            (s) => live.client.heldAction(session, "drop", item.key, s),
                             "Dropped held message.",
                         ),
                     onSendAllHeld: () => {
                         this.#close();
                         void this.#flash(
-                            live.scope.call((s) =>
-                                live.client.heldAction(session, "send", undefined, s),
-                            ),
+                            (s) => live.client.heldAction(session, "send", undefined, s),
                             (v) => `Sent ${v.sent ?? 0} held message(s).`,
                         );
                     },
@@ -451,9 +447,7 @@ export class OverlayLaunchers {
             () =>
                 new AttachOverlay({
                     localCwd: this.#host.localCwd,
-                    ...(serverCwd === undefined ? {} : { serverCwd }),
-                    ...(serverHome === undefined ? {} : { serverHome }),
-                    ...(initialValue === undefined ? {} : { initialValue }),
+                    ...defined({ serverCwd, serverHome, initialValue }),
                     onSubmit: (resolvedPath) => {
                         this.#close();
                         void this.attachLocalFile(resolvedPath);
@@ -490,10 +484,7 @@ export class OverlayLaunchers {
 
         await live.request(
             (signal) =>
-                readLocalFileBounded(fullPath, {
-                    ...(maxBytes === undefined ? {} : { maxBytes }),
-                    signal,
-                }).then((bytes) =>
+                readLocalFileBounded(fullPath, { ...defined({ maxBytes }), signal }).then((bytes) =>
                     live.client.uploadFile(
                         session,
                         name,
@@ -554,24 +545,23 @@ export class OverlayLaunchers {
     }
 
     #openSubagentTranscript(agent: SubagentSummary): void {
-        const scope = this.#host.live.scope.child();
-
-        this.#host.overlays.show(
-            new SubagentTranscriptOverlay({
-                client: this.#host.live.client,
-                agent,
-                scope,
-                onOpenSession: () => {
-                    this.#host.overlays.closeAll();
-                    this.#host.openSession(agent.conversationId);
-                },
-                onClose: this.#close,
-                onRender: this.#render,
-                maxHeight: this.#listMaxHeight(6),
-            }),
+        this.#open(
+            (scope) =>
+                new SubagentTranscriptOverlay({
+                    client: this.#host.live.client,
+                    agent,
+                    scope,
+                    onOpenSession: () => {
+                        this.#host.overlays.closeAll();
+                        this.#host.openSession(agent.conversationId);
+                    },
+                    onClose: this.#close,
+                    onRender: this.#render,
+                    maxHeight: this.#listMaxHeight(6),
+                }),
             { width: "92%", minWidth: 36, maxHeight: "88%" },
-            () => scope.close(),
-            scope,
+            true,
+            true,
         );
     }
 

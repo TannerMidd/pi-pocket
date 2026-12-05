@@ -1,11 +1,11 @@
 /**
- * Modern terminal Markdown renderer for pocket-tui (Part B):
+ * Modern terminal Markdown renderer for pocket-tui:
  * - Headings rendered with per-level weight & color, with no raw `#` markers.
  * - Fenced code blocks rendered without raw ```` ``` ```` fences: compact language label, subtle left rule,
  *   syntax highlighting, and indentation-preserving wrapping for narrow (44-col) panes.
  * - Responsive tables: crisp Unicode box tables when width allows, automatically switching to stacked
  *   `column: value` row blocks when columns would be crushed (e.g. 5-column tables at 44 cols).
- * - Preserves Finding 1 security guarantees: sanitizes untrusted text and validates all OSC 8 HTTP(S) links.
+ * - Sanitizes untrusted text and validates all OSC 8 HTTP(S) links.
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { marked, type Token, type Tokens } from "marked";
@@ -60,7 +60,7 @@ function stripLeadingVisibleSpaces(styled: string, count: number): string {
 
 /**
  * Wrap one highlighted code line to fit inside `codeWidth` while preserving its leading indentation on wrapped
- * continuation lines (Part B).
+ * continuation lines.
  */
 export function wrapCodeLine(
     rawLine: string,
@@ -110,7 +110,7 @@ function pushLines(out: string[], lines: readonly string[], prefix = ""): void {
     }
 }
 
-/** Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links or nested OSC 8 anchors — findings 1 & 59). */
+/** Render inline Markdown tokens into styled ANSI text (never emits raw unvalidated OSC links or nested OSC 8 anchors). */
 function renderInline(tokens: readonly Token[] | undefined, t: TuiTheme, inLink = false): string {
     if (tokens === undefined || tokens.length === 0) {
         return "";
@@ -312,7 +312,7 @@ function renderBlocks(
                 const quotePrefix = `${indent}${t.faint("│")} `;
                 const remainingAfterRail = width - visibleWidth(quotePrefix);
 
-                // Finding 60: stop adding nested quote rails once inner cell budget drops below 10 columns.
+                // Stop adding nested quote rails once inner cell budget drops below 10 columns.
                 if (remainingAfterRail < 10) {
                     pushLines(out, renderBlocks(tok.tokens, width, indent, t, listDepth));
                     break;
@@ -365,7 +365,7 @@ function renderBlocks(
                     for (let k = 0; k < itemTokens.length; k++) {
                         const child = itemTokens[k]!;
 
-                        // Finding 58: consume marked's leading checkbox token explicitly without marking the first line emitted.
+                        // Consume marked's leading checkbox token explicitly without marking the first line emitted.
                         if (child.type === "checkbox") {
                             continue;
                         }

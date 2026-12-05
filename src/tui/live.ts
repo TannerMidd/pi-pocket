@@ -2,7 +2,8 @@
  * pocket-tui's live connection: one event stream for the session it shows (or for the session list alone), connected
  * again after a break, and what its events build. The screen reads `state` and redraws on `onChange`.
  */
-import { ApiError, type PocketTransport, type ServerEvent } from "./client.ts";
+import { ApiError, type PocketTransport } from "./client.ts";
+import type { ServerEvent } from "./sse.ts";
 import { type Clock, systemClock } from "./clock.ts";
 import {
     applyHelloMetadata,
@@ -21,19 +22,6 @@ import {
 } from "./live-types.ts";
 import { Scope } from "./scope.ts";
 import { applyView, type SessionView, type ViewEvent } from "./state.ts";
-
-export {
-    type ExtensionCommand,
-    isSessionUnread,
-    type LiveRequestHandlers,
-    type LiveState,
-    type ModelSummary,
-    newestFirst,
-    type PresencePerson,
-    type RunningShell,
-    type ServerInfo,
-    type SessionSummary,
-} from "./live-types.ts";
 
 const FIRST_DATA_MS = 15_000;
 const SILENT_MISSED_PINGS = 2.5;

@@ -1,6 +1,6 @@
 /**
  * Keybinding lookup, footer formatting, and help-list helpers built on the single `KEY_BINDINGS` table
- * (`src/tui/key-bindings.ts`, findings 27 & 36).
+ * (`src/tui/key-bindings.ts`).
  */
 import { type KeyId, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import {
@@ -10,8 +10,6 @@ import {
     type KeyOverrides,
     type ScreenActionId,
 } from "./key-bindings.ts";
-
-export { KEY_BINDINGS, type KeyBinding, type KeyContext, type KeyOverrides, type ScreenActionId };
 
 const KEY_ALIASES: Readonly<Record<string, string>> = {
     ctrl: "Ctrl",
@@ -31,7 +29,7 @@ const KEY_ALIASES: Readonly<Record<string, string>> = {
     space: "Space",
 };
 
-/** Format a pi-tui key pattern (e.g. `"alt+m"`, `"ctrl+up"`, `"f1"`) as a human-readable hint label (finding 62). */
+/** Format a pi-tui key pattern (e.g. `"alt+m"`, `"ctrl+up"`, `"f1"`) as a human-readable hint label. */
 export function formatKeyPattern(pattern: string): string {
     const parts = pattern
         .trim()
@@ -58,7 +56,7 @@ export function formatKeyPattern(pattern: string): string {
         .join("+");
 }
 
-/** Return the effective displayed key label for `binding`, reflecting `overrides` when remapped (finding 62). */
+/** Return the effective displayed key label for `binding`, reflecting `overrides` when remapped. */
 export function effectiveKeyLabel(binding: KeyBinding, overrides: KeyOverrides = {}): string {
     if (binding.action !== undefined) {
         const custom = overrides[binding.action];
@@ -71,7 +69,7 @@ export function effectiveKeyLabel(binding: KeyBinding, overrides: KeyOverrides =
     return binding.key;
 }
 
-/** Return the effective short hint string for a screen action ID (used by action menus, finding 62). */
+/** Return the effective short hint string for a screen action ID (used by action menus). */
 export function effectiveActionHint(
     action: ScreenActionId,
     overrides: KeyOverrides = {},
@@ -94,7 +92,7 @@ export function effectiveActionHint(
 }
 
 /**
- * Parse optional JSON key-remapping overrides from `POCKET_TUI_KEYS` (findings 27 & 36), e.g.:
+ * Parse optional JSON key-remapping overrides from `POCKET_TUI_KEYS`, e.g.:
  * `{"openModelPicker":["alt+m"],"sessions":["alt+o"]}`. Invalid entries are ignored safely.
  */
 export function parseKeyOverrides(raw: string | undefined): KeyOverrides {
@@ -133,7 +131,7 @@ export function parseKeyOverrides(raw: string | undefined): KeyOverrides {
 
 /**
  * Look up a matching dispatchable binding in `KEY_BINDINGS` for `context` (single source of truth for help, footer,
- * and key dispatch — finding 36). Supports user overrides via `overrides`.
+ * and key dispatch). Supports user overrides via `overrides`.
  */
 export function matchBindingAction(
     data: string,
@@ -170,7 +168,7 @@ export function matchBindingAction(
     return undefined;
 }
 
-/** The prioritized footer hints for `context` (3-5 items), honoring waiting-card rights (finding 54). */
+/** The prioritized footer hints for `context` (3-5 items), honoring waiting-card rights. */
 export function footerBindingList(
     context: Exclude<KeyContext, "global">,
     busy = false,
@@ -184,7 +182,7 @@ export function footerBindingList(
             (binding.when === undefined || binding.when === state),
     ).sort((a, b) => (a.footerOrder ?? 99) - (b.footerOrder ?? 99));
 
-    // Finding 54: never advertise Allow/Answer in the waiting footer when the current user lacks allow rights.
+    // Never advertise Allow/Answer in the waiting footer when the current user lacks allow rights.
     if (cardRights !== undefined && (context === "waiting" || context === "waiting-ask")) {
         if (!cardRights.canAllow) {
             return list.flatMap((binding) => {
@@ -217,7 +215,7 @@ export function footerBindingList(
 /**
  * Format footer hints for `context` to fit cleanly within `maxWidth`.
  * Always reserves room for pinned affordances (`? help`, `m menu`, `/menu`, `Esc back`) first so narrow 40-col
- * phone panes never drop help or menu hints (finding 27), and reflects custom `keyOverrides` (finding 62).
+ * phone panes never drop help or menu hints, and reflects custom `keyOverrides`.
  */
 export function footerHints(
     context: Exclude<KeyContext, "global">,
@@ -227,8 +225,8 @@ export function footerHints(
         styleKey?: (key: string) => string;
         styleLabel?: (label: string) => string;
         sep?: string;
-        overrides?: KeyOverrides;
-        cardRights?: { canAllow: boolean; canDecline: boolean };
+        overrides?: KeyOverrides | undefined;
+        cardRights?: { canAllow: boolean; canDecline: boolean } | undefined;
     } = {},
 ): string {
     const {
@@ -284,7 +282,7 @@ export function footerHints(
     return ordered.map((entry) => entry.piece).join(sep);
 }
 
-/** The bindings to show in the help overlay, optionally filtered by context and resolved with `overrides` (finding 62). */
+/** The bindings to show in the help overlay, optionally filtered by context and resolved with `overrides`. */
 export function helpBindings(
     context?: KeyContext,
     overrides?: KeyOverrides,

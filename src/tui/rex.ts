@@ -32,9 +32,6 @@ export interface StatusReport {
 /** The command that brings the program back: its program (a bare name on PATH, or an absolute path) and arguments. */
 export type ResumeCommand = ProgramResumeCommand;
 
-/** Who reports, and when, in seconds since the Unix epoch: the terminal ignores a report far from its clock. */
-export type ResumeSender = ProgramResumeSender;
-
 /** The program's stable name, in every report: a report replaces its record, so a key left out is gone. */
 export const STATUS_APP = "pocket-tui";
 

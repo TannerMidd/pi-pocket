@@ -67,7 +67,7 @@ export interface ServerInfo {
     approvalRule?: string;
 }
 
-/** One `!` or `!!` shell task started by this TUI that has not yet produced its committed shell entry (finding 26). */
+/** One `!` or `!!` shell task started by this TUI that has not yet produced its committed shell entry. */
 export interface RunningShell {
     sessionId: number;
     taskId: number;
@@ -132,7 +132,7 @@ export interface LiveState {
     viewPersonId: string | undefined;
     /** Live presence (who is here and typing) for the open session. */
     presence: PresencePerson[];
-    /** Running `!`/`!!` shell tasks tracked per session (finding 26). */
+    /** Running `!`/`!!` shell tasks tracked per session. */
     runningShells: RunningShell[];
     /** Per-session timestamps (server clock) of when this TUI last looked at each session. */
     seenAt: Map<number, number>;
@@ -193,7 +193,7 @@ export function isSessionUnread(
     return session.endedAt > seen;
 }
 
-/** How long a pending `!` shell row waits before expiring (matches server's 10-minute shell timeout, finding 26). */
+/** How long a pending `!` shell row waits before expiring (matches server's 10-minute shell timeout). */
 export const SHELL_PENDING_MS = 10 * 60_000;
 
 export interface CompletedShellInfo {

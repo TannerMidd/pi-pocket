@@ -8,7 +8,7 @@ import {
     type AutocompleteSuggestions,
     fuzzyFilter,
 } from "@earendil-works/pi-tui";
-import type { ExtensionCommand } from "./live.ts";
+import type { ExtensionCommand } from "./live-types.ts";
 import { sanitizeLine } from "./sanitize.ts";
 
 /** One prompt template or skill returned by `GET /api/c/:id/prompts`. */
@@ -148,7 +148,7 @@ export function parseSlashCommand(
     return command === undefined ? null : { command, arg: (match[2] ?? "").trim() };
 }
 
-/** True when `text` is a bare `!` or `!!` shell prefix without a command yet (finding 6). */
+/** True when `text` is a bare `!` or `!!` shell prefix without a command yet. */
 export function isIncompleteShellPrefix(text: string): boolean {
     const trimmed = text.trim();
 

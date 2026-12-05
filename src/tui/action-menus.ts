@@ -1,17 +1,15 @@
 /**
- * Phone-friendly printable action menu item builders driven from the single `KEY_BINDINGS` table (findings 27, 50 & 62).
+ * Phone-friendly printable action menu item builders driven from the single `KEY_BINDINGS` table.
  */
-import type { SendMode } from "./composer.ts";
-import {
-    effectiveActionHint,
-    KEY_BINDINGS,
-    type KeyOverrides,
-    type ScreenActionId,
-} from "./keys.ts";
+import type { SendMode } from "./composer-strips.ts";
+import { defined } from "./format.ts";
+import { effectiveActionHint } from "./keys.ts";
+import { KEY_BINDINGS, type KeyOverrides, type ScreenActionId } from "./key-bindings.ts";
 import type { ActionMenuItem } from "./list-view.ts";
-import type { RunningShell, SessionSummary } from "./live.ts";
-import type { PickerGroupMode } from "./picker.ts";
-import type { Approval, Row } from "./state.ts";
+import type { RunningShell, SessionSummary } from "./live-types.ts";
+import type { PickerGroupMode } from "./picker-model.ts";
+import type { Approval } from "./state.ts";
+import type { Row } from "./row-helpers.ts";
 
 function actionItem(
     action: ScreenActionId,
@@ -25,9 +23,8 @@ function actionItem(
 
     return {
         id: options.id ?? action,
-        ...(binding?.menu?.key === undefined ? {} : { key: binding.menu.key }),
         label: options.label ?? binding?.menu?.label ?? action,
-        ...(hint === undefined ? {} : { hint }),
+        ...defined({ key: binding?.menu?.key, hint }),
         onRun,
     };
 }
@@ -35,7 +32,7 @@ function actionItem(
 export function buildStartActionMenuItems(options: {
     current: SessionSummary | undefined;
     totalActive: number;
-    keyOverrides?: KeyOverrides;
+    keyOverrides?: KeyOverrides | undefined;
     onNew: () => void;
     onOpen: (id: number) => void;
     onAllSessions: () => void;
@@ -87,7 +84,7 @@ export function buildPickerActionMenuItems(options: {
     current: SessionSummary | undefined;
     groupMode: PickerGroupMode;
     showArchived: boolean;
-    keyOverrides?: KeyOverrides;
+    keyOverrides?: KeyOverrides | undefined;
     onNew: () => void;
     onOpen: (id: number) => void;
     onRename: (session: SessionSummary) => void;
@@ -162,7 +159,7 @@ export function buildSessionActionMenuItems(options: {
     declinableApproval?: Approval | undefined;
     pendingRetryCount: number;
     selected: Row | undefined;
-    keyOverrides?: KeyOverrides;
+    keyOverrides?: KeyOverrides | undefined;
     onSessions: () => void;
     onNew: () => void;
     onModel: () => void;
@@ -184,7 +181,7 @@ export function buildSessionActionMenuItems(options: {
     onQuit: () => void;
 }): ActionMenuItem[] {
     const { selected, keyOverrides: overrides, declinableApproval: declinable } = options;
-    // Finding 50: bind the stop-shell menu action to the exact displayed shell task, never "latest at click time".
+    // Bind the stop-shell menu action to the exact displayed shell task, never "latest at click time".
     const shell = options.shells.length > 0 ? options.shells[options.shells.length - 1] : undefined;
     const sessionId = options.sessionId;
     const items: ActionMenuItem[] = [

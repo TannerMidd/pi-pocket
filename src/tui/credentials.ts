@@ -31,7 +31,7 @@ export function credentialsFile(env: NodeJS.ProcessEnv = process.env): string {
     return join(config, "pocket-tui", "credentials.json");
 }
 
-/** Non-secret profile file beside `credentials.json` for per-origin settings such as explicit HTTP consent (finding 45). */
+/** Non-secret profile file beside `credentials.json` for per-origin settings such as explicit HTTP consent. */
 export function profileFile(env: NodeJS.ProcessEnv = process.env): string {
     const config = env.XDG_CONFIG_HOME || join(homedir(), ".config");
 
@@ -237,7 +237,7 @@ function isValidHttpConsent(record: unknown): boolean {
 
 /**
  * Whether explicit `--allow-insecure-http` consent was stored for `url`'s canonical origin in the non-secret
- * profile (findings 45 & 74: requires a valid grant object with positive `allowedAt`; fails closed otherwise).
+ * profile (requires a valid grant object with positive `allowedAt`; fails closed otherwise).
  */
 export function isInsecureHttpAllowedForOrigin(url: string, file = profileFile()): boolean {
     let key: string;

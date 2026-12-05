@@ -10,6 +10,7 @@ import type {
     ClientLive,
     ClientLiveUpdate,
 } from "../server/projection.ts";
+import { defined } from "./format.ts";
 
 /** A call waiting for a person: an approval, or an ask's card (`form`). */
 export interface Approval {
@@ -184,7 +185,7 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
         data.orderFrom === current.order.length &&
         (data.order?.length ?? 0) === 0 &&
         data.entries.length === 0;
-    // Finding 20: live-only updates bring no entries or order changes; keep the same Map and order identity
+    // Live-only updates bring no entries or order changes; keep the same Map and order identity
     // (matching web/view-merge.js) so committed transcript rows and renders stay cached in O(1).
     const unchanged =
         nothingNew || (!data.full && same && data.entries.length === 0 && data.order === undefined);
@@ -192,7 +193,7 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
         ? current.entries
         : new Map(data.full && same ? current.entries : (base?.entries ?? []));
 
-    // Finding 30: on a full view after reconnect with new changes, discard old partial entries outside the
+    // On a full view after reconnect with new changes, discard old partial entries outside the
     // newest window (matching web/view-merge.js) so paging reloads them whole instead of keeping stale previews.
     if (data.full && same && !unchanged) {
         for (const [id, entry] of entries) {
@@ -273,12 +274,10 @@ export function applyView(current: SessionView | undefined, data: ViewEvent): Se
         id: data.conversation.id,
         title: data.conversation.title,
         cwd: data.conversation.cwd,
-        ...(data.conversation.kind === undefined ? {} : { kind: data.conversation.kind }),
+        ...defined({ kind: data.conversation.kind, agent, stats }),
         entries,
         order,
         live,
-        ...(agent === undefined ? {} : { agent }),
-        ...(stats === undefined ? {} : { stats }),
         branch,
         clients: data.clients ?? base?.clients ?? 1,
         approvals: data.approvals ?? [],
@@ -344,20 +343,3 @@ export function loadedFrom(view: SessionView): number {
 
     return at;
 }
-
-/** How many earlier entries in `view.order` have not been loaded yet. */
-export function unloadedCount(view: SessionView): number {
-    return loadedFrom(view);
-}
-
-export {
-    callSummary,
-    rowCopyText,
-    sessionLink,
-    transcript,
-    transcriptParts,
-    WEB_ONLY_TOOLS,
-    type CallState,
-    type Row,
-} from "./transcript-rows.ts";
-export { StatusTracker } from "./status-tracker.ts";

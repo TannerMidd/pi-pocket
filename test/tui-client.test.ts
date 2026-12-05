@@ -19,10 +19,13 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHandler } from "../src/server/http.ts";
-import { ApiError, PocketClient, redeemInvite, tokenOfLoginLink } from "../src/tui/client.ts";
+import { ApiError, PocketClient } from "../src/tui/client.ts";
 import { forgetToken, lastServer, savedToken, saveToken } from "../src/tui/credentials.ts";
 import { Live } from "../src/tui/live.ts";
-import { StatusTracker, transcript } from "../src/tui/state.ts";
+import { redeemInvite, tokenOfLoginLink } from "../src/tui/sse.ts";
+import { StatusTracker } from "../src/tui/status-tracker.ts";
+import { transcript } from "../src/tui/transcript-rows.ts";
+import { createScreenHarness, makeViewEvent } from "./tui-e2e-harness.ts";
 import { statSync } from "node:fs";
 
 let app: App;
@@ -420,5 +423,77 @@ test("protocol 6 against the real server sends incremental orderFrom updates and
         );
     } finally {
         live.stop();
+    }
+});
+
+test("REST client timeout aborts stalled calls as ApiError(0), respects scope abort, and keeps sends retryable with same requestId", async () => {
+    const hangServer = createServer((_req, _res) => {
+        // Intentionally never respond to simulate a dead half-open connection.
+    });
+
+    await new Promise<void>((resolve) => hangServer.listen(0, loopback, resolve));
+
+    try {
+        const hangBase = `http://${loopback}:${(hangServer.address() as { port: number }).port}`;
+        const client = new PocketClient(hangBase, "tok", { timeoutMs: 80 });
+
+        await assert.rejects(client.submit(1, "hello", "req-timeout-1"), (error: unknown) => {
+            assert.ok(error instanceof ApiError);
+            assert.equal(error.status, 0);
+            assert.match(error.message, /timed out/i);
+
+            return true;
+        });
+
+        // Caller AbortSignal still aborts immediately before the client timeout.
+        const slowClient = new PocketClient(hangBase, "tok", { timeoutMs: 10_000 });
+        const ac = new AbortController();
+
+        setTimeout(() => ac.abort(), 20);
+        await assert.rejects(slowClient.api("me", undefined, ac.signal), (error: unknown) => {
+            assert.equal((error as Error).name, "AbortError");
+
+            return true;
+        });
+    } finally {
+        hangServer.closeAllConnections();
+        hangServer.close();
+    }
+
+    // End-to-end Screen retry check: a timed-out send unlocks and retries with the exact same requestId.
+    const h = createScreenHarness({ cols: 80, rows: 24 });
+
+    try {
+        h.start(1);
+        h.emitHello();
+        h.emitView(makeViewEvent(1, { title: "Timeout Retry" }));
+        await h.flush();
+
+        const timedOut = h.client.defer<{ submissionId: number }>("submit");
+
+        h.type("ship release once");
+        h.feed("\r");
+        await h.flush();
+
+        const firstReqId = h.client.calls.filter((c) => c.method === "submit")[0]!.args[2];
+
+        timedOut.reject(new ApiError(0, "Request to http://127.0.0.1 timed out."));
+        const afterTimeout = await h.flush();
+
+        assert.match(afterTimeout.text, /ship release once/);
+        assert.ok(!afterTimeout.text.includes("Sending…"), "timeout must release the send lock");
+
+        h.feed("\r");
+        await h.flush();
+        const submits = h.client.calls.filter((c) => c.method === "submit");
+
+        assert.equal(submits.length, 2);
+        assert.equal(
+            submits[1]!.args[2],
+            firstReqId,
+            "retrying a timed-out send must preserve the same requestId",
+        );
+    } finally {
+        h.stop();
     }
 });

@@ -1,7 +1,7 @@
 /**
- * The transcript view: caches the stable committed prefix independently of the live streaming tail (finding 20),
+ * The transcript view: caches the stable committed prefix independently of the live streaming tail,
  * virtualizes rendered lines via a prefix-summed height index so live tokens and spinner ticks cost O(live + viewport)
- * regardless of history length, avoids JS argument-spread limits (finding 33), and supports entry selection,
+ * regardless of history length, avoids JS argument-spread limits, and supports entry selection,
  * expand/fold, detail viewing, and keyboard navigation when focused.
  */
 import {
@@ -11,7 +11,7 @@ import {
     isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
-import type { Row } from "./state.ts";
+import type { Row } from "./row-helpers.ts";
 import { theme } from "./theme.ts";
 import {
     type CachedRow,
@@ -22,21 +22,11 @@ import {
 import { TranscriptIndex } from "./transcript-index.ts";
 import {
     asReadonlyLineArray,
-    PagingScrollView,
     type RowBounds,
     type ScrollAnchor,
     type ViewportWindow,
     type VirtualLineSource,
 } from "./transcript-virtual.ts";
-
-export {
-    isExpandable,
-    PagingScrollView,
-    type RowBounds,
-    type ScrollAnchor,
-    type ViewportWindow,
-    type VirtualLineSource,
-};
 
 const EAGER_ROW_THRESHOLD = 80;
 
@@ -104,7 +94,7 @@ export class TranscriptView implements Component, Focusable {
         return this.#index.rowAt(index);
     }
 
-    /** O(1) row lookup by row key (finding 61). */
+    /** O(1) row lookup by row key. */
     rowByKey(key: string): Row | undefined {
         return this.#index.rowByKey(key);
     }
@@ -141,7 +131,7 @@ export class TranscriptView implements Component, Focusable {
         });
     }
 
-    /** Update the transcript from a stable `committed` prefix, sparse overrides, and `live` tail (findings 20 & 52). */
+    /** Update the transcript from a stable `committed` prefix, sparse overrides, and `live` tail. */
     setParts(
         committed: readonly Row[],
         live: readonly Row[],
@@ -209,7 +199,7 @@ export class TranscriptView implements Component, Focusable {
             return false;
         }
 
-        // Finding 53: pre-measure a small neighborhood around a cold virtualized target before scrolling so
+        // Pre-measure a small neighborhood around a cold virtualized target before scrolling so
         // neighbor heights above `idx` do not shift the target row out of the viewport during layout.
         if (this.#layoutWidth > 0 && idx < this.#index.committed.length) {
             const lo = Math.max(0, idx - 6);
@@ -574,7 +564,7 @@ export class TranscriptView implements Component, Focusable {
             this.#ensureCommittedRendered(this.#index.committedAnimated[i]!, width, false);
         }
 
-        // Finding 52: re-measure only sparsely overridden open committed tool calls in O(1) + O(log N).
+        // Re-measure only sparsely overridden open committed tool calls in O(1) + O(log N).
         for (const idx of this.#index.committedOverrides.keys()) {
             this.#ensureCommittedRendered(idx, width, false);
         }

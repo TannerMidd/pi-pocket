@@ -6,8 +6,9 @@
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
 import { sanitizeChildEnv } from "./env.ts";
+import { defined } from "./format.ts";
 import { type HerdrReporter, mapProgramStatusToHerdr } from "./herdr.ts";
-import type { LiveState } from "./live.ts";
+import type { LiveState } from "./live-types.ts";
 import type { ResumeCommand } from "./rex.ts";
 import { sanitizeLine, validateHttpUrl } from "./sanitize.ts";
 import {
@@ -18,8 +19,6 @@ import {
 } from "./status-tracker.ts";
 import type { StatusStripOptions } from "./status-bar.ts";
 import type { ResumeOutput, StatusOutput, TitleOutput } from "./terminal.ts";
-
-export type { ScreenMode };
 
 /** Derive the OSC 2 terminal window/tab title for the current mode and live state. */
 export function windowTitle(mode: ScreenMode, state: LiveState): string {
@@ -48,9 +47,9 @@ export function deriveStatusStripOptions(
     tick: number,
     scrolledUp = false,
     extra: {
-        cardFocused?: boolean;
-        replacedWaitNotice?: string;
-        sessionsKey?: string;
+        cardFocused?: boolean | undefined;
+        replacedWaitNotice?: string | undefined;
+        sessionsKey?: string | undefined;
     } = {},
 ): StatusStripOptions {
     const summary = state.sessions.find((session) => session.id === state.session);
@@ -82,12 +81,8 @@ export function deriveStatusStripOptions(
         otherWaitingCount,
         peopleCount,
         scrolledUp,
-        ...(extra.cardFocused === undefined ? {} : { cardFocused: extra.cardFocused }),
-        ...(extra.replacedWaitNotice === undefined
-            ? {}
-            : { replacedWaitNotice: extra.replacedWaitNotice }),
-        ...(extra.sessionsKey === undefined ? {} : { sessionsKey: extra.sessionsKey }),
-        ...(typingText === undefined ? {} : { typingText }),
+        ...extra,
+        typingText,
     };
 }
 
@@ -116,8 +111,8 @@ export function formatPeopleSummary(state: LiveState): string {
 export interface RexBridgeOptions {
     status: StatusOutput;
     resume: ResumeOutput;
-    title?: TitleOutput;
-    herdr?: HerdrReporter;
+    title?: TitleOutput | undefined;
+    herdr?: HerdrReporter | undefined;
     resumeCommand: (session: number | undefined) => ResumeCommand;
 }
 
@@ -174,8 +169,7 @@ export class RexBridge {
 
         herdr.report({
             state: mapped.state,
-            ...(mapped.message === undefined ? {} : { message: mapped.message }),
-            ...(snapshot.session === undefined ? {} : { sessionId: snapshot.session }),
+            ...defined({ message: mapped.message, sessionId: snapshot.session }),
             resumeArgv,
         });
     }
@@ -195,7 +189,7 @@ export class RexBridge {
 
 export type ClipboardPolicy = "terminal" | "native" | "both" | "off";
 
-/** Maximum UTF-8 bytes sent via OSC 52 by default (finding 29: prevents unbounded terminal escape payloads). */
+/** Maximum UTF-8 bytes sent via OSC 52 by default (prevents unbounded terminal escape payloads). */
 export const DEFAULT_MAX_CLIPBOARD_BYTES = 100 * 1024;
 
 export interface CopyResult {
@@ -206,7 +200,7 @@ export interface CopyResult {
 }
 
 /**
- * Choose the default clipboard destination policy (finding 29):
+ * Choose the default clipboard destination policy:
  * - respects explicit `POCKET_TUI_CLIPBOARD` (`terminal` | `native` | `both` | `off`)
  * - defaults to `terminal` (OSC 52 only) on remote SSH sessions so copies never hit the remote host's clipboard
  * - defaults to `both` on local sessions
@@ -252,7 +246,7 @@ export interface NativeClipboardLike {
 }
 
 /**
- * Copy text honoring clipboard policy (`terminal` | `native` | `both` | `off`) and byte cap (findings 29 & 47).
+ * Copy text honoring clipboard policy (`terminal` | `native` | `both` | `off`) and byte cap.
  * Awaits native clipboard writes and reports `"Copy requested"` when only OSC 52 succeeded since terminals cannot
  * acknowledge receipt.
  */

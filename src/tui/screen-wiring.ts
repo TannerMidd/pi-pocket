@@ -6,15 +6,15 @@ import {
     buildSessionActionMenuItems,
     buildStartActionMenuItems,
 } from "./action-menus.ts";
-import type { KeyContext } from "./keys.ts";
-import type { LiveState } from "./live.ts";
+import type { KeyContext } from "./key-bindings.ts";
+import type { LiveState } from "./live-types.ts";
 import type { Picker } from "./picker.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { ScreenRefs } from "./screen-helpers.ts";
-import { userHistoryMessages } from "./session-controller.ts";
-import { transcriptParts } from "./state.ts";
+import { userHistoryMessages } from "./local-attach.ts";
+import { transcriptParts } from "./transcript-rows.ts";
 import type { PickerFooterState, StartFooterInfo, StatusBar } from "./status-bar.ts";
-import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript.ts";
+import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript-virtual.ts";
 
 export interface ScreenWiringCallbacks {
     getPreviousSession(): number | undefined;
@@ -160,7 +160,7 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
         tui.requestRender();
     };
 
-    // Finding 64: when a modal closes and the previously reviewed approval ID was replaced or gone,
+    // When a modal closes and the previously reviewed approval ID was replaced or gone,
     // return focus to the composer so no decision is possible until a fresh explicit review action.
     refs.overlays.onAfterClose = () => {
         if (!refs.overlays.open && tui.getFocusedComponent() === card && !card.isReviewed) {
@@ -309,8 +309,8 @@ export function updateScreenFooter(
         context === "picker" || context === "start" ? pickerFooterOptions(refs.picker) : undefined;
 
     footer.update(context, refs.live.state, refs.live.client.base, {
-        ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
-        ...(cardRights === undefined ? {} : { cardRights }),
+        keyOverrides: refs.keyOverrides,
+        cardRights,
         ...homeFooter,
     });
 }
@@ -339,6 +339,8 @@ export function syncPickerState(picker: Picker, state: LiveState, serverBase: st
     picker.serverHome = state.server?.home;
     picker.serverBase = serverBase;
     picker.me = state.me;
+    picker.users = state.users;
+    picker.approvalRule = state.server?.approvalRule;
     picker.pocketVersion = state.server?.pocketVersion;
     picker.connection = state.connection;
     picker.signIn = state.signIn;
@@ -359,6 +361,8 @@ export function resetScreenForIdentityChange(refs: ScreenRefs, mode: "picker" | 
     if (mode === "picker") {
         refs.picker.sessions = [];
         refs.picker.me = undefined;
+        refs.picker.users = [];
+        refs.picker.approvalRule = undefined;
         refs.picker.pocketVersion = undefined;
         refs.picker.models = [];
         refs.picker.loaded = false;
@@ -397,7 +401,7 @@ export function openPickerActionMenuFor(refs: ScreenRefs): void {
             buildStartActionMenuItems({
                 current: refs.picker.selectedSession(),
                 totalActive: refs.picker.startCounts().totalActive,
-                ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+                keyOverrides: refs.keyOverrides,
                 onNew: () => refs.launchers.openNewSession(),
                 onOpen: (id) => refs.openSession(id),
                 onAllSessions: () => refs.picker.openList(false),
@@ -416,7 +420,7 @@ export function openPickerActionMenuFor(refs: ScreenRefs): void {
             current: refs.picker.selectedSession(),
             groupMode: refs.picker.groupMode,
             showArchived: refs.picker.showArchived,
-            ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+            keyOverrides: refs.keyOverrides,
             onNew: () => refs.launchers.openNewSession(),
             onOpen: (id) => refs.openSession(id),
             onRename: (session) => refs.launchers.openRenameSession(session),
@@ -451,7 +455,7 @@ export function openSessionActionMenuFor(refs: ScreenRefs): void {
             declinableApproval,
             pendingRetryCount: refs.composer.pendingRetries().length,
             selected: refs.transcript.selectedRow(),
-            ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+            keyOverrides: refs.keyOverrides,
             onSessions: () => refs.showPicker(),
             onNew: () => refs.launchers.openNewSession(),
             onModel: () => refs.launchers.openModelPicker(),

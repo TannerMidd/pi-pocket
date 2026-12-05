@@ -5,8 +5,8 @@ import {
     formatApprovalFlash,
     formatSessionSummaryFlash,
     matchModelQuery,
-} from "../src/tui/actions.ts";
-import { stripSenderPrefix } from "../src/tui/composer.ts";
+} from "../src/tui/builtin-commands.ts";
+import { stripSenderPrefix } from "../src/tui/composer-strips.ts";
 import { renderNoticeRow, renderUserRow } from "../src/tui/entries.ts";
 import { truncate, wrapIndented } from "../src/tui/format.ts";
 import {
@@ -15,7 +15,7 @@ import {
     nextFocusTarget,
     routeScreenKey,
 } from "../src/tui/key-router.ts";
-import type { LiveState, ModelSummary } from "../src/tui/live.ts";
+import type { LiveState, ModelSummary } from "../src/tui/live-types.ts";
 import { frameBox, HelpOverlay } from "../src/tui/overlays.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
@@ -28,8 +28,9 @@ import {
     resolveLocalAttachPath,
     shouldLoadEarlier,
     userHistoryMessages,
-} from "../src/tui/session-controller.ts";
-import { applyView, type Approval, type Row, type SessionView } from "../src/tui/state.ts";
+} from "../src/tui/local-attach.ts";
+import { applyView, type Approval, type SessionView } from "../src/tui/state.ts";
+import type { Row } from "../src/tui/row-helpers.ts";
 
 function makeView(overrides: Partial<SessionView> = {}): SessionView {
     const base = applyView(undefined, {

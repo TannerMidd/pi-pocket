@@ -4,9 +4,8 @@
  * header: never in an address, a log, or an error.
  */
 import { randomUUID } from "node:crypto";
-import { EventParser, redeemInvite, tokenOfLoginLink, type ServerEvent } from "./sse.ts";
-
-export { EventParser, redeemInvite, tokenOfLoginLink, type ServerEvent };
+import { defined } from "./format.ts";
+import { EventParser, type ServerEvent } from "./sse.ts";
 
 export class ApiError extends Error {
     readonly status: number;
@@ -57,7 +56,7 @@ export type PocketTransport = Omit<PocketClient, "reloadToken"> & {
 };
 
 /**
- * Validate that a send/command response carries a valid numeric server receipt key (finding 14, matching `web/actions.js`).
+ * Validate that a send/command response carries a valid numeric server receipt key (matching `web/actions.js`).
  * Missing, null, or non-numeric receipts throw `ApiError(0, ...)` (outcome unknown) so retries preserve `requestId`.
  */
 function requireReceipt<T>(answer: unknown, key: string): T {
@@ -73,25 +72,30 @@ function requireReceipt<T>(answer: unknown, key: string): T {
     return answer as T;
 }
 
+/** Default client-side timeout for REST requests so dead connections never hold a send lock for minutes. */
+export const DEFAULT_REST_TIMEOUT_MS = 30_000;
+
 /** A Pi Pocket server, and the token pocket-tui signs in with. */
 export class PocketClient {
     readonly base: string;
     #token: string;
     readonly #loadToken: (() => string | undefined) | undefined;
+    readonly #timeoutMs: number;
     /** This client as one tab: the same for each connection it makes, as a browser tab keeps its id. */
     readonly tab: string = randomUUID();
 
     constructor(
         base: string,
         token: string,
-        options: { loadToken?: () => string | undefined } = {},
+        options: { loadToken?: () => string | undefined; timeoutMs?: number } = {},
     ) {
         this.base = base.replace(/\/+$/, "");
         this.#token = token;
         this.#loadToken = options.loadToken;
+        this.#timeoutMs = options.timeoutMs ?? DEFAULT_REST_TIMEOUT_MS;
     }
 
-    /** Reload the bearer token from saved credentials after a 401 and external `pocket-tui login` (finding 18). */
+    /** Reload the bearer token from saved credentials after a 401 and external `pocket-tui login`. */
     reloadToken(): boolean {
         if (this.#loadToken === undefined) {
             return false;
@@ -117,18 +121,44 @@ export class PocketClient {
     }
 
     async #requestJson<T>(url: string, init: RequestInit, parseErrorMessage: string): Promise<T> {
+        const callerSignal = init.signal ?? undefined;
+        const timeout = new AbortController();
+        let timedOut = false;
+        const timer =
+            this.#timeoutMs > 0
+                ? setTimeout(() => {
+                      timedOut = true;
+                      timeout.abort();
+                  }, this.#timeoutMs)
+                : undefined;
+
+        timer?.unref?.();
+
+        const signal =
+            callerSignal === undefined
+                ? timeout.signal
+                : AbortSignal.any([callerSignal, timeout.signal]);
+
         let response: Response;
         let text: string;
 
         try {
-            response = await fetch(url, init);
+            response = await fetch(url, { ...init, signal });
             text = await response.text();
         } catch (error) {
-            if ((error as Error).name === "AbortError") {
+            if (timedOut) {
+                throw new ApiError(0, `Request to ${this.base} timed out.`);
+            }
+
+            if (callerSignal?.aborted || (error as Error).name === "AbortError") {
                 throw error;
             }
 
             throw new ApiError(0, `Cannot reach ${this.base}.`);
+        } finally {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
         }
 
         let data: unknown = {};
@@ -150,7 +180,7 @@ export class PocketClient {
             );
         }
 
-        // Finding 14: an unreadable HTTP 200 (e.g. proxy sign-in HTML or truncated JSON) is NEVER a valid success.
+        // An unreadable HTTP 200 (e.g. proxy sign-in HTML or truncated JSON) is NEVER a valid success.
         if (parseFailed) {
             throw new ApiError(0, parseErrorMessage);
         }
@@ -167,8 +197,10 @@ export class PocketClient {
                 headers: this.#headers(
                     body === undefined ? {} : { "content-type": "application/json" },
                 ),
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-                ...(signal === undefined ? {} : { signal }),
+                ...defined({
+                    body: body === undefined ? undefined : JSON.stringify(body),
+                    signal,
+                }),
             },
             "The server's response could not be read.",
         );
@@ -250,11 +282,10 @@ export class PocketClient {
             {
                 text,
                 requestId,
-                ...(options.mode === undefined ? {} : { mode: options.mode }),
+                ...defined({ mode: options.mode, inlineFiles: options.inlineFiles }),
                 ...(options.attachments === undefined || options.attachments.length === 0
                     ? {}
                     : { attachments: options.attachments }),
-                ...(options.inlineFiles === undefined ? {} : { inlineFiles: options.inlineFiles }),
             },
             signal,
         );
@@ -278,11 +309,7 @@ export class PocketClient {
 
         return this.api(
             `approvals/${path}`,
-            {
-                allow,
-                source: "app",
-                ...(values === undefined ? {} : { values }),
-            },
+            { allow, source: "app", ...defined({ values }) },
             signal,
         );
     }
@@ -369,14 +396,7 @@ export class PocketClient {
         key?: string,
         signal?: AbortSignal,
     ): Promise<{ text?: string; attachments?: UploadedAttachment[]; sent?: number; ok?: boolean }> {
-        return this.api(
-            `c/${session}/held`,
-            {
-                action,
-                ...(key === undefined ? {} : { key }),
-            },
-            signal,
-        );
+        return this.api(`c/${session}/held`, { action, ...defined({ key }) }, signal);
     }
 
     /** Run a `!` (context: true) or `!!` (context: false) shell command in `session`. */
@@ -396,7 +416,7 @@ export class PocketClient {
         return requireReceipt<{ taskId: number }>(answer, "taskId");
     }
 
-    /** Stop a running `!` / `!!` shell task in `session` (finding 26: distinct from stopping Pi). */
+    /** Stop a running `!` / `!!` shell task in `session` (distinct from stopping Pi). */
     stopShell(session: number, taskId: number, signal?: AbortSignal): Promise<{ ok: boolean }> {
         return this.api(`c/${session}/shell/${taskId}/stop`, {}, signal);
     }
@@ -409,7 +429,7 @@ export class PocketClient {
         return this.api(`c/${session}/prompts`, undefined, signal);
     }
 
-    /** Run an extension slash command in `session` (finding 15: sends `commandId` and checks `taskId` receipt). */
+    /** Run an extension slash command in `session` (sends `commandId` and checks `taskId` receipt). */
     async extensionCommand(
         session: number,
         commandId: string,
@@ -534,7 +554,7 @@ export class PocketClient {
                 method: "POST",
                 headers: this.#headers({ "content-type": mime }),
                 body: Buffer.from(bytes),
-                ...(signal === undefined ? {} : { signal }),
+                ...defined({ signal }),
             },
             "The server's upload response could not be read.",
         );

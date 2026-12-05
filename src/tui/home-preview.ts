@@ -3,8 +3,15 @@
  * to 72 cols at `>= 110` cols, and renders grouped session metadata using ONLY in-memory `SessionSummary` fields.
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { ago, formatDuration, shortenPathTail, shortModelName, truncate } from "./format.ts";
-import type { ModelSummary, SessionSummary } from "./live.ts";
+import {
+    ago,
+    formatDuration,
+    padToWidth,
+    shortenPathTail,
+    shortModelName,
+    truncate,
+} from "./format.ts";
+import type { ModelSummary, SessionSummary } from "./live-types.ts";
 import { sessionVisualState, styledSessionIcon } from "./picker-model.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { theme, type TuiTheme } from "./theme.ts";
@@ -49,11 +56,6 @@ export function computeHomeLayout(paneWidth: number): HomeLayoutGeometry {
     const contentWidth = listWidth + PREVIEW_DIVIDER_WIDTH + previewWidth;
 
     return { contentWidth, listWidth, previewWidth };
-}
-
-/** Compute the preview pane width for `totalWidth`, or `0` when the pane is too narrow. */
-export function previewPaneWidth(totalWidth: number): number {
-    return computeHomeLayout(totalWidth).previewWidth;
 }
 
 function joinNonEmpty(parts: readonly string[], sep: string): string {
@@ -191,7 +193,7 @@ export function renderSessionPreview(
     height: number,
     options: {
         now: number;
-        serverHome?: string;
+        serverHome?: string | undefined;
         unread: boolean;
         models?: readonly ModelSummary[];
         activeTheme?: TuiTheme;
@@ -379,4 +381,32 @@ export function renderSessionPreview(
     const capped = lines.slice(0, Math.max(1, height));
 
     return capped.map((line) => (visibleWidth(line) <= width ? line : truncate(line, width)));
+}
+
+/** Join the left session list lines and right-hand preview pane across `bodyHeight` rows. */
+export function renderSplitPreviewBody(
+    listLines: readonly string[],
+    selected: SessionSummary,
+    layout: HomeLayoutGeometry,
+    bodyHeight: number,
+    options: {
+        now: number;
+        serverHome?: string | undefined;
+        unread: boolean;
+        models?: readonly ModelSummary[];
+        activeTheme?: TuiTheme;
+    },
+): string[] {
+    const t = options.activeTheme ?? theme;
+    const previewLines = renderSessionPreview(selected, layout.previewWidth, bodyHeight, options);
+    const divider = ` ${t.faint("│")} `;
+    const out: string[] = [];
+
+    for (let i = 0; i < bodyHeight; i++) {
+        out.push(
+            `${padToWidth(listLines[i] ?? "", layout.listWidth)}${divider}${truncate(previewLines[i] ?? "", layout.previewWidth)}`,
+        );
+    }
+
+    return out;
 }

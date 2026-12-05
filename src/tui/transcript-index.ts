@@ -1,7 +1,7 @@
 /**
  * Row storage, lookup indexes, height Fenwick tree, and scroll anchor resolution for `TranscriptView`.
  */
-import type { Row } from "./state.ts";
+import type { Row } from "./row-helpers.ts";
 import { isAnimatedRow, type TranscriptRowCache } from "./transcript-cache.ts";
 import { type RowBounds, RowHeightIndex, type ScrollAnchor } from "./transcript-virtual.ts";
 

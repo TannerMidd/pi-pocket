@@ -609,6 +609,7 @@ const route: FauxResponseStep = async (request) => {
                     tool: "bash",
                     subject: "rm -rf dist && git push origin release/v2.4 --force-with-lease",
                     reason: "Destructive cleanup and remote force-push requires owner approval",
+                    requestedBy: owner(demo.app).id,
                     createdAt: Date.now(),
                 },
                 context,

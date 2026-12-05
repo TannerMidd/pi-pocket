@@ -3,6 +3,7 @@
  * metadata line (server host, signed-in person and role, and Pi Pocket version when known).
  */
 import { fitSegments, spread, truncate } from "./format.ts";
+import { formatHeader } from "./header.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
@@ -19,9 +20,9 @@ export const BRAND_WIDE_MIN_WIDTH = 58;
 const BRAND_MIN_LIST_ROWS = 6;
 
 export interface HomeBrandInfo {
-    serverBase?: string;
-    me?: { id: string; name: string; role: string };
-    pocketVersion?: string;
+    serverBase?: string | undefined;
+    me?: { id: string; name: string; role: string } | undefined;
+    pocketVersion?: string | undefined;
     connection: "connecting" | "open" | "closed";
     signIn: boolean;
 }
@@ -159,4 +160,26 @@ export function renderBrandBlock(
     lines.push("");
 
     return lines;
+}
+
+/** Compact one-line picker header used when the pane is too short for the brand block. */
+export function compactHomeHeader(
+    info: HomeBrandInfo,
+    width: number,
+    activeTheme: TuiTheme = theme,
+): string {
+    return formatHeader(
+        "picker",
+        {
+            connection: info.connection,
+            signIn: info.signIn,
+            error: undefined,
+            me: info.me,
+            session: undefined,
+            missing: undefined,
+            view: undefined,
+        },
+        width,
+        activeTheme,
+    );
 }

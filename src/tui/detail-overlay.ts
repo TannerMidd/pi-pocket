@@ -1,5 +1,5 @@
 /**
- * Scrollable full-entry detail pager overlay (finding 25): fetches full untruncated entry data from the server on
+ * Scrollable full-entry detail pager overlay: fetches full untruncated entry data from the server on
  * open, shows fetch progress and failures, displays full tool call arguments/results or long shell/note/message
  * output without inline truncation caps, and supports full-content copy (`c`).
  */
@@ -13,8 +13,8 @@ import { formatDuration } from "./format.ts";
 import { frameBox, stepPagerScroll } from "./overlays.ts";
 import { sanitizeLine, sanitizeMultiline } from "./sanitize.ts";
 import { Scope } from "./scope.ts";
-import { fullEntryIdsToFetch } from "./session-controller.ts";
-import type { Row } from "./state.ts";
+import { fullEntryIdsToFetch } from "./local-attach.ts";
+import type { Row } from "./row-helpers.ts";
 import { theme } from "./theme.ts";
 
 /** Build untruncated plain/styled detail lines for any transcript row (never uses spread on large arrays). */
@@ -156,7 +156,7 @@ export class DetailOverlay implements Component, Focusable {
     #loading = false;
     #fetchError: string | undefined;
     #lastTotalLines = 0;
-    /** Cached wrapped detail body keyed by row object identity + inner width (finding 61). */
+    /** Cached wrapped detail body keyed by row object identity + inner width. */
     #cachedBody: { row: Row; inner: number; lines: readonly string[] } | undefined;
 
     constructor(options: {
@@ -270,7 +270,7 @@ export class DetailOverlay implements Component, Focusable {
             banner.push("");
         }
 
-        // Finding 61: reuse cached wrapped lines and slice the visible viewport directly in O(viewportHeight).
+        // Reuse cached wrapped lines and slice the visible viewport directly in O(viewportHeight).
         const detailLines = this.#detailLinesFor(row, inner);
         const totalLines = banner.length + detailLines.length;
 

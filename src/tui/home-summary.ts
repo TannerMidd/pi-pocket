@@ -4,7 +4,7 @@
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fitSegments, spread, truncate } from "./format.ts";
-import { isSessionUnread, type SessionSummary } from "./live.ts";
+import { isSessionUnread, type SessionSummary } from "./live-types.ts";
 import { sessionVisualState } from "./picker-model.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 

@@ -1,6 +1,6 @@
 /**
  * Background tasks overlay (`Alt+G` or `/bg`): lists the session's background tasks from `GET /api/c/:id/background`
- * inside the shared viewport-windowed `ScrollableList` (finding 22), lets the person inspect tail output (`Enter`),
+ * inside the shared viewport-windowed `ScrollableList`, lets the person inspect tail output (`Enter`),
  * stop a running task with named confirmation (`x`), or refresh (`r`).
  */
 import {
@@ -152,7 +152,7 @@ export class BackgroundOverlay implements Component, Focusable {
 
         const repeat = isKeyRepeat(data);
 
-        // Finding 22: confirm stopping a named background task before sending stop.
+        // Confirm stopping a named background task before sending stop.
         if (this.#confirmStop !== undefined) {
             if (repeat) {
                 return;

@@ -1,6 +1,6 @@
 /**
  * Single action & key-binding table for pocket-tui: drives footer hints, help overlay, key dispatch, and
- * phone-friendly action menu labels/shortcuts (findings 27, 36 & 62).
+ * phone-friendly action menu labels/shortcuts.
  */
 export type KeyContext =
     "global" | "start" | "picker" | "session" | "transcript" | "waiting" | "waiting-ask";

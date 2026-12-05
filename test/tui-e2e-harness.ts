@@ -8,13 +8,14 @@ import type {
     BackgroundTask,
     FolderListing,
     PocketTransport,
-    ServerEvent,
     UploadedAttachment,
 } from "../src/tui/client.ts";
+import type { ServerEvent } from "../src/tui/sse.ts";
 import type { Clock, TimerHandle } from "../src/tui/clock.ts";
 import type { HerdrReporter } from "../src/tui/herdr.ts";
-import type { KeyOverrides } from "../src/tui/keys.ts";
-import { Live, type ModelSummary, type ServerInfo, type SessionSummary } from "../src/tui/live.ts";
+import type { KeyOverrides } from "../src/tui/key-bindings.ts";
+import { Live } from "../src/tui/live.ts";
+import type { ModelSummary, ServerInfo, SessionSummary } from "../src/tui/live-types.ts";
 import type { ClipboardPolicy, NativeClipboardLike } from "../src/tui/rex-bridge.ts";
 import { Screen } from "../src/tui/screen.ts";
 import type { ViewEvent } from "../src/tui/state.ts";

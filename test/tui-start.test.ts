@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { shortenPathTail } from "../src/tui/format.ts";
-import type { SessionSummary } from "../src/tui/live.ts";
+import type { SessionSummary } from "../src/tui/live-types.ts";
 import { Picker } from "../src/tui/picker.ts";
 import { formatFooter } from "../src/tui/status-bar.ts";
 import { createTheme } from "../src/tui/theme.ts";
@@ -59,6 +59,7 @@ function makeRichSessions(now: number): SessionSummary[] {
                 tool: "bash",
                 subject: "git push origin feat/rex-tui",
                 reason: "Remote push requires approval",
+                requestedBy: "u1",
                 at: now - 5_000,
                 count: 1,
             },
@@ -618,4 +619,147 @@ process.stdout.write(p.render(120).join("\\n"));`,
         "real NO_COLOR=1 start process emits zero color escapes",
     );
     assert.match(out, /Needs you/);
+});
+
+test("Needs you respects approvalRights: ineligible waits stay in Recent with waits label", async () => {
+    const h = createScreenHarness({ cols: 120, rows: 30, base: "https://pocket.example" });
+
+    try {
+        const now = h.clock.now();
+
+        h.start(undefined);
+        h.emitHello({
+            user: { id: "guest-1", name: "Maya", role: "guest" },
+            users: [
+                { id: "owner-1", name: "Tanner", role: "owner" },
+                { id: "guest-1", name: "Maya", role: "guest" },
+            ],
+            server: {
+                home: "/home/owner",
+                pocketVersion: "0.33.0",
+                approvalRule: "others",
+                now,
+            },
+        });
+        h.emitSessions([
+            // Guest's own call under approvalRule="others" -> guest CANNOT allow -> must stay in Recent with `waits`!
+            {
+                id: 301,
+                title: "My Own Tool Call",
+                cwd: "/home/owner/dev/a",
+                createdAt: now - 50_000,
+                updatedAt: now - 10_000,
+                waiting: true,
+                approval: {
+                    id: "ap-own",
+                    conversationId: 301,
+                    tool: "bash",
+                    subject: "npm test",
+                    reason: "shell",
+                    requestedBy: "guest-1",
+                    at: now - 10_000,
+                    count: 1,
+                },
+            },
+            // Another person's personal ask form -> guest CANNOT answer -> must stay in Recent with `waits`!
+            {
+                id: 302,
+                title: "Owner Personal Ask",
+                cwd: "/home/owner/dev/b",
+                createdAt: now - 50_000,
+                updatedAt: now - 20_000,
+                waiting: true,
+                approval: {
+                    id: "ap-ask",
+                    conversationId: 302,
+                    tool: "ask",
+                    subject: "Pick deploy target",
+                    reason: "question",
+                    requestedBy: "owner-1",
+                    form: true,
+                    at: now - 20_000,
+                    count: 1,
+                },
+            },
+            // Someone else's tool call under approvalRule="others" -> guest CAN allow -> MUST be in Needs you!
+            {
+                id: 303,
+                title: "Owner Tool Call",
+                cwd: "/home/owner/dev/c",
+                createdAt: now - 50_000,
+                updatedAt: now - 30_000,
+                waiting: true,
+                approval: {
+                    id: "ap-other",
+                    conversationId: 303,
+                    tool: "bash",
+                    subject: "git status",
+                    reason: "shell",
+                    requestedBy: "owner-1",
+                    at: now - 30_000,
+                    count: 1,
+                },
+            },
+        ]);
+        const frame = await h.flush();
+        const needsIdx = frame.text.indexOf("Needs you");
+        const recentIdx = frame.text.indexOf("Recent");
+        const ownerCallIdx = frame.text.indexOf("Owner Tool Call");
+        const ownCallIdx = frame.text.indexOf("My Own Tool Call");
+        const ownerAskIdx = frame.text.indexOf("Owner Personal Ask");
+
+        assert.ok(needsIdx >= 0 && recentIdx > needsIdx);
+        assert.ok(
+            ownerCallIdx > needsIdx && ownerCallIdx < recentIdx,
+            "answerable tool approval must appear under Needs you",
+        );
+        assert.ok(
+            ownCallIdx > recentIdx,
+            "guest's own approval under approvalRule=others must stay in Recent",
+        );
+        assert.ok(ownerAskIdx > recentIdx, "another person's ask question must stay in Recent");
+        assert.match(frame.text, /My Own Tool Call.*waits/);
+        assert.match(frame.text, /Owner Personal Ask.*waits/);
+    } finally {
+        h.stop();
+    }
+});
+
+test("Enter on loading or empty start screen never opens an unpainted session", async () => {
+    const h = createScreenHarness({ cols: 90, rows: 24 });
+
+    try {
+        // Start screen is still loading (sessions have not arrived or been painted yet).
+        h.start(undefined);
+        h.emitHello();
+        const loadingFrame = await h.flush();
+
+        assert.match(loadingFrame.text, /Loading sessions/);
+
+        // Sessions arrive, and BEFORE repaint, the user presses Enter -> must NOT open session #77!
+        h.emitSessions([
+            {
+                id: 77,
+                title: "Unpainted Session",
+                cwd: "/home/owner/dev",
+                createdAt: 1000,
+                updatedAt: 2000,
+            },
+        ]);
+        h.feed("\r");
+        await h.flush();
+
+        assert.equal(
+            h.live.state.session,
+            undefined,
+            "Enter before repaint must not open an unpainted session",
+        );
+
+        // Once painted on screen, Enter opens session #77 cleanly.
+        h.feed("\r");
+        await h.flush();
+        assert.equal(h.live.state.session, 77);
+    } finally {
+        h.stop();
+    }
 });

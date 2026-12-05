@@ -1,7 +1,7 @@
 /**
  * Subagents list overlay (`Alt+S` or `/subagents`) and scrollable subagent transcript reader overlay.
- * Uses the shared `ScrollableList` viewport (finding 22) and offers an explicit `o` open-session action so the person
- * can jump directly into a child subagent's session to answer its waiting approvals (finding 23).
+ * Uses the shared `ScrollableList` viewport and offers an explicit `o` open-session action so the person
+ * can jump directly into a child subagent's session to answer its waiting approvals.
  */
 import {
     type Component,
@@ -17,7 +17,8 @@ import { Live } from "./live.ts";
 import { frameBox, stepPagerScroll } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { Scope } from "./scope.ts";
-import { type SessionView, type SubagentSummary, transcriptParts } from "./state.ts";
+import type { SessionView, SubagentSummary } from "./state.ts";
+import { transcriptParts } from "./transcript-rows.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 import { TranscriptView } from "./transcript.ts";
 

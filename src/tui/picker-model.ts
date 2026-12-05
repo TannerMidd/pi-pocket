@@ -3,7 +3,7 @@
  */
 import { fuzzyMatch, visibleWidth } from "@earendil-works/pi-tui";
 import { ago, padToWidth, shortFolder, spread, tilde, truncate } from "./format.ts";
-import { isSessionUnread, newestFirst, type SessionSummary } from "./live.ts";
+import { isSessionUnread, newestFirst, type SessionSummary } from "./live-types.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { TuiTheme } from "./theme.ts";
 
@@ -293,7 +293,7 @@ export function renderPickerListRows(
         const left =
             row.prefix !== undefined
                 ? `${cursorMark} ${here ? t.accent(t.bold(row.prefix.padEnd(idWidth))) : t.faint(row.prefix.padEnd(idWidth))} ${mark} ${here ? t.bold(title) : title}`
-                : // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
+                : // Keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
                   `${cursorMark} ${mark} ${t.faint(`#${session.id}`.padEnd(idWidth))} ${here ? t.bold(title) : title}`;
         const timePart = ago(session.updatedAt, now).padStart(timeWidth);
         const statePart = showState

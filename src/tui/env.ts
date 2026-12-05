@@ -1,5 +1,5 @@
 /**
- * Minimal secret-bootstrap and child-environment sanitizer for pocket-tui (finding 2).
+ * Minimal secret-bootstrap and child-environment sanitizer for pocket-tui.
  * Must have ZERO imports from UI or process-spawning modules so importing it first in `main.ts` captures and deletes
  * `PI_POCKET_TOKEN` and `OSC7577_TOKEN` from `process.env` before any other dependency loads.
  */

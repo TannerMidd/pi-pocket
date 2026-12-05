@@ -27,7 +27,7 @@ export interface RunningShellBadge {
 }
 
 /**
- * Immutable failed operation preserved across retries (findings 14 & 39): never merged with unrelated typing,
+ * Immutable failed operation preserved across retries: never merged with unrelated typing,
  * always retaining its original operation kind, request ID, send mode, and attachments.
  */
 export type FailedOperation =
@@ -103,7 +103,7 @@ export class IndentedStrip implements Component {
     invalidate(): void {}
 }
 
-/** Build the structured composer strip items shared by `Composer` and unit tests (finding 36). */
+/** Build the structured composer strip items shared by `Composer` and unit tests. */
 export function buildComposerStripItems(options: {
     attachments: readonly UploadedAttachment[];
     busy: boolean;

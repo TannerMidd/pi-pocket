@@ -4,7 +4,7 @@
  */
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { Line, padToWidth, shortFolder, shortModelName, spread, truncate } from "./format.ts";
-import type { LiveState } from "./live.ts";
+import type { LiveState } from "./live-types.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { SessionView } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";

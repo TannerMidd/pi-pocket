@@ -49,6 +49,8 @@ Nothing echoes while you paste. After verifying with `/api/me`, `pocket-tui` sav
 
 You can pass a plain server URL or a one-time invite link (`pocket-tui login https://host/join/abc123`), but `pocket-tui login` refuses sign-in links that carry a reusable token on the command line and directs you to the hidden prompt instead.
 
+If the server rejects your sign-in (`401`), `pocket-tui` immediately clears all in-memory drafts, queued retries, stashed drafts, and cached views so nothing can carry over to another account; run `pocket-tui login` again and press `r` to reconnect.
+
 ## Screens and overlays
 
 ### Start screen & session picker

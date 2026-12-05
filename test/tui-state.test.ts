@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ClientEntry } from "../src/server/projection.ts";
-import { EventParser } from "../src/tui/client.ts";
-import { filterSessions } from "../src/tui/screen.ts";
+import { EventParser } from "../src/tui/sse.ts";
+import { filterSessions } from "../src/tui/picker-model.ts";
 import { createScreenHarness, makeViewEvent } from "./tui-e2e-harness.ts";
 import {
     applyView,
@@ -12,10 +12,10 @@ import {
     mergeEarlierEntries,
     mergeLiveMessage,
     type SessionView,
-    StatusTracker,
-    transcript,
     type ViewEvent,
 } from "../src/tui/state.ts";
+import { StatusTracker } from "../src/tui/status-tracker.ts";
+import { transcript } from "../src/tui/transcript-rows.ts";
 
 const BASE = "http://127.0.0.1:8080";
 

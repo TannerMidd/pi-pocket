@@ -6,7 +6,7 @@ import type { ClientEntry } from "../server/projection.ts";
 import type { LiveState } from "./live-types.ts";
 import type { StatusReport } from "./rex.ts";
 import type { Approval, SessionView } from "./state.ts";
-import { blocksText } from "./transcript-rows.ts";
+import { blocksText } from "./row-helpers.ts";
 
 export type ScreenMode = "picker" | "session";
 

@@ -1,5 +1,5 @@
 /**
- * Plain-text terminal sanitization and URL validation boundary for pocket-tui (finding 1).
+ * Plain-text terminal sanitization and URL validation boundary for pocket-tui.
  * Every untrusted string from the server, tool outputs, filenames, or error messages must pass through these helpers
  * BEFORE styling, Markdown parsing, wrapping, highlighting, flashing, or terminal output.
  */

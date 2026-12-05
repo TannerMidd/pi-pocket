@@ -10,7 +10,7 @@ import {
     parseSlashCommand,
     PocketAutocompleteProvider,
 } from "../src/tui/commands.ts";
-import { formatComposerChips } from "../src/tui/composer.ts";
+import { formatComposerChips } from "../src/tui/composer-strips.ts";
 import { renderRow } from "../src/tui/entries.ts";
 import {
     ago,
@@ -24,7 +24,7 @@ import {
 } from "../src/tui/format.ts";
 import { formatHeader } from "../src/tui/header.ts";
 import { footerHints, helpBindings } from "../src/tui/keys.ts";
-import { isSessionUnread, type ModelSummary, type SessionSummary } from "../src/tui/live.ts";
+import { isSessionUnread, type ModelSummary, type SessionSummary } from "../src/tui/live-types.ts";
 import { groupModels, ModelPickerOverlay } from "../src/tui/model-picker.ts";
 import { buildFolderChoices } from "../src/tui/new-session.ts";
 import { HelpOverlay } from "../src/tui/overlays.ts";
@@ -33,11 +33,13 @@ import {
     dayBucket,
     filterSessions,
     groupSessions,
-    Picker,
     sessionVisualState,
     todayStart,
-} from "../src/tui/picker.ts";
-import { applyView, rowCopyText, transcript, type ViewEvent } from "../src/tui/state.ts";
+} from "../src/tui/picker-model.ts";
+import { Picker } from "../src/tui/picker.ts";
+import { applyView, type ViewEvent } from "../src/tui/state.ts";
+import { rowCopyText } from "../src/tui/row-helpers.ts";
+import { transcript } from "../src/tui/transcript-rows.ts";
 import { formatFooter, formatStatusStrip } from "../src/tui/status-bar.ts";
 import { SubagentsOverlay, subagentState } from "../src/tui/subagents-overlay.ts";
 import { createTheme, detectColorMode } from "../src/tui/theme.ts";

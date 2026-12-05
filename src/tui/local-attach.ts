@@ -1,6 +1,6 @@
 /**
  * Pure helpers extracted from `session-controller.ts`: local attachment path resolution & bounded async reader
- * (finding 21), paging trigger (`shouldLoadEarlier`), full-entry fetch selection (`fullEntryIdsToFetch`), and
+ *, paging trigger (`shouldLoadEarlier`), full-entry fetch selection (`fullEntryIdsToFetch`), and
  * session user-message history extraction (`userHistoryMessages`).
  */
 import { constants as fsConstants } from "node:fs";
@@ -8,8 +8,9 @@ import { open as openFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import type { ClientEntry } from "../server/projection.ts";
-import type { ScreenMode } from "./rex-bridge.ts";
-import { loadedFrom, type Row, type SessionView } from "./state.ts";
+import type { ScreenMode } from "./status-tracker.ts";
+import { loadedFrom, type SessionView } from "./state.ts";
+import type { Row } from "./row-helpers.ts";
 
 /**
  * Determine whether the active session should load the next page of earlier entries.
@@ -69,7 +70,7 @@ export function fullEntryIdsToFetch(row: Row): number[] {
 /** Maximum local attachment size (matches the server's 50 MiB upload limit). */
 export const MAX_ATTACH_BYTES = 50 * 1024 * 1024;
 
-/** Resolve a user-entered local attachment path against `~` and the local launch directory (finding 21). */
+/** Resolve a user-entered local attachment path against `~` and the local launch directory. */
 export function resolveLocalAttachPath(
     rawPath: string,
     localCwd: string,
@@ -86,7 +87,7 @@ export function resolveLocalAttachPath(
 
 /**
  * Read a local file asynchronously with a strict byte cap, accepting only regular files and supporting cancellation
- * (finding 21). Uses `O_NONBLOCK` on POSIX so opening a FIFO or special device cannot block the TUI event loop.
+ *. Uses `O_NONBLOCK` on POSIX so opening a FIFO or special device cannot block the TUI event loop.
  */
 export async function readLocalFileBounded(
     fullPath: string,

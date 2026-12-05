@@ -5,13 +5,24 @@
  * and Enter, and the shared right-hand preview panel on wide panes (`>= 110` cols).
  */
 import { matchesKey } from "@earendil-works/pi-tui";
-import { padToWidth, truncate } from "./format.ts";
-import { formatHeader } from "./header.ts";
-import { type HomeBrandInfo, renderBrandBlock, shouldShowBrandBlock } from "./home-brand.ts";
+import { defined } from "./format.ts";
+import {
+    compactHomeHeader,
+    type HomeBrandInfo,
+    renderBrandBlock,
+    shouldShowBrandBlock,
+} from "./home-brand.ts";
 import { renderEmptyState } from "./home-empty.ts";
-import { computeHomeLayout, renderSessionPreview } from "./home-preview.ts";
-import { isSessionUnread, type ModelSummary, newestFirst, type SessionSummary } from "./live.ts";
+import { computeHomeLayout, renderSplitPreviewBody } from "./home-preview.ts";
+import {
+    isSessionUnread,
+    type ModelSummary,
+    newestFirst,
+    type SessionSummary,
+} from "./live-types.ts";
+import { type ApprovalContext, approvalRights } from "./masked-input.ts";
 import { type PickerRenderRow, renderPickerListRows } from "./picker-model.ts";
+import type { Approval } from "./state.ts";
 import { theme, type TuiTheme } from "./theme.ts";
 
 /** Maximum rows shown under "Needs you" on the start screen. */
@@ -32,8 +43,40 @@ export interface StartPlan {
     archivedCount: number;
 }
 
-/** Partition active sessions into "Needs you" (waiting first, then failed; newest first inside each) and "Recent". */
-export function partitionStartSessions(sessions: readonly SessionSummary[]): {
+function needsCurrentPerson(session: SessionSummary, context?: ApprovalContext): boolean {
+    if (session.waiting !== true) {
+        return false;
+    }
+
+    if (context?.me === undefined) {
+        return true;
+    }
+
+    const ask = session.approval;
+
+    if (ask === undefined) {
+        return context.me.role !== "viewer";
+    }
+
+    const approval: Approval = {
+        id: ask.id,
+        tool: ask.tool,
+        subject: ask.subject,
+        reason: ask.reason,
+        ...defined({
+            requestedBy: ask.requestedBy,
+            form: ask.form === true ? { title: "", fields: [], submit: "" } : undefined,
+        }),
+    };
+
+    return approvalRights(approval, context).canAllow;
+}
+
+/** Partition active sessions into "Needs you" (answerable waits first, then failed; newest first) and "Recent". */
+export function partitionStartSessions(
+    sessions: readonly SessionSummary[],
+    context?: ApprovalContext,
+): {
     needs: SessionSummary[];
     recent: SessionSummary[];
     totalActive: number;
@@ -51,7 +94,7 @@ export function partitionStartSessions(sessions: readonly SessionSummary[]): {
             continue;
         }
 
-        if (session.waiting === true) {
+        if (needsCurrentPerson(session, context)) {
             waiting.push(session);
         } else if (session.failed === true) {
             failed.push(session);
@@ -61,8 +104,7 @@ export function partitionStartSessions(sessions: readonly SessionSummary[]): {
     }
 
     const needs = [...waiting, ...failed];
-    const needsSignature = needs
-        .map((session) => `${session.id}:${session.waiting === true ? "w" : "f"}`)
+    const needsSignature = [...waiting.map((s) => `${s.id}:w`), ...failed.map((s) => `${s.id}:f`)]
         .sort()
         .join(",");
 
@@ -118,6 +160,7 @@ export function startRowBudgets(
  */
 export class HomeStartModel {
     cursor = 0;
+    approvalContext: ApprovalContext = {};
     #selectedId: number | undefined;
     #renderedSelectedId: number | undefined;
     #presentedIds: number[] = [];
@@ -144,7 +187,7 @@ export class HomeStartModel {
     /** Compute the calm, height-fitted sections and numbered rows for `sessions`. */
     plan(sessions: readonly SessionSummary[], bodyHeight = this.#lastBodyHeight): StartPlan {
         const { needs, recent, totalActive, archivedCount, needsSignature } =
-            partitionStartSessions(sessions);
+            partitionStartSessions(sessions, this.approvalContext);
         const byId = new Map<number, SessionSummary>();
 
         for (const session of needs) {
@@ -163,31 +206,36 @@ export class HomeStartModel {
             this.#pinnedRecentIds = recent.slice(0, MAX_START_ROWS).map((session) => session.id);
         } else {
             // Keep existing row order calm; refresh objects in place and backfill only if slots opened up.
-            this.#pinnedNeedsIds = this.#pinnedNeedsIds.filter((id) => needsIdSet.has(id));
+            const refill = (
+                ids: number[],
+                source: readonly SessionSummary[],
+                limit: number,
+                keep: (id: number) => boolean,
+            ): number[] => {
+                const next = ids.filter(keep);
 
-            for (const session of needs) {
-                if (this.#pinnedNeedsIds.length >= MAX_NEEDS_YOU) {
-                    break;
+                for (const session of source) {
+                    if (next.length >= limit) {
+                        break;
+                    }
+
+                    if (!next.includes(session.id)) {
+                        next.push(session.id);
+                    }
                 }
 
-                if (!this.#pinnedNeedsIds.includes(session.id)) {
-                    this.#pinnedNeedsIds.push(session.id);
-                }
-            }
+                return next;
+            };
 
-            this.#pinnedRecentIds = this.#pinnedRecentIds.filter(
+            this.#pinnedNeedsIds = refill(this.#pinnedNeedsIds, needs, MAX_NEEDS_YOU, (id) =>
+                needsIdSet.has(id),
+            );
+            this.#pinnedRecentIds = refill(
+                this.#pinnedRecentIds,
+                recent,
+                MAX_START_ROWS,
                 (id) => byId.has(id) && !needsIdSet.has(id),
             );
-
-            for (const session of recent) {
-                if (this.#pinnedRecentIds.length >= MAX_START_ROWS) {
-                    break;
-                }
-
-                if (!this.#pinnedRecentIds.includes(session.id)) {
-                    this.#pinnedRecentIds.push(session.id);
-                }
-            }
         }
 
         const { maxNeeds, maxRecent } = startRowBudgets(
@@ -195,49 +243,40 @@ export class HomeStartModel {
             this.#pinnedRecentIds.length,
             bodyHeight,
         );
-        const needsShown = this.#pinnedNeedsIds
-            .slice(0, maxNeeds)
-            .map((id) => byId.get(id)!)
-            .filter(Boolean);
-        const recentShown = this.#pinnedRecentIds
-            .slice(0, maxRecent)
-            .map((id) => byId.get(id)!)
-            .filter(Boolean);
+        const take = (ids: readonly number[], limit: number) =>
+            ids
+                .slice(0, limit)
+                .map((id) => byId.get(id)!)
+                .filter(Boolean);
+        const needsShown = take(this.#pinnedNeedsIds, maxNeeds);
+        const recentShown = take(this.#pinnedRecentIds, maxRecent);
         const renderRows: PickerRenderRow[] = [];
         const selectable: SessionSummary[] = [];
-        let num = 1;
 
-        if (needsShown.length > 0) {
-            renderRows.push({ kind: "heading", label: "Needs you" });
-
-            for (const session of needsShown) {
-                renderRows.push({
-                    kind: "session",
-                    session,
-                    sessionIndex: selectable.length,
-                    prefix: String(num++),
-                });
-                selectable.push(session);
+        const pushSection = (label: string, rows: readonly SessionSummary[], gap: boolean) => {
+            if (rows.length === 0) {
+                return;
             }
-        }
 
-        if (recentShown.length > 0) {
-            if (needsShown.length > 0) {
+            if (gap) {
                 renderRows.push({ kind: "blank" });
             }
 
-            renderRows.push({ kind: "heading", label: "Recent" });
+            renderRows.push({ kind: "heading", label });
 
-            for (const session of recentShown) {
+            for (const session of rows) {
                 renderRows.push({
                     kind: "session",
                     session,
                     sessionIndex: selectable.length,
-                    prefix: String(num++),
+                    prefix: String(selectable.length + 1),
                 });
                 selectable.push(session);
             }
-        }
+        };
+
+        pushSection("Needs you", needsShown, false);
+        pushSection("Recent", recentShown, needsShown.length > 0);
 
         return { renderRows, selectable, totalActive, archivedCount };
     }
@@ -283,7 +322,10 @@ export class HomeStartModel {
 
         this.cursor = Math.max(0, Math.min(selectable.length - 1, this.cursor + delta));
         this.#selectedId = selectable[this.cursor]?.id;
-        this.#renderedSelectedId = this.#selectedId;
+        this.#renderedSelectedId =
+            this.#selectedId !== undefined && this.#presentedIds.includes(this.#selectedId)
+                ? this.#selectedId
+                : undefined;
     }
 
     selectedSession(sessions: readonly SessionSummary[]): SessionSummary | undefined {
@@ -292,19 +334,14 @@ export class HomeStartModel {
         return this.syncSelection(selectable);
     }
 
-    /**
-     * Resolve digit key `1`–`9` against the exact session ID painted at that slot in the last rendered frame.
-     * If that session still exists in `sessions`, open it even if a live reorder moved it before repaint; if it
-     * vanished (archived/removed), cancel safely and report `vanished`.
-     */
-    resolveDigit(digit: number, sessions: readonly SessionSummary[]): StartTargetResolution {
-        const idx = digit - 1;
-
-        if (idx < 0 || idx >= this.#presentedIds.length) {
+    #resolvePresentedId(
+        presentedId: number | undefined,
+        sessions: readonly SessionSummary[],
+    ): StartTargetResolution {
+        if (presentedId === undefined) {
             return { status: "empty" };
         }
 
-        const presentedId = this.#presentedIds[idx]!;
         const found = sessions.find(
             (session) => session.id === presentedId && session.archived !== true,
         );
@@ -313,37 +350,19 @@ export class HomeStartModel {
             return { status: "ok", session: found };
         }
 
-        const { selectable } = this.plan(sessions);
-
-        this.syncSelection(selectable);
+        this.syncSelection(this.plan(sessions).selectable);
 
         return { status: "vanished", previousId: presentedId };
     }
 
-    /** Resolve `Enter` against the highlighted session ID from the last painted frame. */
+    /** Resolve digit key `1`–`9` against the exact session ID painted at that slot in the last rendered frame. */
+    resolveDigit(digit: number, sessions: readonly SessionSummary[]): StartTargetResolution {
+        return this.#resolvePresentedId(this.#presentedIds[digit - 1], sessions);
+    }
+
+    /** Resolve `Enter` strictly against the highlighted session ID from the last painted frame. */
     resolveSelected(sessions: readonly SessionSummary[]): StartTargetResolution {
-        const displayedId = this.#renderedSelectedId;
-
-        if (displayedId !== undefined) {
-            const found = sessions.find(
-                (session) => session.id === displayedId && session.archived !== true,
-            );
-
-            if (found !== undefined) {
-                return { status: "ok", session: found };
-            }
-
-            const { selectable } = this.plan(sessions);
-
-            this.syncSelection(selectable);
-
-            return { status: "vanished", previousId: displayedId };
-        }
-
-        const { selectable } = this.plan(sessions);
-        const chosen = this.syncSelection(selectable);
-
-        return chosen === undefined ? { status: "empty" } : { status: "ok", session: chosen };
+        return this.#resolvePresentedId(this.#renderedSelectedId, sessions);
     }
 
     /** Route keyboard input while the start screen is active (digits 1–9, navigation, s/Tab/g, /, n, m, q). */
@@ -424,23 +443,7 @@ export class HomeStartModel {
         });
         const topLines = showBrand
             ? brandLines
-            : [
-                  formatHeader(
-                      "picker",
-                      {
-                          connection: options.brandInfo.connection,
-                          signIn: options.brandInfo.signIn,
-                          error: undefined,
-                          me: options.brandInfo.me,
-                          session: undefined,
-                          missing: undefined,
-                          view: undefined,
-                      },
-                      width,
-                      t,
-                  ),
-                  "",
-              ];
+            : [compactHomeHeader(options.brandInfo, width, t), ""];
         const bodyHeight = Math.max(3, pickerHeight - topLines.length);
 
         this.#lastBodyHeight = bodyHeight;
@@ -495,22 +498,13 @@ export class HomeStartModel {
             return [...topLines, ...listLines].slice(0, pickerHeight);
         }
 
-        const previewLines = renderSessionPreview(synced, layout.previewWidth, bodyHeight, {
+        const bodyLines = renderSplitPreviewBody(listLines, synced, layout, bodyHeight, {
             now: options.now,
-            ...(options.serverHome === undefined ? {} : { serverHome: options.serverHome }),
+            serverHome: options.serverHome,
             unread: isSessionUnread(synced, options.seenAt, options.sinceServer),
             models: options.models,
             activeTheme: t,
         });
-        const divider = ` ${t.faint("│")} `;
-        const bodyLines: string[] = [];
-
-        for (let i = 0; i < bodyHeight; i++) {
-            const leftCell = padToWidth(listLines[i] ?? "", listWidth);
-            const rightCell = truncate(previewLines[i] ?? "", layout.previewWidth);
-
-            bodyLines.push(`${leftCell}${divider}${rightCell}`);
-        }
 
         return [...topLines, ...bodyLines].slice(0, pickerHeight);
     }

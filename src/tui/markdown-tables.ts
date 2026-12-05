@@ -68,7 +68,7 @@ export function renderMarkdownTable(
         const bodyRule = `${indent}${t.faint("│")} `;
         const contPad = `${indent}${t.faint("│")}   `;
 
-        // Finding 60: header-only tables (zero body rows) must still render their column headers in stacked mode.
+        // Header-only tables (zero body rows) must still render their column headers in stacked mode.
         if (rows.length === 0) {
             const headerSummary = headers.map((h) => t.bold(h)).join(t.faint(" · "));
 

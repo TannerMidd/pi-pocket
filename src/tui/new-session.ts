@@ -12,7 +12,7 @@ import {
     matchesKey,
 } from "@earendil-works/pi-tui";
 import type { FolderListing, PocketTransport } from "./client.ts";
-import { shortFolder, tilde, truncate } from "./format.ts";
+import { defined, shortFolder, tilde, truncate } from "./format.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { Scope } from "./scope.ts";
@@ -157,9 +157,7 @@ export class NewSessionOverlay implements Component, Focusable {
         const all = buildFolderChoices({
             favorites: this.#favorites,
             recent: this.#listing?.recent ?? this.#recentFallback,
-            ...(this.#listing === undefined ? {} : { listing: this.#listing }),
-            ...(this.#currentCwd === undefined ? {} : { currentCwd: this.#currentCwd }),
-            ...(home === undefined ? {} : { home }),
+            ...defined({ listing: this.#listing, currentCwd: this.#currentCwd, home }),
         });
         const query = this.#input.getValue().trim();
 

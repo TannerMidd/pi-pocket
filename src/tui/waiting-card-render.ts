@@ -60,7 +60,7 @@ export function renderWaitingCard(options: {
         }
     };
 
-    // Finding 23: show every pending approval in a compact index bar when multiple requests wait.
+    // Show every pending approval in a compact index bar when multiple requests wait.
     if (approvals.length > 1) {
         const currentIdx = Math.max(
             0,

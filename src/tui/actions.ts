@@ -1,28 +1,28 @@
 /**
  * Interactive message & command actions for pocket-tui: sending messages, `!`/`!!` shell commands, extension/built-in
- * slash commands, separate immutable retries (findings 14 & 39), stopping runs/shells, scoped approval answers
- * (findings 40 & 42), clipboard copy, and people summary flashes.
+ * slash commands, separate immutable retries, stopping runs/shells, scoped approval answers,
+ * clipboard copy, and people summary flashes.
  */
 import { randomUUID } from "node:crypto";
 import {
     copyRowWithFetch,
     formatApprovalFlash,
     formatFailedOpFlash,
-    formatSessionSummaryFlash,
-    matchModelQuery,
     runBuiltinSlashCommand,
 } from "./builtin-commands.ts";
 import { ApiError } from "./client.ts";
 import { isIncompleteShellPrefix, parseShellCommand, parseSlashCommand } from "./commands.ts";
-import type { Composer, DraftSlotHandle, FailedOperation } from "./composer.ts";
+import type { Composer } from "./composer.ts";
+import type { DraftSlotHandle } from "./composer-slots.ts";
+import type { FailedOperation } from "./composer-strips.ts";
+import { defined } from "./format.ts";
 import type { Live } from "./live.ts";
 import type { OverlayLaunchers } from "./overlay-launchers.ts";
 import { type CopyResult, formatPeopleSummary } from "./rex-bridge.ts";
+import type { Row } from "./row-helpers.ts";
 import type { Scope } from "./scope.ts";
 import type { SessionController } from "./session-controller.ts";
-import type { Approval, Row } from "./state.ts";
-
-export { formatApprovalFlash, formatSessionSummaryFlash, matchModelQuery };
+import type { Approval } from "./state.ts";
 
 export interface ScreenActionsHost {
     readonly live: Live;
@@ -113,7 +113,7 @@ export class ScreenActions {
     }
 
     /**
-     * Pre-submit gate called before `Editor.submitValue()` clears draft text, cursor, and undo history (finding 48).
+     * Pre-submit gate called before `Editor.submitValue` clears draft text, cursor, and undo history.
      */
     canSubmitActiveDraft(text: string): boolean {
         const session = this.#host.live.state.session;
@@ -255,12 +255,12 @@ export class ScreenActions {
             ...base,
             kind: "submit",
             text: message,
-            ...(mode === undefined ? {} : { mode }),
+            ...defined({ mode }),
             attachments,
         });
     }
 
-    /** Retry or discard queued separate failed operations on the active session slot (findings 14 & 39). */
+    /** Retry or discard queued separate failed operations on the active session slot. */
     async retryFailed(drop = false): Promise<void> {
         const session = this.#host.live.state.session;
 
@@ -346,10 +346,10 @@ export class ScreenActions {
             op.sessionId,
             op.text,
             op.requestId,
-            {
-                ...(op.mode === undefined ? {} : { mode: op.mode }),
-                ...(op.attachments.length === 0 ? {} : { attachments: [...op.attachments] }),
-            },
+            defined({
+                mode: op.mode,
+                attachments: op.attachments.length === 0 ? undefined : [...op.attachments],
+            }),
             signal,
         );
 
@@ -513,7 +513,7 @@ export class ScreenActions {
         }
     }
 
-    /** Decline the currently displayed waiting approval or ask card (printable phone path, finding 27). */
+    /** Decline the currently displayed waiting approval or ask card (printable phone path). */
     async declineActiveWaiting(): Promise<void> {
         const active = this.#host.getActiveApproval();
 

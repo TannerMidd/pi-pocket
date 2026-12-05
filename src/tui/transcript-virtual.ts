@@ -9,7 +9,7 @@ export interface RowBounds {
     end: number;
 }
 
-/** Stable reading anchor inside a transcript (finding 17): entry identity + intra-entry line offset. */
+/** Stable reading anchor inside a transcript: entry identity + intra-entry line offset. */
 export interface ScrollAnchor {
     rowKey: string;
     entryId?: number;
@@ -23,8 +23,8 @@ export interface ViewportWindow {
 }
 
 /**
- * ScrollView subclass that drives earlier-entry paging from real scroll/layout changes (finding 16), distinguishes
- * explicit user scroll from layout passes (finding 43), and applies post-layout reading anchors (finding 17).
+ * ScrollView subclass that drives earlier-entry paging from real scroll/layout changes, distinguishes
+ * explicit user scroll from layout passes, and applies post-layout reading anchors.
  */
 export class PagingScrollView extends ScrollView {
     onScrollUp?: (userInitiated: boolean) => void;

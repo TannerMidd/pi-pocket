@@ -14,7 +14,7 @@ import {
     visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatTokens, spread, truncate } from "./format.ts";
-import type { ModelSummary } from "./live.ts";
+import type { ModelSummary } from "./live-types.ts";
 import { frameBox } from "./overlays.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import { theme } from "./theme.ts";
@@ -170,7 +170,7 @@ export class ModelPickerOverlay implements Component, Focusable {
             return;
         }
 
-        // Finding 31: only send thinkingLevel when the person explicitly changed it so the server preserves
+        // Only send thinkingLevel when the person explicitly changed it so the server preserves
         // its remembered per-model thinking preference.
         this.#onSelect(model, this.#thinkingChanged ? this.#effectiveThinking(model) : undefined);
     }

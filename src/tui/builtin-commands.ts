@@ -3,13 +3,13 @@
  */
 import type { ScreenActionsHost } from "./actions.ts";
 import type { SlashCommandDef } from "./commands.ts";
-import type { SendMode } from "./composer.ts";
+import type { SendMode } from "./composer-strips.ts";
 import { formatCost, formatTokens, shortModelName, tilde } from "./format.ts";
-import type { ModelSummary } from "./live.ts";
+import type { ModelSummary } from "./live-types.ts";
 import { copyToClipboard } from "./rex-bridge.ts";
-import type { ScopeResult } from "./scope.ts";
-import { fullEntryIdsToFetch } from "./session-controller.ts";
-import { type Approval, type Row, rowCopyText, type SessionView } from "./state.ts";
+import { fullEntryIdsToFetch } from "./local-attach.ts";
+import type { Approval, SessionView } from "./state.ts";
+import { type Row, rowCopyText } from "./row-helpers.ts";
 
 /** Match a `/model <query>` argument against the available models (exact match preferred over multi-word substring). */
 export function matchModelQuery(models: readonly ModelSummary[], query: string): ModelSummary[] {
@@ -109,10 +109,10 @@ const SEND_MODE_ARGS: Record<string, SendMode> = {
 async function flashCommandResult(
     host: BuiltinCommandHost,
     name: string,
-    pending: Promise<ScopeResult<unknown> | undefined>,
+    work: (signal: AbortSignal) => Promise<unknown>,
     okMessage: string,
 ): Promise<void> {
-    const res = await pending;
+    const res = await host.live.scope.call(work);
 
     if (res !== undefined) {
         host.flash(res.ok ? okMessage : `/${name}: ${(res.error as Error).message}`);
@@ -158,9 +158,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
         await flashCommandResult(
             host,
             "thinking",
-            host.live.scope.call((signal) =>
-                host.live.client.configure(session, { thinkingLevel: level }, signal),
-            ),
+            (signal) => host.live.client.configure(session, { thinkingLevel: level }, signal),
             `Thinking: ${level}`,
         );
     },
@@ -168,18 +166,14 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
         flashCommandResult(
             host,
             "compact",
-            host.live.scope.call((signal) =>
-                host.live.client.compact(session, arg || undefined, signal),
-            ),
+            (signal) => host.live.client.compact(session, arg || undefined, signal),
             "Compacting context…",
         ),
     reset: (host, session, arg) =>
         flashCommandResult(
             host,
             "reset",
-            host.live.scope.call((signal) =>
-                host.live.client.reset(session, arg || undefined, signal),
-            ),
+            (signal) => host.live.client.reset(session, arg || undefined, signal),
             "Started a new context.",
         ),
     new: async (host, _session, arg) => {
@@ -213,9 +207,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
             await flashCommandResult(
                 host,
                 "cwd",
-                host.live.scope.call((signal) =>
-                    host.live.client.configure(session, { cwd: arg }, signal),
-                ),
+                (signal) => host.live.client.configure(session, { cwd: arg }, signal),
                 `Changed folder to ${arg}`,
             );
         }
@@ -226,7 +218,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
         return flashCommandResult(
             host,
             "plan",
-            host.live.scope.call((signal) => host.live.client.setPlan(session, next, signal)),
+            (signal) => host.live.client.setPlan(session, next, signal),
             next ? "Plan mode is on." : "Plan mode is off.",
         );
     },
@@ -241,9 +233,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
             await flashCommandResult(
                 host,
                 "instructions",
-                host.live.scope.call((signal) =>
-                    host.live.client.setInstructions(session, arg, signal),
-                ),
+                (signal) => host.live.client.setInstructions(session, arg, signal),
                 "Updated session instructions.",
             );
         }
@@ -255,7 +245,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
             await flashCommandResult(
                 host,
                 "until",
-                host.live.scope.call((signal) => host.live.client.setGoal(session, arg, signal)),
+                (signal) => host.live.client.setGoal(session, arg, signal),
                 `Goal set: ${arg}`,
             );
         }
@@ -291,7 +281,7 @@ const BUILTIN_HANDLERS: Record<string, BuiltinHandler> = {
     retry: (host, _s, arg) => {
         const lower = arg.trim().toLowerCase();
 
-        // Finding 75: accept only the documented `/retry [drop|clear]` grammar; never replay on typos.
+        // Accept only the documented `/retry [drop|clear]` grammar; never replay on typos.
         if (lower === "" || lower === "drop" || lower === "clear") {
             return host.retryFailed(lower !== "");
         }

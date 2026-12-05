@@ -1,6 +1,6 @@
 /**
  * Queue manager overlay (`Ctrl+Q` or `/queue`): lists queued (`inbox`) and held (`held`) messages inside the shared
- * viewport-windowed `ScrollableList` (finding 22), letting the person edit, withdraw/drop, toggle steer↔follow-up,
+ * viewport-windowed `ScrollableList`, letting the person edit, withdraw/drop, toggle steer↔follow-up,
  * or send held messages where the server permits.
  */
 import {
@@ -10,7 +10,7 @@ import {
     isKeyRepeat,
     matchesKey,
 } from "@earendil-works/pi-tui";
-import { stripSenderPrefix } from "./composer.ts";
+import { stripSenderPrefix } from "./composer-strips.ts";
 import { truncate } from "./format.ts";
 import { ScrollableList } from "./list-view.ts";
 import { frameBox } from "./overlays.ts";
