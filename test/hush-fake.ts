@@ -1,8 +1,9 @@
 // A stand-in for Hush's ONNX runtime (`onnxruntime-node`) and model files, for tests: nothing to download. Its Silero
 // VAD stand-in scores any frame with a sample louder than 0.02 as speech, and its Moonshine encoder/decoder stand-in
-// emits "zyzzyva" (two tokens) for each second of loud audio it got — in either the slim v0.3.1 graph shape (encoder
-// emits `encoder_kv.*`) or the legacy v0.3.0 merged shape (`last_hidden_state` + `use_cache_branch`). A session made
-// with `optimizedModelFilePath` writes that file, as the real runtime does.
+// emits "zyzzyva" (two tokens) for each second of loud audio it got (or, with HUSH_FAKE_BEAM, a phrase where greedy
+// decoding and beam search differ) — in either the slim v0.3.1 graph shape (encoder emits `encoder_kv.*`) or the
+// legacy v0.3.0 merged shape (`last_hidden_state` + `use_cache_branch`). A session made with `optimizedModelFilePath`
+// writes that file, as the real runtime does.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -35,6 +36,10 @@ function isSlimModel(modelPath) {
  * the best at each word's start, and "on" after "▁Ne": 0.5 below for "near", 2 below for "far", 3 for "stops".
  */
 function fakeLogits(emitted, words, last) {
+    if (process.env.HUSH_FAKE_BEAM) {
+        return beamLogits(emitted, last);
+    }
+
     const mode = process.env.HUSH_FAKE_TERM;
     const logits = new Float32Array(mode ? 30000 : 32);
     const next = emitted < 2 * words ? 10 + (emitted % 2) : 2;
@@ -45,6 +50,36 @@ function fakeLogits(emitted, words, last) {
         logits[2448] = 9;
     } else if (mode && next === 11 && last === 2448) {
         logits[265] = mode === "near" ? 9.5 : mode === "far" ? 8 : 7;
+    }
+
+    return logits;
+}
+
+/**
+ * With HUSH_FAKE_BEAM set, whatever the audio: "▁zyzz" is the best first token and "b" close behind, but "yva" after
+ * "▁zyzz" is barely ahead of 31 other tokens, while the end after "b" is sure. Greedy decoding says "zyzzyva", and a
+ * beam search that weighs the whole phrase says "b". With HUSH_FAKE_BEAM=empty, the end is the best first token and
+ * "b" then a sure end close behind: greedy decoding hears nothing, and so must the beam.
+ */
+function beamLogits(emitted, last) {
+    const logits = new Float32Array(32);
+
+    if (process.env.HUSH_FAKE_BEAM === "empty") {
+        // The end first, and "b" just behind it, then a sure end.
+        logits[2] = 10;
+        logits[6] = emitted === 0 ? 9.9 : 0;
+
+        return logits;
+    }
+
+    if (emitted === 0) {
+        logits[10] = 10;
+        logits[6] = 9.5;
+    } else if (last === 10) {
+        logits.fill(4.9);
+        logits[11] = 5;
+    } else {
+        logits[2] = 10;
     }
 
     return logits;

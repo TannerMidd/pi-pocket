@@ -210,6 +210,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         stream: string;
         pcm?: string;
         bias?: boolean;
+        beam?: boolean;
     }): Promise<Heard> {
         await engine.start();
 
@@ -277,6 +278,14 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             label: "Recognise in-house terms",
             description:
                 "Boosts a short list of names such as Pi Pocket, PiP, Pippen, Neon, agy, and Greptile while Hush decodes, so they come out spelled right. A change counts from the next dictation.",
+            type: "boolean",
+            default: true,
+        },
+        {
+            name: "finalBeam",
+            label: "Weigh each phrase again when it ends",
+            description:
+                "When a phrase ends, Hush compares a few likely wordings of it and keeps the best, for fewer wrong words. Words still coming show as fast as before; each finished phrase takes about a third of a second longer. A change counts from the next dictation.",
             type: "boolean",
             default: true,
         },
@@ -349,6 +358,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     op: "open",
                     stream: id,
                     bias: web.setting("termBias") !== false,
+                    beam: web.setting("finalBeam") !== false,
                 });
 
                 streams.set(id, {

@@ -463,6 +463,29 @@ test("in-house terms are boosted by default, and the owner's setting turns that 
     }
 });
 
+test("settled phrases are searched with the beam by default, and the owner's setting turns that off from the next dictation", async () => {
+    // A fresh engine on a model where greedy decoding says "zyzzyva" and the beam search "b".
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    fakeEngine(hush);
+    process.env.HUSH_FAKE_BEAM = "1";
+
+    try {
+        const heard = async () =>
+            (await call("Gale", "listen", "POST", { pcm: pcm(1, true), end: true })).data.final;
+
+        assert.deepEqual(await heard(), ["b"]);
+        await app.setExtensionSettings(owner(app), "hush", { finalBeam: false });
+        assert.deepEqual(await heard(), ["zyzzyva"]);
+        await app.setExtensionSettings(owner(app), "hush", { finalBeam: true });
+        assert.deepEqual(await heard(), ["b"]);
+    } finally {
+        delete process.env.HUSH_FAKE_BEAM;
+        await app.setExtensionSettings(owner(app), "hush", { finalBeam: true });
+        await call("owner", "setup", "DELETE");
+        fakeEngine(hush);
+    }
+});
+
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
     const req = createRequire(import.meta.url);
     const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {
