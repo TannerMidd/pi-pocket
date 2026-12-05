@@ -49,6 +49,11 @@ export interface TaskProcesses {
     killSpawned(task: TaskRef, pid: number): Promise<void>;
     /** A start a crash cut off. Null means no process; undefined means the backend cannot tell. */
     find(task: TaskRef): Promise<{ pid: number; start?: number } | null | undefined>;
+    /**
+     * The CPU time of the task's group in seconds: its processes, and the children they waited for. Undefined where it
+     * cannot be read (only Linux reads it).
+     */
+    cpu?(task: TaskRef): Promise<number | undefined>;
     close(): void;
 }
 
@@ -93,7 +98,8 @@ function spawnDetached(
     return child;
 }
 
-type Proc = { pid: number; pgid: number; state: string; start: number };
+/** `cpu`: user and system time, its own and its waited-for children's, in the table's `ticks`. */
+type Proc = { pid: number; pgid: number; state: string; start: number; cpu?: number };
 
 const gone = (info: Proc) => info.state === "Z" || info.state === "X";
 
@@ -102,6 +108,8 @@ interface ProcTable {
     readonly boot: string | undefined;
     /** Start times in whole seconds (macOS): a reused pid can have the same start, so a leader needs the marker too. */
     readonly coarse: boolean;
+    /** Clock ticks in a second of `Proc.cpu`, where the table reads CPU time. */
+    readonly ticks?: number;
     unsupported(): string | undefined;
     begin(): void;
     stat(pid: number, fresh?: boolean): Proc | undefined;
@@ -144,6 +152,8 @@ function unrestrictedProc(proc: string): boolean {
 
 export class LinuxTable implements ProcTable {
     readonly coarse = false;
+    /** `/proc` counts CPU time in USER_HZ, which is 100 on each architecture Linux runs on today. */
+    readonly ticks = 100;
     readonly boot: string | undefined;
     readonly #proc: string;
     readonly #now: () => number;
@@ -179,6 +189,11 @@ export class LinuxTable implements ProcTable {
             const [state, , pgid, sid] = rest;
             const threads = rest[17];
             const start = rest[19];
+            // utime, stime, cutime, cstime (14 to 17): read apart, so a field that is not a count changes nothing else.
+            const times = rest.slice(11, 15).map(Number);
+            const cpu = times.every((each) => Number.isSafeInteger(each) && each >= 0)
+                ? times.reduce((sum, each) => sum + each, 0)
+                : undefined;
 
             if (
                 !text.startsWith(`${pid} (`) ||
@@ -195,6 +210,7 @@ export class LinuxTable implements ProcTable {
                 sid: Number(sid),
                 threads: Number(threads),
                 start: Number(start),
+                ...(cpu === undefined ? {} : { cpu }),
             };
         } catch {
             return undefined;
@@ -875,6 +891,38 @@ export class PosixProcesses implements TaskProcesses {
                     : {}),
             };
         });
+    }
+
+    async cpu(task: TaskRef): Promise<number | undefined> {
+        const ticks = this.#table.ticks;
+
+        if (ticks === undefined) {
+            return undefined;
+        }
+
+        return this.#look(() => {
+            const members = groupMembers(this.#table, task, true);
+
+            // Only a group known to be the task's: a group id can be reused.
+            if (!Array.isArray(members) || members.length === 0) {
+                return undefined;
+            }
+
+            let used = 0;
+
+            // A fresh scan: a cached one can be older than the last look, and show no growth.
+            for (const each of this.#table.list(true)) {
+                if (each.pgid === task.pid) {
+                    if (each.cpu === undefined) {
+                        return undefined;
+                    }
+
+                    used += each.cpu;
+                }
+            }
+
+            return used / ticks;
+        }).catch(() => undefined);
     }
 
     close(): void {}

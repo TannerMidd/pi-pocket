@@ -273,3 +273,27 @@ test(
         assert.equal(spawn.mock.callCount(), 2, "only the two authorized launches ran");
     },
 );
+
+test("a group's CPU time adds its members' own and their reaped children's, in seconds", async (t) => {
+    const { write, task, backend } = fixture(t);
+
+    const stat = (pid: number, times: number[], group = 101, start = 12) => {
+        const fields = Array<string>(22).fill("0");
+
+        fields[0] = "S";
+        fields[2] = String(group);
+        fields[3] = "101";
+        fields[17] = "1";
+        fields[19] = String(start);
+        // utime, stime, cutime, cstime: fields 14 to 17 of the line.
+        fields.splice(11, 4, ...times.map(String));
+        write(`${pid}/stat`, `${pid} (fixture) ${fields.join(" ")}\n`);
+    };
+
+    stat(101, [100, 50, 0, 0], 101, task.startTicks);
+    stat(102, [30, 20, 40, 10]);
+    stat(103, [500, 0, 0, 0], 999);
+    assert.equal(await backend.cpu(task), 2.5, "another group's process does not count");
+    stat(101, [100, 50, 0, 0], 101, 99);
+    assert.equal(await backend.cpu(task), undefined, "a group whose leader is not the task's");
+});

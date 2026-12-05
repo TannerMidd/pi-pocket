@@ -783,6 +783,8 @@ export interface PocketHost {
         | "task"
         | "describe"
         | "summarizeEnd"
+        | "takesTurns"
+        | "heavyTurns"
     >;
     /** Sessions' goals: the goals extension runs their checks and counts them. */
     readonly goals: Pick<Goals, "get" | "run" | "record" | "mayContinue">;
