@@ -2561,7 +2561,8 @@ export interface SessionChipsSpec {
      */
     id: string;
     /**
-     * The chips for a session: up to 6 show. Keep it fast, and do not call `pocket` in it.
+     * The chips for a session: up to 10 show (6 before 0.33.0), wrapped onto as many lines as they need. Keep it fast,
+     * and do not call `pocket` in it.
      * @since 0.20.0
      * @experimental
      */
