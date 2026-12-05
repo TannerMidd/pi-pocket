@@ -117,9 +117,11 @@ test("Part C: help starts with the current context and toggles to all keys with 
     const h = createScreenHarness({ cols: 80, rows: 24 });
 
     try {
-        h.start(undefined); // Picker mode
+        h.start(undefined); // Start screen -> open full session picker (`s`)
         h.emitHello();
         h.emitSessions([{ id: 1, title: "Alpha", cwd: "/w", createdAt: 1, updatedAt: 10 }]);
+        await h.flush();
+        h.feed("s");
         await h.flush();
 
         h.feed("?");
@@ -144,10 +146,12 @@ test("Part C: no wrong hints while reconnecting, idle, or in narrow 44-col picke
     const h = createScreenHarness({ cols: 44, rows: 22 });
 
     try {
-        // 1) Picker at 44 cols must not show truncated duplicate `m me…`.
+        // 1) Full picker at 44 cols must not show truncated duplicate `m me…`.
         h.start(undefined);
         h.emitHello();
         h.emitSessions([{ id: 658, title: "Pocket TUI", cwd: "/w", createdAt: 1, updatedAt: 10 }]);
+        await h.flush();
+        h.feed("s");
         const pickerFrame = await h.flush();
 
         assert.doesNotMatch(pickerFrame.text, /m me…/);

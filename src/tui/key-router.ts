@@ -259,6 +259,19 @@ export function routeScreenKey(
         return { consume: true };
     }
 
+    if (
+        ctx.mode === "picker" &&
+        matchesKey(data, "ctrl+d") &&
+        ctx.pickerFilterActive !== true &&
+        ctx.pickerFilter === ""
+    ) {
+        if (!repeat) {
+            ctx.quit();
+        }
+
+        return { consume: true };
+    }
+
     if (ctx.mode !== "session") {
         return undefined;
     }

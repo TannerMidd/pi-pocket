@@ -32,6 +32,57 @@ function actionItem(
     };
 }
 
+export function buildStartActionMenuItems(options: {
+    current: SessionSummary | undefined;
+    totalActive: number;
+    keyOverrides?: KeyOverrides;
+    onNew: () => void;
+    onOpen: (id: number) => void;
+    onAllSessions: () => void;
+    onStartFilter: () => void;
+    onHelp: () => void;
+    onQuit: () => void;
+}): ActionMenuItem[] {
+    const { current, keyOverrides: overrides } = options;
+
+    return [
+        actionItem("newSession", options.onNew, { overrides, id: "new" }),
+        ...(current === undefined
+            ? []
+            : [
+                  {
+                      id: "open",
+                      key: "o",
+                      label: `Open #${current.id}`,
+                      hint: "Enter",
+                      onRun: () => options.onOpen(current.id),
+                  },
+              ]),
+        {
+            id: "all-sessions",
+            key: "s",
+            label: `All sessions (${options.totalActive})`,
+            hint: "s / Tab",
+            onRun: options.onAllSessions,
+        },
+        {
+            id: "filter",
+            key: "/",
+            label: "Filter sessions",
+            hint: "/",
+            onRun: options.onStartFilter,
+        },
+        actionItem("help", options.onHelp, { overrides }),
+        {
+            id: "quit",
+            key: "q",
+            label: "Quit pocket-tui",
+            hint: "Ctrl+C / Ctrl+D",
+            onRun: options.onQuit,
+        },
+    ];
+}
+
 export function buildPickerActionMenuItems(options: {
     current: SessionSummary | undefined;
     groupMode: PickerGroupMode;

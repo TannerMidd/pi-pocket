@@ -500,7 +500,9 @@ test("finding 13 (Part B): Kitty repeat events (type 2) never double-toggle Pick
         ]);
         await h.flush();
 
-        // Send one Kitty Tab press (eventType=1) + one Kitty Tab repeat (eventType=2).
+        // Open full list first (`s`), then send one Kitty Tab press (eventType=1) + one Kitty Tab repeat (eventType=2).
+        h.feed("s");
+        await h.flush();
         h.feed(kittyKey(9, 1, 1));
         h.feed(kittyKey(9, 1, 2));
         const afterTab = await h.flush();

@@ -179,8 +179,9 @@ export function sessionVisualState(
 }
 
 export type PickerRenderRow =
-    | { kind: "heading"; label: string; count: number }
-    | { kind: "session"; session: SessionSummary; sessionIndex: number };
+    | { kind: "heading"; label: string; count?: number }
+    | { kind: "blank" }
+    | { kind: "session"; session: SessionSummary; sessionIndex: number; prefix?: string };
 
 /** Render the visible slice of picker headings and column-aligned session rows for `listWidth` columns. */
 export function renderPickerListRows(
@@ -195,30 +196,51 @@ export function renderPickerListRows(
         sinceServer: number;
         now: number;
         activeTheme: TuiTheme;
+        /** Override whether folders appear (e.g. start screen shows folders on panes >= 80 cols). */
+        showFolder?: boolean;
+        /** Minimum list width to show non-idle state labels (defaults to 66 on full list; 40 on start screen). */
+        stateMinWidth?: number;
     },
 ): string[] {
     const { listWidth, cursor, groupMode, filter, serverHome, seenAt, sinceServer, now } = options;
     const t = options.activeTheme;
+    const stateMinWidth = options.stateMinWidth ?? 66;
     const visibleSessions: SessionSummary[] = [];
+    let hasPrefix = false;
 
     for (const row of rows) {
         if (row.kind === "session") {
             visibleSessions.push(row.session);
+
+            if (row.prefix !== undefined) {
+                hasPrefix = true;
+            }
         }
     }
 
-    const showFolder = !(groupMode === "folder" && filter.trim() === "") && listWidth >= 54;
+    const showFolder =
+        options.showFolder ??
+        (!(groupMode === "folder" && filter.trim() === "") && listWidth >= 54);
     const maxFolderBudget = listWidth >= 92 ? 24 : listWidth >= 72 ? 18 : 14;
-    let idWidth = listWidth >= 54 ? 4 : 2;
+    let idWidth = hasPrefix ? 1 : listWidth >= 54 ? 4 : 2;
     let stateWidth = 0;
     let folderWidth = 0;
     let timeWidth = 3;
 
-    for (const session of visibleSessions) {
-        idWidth = Math.max(idWidth, `#${session.id}`.length);
+    for (const row of rows) {
+        if (row.kind !== "session") {
+            continue;
+        }
+
+        const session = row.session;
+
+        idWidth = Math.max(
+            idWidth,
+            row.prefix !== undefined ? visibleWidth(row.prefix) : `#${session.id}`.length,
+        );
         timeWidth = Math.max(timeWidth, ago(session.updatedAt, now).length);
 
-        if (listWidth >= 66) {
+        if (listWidth >= stateMinWidth) {
             const unread = isSessionUnread(session, seenAt, sinceServer);
             const { label } = sessionVisualState(session, unread);
 
@@ -232,12 +254,17 @@ export function renderPickerListRows(
         }
     }
 
-    const showState = listWidth >= 66 && stateWidth > 0;
+    const showState = listWidth >= stateMinWidth && stateWidth > 0;
     const out: string[] = [];
 
     for (const row of rows) {
+        if (row.kind === "blank") {
+            out.push("");
+            continue;
+        }
+
         if (row.kind === "heading") {
-            const countPart = `(${row.count})`;
+            const countPart = row.count === undefined ? "" : `(${row.count})`;
             const labelText = sanitizeLine(
                 groupMode === "folder"
                     ? shortFolder(
@@ -247,7 +274,10 @@ export function renderPickerListRows(
                       )
                     : row.label,
             );
-            const heading = `  ${t.accent(t.bold(labelText))} ${t.faint(countPart)}`;
+            const heading =
+                countPart === ""
+                    ? `  ${t.accent(t.bold(labelText))}`
+                    : `  ${t.accent(t.bold(labelText))} ${t.faint(countPart)}`;
 
             out.push(truncate(heading, listWidth));
             continue;
@@ -260,9 +290,11 @@ export function renderPickerListRows(
         const mark = styledSessionIcon(visual.state, visual.icon, t);
         const title = sanitizeLine(session.title ?? "New session");
         const cursorMark = here ? t.accent(t.bold("›")) : " ";
-        // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
-        const idPart = `${t.faint(`#${session.id}`.padEnd(idWidth))} `;
-        const left = `${cursorMark} ${mark} ${idPart}${here ? t.bold(title) : title}`;
+        const left =
+            row.prefix !== undefined
+                ? `${cursorMark} ${here ? t.accent(t.bold(row.prefix.padEnd(idWidth))) : t.faint(row.prefix.padEnd(idWidth))} ${mark} ${here ? t.bold(title) : title}`
+                : // Finding 35: keep compact `#id` even on narrow phone panes so duplicate titles stay distinguishable.
+                  `${cursorMark} ${mark} ${t.faint(`#${session.id}`.padEnd(idWidth))} ${here ? t.bold(title) : title}`;
         const timePart = ago(session.updatedAt, now).padStart(timeWidth);
         const statePart = showState
             ? `${padToWidth(

@@ -2,7 +2,8 @@
  * Single action & key-binding table for pocket-tui: drives footer hints, help overlay, key dispatch, and
  * phone-friendly action menu labels/shortcuts (findings 27, 36 & 62).
  */
-export type KeyContext = "global" | "picker" | "session" | "transcript" | "waiting" | "waiting-ask";
+export type KeyContext =
+    "global" | "start" | "picker" | "session" | "transcript" | "waiting" | "waiting-ask";
 
 /** Dispatchable screen-level action identifiers driven directly by `KEY_BINDINGS`. */
 export type ScreenActionId =
@@ -54,7 +55,18 @@ const b = (
 ): KeyBinding => ({ context, key, short, description, ...extra });
 
 export const KEY_BINDINGS: readonly KeyBinding[] = [
-    // Picker
+    // Start screen
+    b("start", "1–9", "open", "Open numbered session 1 to 9 immediately", { footerOrder: 1 }),
+    b("start", "Enter", "open", "Open the highlighted session"),
+    b("start", "↑↓ / jk", "move", "Move selection in the start list"),
+    b("start", "s / Tab / g", "all sessions", "Open the full session list", { footerOrder: 2 }),
+    b("start", "/", "filter", "Open the full session list and start filtering"),
+    b("start", "n / Ctrl+N", "new", "Start a new session in a chosen folder", { footerOrder: 3 }),
+    b("start", "m / .", "menu", "Open action menu (no Ctrl/Alt needed)"),
+    b("start", "? / F1", "help", "Show keyboard shortcuts", { footerOrder: 4, pinFooter: true }),
+    b("start", "q / Ctrl+C / Ctrl+D", "quit", "Quit pocket-tui"),
+
+    // Picker (full session list)
     b("picker", "Enter", "open", "Open the selected session", { footerOrder: 1 }),
     b("picker", "/", "filter", "Enter filter mode (type to fuzzy-filter; Esc clears)", {
         footerOrder: 2,
@@ -67,8 +79,9 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
         footerOrder: 4,
         pinFooter: true,
     }),
-    b("picker", "n / Ctrl+N", "new", "Start a new session in a chosen folder", { footerOrder: 5 }),
-    b("picker", "g / Tab", "group", "Toggle Recent vs Folders grouping", { footerOrder: 6 }),
+    b("picker", "Esc", "start", "Clear filter, or return to the start screen", { footerOrder: 5 }),
+    b("picker", "n / Ctrl+N", "new", "Start a new session in a chosen folder", { footerOrder: 6 }),
+    b("picker", "g / Tab", "group", "Toggle Recent vs Folders grouping", { footerOrder: 7 }),
     b("picker", "r / Ctrl+R", "rename", "Rename the selected session (or F2)"),
     b(
         "picker",
@@ -78,7 +91,8 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
     ),
     b("picker", "a / Ctrl+A", "archived", "Show or hide archived sessions"),
     b("picker", "↑↓ / jk", "move", "Move selection in the session list"),
-    b("picker", "Esc / q", "back", "Exit filter, or return to the open session"),
+    b("picker", "q", "back", "Return to the previous session (or start screen)"),
+    b("picker", "Ctrl+D", "quit", "Quit pocket-tui when filter is empty"),
 
     // Session (composer focused)
     b("session", "Esc", "stop", "Stop Pi while it works (dismisses popup first)", {

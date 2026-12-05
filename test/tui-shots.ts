@@ -41,9 +41,19 @@ interface ScenarioMeta {
 
 const SCENARIOS: readonly ScenarioMeta[] = [
     {
+        id: "start",
+        title: "Start screen",
+        note: "Calm initial startup view with Needs you (waiting/failed) and Recent numbered rows",
+    },
+    {
+        id: "start-quiet",
+        title: "Start screen (All quiet)",
+        note: "Initial startup view when nothing needs attention (Recent section only)",
+    },
+    {
         id: "picker-recent",
         title: "Home screen (Recent)",
-        note: "Home screen grouped by recency with brand block, summary, and wide preview",
+        note: "Full session list grouped by recency with brand block, summary, and wide preview",
     },
     {
         id: "picker-folders",
@@ -682,7 +692,17 @@ async function startSizeAndCapturePicker(
         bin,
     );
 
-    // 1. Picker (Recent)
+    // 0. Start screen (initial startup view)
+    const startShot = await settlePane(
+        tmuxSession,
+        (p) => p.includes("Needs you") && p.includes("Deploy v2.4") && p.includes("Recent"),
+        "start",
+    );
+
+    record("start", startShot);
+
+    // 1. Full list: Picker (Recent) via `s`
+    sendLiteral(tmuxSession, "s");
     const pickerRecent = await settlePane(
         tmuxSession,
         (p) => (p.includes("/ filter") || p.includes("Filter:")) && p.includes("Checkout v2"),
@@ -1369,6 +1389,12 @@ async function captureWidePicker(
     );
 
     try {
+        await waitForPane(
+            tmuxSession,
+            (p) => p.includes("Needs you") && p.includes("Deploy v2.4"),
+            "start-200x60",
+        );
+        sendLiteral(tmuxSession, "s");
         const cap = await settlePane(
             tmuxSession,
             (p) => (p.includes("/ filter") || p.includes("Filter:")) && p.includes("Checkout v2"),
@@ -1393,7 +1419,11 @@ async function captureEmptyAndQuietHome(
     xdgDir: string,
     activeTmux: string[],
     onSpawn: (child: ChildProcess) => void,
-): Promise<{ empty: Map<string, CapturedShot>; quiet: Map<string, CapturedShot> }> {
+): Promise<{
+    empty: Map<string, CapturedShot>;
+    quiet: Map<string, CapturedShot>;
+    startQuiet: Map<string, CapturedShot>;
+}> {
     const port = await findFreePort(LOOPBACK);
     const manifestPath = join(tmpRoot, "empty-manifest.json");
     const child = spawn(
@@ -1434,6 +1464,7 @@ async function captureEmptyAndQuietHome(
     const bin = join(REPO_ROOT, "bin", "pocket-tui.js");
     const emptyShots = new Map<string, CapturedShot>();
     const quietShots = new Map<string, CapturedShot>();
+    const startQuietShots = new Map<string, CapturedShot>();
     const panes = SIZES.map((sz) => {
         const name = `pt-shots-${RUN_ID}-home-${sz.id}`;
 
@@ -1467,9 +1498,18 @@ async function captureEmptyAndQuietHome(
     try {
         await Promise.all(
             panes.map(async ({ sz, name }) => {
-                const cap = await settlePane(
+                await waitForPane(
                     name,
                     (p) => p.includes("No sessions yet") && p.includes("new session"),
+                    `empty-start-${sz.id}`,
+                );
+                sendLiteral(name, "s");
+                const cap = await settlePane(
+                    name,
+                    (p) =>
+                        p.includes("No sessions yet") &&
+                        p.includes("new session") &&
+                        p.includes("Recent / Folders"),
                     `home-empty-${sz.id}`,
                 );
 
@@ -1515,10 +1555,30 @@ async function captureEmptyAndQuietHome(
                     ansi: cap.ansi,
                     plain: cap.plain,
                 });
+
+                // Press Esc on full list to return to the calm start screen (start-quiet).
+                sendKeys(name, "Escape");
+                const startCap = await settlePane(
+                    name,
+                    (p) =>
+                        p.includes("Recent") &&
+                        p.includes("Checkout v2") &&
+                        !p.includes("Recent / Folders"),
+                    `start-quiet-${sz.id}`,
+                );
+
+                startQuietShots.set(sz.id, {
+                    scenario: "start-quiet",
+                    size: sz.id,
+                    cols: sz.cols,
+                    rows: sz.rows,
+                    ansi: startCap.ansi,
+                    plain: startCap.plain,
+                });
             }),
         );
 
-        return { empty: emptyShots, quiet: quietShots };
+        return { empty: emptyShots, quiet: quietShots, startQuiet: startQuietShots };
     } finally {
         for (const { name } of panes) {
             tmuxQuiet("kill-session", "-t", name);
@@ -1672,6 +1732,7 @@ async function main(): Promise<void> {
         byScenario.get("picker-recent")?.set(wideHomeShot.size, wideHomeShot);
         byScenario.set("home-empty", extraHome.empty);
         byScenario.set("home-quiet", extraHome.quiet);
+        byScenario.set("start-quiet", extraHome.startQuiet);
 
         const generatedAt = new Date().toISOString();
         const html = renderGalleryHtml(byScenario, generatedAt);

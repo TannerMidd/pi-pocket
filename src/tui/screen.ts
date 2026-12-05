@@ -11,7 +11,7 @@ import type { FocusTarget } from "./key-router.ts";
 import { effectiveActionHint, type KeyContext, type KeyOverrides } from "./keys.ts";
 import type { Live } from "./live.ts";
 import { OverlayManager } from "./overlays.ts";
-import { Picker } from "./picker.ts";
+import { Picker, type PickerView } from "./picker.ts";
 import type { ResumeCommand } from "./rex.ts";
 import {
     type ClipboardPolicy,
@@ -35,10 +35,10 @@ import {
 import {
     openPickerActionMenuFor,
     openSessionActionMenuFor,
-    pickerFooterState,
     resetScreenForIdentityChange,
     syncPickerState,
     syncSessionViewState,
+    updateScreenFooter,
     wireScreenComponents,
 } from "./screen-wiring.ts";
 import type { SessionController } from "./session-controller.ts";
@@ -278,7 +278,7 @@ export class Screen {
         }
 
         if (session === undefined) {
-            this.#showPicker();
+            this.#showPicker("start");
         } else {
             this.openSession(session);
         }
@@ -319,7 +319,7 @@ export class Screen {
         this.#changed();
     }
 
-    #showPicker(): void {
+    #showPicker(view: PickerView = "list"): void {
         this.#sessions.saveScrollPosition();
         this.#sessions.clearTyping();
 
@@ -334,7 +334,7 @@ export class Screen {
         this.#card.showAll([]);
         this.#cardFor = undefined;
         this.#replacedWaitNotice = undefined;
-        this.#picker.resetSelection();
+        this.#picker.resetSelection(view);
 
         this.#live.open(undefined);
         this.#rex.reportResume(undefined);
@@ -356,7 +356,7 @@ export class Screen {
 
     #focusContext(): Exclude<KeyContext, "global"> {
         if (this.#mode === "picker") {
-            return "picker";
+            return this.#picker.view === "start" ? "start" : "picker";
         }
 
         const focus = this.#currentFocus();
@@ -395,21 +395,7 @@ export class Screen {
     }
 
     #updateFooter(): void {
-        const context = this.#focusContext();
-        const cardRights =
-            context === "waiting" || context === "waiting-ask"
-                ? this.#card.currentRights
-                : undefined;
-
-        const pickerState = context === "picker" ? pickerFooterState(this.#picker) : undefined;
-
-        this.#footer.update(context, this.#live.state, this.#live.client.base, {
-            ...(this.#options.keyOverrides === undefined
-                ? {}
-                : { keyOverrides: this.#options.keyOverrides }),
-            ...(cardRights === undefined ? {} : { cardRights }),
-            ...(pickerState === undefined ? {} : { pickerState }),
-        });
+        updateScreenFooter(this.#footer, this.#refs, this.#focusContext());
     }
 
     #syncSpinner(): void {

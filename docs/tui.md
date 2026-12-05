@@ -50,16 +50,20 @@ You can pass a plain server URL or a one-time invite link (`pocket-tui login htt
 
 ## Screens and overlays
 
-### Session picker (Home screen)
+### Start screen & session picker
 
-- Opens immediately on the home screen (no splash or extra key press), scaling cleanly from 40 to 200+ columns while always giving the session list priority:
-    - **Brand block** (panes of at least 36 rows, or of at least 30 rows when the entire list fits without scrolling): a compact rounded `π` mark and "Pi Pocket" wordmark with one quiet metadata line showing the server host, signed-in name and role, and Pi Pocket version when known. Shorter panes (such as 80×24), and 30 to 35 rows with a list that scrolls, keep the one-line header bar.
+- Launching `pocket-tui` without `--session` opens immediately on a calm, non-scrolling **Start screen**:
+    - **Brand block** (panes of at least 36 rows, or 30 to 35 rows when the list fits without scrolling): a compact rounded `π` mark and "Pi Pocket" wordmark with one quiet metadata line showing the server host, signed-in person, and Pi Pocket version when known. Shorter panes (such as 80×24) keep the one-line header bar.
+    - **Needs you:** up to 4 active sessions waiting on you (approvals/questions first, then failed; newest first inside each). Omitted completely (no heading or filler text) when empty.
+    - **Recent:** the most recently updated other active sessions, filling up to 9 numbered rows in total (fewer on very short panes so the start screen never scrolls). Rows stay calm in place during live updates and only re-sort when the "Needs you" set changes.
+    - **Direct keys:** press `1`–`9` to open any painted row immediately (resolved against the last painted frame so live reorders never open the wrong session), `↑`/`↓`/`j`/`k` + `Enter` to navigate, `s` / `Tab` / `g` for the full session list, `/` to jump directly into full-list filter mode, `n` / `Ctrl+N` for a new session, `m` / `.` for the action menu, `?` / `F1` for help, and `q` / `Ctrl+C` / `Ctrl+D` to quit.
+- Pressing `s` (or `Ctrl+O` / `/resume` from inside a session) opens the **full session picker**:
     - **Summary line:** one-line live tally of active sessions that need attention (`waiting`, `failed`, `limited`, `working`, `done`) in the status palette, or a calm `All quiet` line when nothing needs attention.
     - **Session list:** aligned columns with live state indicators (`!` waits on you, `●` working, `◐` provider limit wait, `✗` failed, `◆` finished/unseen, `◌` archived, `·` idle), grouped by **Recent** (`Today`, `Yesterday`, `This week`, `This month`, `Earlier`) or **Folders** (`g` or `Tab` toggles).
-    - **Preview pane** (wide panes of 110+ columns): a quiet right-hand panel that follows the selected session immediately using only the session list already in memory (title, state, folder, worktree branch, model, age, subagents, running tasks, people here, and any pending approval/question or failure text; unknown fields are omitted).
-    - **Empty & no-match states:** a centered block with quick-start keys (`n` / `Ctrl+N`, `/`, `?`) when there are no sessions, or a clear no-match message with `Esc` to clear the filter.
-- Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; search also matches archived sessions).
-- Press `m` (or `.`) to open the **action menu** with phone-friendly single-key shortcuts (`n` new session even when the list is empty, `r` rename, `x` archive/unarchive with confirmation, `a` toggle archived, `g` toggle grouping, `/` filter, `?` help, `q` quit). Desktop shortcuts (`Ctrl+N`, `Ctrl+R`/`F2`, `Ctrl+X`, `Ctrl+A`, `Tab`) also work directly.
+    - **Preview pane** (wide panes of 110+ columns, on both start screen and full list): a quiet right-hand panel that follows the selected session immediately using only the session list already in memory (title, state, tail-shortened `~` folder & worktree paths, branch, model, age, queued count, subagents, running tasks, people here, and any pending approval/question or failure text; unknown fields are omitted).
+    - **Empty & no-match states:** a centered block with quick-start keys (`n` / `Ctrl+N`, `?`) when there are no sessions, or a clear no-match message with `Esc` to clear the filter.
+- Press `/` to enter **filter mode** and fuzzy-filter across session number, title, and folder (`Esc` clears and exits filter mode; pressing `Esc` again with an empty filter returns to the start screen; search also matches archived sessions).
+- Press `m` (or `.`) to open the **action menu** with phone-friendly single-key shortcuts (`n` new session even when the list is empty, `r` rename, `x` archive/unarchive with confirmation, `a` toggle archived, `g` toggle grouping, `/` filter, `?` help, `q` quit). Desktop shortcuts (`Ctrl+N`, `Ctrl+R`/`F2`, `Ctrl+X`, `Ctrl+A`, `Ctrl+D`, `Tab`) also work directly.
 - Switching between sessions remembers your scroll position for each session during the run.
 
 ### New session overlay (`Ctrl+N`)
@@ -152,7 +156,21 @@ Every essential workflow works without `Ctrl`, `Alt`, or `Fn` keys (useful on iP
 | `m` or `.`             | Open phone-friendly session action menu                              |
 | `Tab`, `Esc`, `i`, `q` | Return focus to the composer                                         |
 
-### Session picker
+### Start screen
+
+| Key                       | Action                                        |
+| ------------------------- | --------------------------------------------- |
+| `1`–`9`                   | Open numbered session immediately             |
+| `↑`/`↓` or `k`/`j`        | Move selection                                |
+| `Enter`                   | Open highlighted session                      |
+| `s` / `Tab` / `g`         | Open the full session list                    |
+| `/`                       | Open the full session list with filter active |
+| `n` / `Ctrl+N`            | Start a new session                           |
+| `m` or `.`                | Open action menu                              |
+| `?` / `F1`                | Show keyboard shortcuts                       |
+| `q` / `Ctrl+C` / `Ctrl+D` | Quit `pocket-tui`                             |
+
+### Session picker (full list)
 
 | Key                             | Action                                                  |
 | ------------------------------- | ------------------------------------------------------- |
@@ -165,7 +183,9 @@ Every essential workflow works without `Ctrl`, `Alt`, or `Fn` keys (useful on iP
 | `r` / `Ctrl+R` (`F2`)           | Rename selected session                                 |
 | `x` / `Ctrl+X`                  | Archive or restore selected session (with confirmation) |
 | `a` / `Ctrl+A`                  | Show or hide archived sessions                          |
-| `Esc` / `q`                     | Exit filter, or return to the open session              |
+| `Esc`                           | Clear filter, or return to the start screen             |
+| `q`                             | Return to the open session (or start screen)            |
+| `Ctrl+D`                        | Quit when filter is empty                               |
 
 ### Waiting card (approvals & `ask`)
 

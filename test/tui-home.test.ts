@@ -134,6 +134,8 @@ test("home brand block follows tall-pane & full-list-height rule at 120x40, 44x3
             server: { home: "/home/owner", pocketVersion: "0.32.0", now: wide.clock.now() },
         });
         wide.emitSessions(makeSessions(wide.clock.now()));
+        await wide.flush();
+        wide.feed("s");
         const frame = await wide.flush();
 
         assert.match(frame.text, /╭───╮/, "120x40 with short list must show brand mark");
@@ -187,6 +189,8 @@ test("home brand block follows tall-pane & full-list-height rule at 120x40, 44x3
             server: { home: "/home/owner", pocketVersion: "0.32.0", now: phone.clock.now() },
         });
         phone.emitSessions(makeSessions(phone.clock.now()));
+        await phone.flush();
+        phone.feed("s");
         const phoneShort = await phone.flush();
 
         assert.match(phoneShort.text, /╭───╮/, "44x30 with short list must show brand block");
@@ -248,6 +252,7 @@ test("home summary line counts match active list, update on state change, and fi
     try {
         h.start(undefined);
         h.emitHello({ server: { home: "/home/owner", now: h.clock.now() } });
+        h.feed("s");
         const now = h.clock.now();
         const sessions = makeSessions(now);
 
@@ -418,11 +423,17 @@ test("empty state and filter no-match state render centered instructions and rec
         h.start(undefined);
         h.emitHello({ server: { home: "/home/owner", now: h.clock.now() } });
         h.emitSessions([]);
+        await h.flush();
+        h.feed("s");
         const empty = await h.flush();
 
         assert.match(empty.text, /No sessions yet/);
         assert.match(empty.text, /n \/ Ctrl\+N/);
-        assert.match(empty.text, /\/\s+filter/);
+        assert.doesNotMatch(
+            empty.plainLines.slice(4, -1).join("\n"),
+            /\/\s+filter/,
+            "empty state must not advertise / filter when there is nothing to filter",
+        );
         assert.match(empty.text, /\?\s+help/);
         assertAllLinesFit(empty.rawLines, 80, "80x24 empty");
 
@@ -470,7 +481,8 @@ test("no line overflows pane width at 40, 44, 60, 80, 110, 120, and 200 columns"
                 server: { home: "/home/owner", pocketVersion: "0.32.0", now: h.clock.now() },
             });
 
-            // 1. Empty state
+            // 1. Empty state on full list
+            h.feed("s");
             h.emitSessions([]);
             const emptyFrame = await h.flush();
 
@@ -688,6 +700,8 @@ test("polish 1-6: no duplicate separators, identity dedup, 200-col cap, full-hei
             server: { home: "/home/owner", pocketVersion: "0.32.0", now: wide.clock.now() },
         });
         wide.emitSessions(makeSessions(wide.clock.now()));
+        await wide.flush();
+        wide.feed("s");
         const frame200 = await wide.flush();
 
         assert.match(
@@ -768,6 +782,8 @@ test("polish 1-6: no duplicate separators, identity dedup, 200-col cap, full-hei
             server: { home: "/home/owner", pocketVersion: "0.32.0", now: phone.clock.now() },
         });
         phone.emitSessions([]);
+        await phone.flush();
+        phone.feed("s");
         const empty44 = await phone.flush();
         const emptyFooter = empty44.plainLines.at(-1) ?? "";
 

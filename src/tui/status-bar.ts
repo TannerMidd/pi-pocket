@@ -204,6 +204,11 @@ export class StatusStrip implements Component {
 
 export type PickerFooterState = "populated" | "empty" | "no-match";
 
+export interface StartFooterInfo {
+    totalActive: number;
+    shownCount: number;
+}
+
 /** Build the compact context-aware key footer for `width` columns (pure, unit-testable). */
 export function formatFooter(
     context: Exclude<KeyContext, "global">,
@@ -216,6 +221,7 @@ export function formatFooter(
         keyOverrides?: KeyOverrides;
         cardRights?: { canAllow: boolean; canDecline: boolean };
         pickerState?: PickerFooterState;
+        startInfo?: StartFooterInfo;
     },
 ): string {
     const t = options.activeTheme ?? theme;
@@ -223,7 +229,8 @@ export function formatFooter(
     const webLink =
         cleanWebUrl === "" ? "" : t.muted(`web: ${safeHyperlink(cleanWebUrl, cleanWebUrl)}`);
     const showLink = webLink !== "" && options.width >= visibleWidth(webLink) + 46;
-    const leftPad = context === "picker" ? "  " : " ";
+    const isHome = context === "picker" || context === "start";
+    const leftPad = isHome ? "  " : " ";
     const margin = leftPad.length + 1;
     const hintBudget = Math.max(
         10,
@@ -231,6 +238,53 @@ export function formatFooter(
     );
     const conn = options.connectionState ?? "open";
     const sep = t.faint(" · ");
+
+    if (context === "start") {
+        const total = options.startInfo?.totalActive ?? 0;
+        const shown = options.startInfo?.shownCount ?? 0;
+
+        if (total === 0 || shown === 0) {
+            const segments = [
+                `${t.bold("n / Ctrl+N")} new`,
+                `${t.bold("m")} menu`,
+                `${t.bold("?")} help`,
+            ];
+
+            return `${leftPad}${fitSegments(segments, sep, hintBudget)}`;
+        }
+
+        const range = shown <= 1 ? "1" : `1-${Math.min(9, shown)}`;
+        const fullSegments = [
+            `${t.bold(range)} open`,
+            `${t.bold("s")} all sessions (${total})`,
+            `${t.bold("n")} new`,
+            `${t.bold("?")} help`,
+        ];
+
+        if (visibleWidth(fullSegments.join(sep)) <= hintBudget) {
+            return `${leftPad}${fullSegments.join(sep)}`;
+        }
+
+        const compactSegments = [
+            `${t.bold(range)} open`,
+            `${t.bold("s")} all (${total})`,
+            `${t.bold("n")} new`,
+            `${t.bold("?")} help`,
+        ];
+
+        if (visibleWidth(compactSegments.join(sep)) <= hintBudget) {
+            return `${leftPad}${compactSegments.join(sep)}`;
+        }
+
+        const tightSegments = [
+            t.bold(range),
+            `${t.bold("s")} all (${total})`,
+            `${t.bold("n")} new`,
+            `${t.bold("?")} help`,
+        ];
+
+        return `${leftPad}${fitSegments(tightSegments, sep, hintBudget)}`;
+    }
 
     if (
         context === "picker" &&
@@ -255,7 +309,7 @@ export function formatFooter(
         return `${leftPad}${hints}`;
     }
 
-    if (context !== "picker" && conn !== "open") {
+    if (!isHome && conn !== "open") {
         const sessionsKey = effectiveActionHint("sessions", options.keyOverrides) ?? "Ctrl+O";
         const hints = fitSegments(
             [
@@ -300,12 +354,13 @@ export class StatusBar implements Component {
             keyOverrides?: KeyOverrides;
             cardRights?: { canAllow: boolean; canDecline: boolean };
             pickerState?: PickerFooterState;
+            startInfo?: StartFooterInfo;
         } = {},
     ): void {
         const connectionState = state.signIn ? "signIn" : state.connection;
         const busy = connectionState === "open" && state.view?.live.busy === true;
         const webUrl =
-            context !== "picker" && state.session !== undefined
+            context !== "picker" && context !== "start" && state.session !== undefined
                 ? sessionLink(base, state.session)
                 : undefined;
 
@@ -320,6 +375,7 @@ export class StatusBar implements Component {
                     : { keyOverrides: options.keyOverrides }),
                 ...(options.cardRights === undefined ? {} : { cardRights: options.cardRights }),
                 ...(options.pickerState === undefined ? {} : { pickerState: options.pickerState }),
+                ...(options.startInfo === undefined ? {} : { startInfo: options.startInfo }),
             });
     }
 

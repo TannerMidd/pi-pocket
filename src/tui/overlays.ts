@@ -192,6 +192,7 @@ export class OverlayManager {
 
 const CONTEXT_LABELS: Record<KeyContext, string> = {
     global: "Global",
+    start: "Start screen",
     session: "Session (composer)",
     transcript: "Transcript selection",
     waiting: "Tool approvals",
@@ -262,6 +263,7 @@ export class HelpOverlay implements Component, Focusable {
             "transcript",
             "waiting",
             "waiting-ask",
+            "start",
             "picker",
             "global",
         ];

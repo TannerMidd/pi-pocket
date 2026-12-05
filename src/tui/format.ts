@@ -78,6 +78,50 @@ export function shortFolder(path: string, maxWidth: number, home = homedir()): s
     return truncate(last, maxWidth);
 }
 
+/**
+ * Shorten a folder or worktree path from the start/middle so the last path segments stay visible
+ * (e.g. `…/Development/pi-pocket` or `~/…/Development/pi-pocket`), using `~` for `home` when known.
+ */
+export function shortenPathTail(path: string, maxWidth: number, home = homedir()): string {
+    const shown = tilde(path, home);
+
+    if (visibleWidth(shown) <= maxWidth) {
+        return shown;
+    }
+
+    if (maxWidth <= 3) {
+        return truncate(shown, maxWidth);
+    }
+
+    const isHome = shown.startsWith("~/");
+    const rest = isHome ? shown.slice(2) : shown.startsWith("/") ? shown.slice(1) : shown;
+    const parts = rest.split("/").filter(Boolean);
+
+    if (parts.length <= 1) {
+        return truncate(shown, maxWidth);
+    }
+
+    if (isHome) {
+        for (let keep = parts.length - 1; keep >= 1; keep--) {
+            const withHome = `~/…/${parts.slice(-keep).join("/")}`;
+
+            if (visibleWidth(withHome) <= maxWidth) {
+                return withHome;
+            }
+        }
+    }
+
+    for (let keep = parts.length - 1; keep >= 1; keep--) {
+        const compact = `…/${parts.slice(-keep).join("/")}`;
+
+        if (visibleWidth(compact) <= maxWidth) {
+            return compact;
+        }
+    }
+
+    return truncate(parts.at(-1)!, maxWidth);
+}
+
 /** Shorten a model display name or id for tight header chips and narrow screens. */
 export function shortModelName(name: string): string {
     return name

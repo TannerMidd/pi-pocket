@@ -1,14 +1,19 @@
 /**
  * Event wiring, action menu launchers, and session-view synchronization helpers extracted from `screen.ts`.
  */
-import { buildPickerActionMenuItems, buildSessionActionMenuItems } from "./action-menus.ts";
+import {
+    buildPickerActionMenuItems,
+    buildSessionActionMenuItems,
+    buildStartActionMenuItems,
+} from "./action-menus.ts";
+import type { KeyContext } from "./keys.ts";
 import type { LiveState } from "./live.ts";
 import type { Picker } from "./picker.ts";
 import { sanitizeLine } from "./sanitize.ts";
 import type { ScreenRefs } from "./screen-helpers.ts";
 import { userHistoryMessages } from "./session-controller.ts";
 import { transcriptParts } from "./state.ts";
-import type { PickerFooterState } from "./status-bar.ts";
+import type { PickerFooterState, StartFooterInfo, StatusBar } from "./status-bar.ts";
 import type { PagingScrollView, RowBounds, ScrollAnchor } from "./transcript.ts";
 
 export interface ScreenWiringCallbacks {
@@ -73,8 +78,12 @@ export function wireScreenComponents(refs: ScreenRefs, cb: ScreenWiringCallbacks
 
         if (prev !== undefined) {
             refs.openSession(prev);
+        } else {
+            picker.openStart();
         }
     };
+
+    picker.onQuit = () => refs.quit();
 
     picker.onNew = () => launchers.openNewSession();
     picker.onRename = (session) => launchers.openRenameSession(session);
@@ -288,13 +297,40 @@ export function syncSessionViewState(
     return { cardFor, replacedWaitNotice };
 }
 
-/** Determine which picker footer hint set applies (`populated`, `empty`, or `no-match`). */
-export function pickerFooterState(picker: Picker): PickerFooterState {
-    if (!picker.loaded || picker.shown().length > 0) {
-        return "populated";
+/** Refresh the bottom footer bar for the current focus context and active home view. */
+export function updateScreenFooter(
+    footer: StatusBar,
+    refs: ScreenRefs,
+    context: Exclude<KeyContext, "global">,
+): void {
+    const cardRights =
+        context === "waiting" || context === "waiting-ask" ? refs.card.currentRights : undefined;
+    const homeFooter =
+        context === "picker" || context === "start" ? pickerFooterOptions(refs.picker) : undefined;
+
+    footer.update(context, refs.live.state, refs.live.client.base, {
+        ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+        ...(cardRights === undefined ? {} : { cardRights }),
+        ...homeFooter,
+    });
+}
+
+/** Determine footer state & start-screen counts for the active home view. */
+export function pickerFooterOptions(picker: Picker): {
+    pickerState?: PickerFooterState;
+    startInfo?: StartFooterInfo;
+} {
+    if (picker.view === "start") {
+        return {
+            startInfo: picker.loaded ? picker.startCounts() : { totalActive: 0, shownCount: 0 },
+        };
     }
 
-    return picker.filter.trim() !== "" ? "no-match" : "empty";
+    if (!picker.loaded || picker.shown().length > 0) {
+        return { pickerState: "populated" };
+    }
+
+    return { pickerState: picker.filter.trim() !== "" ? "no-match" : "empty" };
 }
 
 /** Push current live-state metadata into the home screen picker (no network requests). */
@@ -357,6 +393,25 @@ export function ensureRowBoundsVisible(
 }
 
 export function openPickerActionMenuFor(refs: ScreenRefs): void {
+    if (refs.picker.view === "start") {
+        refs.launchers.openActionMenu(
+            "Start actions",
+            buildStartActionMenuItems({
+                current: refs.picker.selectedSession(),
+                totalActive: refs.picker.startCounts().totalActive,
+                ...(refs.keyOverrides === undefined ? {} : { keyOverrides: refs.keyOverrides }),
+                onNew: () => refs.launchers.openNewSession(),
+                onOpen: (id) => refs.openSession(id),
+                onAllSessions: () => refs.picker.openList(false),
+                onStartFilter: () => refs.picker.openList(true),
+                onHelp: () => refs.launchers.openHelp(),
+                onQuit: () => refs.quit(),
+            }),
+        );
+
+        return;
+    }
+
     refs.launchers.openActionMenu(
         "Session actions",
         buildPickerActionMenuItems({

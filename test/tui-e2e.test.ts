@@ -353,7 +353,8 @@ test("finding 8: Folders view opens, renames, and archives the exact highlighted
         ]);
         await h.flush();
 
-        // Switch to Folders grouping (Tab) and move Down once to highlight #30 ("Alpha Two").
+        // Open full session list (`s`), switch to Folders grouping (`Tab`), and move Down once to highlight #30 ("Alpha Two").
+        h.feed("s");
         h.feed("\t");
         h.feed("\x1b[B");
         const highlighted = await h.flush();
@@ -1020,10 +1021,25 @@ test("finding 19: opening picker unsubscribes session, updates Rex resume/idle, 
             "session finishing while user is in picker must show unread done badge",
         );
 
-        // Pressing Esc in empty picker returns to previous session 1!
+        // Pressing Esc in empty full picker returns to the start screen; `s` reopens full list; `q` returns to previous session 1.
         h.feed("\x1b");
+        const backToStart = await h.flush();
+
+        assert.equal(
+            h.live.state.session,
+            undefined,
+            "Esc from full picker returns to start screen",
+        );
+        assert.match(backToStart.text, /Recent/, "start screen shows Recent section");
+        h.feed("s");
         await h.flush();
-        assert.equal(h.live.state.session, 1, "Esc from picker should return to previous session");
+        h.feed("q");
+        await h.flush();
+        assert.equal(
+            h.live.state.session,
+            1,
+            "q from full picker should return to previous session",
+        );
 
         // Opening a missing session must NOT leave the previous session's status/title behind!
         h.emitView(makeViewEvent(1, { title: "Active Work", busy: true }));
@@ -1604,7 +1620,9 @@ test("finding 27: phone-friendly printable picker menu, filter mode, modifier-fr
         assert.match(footerLine, /m menu/, `40-col picker footer must show m menu: ${footerLine}`);
         assert.match(footerLine, /\? help/, `40-col picker footer must show ? help: ${footerLine}`);
 
-        // In empty picker, pressing `m` opens action menu with `n New session` without Ctrl/Alt!
+        // Open full picker (`s`) and verify pressing `m` opens Session actions with `n New session` without Ctrl/Alt!
+        h.feed("s");
+        await h.flush();
         h.feed("m");
         const menuFrame = await h.flush();
 

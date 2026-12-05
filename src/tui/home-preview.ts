@@ -3,7 +3,7 @@
  * to 72 cols at `>= 110` cols, and renders grouped session metadata using ONLY in-memory `SessionSummary` fields.
  */
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { ago, formatDuration, shortModelName, tilde, truncate } from "./format.ts";
+import { ago, formatDuration, shortenPathTail, shortModelName, truncate } from "./format.ts";
 import type { ModelSummary, SessionSummary } from "./live.ts";
 import { sessionVisualState, styledSessionIcon } from "./picker-model.ts";
 import { sanitizeLine } from "./sanitize.ts";
@@ -215,9 +215,10 @@ export function renderSessionPreview(
 
     // Group 2: Workspace context (folder, branch/worktree, model).
     const contextGroup: string[] = [];
+    const valueWidth = Math.max(8, inner - LABEL_COL);
 
     if (session.cwd.trim() !== "") {
-        const folder = tilde(sanitizeLine(session.cwd), options.serverHome);
+        const folder = shortenPathTail(sanitizeLine(session.cwd), valueWidth, options.serverHome);
 
         pushMetaRow(contextGroup, "Folder", folder, inner, t, (v) => t.muted(v));
     }
@@ -236,13 +237,18 @@ export function renderSessionPreview(
         const cwd = sanitizeLine(session.cwd).trim();
 
         if (source !== "" && source !== cwd) {
-            const shownSource = tilde(source, options.serverHome);
+            const prefix = "from ";
+            const shownSource = shortenPathTail(
+                source,
+                Math.max(8, valueWidth - prefix.length),
+                options.serverHome,
+            );
 
-            pushMetaRow(contextGroup, "Worktree", `from ${shownSource}`, inner, t, (v) =>
+            pushMetaRow(contextGroup, "Worktree", `${prefix}${shownSource}`, inner, t, (v) =>
                 t.muted(v),
             );
         } else if (wtPath !== "" && wtPath !== cwd) {
-            const shownPath = tilde(wtPath, options.serverHome);
+            const shownPath = shortenPathTail(wtPath, valueWidth, options.serverHome);
 
             pushMetaRow(contextGroup, "Worktree", shownPath, inner, t, (v) => t.muted(v));
         }

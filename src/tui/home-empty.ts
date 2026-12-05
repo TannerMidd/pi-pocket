@@ -157,7 +157,6 @@ export function renderEmptyState(options: {
         content.push("");
         const keys: { key: string; label: string; accent?: boolean }[] = [
             { key: "n / Ctrl+N", label: "new session", accent: true },
-            { key: "/", label: "filter" },
             { key: "?", label: "help" },
         ];
 
