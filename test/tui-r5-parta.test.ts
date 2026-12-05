@@ -230,7 +230,7 @@ test("finding 48: Enter during attachment upload preserves exact draft/cursor an
         h.feed("\r");
         await h.flush();
         h.feed("\r");
-        await h.flush();
+        await h.untilCalled("uploadFile");
 
         h.type("Keep this exact draft");
 
@@ -299,13 +299,7 @@ test("finding 48: Enter during attachment upload preserves exact draft/cursor an
         assert.equal(h.quitCount, 0);
 
         // Wait until async local file read reaches uploadFile so deferred2 is attached.
-        for (
-            let i = 0;
-            i < 20 && h.client.calls.filter((c) => c.method === "uploadFile").length < 2;
-            i++
-        ) {
-            await h.flush();
-        }
+        await h.untilCalled("uploadFile", 2);
 
         // Cancel pending upload via Ctrl+K, then reject the aborted upload and send draft once.
         h.feed("\x0b");

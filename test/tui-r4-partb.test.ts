@@ -321,9 +321,7 @@ test("finding 5 (Part B): queue edit preserves existing non-empty draft/attachme
         await h.flush();
         h.feed("\r");
 
-        for (let i = 0; i < 40 && !h.client.calls.some((c) => c.method === "uploadFile"); i++) {
-            await new Promise((r) => setTimeout(r, 5));
-        }
+        await h.untilCalled("uploadFile");
 
         await h.flush();
         h.type("existing unfinished draft");
@@ -389,13 +387,7 @@ test("finding 5 (Part B): queue edit preserves existing non-empty draft/attachme
         await h.flush();
         h.feed("\r"); // start upload
 
-        for (
-            let i = 0;
-            i < 40 && h.client.calls.filter((c) => c.method === "uploadFile").length < 2;
-            i++
-        ) {
-            await new Promise((r) => setTimeout(r, 5));
-        }
+        await h.untilCalled("uploadFile", 2);
 
         h.screen.openSession(2);
         h.emitView(makeViewEvent(2, { title: "Session 2" }));
@@ -460,9 +452,7 @@ test("finding 6 (Part B): bare !! or ! with an attached chip never falls through
         await h.flush();
         h.feed("\r");
 
-        for (let i = 0; i < 40 && !h.client.calls.some((c) => c.method === "uploadFile"); i++) {
-            await new Promise((r) => setTimeout(r, 5));
-        }
+        await h.untilCalled("uploadFile");
 
         await h.flush();
 

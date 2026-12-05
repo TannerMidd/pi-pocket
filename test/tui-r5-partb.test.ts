@@ -485,13 +485,7 @@ test("finding 21 & 27: 44-col idle footer pins /menu, AttachOverlay wraps basena
         h.feed("\r");
         await h.flush();
 
-        for (
-            let i = 0;
-            i < 20 && h.client.calls.filter((c) => c.method === "uploadFile").length < 1;
-            i++
-        ) {
-            await h.flush();
-        }
+        await h.untilCalled("uploadFile", 1);
 
         h.type("/cancel-upload");
         h.feed("\r");

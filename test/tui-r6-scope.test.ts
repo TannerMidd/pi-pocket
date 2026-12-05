@@ -752,9 +752,7 @@ test("Part A · draft owner (finding 65 & 68): pending upload follows its draft 
         await h.flush();
         h.feed("\r"); // start upload on original draft D1
 
-        for (let i = 0; i < 40 && !h.client.calls.some((c) => c.method === "uploadFile"); i++) {
-            await new Promise((r) => setTimeout(r, 5));
-        }
+        await h.untilCalled("uploadFile");
 
         await h.flush();
         h.type("original draft text");
@@ -835,13 +833,7 @@ test("Part A · draft owner (finding 65 & 68): pending upload follows its draft 
         await h.flush();
         h.feed("\r");
 
-        for (
-            let i = 0;
-            i < 40 && h.client.calls.filter((c) => c.method === "uploadFile").length < 2;
-            i++
-        ) {
-            await new Promise((r) => setTimeout(r, 5));
-        }
+        await h.untilCalled("uploadFile", 2);
 
         await h.flush();
         h.type("draft with failing upload");

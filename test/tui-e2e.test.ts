@@ -1113,8 +1113,9 @@ test("finding 21: attachments resolve against local launch folder, preview path,
             `must preview resolved local path ${localFile} before upload`,
         );
 
-        // Confirm upload with Enter.
+        // Confirm upload with Enter, and wait until the file is read and the upload has started.
         h.feed("\r");
+        await h.untilCalled("uploadFile");
         const uploading = await h.flush();
 
         assert.match(uploading.text, /report\.txt/, "pending upload chip should show");

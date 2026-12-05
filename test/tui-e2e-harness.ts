@@ -297,6 +297,10 @@ export class FakePocketClient implements PocketTransport {
         const d = createDeferred<T>();
         const queue = this.#deferredQueues.get(method) ?? [];
 
+        // A test can reject it before the client has taken it: that is the test's assertion to report, not an
+        // unhandled rejection.
+        d.promise.catch(() => {});
+
         queue.push(d as Deferred);
         this.#deferredQueues.set(method, queue);
 
@@ -750,6 +754,12 @@ export interface ScreenHarness {
     feed(data: string): void;
     type(text: string): void;
     flush(): Promise<RenderedFrame>;
+    /**
+     * Wait, in real time, until the fake client has `count` calls of `method`. Work that reads a real file first
+     * (an attachment) reaches the client after a number of turns that differs by machine: a fixed number of
+     * flushes is too few on a slow one.
+     */
+    untilCalled(method: string, count?: number, timeoutMs?: number): Promise<void>;
     frame(): RenderedFrame;
     stop(): void;
 }
@@ -827,6 +837,22 @@ export function createScreenHarness(options: ScreenHarnessOptions = {}): ScreenH
             for (const ch of text) {
                 terminal.feed(ch);
             }
+        },
+        async untilCalled(method: string, count = 1, timeoutMs = 5000): Promise<void> {
+            const deadline = Date.now() + timeoutMs;
+            const seen = (): number => client.calls.filter((c) => c.method === method).length;
+
+            while (seen() < count) {
+                if (Date.now() > deadline) {
+                    throw new Error(
+                        `Timed out waiting for ${count} call(s) of ${method}; saw ${seen()}`,
+                    );
+                }
+
+                await new Promise<void>((r) => setTimeout(r, 5));
+            }
+
+            await harness.flush();
         },
         async flush(): Promise<RenderedFrame> {
             await new Promise<void>((r) => setImmediate(r));
