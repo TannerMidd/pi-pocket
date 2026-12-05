@@ -104,7 +104,8 @@ type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
     | { archived: boolean; repeating: number }
     | { take: boolean }
-    | { sent: { busy: boolean; queued: number } };
+    | { sent: { busy: boolean; queued: number } }
+    | { compaction: { status: "started" | "running"; taskId: number } };
 type CallRecord = { conversationId?: number; by?: string; at: number; result?: CallOutcome };
 
 /** The record of call `token` in `calls`, made when there is none, the oldest pruned to make room. */

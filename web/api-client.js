@@ -27,7 +27,10 @@ export function isNetworkError(error) {
     return /^(Failed to fetch|Load failed|NetworkError)/i.test(error?.message ?? "");
 }
 
-/** Call the server's API: a GET without `body`, a POST with one, or `options.method`; `options.signal` stops it. */
+/**
+ * Call the server's API: a GET without `body`, a POST with one, or `options.method`; `options.signal` stops it, and
+ * `options.keepalive` lets it finish after the page goes.
+ */
 export async function api(path, body, options = {}) {
     if (changingAccount) {
         throw new ApiError(401, "The account changed. Reload Pi Pocket.");
@@ -37,6 +40,7 @@ export async function api(path, body, options = {}) {
         method: body === undefined && !options.method ? "GET" : (options.method ?? "POST"),
         headers: { "X-Pocket": "1" },
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.keepalive ? { keepalive: true } : {}),
     };
 
     if (body !== undefined) {

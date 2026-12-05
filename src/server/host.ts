@@ -3,6 +3,7 @@ import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type {
+    CompactionResult,
     ConversationId,
     DocumentReader,
     Extension,
@@ -226,6 +227,23 @@ export interface SessionsApi {
         },
         key: string,
     ): Promise<{ session: ConversationId }>;
+}
+
+/**
+ * A session's compaction that an extension asks for (`extension-compaction.ts`), as the person Pi works for there, with
+ * the checks of a person's compaction. One runs at a time, and a call repeated with its key acts once.
+ */
+export interface CompactionApi {
+    /**
+     * Start compacting the context of `source`, with `instructions` for its summary, or find the one that runs.
+     *
+     * @experimental @since 0.33.0
+     */
+    start(
+        source: ConversationId,
+        request: { instructions?: string },
+        key: string,
+    ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
 
 /** What `host.inbox.deliver` delivers. */
@@ -769,6 +787,13 @@ export interface PocketHost {
      * @experimental In 0.28: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     readonly sessions: SessionsApi;
+    /**
+     * Compaction of a session's context that an extension asks for (`extension-compaction.ts`): as the person Pi works
+     * for in the source, with the checks of a person's compaction, one at a time, and once for a key.
+     *
+     * @experimental @since 0.33.0 (docs/extensions/policies/api-stability.md).
+     */
+    readonly compaction: CompactionApi;
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
@@ -1136,4 +1161,6 @@ export type ExtensionModule = {
     ) => Extension | readonly Extension[] | void | Promise<Extension | readonly Extension[] | void>;
     /** The version of the extension API the module needs, when it says: a newer one than the app's is not loaded. */
     pocketApi?: unknown;
+    /** True: the module's extensions also go to PiP's conversation (`pip.ts`). Anything but a boolean is refused. */
+    pip?: unknown;
 };

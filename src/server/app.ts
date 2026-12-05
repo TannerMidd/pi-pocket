@@ -63,6 +63,7 @@ import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
 import { Commands } from "./commands.ts";
+import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
@@ -167,6 +168,7 @@ import {
 import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
+import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
@@ -429,10 +431,13 @@ export class PocketApp {
     models!: ModelRuntime;
     settings!: SettingsManager;
     loader!: ExtensionLoader;
+    /** Whether a change of the modules that send their extensions to PiP tunes each PiP now: once the harness opened. */
+    #pipTuned = false;
     readonly commands = new Commands(this);
     readonly extensionCommands = new ExtensionCommands(this);
     readonly linkedSessions = new LinkedSessions(this);
     readonly extensionSessions = new ExtensionSessions(this);
+    readonly extensionCompaction = new ExtensionCompaction(this);
     readonly collab = new Collab(this);
     readonly alerts = new Alerts(this);
     /** Surface actions recorded but not yet delivered to their session (`surfaces/pending.ts`). */
@@ -480,6 +485,8 @@ export class PocketApp {
     readonly memory = new Memory(this);
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
+    /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
+    readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
     readonly sessionCleanup = new SessionCleanup(this);
@@ -1098,8 +1105,22 @@ export class PocketApp {
             host,
             { builtIn: join(APP_ROOT, "src", "server", "extensions"), dropIn },
             (file) => this.config.extensionChoice(file),
-            // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
-            { webs: this.webs, notify: (level, message) => this.ownerNotice(level, message) },
+            {
+                webs: this.webs,
+                // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
+                notify: (level, message) => this.ownerNotice(level, message),
+                // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
+                // harness opens, the start's own tune does it.
+                pipChanged: () => {
+                    if (this.#pipTuned) {
+                        void this.pip
+                            .tuneAll((line) => this.#log(line))
+                            .catch((error: unknown) =>
+                                this.#log(`PiP's extensions not updated: ${describe(error)}`),
+                            );
+                    }
+                },
+            },
         );
         await this.themes.load().catch((error: unknown) => {
             this.#log(`Themes could not be read: ${describe(error)}`);
@@ -1219,6 +1240,7 @@ export class PocketApp {
 
         // Core's secrets are hidden before any work goes on, with the settings the modules that loaded declare.
         this.secrets.sync();
+        this.#pipTuned = true;
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
@@ -2184,6 +2206,7 @@ export class PocketApp {
 
         client.send("hello", this.#helloFor(client, hello));
         this.#sendSessions(client, this.sessions(client.user));
+        this.seen.attached(client);
         this.#sendPip(client);
         this.#sendUsage(client);
 
@@ -4157,6 +4180,7 @@ export class PocketApp {
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
+        this.seen.forget(userId);
 
         // Their open tabs end now; reconnecting fails, so they land on the sign-in screen.
         for (const client of [...this.#clients]) {

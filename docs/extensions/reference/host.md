@@ -579,6 +579,39 @@ Makes a top-level session and, when `message` is given, sends that text as its f
 - A source past its spend limit, a person invited to one session, and a PiP source are refused, and nothing is made.
 - A blank `message` is refused, and nothing is made. A `message` is also refused when the session gets no model: no `model` and no default model.
 
+## Compaction
+
+### `compaction`
+
+```ts
+readonly compaction: Compaction;
+```
+
+Since 0.33.0 · Experimental
+
+Lets an extension compact a session's context, as a person does with Compact. [Compacting a session's context](../compaction.md) tells you who it acts for, what it checks, and how to know the result.
+
+The call acts as the person that Pi works for in `source`, and the checks of that person's own compaction apply. Give it a `key` that stays the same when the call runs again. A second call with the same `key` returns what the first call returned, and starts nothing. Check that `host.compaction` is there on an older server.
+
+#### `compaction.start`
+
+```ts
+start(
+    source: ConversationId,
+    request: { instructions?: string },
+    key: string,
+): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
+```
+
+Since 0.33.0 · Experimental
+
+Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep.
+
+- `status` is `"started"` when this call started the compaction. It is `"running"` when a compaction runs in `source` already: then `taskId` is that compaction's task, and nothing new starts.
+- The compaction is the one Compact starts: the same task, the same "Compacting…" line in the session's tabs, and the same notice when it ends. PiP writes its own summary.
+- A source where Pi works for nobody, or whose person cannot see it, is refused. So is a person who is not the driver while take turns is on, a PiP that is off, and a source past its spend limit.
+- A blank or missing `key`, and `instructions` that are not text, are refused.
+
 ## Outside data
 
 ### `inbox`
