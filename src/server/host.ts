@@ -174,6 +174,11 @@ export interface LinkedSessionsApi {
         path: string,
     ): Promise<{ address: string; title?: string; at: number } | undefined>;
     /**
+     * Store the step `source` says it is at: one line (cut to 80 characters), and `eta`, the minutes left when it knows
+     * them (0 to 1440). The session list carries it as `step` (`at`, and `eta` as a time). No message goes. Since 0.33.0.
+     */
+    step?(source: ConversationId, request: { text: string; eta?: number }): Promise<void>;
+    /**
      * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0
      */

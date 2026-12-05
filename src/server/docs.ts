@@ -64,6 +64,11 @@ export type SessionMeta = {
     budget?: number;
     /** The git worktree the session works in, when it has one of its own. */
     worktree?: Worktree;
+    /**
+     * Where the session says it is (`team step`, since 0.33.0): one line, when it said so, and when it expects to be done
+     * with that step.
+     */
+    step?: { text: string; at: number; eta?: number };
     /** The session of Pi's in the terminal this one continues, and how many messages its file had then. */
     fromPi?: { session: string; count: number };
     /**
