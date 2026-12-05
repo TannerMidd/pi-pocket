@@ -3754,12 +3754,17 @@ export class PocketApp {
     }
 
     #scheduleSessions(): void {
-        if (this.#sessionsTimer !== undefined) {
+        if (this.#closing !== undefined || this.#sessionsTimer !== undefined) {
             return;
         }
 
         this.#sessionsTimer = setTimeout(() => {
             this.#sessionsTimer = undefined;
+
+            if (this.#closing !== undefined) {
+                return;
+            }
+
             const all = this.sessions();
             const allJson = JSON.stringify(all);
             let board: SubagentEntry[] | undefined;
@@ -3866,6 +3871,10 @@ export class PocketApp {
 
     /** Schedule a room update for `id` when open (e.g. when linked-session reports become held or clear). */
     scheduleRoom(id: ConversationId): void {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
         void this.#rooms.get(id)?.then(
             (room) => room.schedule(),
             () => {},
