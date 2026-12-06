@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Files are deleted right away; schedule a purge on restart to reclaim database space. This cannot be undone."
-        : "Files are deleted right away; schedule a purge on restart to reclaim database space. This cannot be undone.";
+        ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to permanently erase them and reclaim database space. This cannot be undone."
+        : "Their files and artifact versions are deleted right away; their durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to permanently erase them and reclaim database space. This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -137,7 +137,7 @@ export default function setup(pocket) {
         pocket.notify(
             job.failedCount === 0 ? "info" : "warning",
             job.failedCount === 0
-                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and cleaned up ${bytes(totalBytes)}` : ""}. Schedule a database purge on restart to reclaim SQLite space.`
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and deleted ${bytes(totalBytes)} of files` : ""}. Schedule a purge on restart to permanently erase transcript rows from pocket.sqlite.`
                 : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
         );
     }
@@ -307,9 +307,9 @@ export default function setup(pocket) {
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
                               </strong>
-                              ${` the app. Pi Pocket deletes its data and files: `}
+                              ${" the app right away ("}
                               <strong>${bytes(size)}</strong>
-                              ${" (database, worktrees, uploads, and background logs). All artifact versions in the removed sessions are deleted too."}
+                              ${" total across worktrees, uploads, background logs, and database rows)."}
                           </p>
                           <p class="muted">${stays(going.length)}</p>
                           ${ends && html`<p class="muted small">${ends}</p>`}
@@ -539,7 +539,7 @@ export default function setup(pocket) {
                             ${
                                 going.length === 0
                                     ? "No session of these can be removed now."
-                                    : `Deletes sessions, database rows, and files (${bytes(going.reduce((total, plan) => total + freed(plan), 0))}). ${stays(going.length)}`
+                                    : `Removes ${going.length === 1 ? "this session" : "these sessions"} from the app (${bytes(going.reduce((total, plan) => total + freed(plan), 0))} total across files and database). ${stays(going.length)}`
                             }
                         </p>
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
