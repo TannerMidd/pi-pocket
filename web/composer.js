@@ -1703,7 +1703,7 @@ export function Composer() {
                         ${
                             found.truncated &&
                             html`<div class="file-note">
-                                Large folder — showing top-level files only.
+                                Large folder — incomplete list, favoring files nearer the project root.
                             </div>`
                         }
                     </div>`
