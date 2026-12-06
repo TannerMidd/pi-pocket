@@ -1653,10 +1653,58 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
+     * Synchronously check that `source` is authorized to read `target`'s answer right now:
+     * the live requester still matches `expectedRequesterId` (avoiding fallback to a different
+     * user), can still steer `source` and see both non-PiP sessions in the same linked family,
+     * and every current viewer of `source` can see `target`.
+     */
+    #requireReadAccess(source: ConversationId, target: number, expectedRequesterId: string): User {
+        const app = this.#app;
+        const currentRequesterId = app.attribution.requesterOf(source);
+
+        if (currentRequesterId === undefined || currentRequesterId !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const user = this.#person(source, currentRequesterId);
+
+        if (user.id !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const id = target as unknown as ConversationId;
+        const targetMeta = app.sessionMeta(id);
+
+        if (
+            targetMeta === undefined ||
+            targetMeta.pip !== undefined ||
+            !app.canSee(user, id) ||
+            !this.#inFamily(source, target, user)
+        ) {
+            throw new HttpError(
+                404,
+                "That session is not linked here, or not shared with the person Pi works for.",
+            );
+        }
+
+        const audience = app.config.users.filter((each) => app.canSee(each, source));
+
+        if (!audience.every((each) => app.canSee(each, id))) {
+            throw new HttpError(
+                403,
+                "Not everyone who sees this session can see that linked session's answer.",
+            );
+        }
+
+        return user;
+    }
+
+    /**
      * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
      * When `report` is given (`r-<entryId>` from a clipped report notice), reads that exact answer entry
      * scoped to the target conversation and marks `superseded: true` if a newer finished answer exists.
      * Requires the requester to see both sessions and every viewer of `source` to see the target,
+     * both before reading and again after the final await before returning any answer text,
      * so a private peer's text is never copied into a shared transcript.
      */
     async read(
@@ -1672,6 +1720,18 @@ export class LinkedSessions implements LinkedSessionsApi {
         superseded?: boolean;
     }> {
         const app = this.#app;
+        const requesterId = app.attribution.requesterOf(source);
+
+        if (requesterId === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const initialUser = this.#person(source, requesterId);
+
+        if (initialUser.id !== requesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
         const peers =
             (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
         const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
@@ -1680,27 +1740,43 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(404, "No linked session has that address here.");
         }
 
-        const user = this.#person(source);
+        this.#requireReadAccess(source, target, requesterId);
 
-        if (!this.#inFamily(source, target, user)) {
-            throw new HttpError(
-                404,
-                "That session is not linked here, or not shared with the person Pi works for.",
-            );
+        let pinnedEntryId: number | undefined;
+
+        if (request.report !== undefined) {
+            const match = /^r-(\d+)$/.exec(request.report.trim());
+            const entryId = match === null ? Number.NaN : Number(match[1]);
+
+            if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+                throw new HttpError(400, "Invalid report reference.");
+            }
+
+            pinnedEntryId = entryId;
         }
 
         const id = target as unknown as ConversationId;
-        const audience = app.config.users.filter((each) => app.canSee(each, source));
+        const conversation = await app.conversation(id);
+        const view = await conversation.context(context);
+        let pinnedPage: Awaited<ReturnType<typeof conversation.entries>> | undefined;
 
-        if (!audience.every((each) => app.canSee(each, id))) {
-            throw new HttpError(
-                403,
-                "Not everyone who sees this session can see that linked session's answer.",
+        if (pinnedEntryId !== undefined) {
+            this.#requireReadAccess(source, target, requesterId);
+            pinnedPage = await conversation.entries(
+                {
+                    minEntryId: pinnedEntryId as unknown as EntryId,
+                    maxEntryId: pinnedEntryId as unknown as EntryId,
+                },
+                1,
+                undefined,
+                context,
             );
         }
 
-        const conversation = await app.conversation(id);
-        const view = await conversation.context(context);
+        // Re-check requester, family, and every current source viewer synchronously after the final
+        // await so no mid-flight permission or audience change can return target answer text.
+        this.#requireReadAccess(source, target, requesterId);
+
         let latestAnswer: AssistantMessage | undefined;
         let latestEntryId: number | undefined;
 
@@ -1721,24 +1797,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             latestEntryId === undefined ? undefined : `r-${String(latestEntryId)}`;
         let superseded = false;
 
-        if (request.report !== undefined) {
-            const match = /^r-(\d+)$/.exec(request.report.trim());
-            const entryId = match === null ? Number.NaN : Number(match[1]);
-
-            if (!Number.isSafeInteger(entryId) || entryId <= 0) {
-                throw new HttpError(400, "Invalid report reference.");
-            }
-
-            const page = await conversation.entries(
-                {
-                    minEntryId: entryId as unknown as EntryId,
-                    maxEntryId: entryId as unknown as EntryId,
-                },
-                1,
-                undefined,
-                context,
-            );
-            const entry = page.items[0];
+        if (pinnedEntryId !== undefined) {
+            const entry = pinnedPage?.items[0];
             const pinned =
                 entry !== undefined && Number(entry.conversationId) === Number(id)
                     ? (entry.model?.findLast(
@@ -1755,8 +1815,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             selected = pinned;
-            reportRef = `r-${String(entryId)}`;
-            superseded = latestEntryId !== undefined && latestEntryId !== entryId;
+            reportRef = `r-${String(pinnedEntryId)}`;
+            superseded = latestEntryId !== undefined && latestEntryId !== pinnedEntryId;
         }
 
         const full = (selected?.content ?? [])

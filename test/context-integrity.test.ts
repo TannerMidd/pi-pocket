@@ -43,6 +43,10 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import type { User } from "../src/server/config.ts";
+import type { SessionMeta } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
+import { LinkedSessions } from "../src/server/linked-sessions.ts";
 import { compactSystemReplays } from "../src/server/prompt-replay.ts";
 import {
     serializeSessionConversation,
@@ -1272,6 +1276,374 @@ test("CE-05 & CE-07 integrated: linked report pins stable report ref, team read 
         );
     } finally {
         await app.close();
+    }
+});
+
+test("CE-05 unit (mocked): LinkedSessions.read re-checks requester, family, and audience after final await on latest and pinned paths", async () => {
+    const sourceId = 10 as unknown as ConversationId;
+    const targetId = 20 as unknown as ConversationId;
+    const makeUser = (id: string, role: User["role"], sessions?: string[]): User => ({
+        id,
+        name: id,
+        role,
+        tokenHash: "mock-hash",
+        createdAt: 0,
+        ...(sessions === undefined ? {} : { sessions }),
+    });
+
+    type MockHooks = {
+        onSnapshot?: () => void;
+        onConversation?: () => void;
+        onContext?: () => void;
+        onEntries?: () => void;
+        missingPinnedEntry?: boolean;
+    };
+
+    const createHarness = (hooks: MockHooks = {}) => {
+        const users: User[] = [
+            makeUser("u-guest", "guest", ["10", "20"]),
+            makeUser("u-owner", "owner"),
+        ];
+        let requesterId: string | undefined = "u-guest";
+        const metas: Record<number, Partial<SessionMeta> | undefined> = {
+            10: {},
+            20: { linkedFrom: { id: 10 } },
+        };
+        const counts = { conversation: 0, context: 0, entries: 0 };
+
+        const canSee = (user: User, id: ConversationId): boolean => {
+            const meta = metas[Number(id)];
+
+            if (meta === undefined) {
+                return false;
+            }
+
+            if (meta.pip !== undefined && meta.pip !== user.id) {
+                return false;
+            }
+
+            return user.sessions === undefined || user.sessions.includes(String(id));
+        };
+
+        const linkedFamilyIds = (source: ConversationId, user: User): number[] => {
+            const start = Number(source);
+            const startMeta = metas[start];
+
+            if (
+                startMeta === undefined ||
+                startMeta.pip !== undefined ||
+                (user.sessions !== undefined && !user.sessions.includes(String(start)))
+            ) {
+                return [];
+            }
+
+            const visible = (id: number): boolean => {
+                const meta = metas[id];
+
+                return (
+                    meta !== undefined &&
+                    meta.pip === undefined &&
+                    (user.sessions === undefined || user.sessions.includes(String(id)))
+                );
+            };
+
+            const found = new Set<number>([start]);
+            let changed = true;
+
+            while (changed) {
+                changed = false;
+
+                for (const [key, meta] of Object.entries(metas)) {
+                    const id = Number(key);
+                    const origin = meta?.linkedFrom?.id;
+
+                    if (
+                        origin !== undefined &&
+                        (found.has(id) || found.has(origin)) &&
+                        visible(id) &&
+                        visible(origin)
+                    ) {
+                        for (const candidate of [id, origin]) {
+                            if (!found.has(candidate)) {
+                                found.add(candidate);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return [...found];
+        };
+
+        const pinnedMsg = fauxAssistantMessage([fauxText("MOCK-PINNED-ANSWER")]);
+        const latestMsg = fauxAssistantMessage([fauxText("MOCK-LATEST-ANSWER")]);
+
+        const fakeApp = {
+            config: {
+                get users() {
+                    return users;
+                },
+                userById: (id: string) => users.find((each) => each.id === id),
+            },
+            attribution: {
+                requesterOf: (id: ConversationId) =>
+                    Number(id) === Number(sourceId) ? requesterId : undefined,
+            },
+            sessionMeta: (id: ConversationId) => metas[Number(id)],
+            canSee,
+            requireSee: (user: User, id: ConversationId) => {
+                if (!canSee(user, id)) {
+                    throw new HttpError(404, "This session is not shared with you.");
+                }
+            },
+            steeringUser: (id: ConversationId, personId: string | undefined) => {
+                const person = personId ? users.find((each) => each.id === personId) : undefined;
+
+                return person !== undefined &&
+                    (person.role === "owner" || person.role === "guest") &&
+                    metas[Number(id)] !== undefined &&
+                    canSee(person, id)
+                    ? person
+                    : undefined;
+            },
+            linkedFamilyIds,
+            harness: {
+                snapshot: async () => {
+                    hooks.onSnapshot?.();
+
+                    return { peers: { "session-worker": Number(targetId) } };
+                },
+            },
+            conversation: async (id: ConversationId) => {
+                counts.conversation++;
+                assert.equal(Number(id), Number(targetId));
+                hooks.onConversation?.();
+
+                return {
+                    context: async () => {
+                        counts.context++;
+                        hooks.onContext?.();
+
+                        return {
+                            entries: [{ id: 101 }, { id: 102 }],
+                            contributions: [[pinnedMsg], [latestMsg]],
+                        };
+                    },
+                    entries: async () => {
+                        counts.entries++;
+                        hooks.onEntries?.();
+
+                        return {
+                            items: hooks.missingPinnedEntry
+                                ? []
+                                : [
+                                      {
+                                          id: 101,
+                                          conversationId: targetId,
+                                          model: [pinnedMsg],
+                                      },
+                                  ],
+                        };
+                    },
+                };
+            },
+        };
+
+        return {
+            linked: new LinkedSessions(fakeApp as never),
+            users,
+            metas,
+            counts,
+            setRequester: (next: string | undefined) => {
+                requesterId = next;
+            },
+        };
+    };
+
+    // 1. Unchanged authorized reads return identical payloads on latest and pinned paths.
+    {
+        const { linked, counts } = createHarness();
+        const latest = await linked.read(sourceId, { to: "session-worker" });
+
+        assert.deepEqual(latest, {
+            report: "r-102",
+            text: "MOCK-LATEST-ANSWER",
+            total: "MOCK-LATEST-ANSWER".length,
+            from: 0,
+            end: "MOCK-LATEST-ANSWER".length,
+            more: false,
+        });
+        assert.equal(counts.entries, 0);
+
+        const pinned = await linked.read(sourceId, {
+            to: "session-worker",
+            report: "r-101",
+            from: 5,
+            limit: 6,
+        });
+
+        assert.deepEqual(pinned, {
+            report: "r-101",
+            text: "PINNED",
+            total: "MOCK-PINNED-ANSWER".length,
+            from: 5,
+            end: 11,
+            more: true,
+            superseded: true,
+        });
+        assert.equal(counts.entries, 1);
+    }
+
+    // 2. Pre-read denial refuses before opening target conversation.
+    {
+        const { linked, users, counts } = createHarness();
+
+        users.push(makeUser("u-scoped-viewer", "viewer", ["10"]));
+        await assert.rejects(
+            linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) =>
+                err instanceof HttpError &&
+                err.status === 403 &&
+                /Not everyone who sees this session/.test(err.message),
+        );
+        assert.equal(counts.conversation, 0, "denied pre-read must not touch target conversation");
+    }
+
+    // 3. Latest path: scoped viewer added during await conversation.context() is refused.
+    {
+        const h = createHarness({
+            onContext: () => {
+                h.users.push(makeUser("u-late-viewer", "viewer", ["10"]));
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) =>
+                err instanceof HttpError &&
+                err.status === 403 &&
+                /Not everyone who sees this session/.test(err.message),
+        );
+        assert.equal(h.counts.context, 1);
+    }
+
+    // 4. Latest path: requester switching to a different, more privileged user mid-flight is refused (no fallback).
+    {
+        const h = createHarness({
+            onContext: () => {
+                h.setRequester("u-owner");
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) => err instanceof HttpError && err.status === 403,
+        );
+    }
+
+    // 5. Latest path: requester cleared or downgraded to viewer mid-flight is refused.
+    for (const mutate of [
+        (h: ReturnType<typeof createHarness>) => h.setRequester(undefined),
+        (h: ReturnType<typeof createHarness>) => {
+            h.users[0]!.role = "viewer";
+        },
+    ]) {
+        const h = createHarness({
+            onContext: () => mutate(h),
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) => err instanceof HttpError && err.status === 403,
+        );
+    }
+
+    // 6. Latest path: requester losing target visibility or family detach mid-flight is refused.
+    for (const mutate of [
+        (h: ReturnType<typeof createHarness>) => {
+            h.users[0]!.sessions = ["10"];
+        },
+        (h: ReturnType<typeof createHarness>) => {
+            h.metas[20] = {};
+        },
+        (h: ReturnType<typeof createHarness>) => {
+            h.metas[20] = { linkedFrom: { id: 10 }, pip: "u-owner" };
+        },
+    ]) {
+        const h = createHarness({
+            onContext: () => mutate(h),
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) => err instanceof HttpError && err.status === 404,
+        );
+    }
+
+    // 7. Pinned path: scoped viewer added during final await conversation.entries() is refused.
+    {
+        const h = createHarness({
+            onEntries: () => {
+                h.users.push(makeUser("u-late-pinned-viewer", "viewer", ["10"]));
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker", report: "r-101" }),
+            (err: unknown) =>
+                err instanceof HttpError &&
+                err.status === 403 &&
+                /Not everyone who sees this session/.test(err.message),
+        );
+        assert.equal(h.counts.entries, 1);
+    }
+
+    // 8. Pinned path: requester switching to more privileged user during entries() is refused,
+    //    even if the pinned entry itself is missing (no post-revocation existence oracle).
+    {
+        const h = createHarness({
+            missingPinnedEntry: true,
+            onEntries: () => {
+                h.setRequester("u-owner");
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker", report: "r-101" }),
+            (err: unknown) => err instanceof HttpError && err.status === 403,
+        );
+        assert.equal(h.counts.entries, 1);
+    }
+
+    // 9. Pinned path: revocation during context() stops before reading entries().
+    {
+        const h = createHarness({
+            onContext: () => {
+                h.users.push(makeUser("u-between-awaits", "viewer", ["10"]));
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker", report: "r-101" }),
+            (err: unknown) => err instanceof HttpError && err.status === 403,
+        );
+        assert.equal(h.counts.entries, 0, "revocation during context() must skip entries() read");
+    }
+
+    // 10. Requester switching to a more privileged user during peer snapshot is refused before reading target.
+    {
+        const h = createHarness({
+            onSnapshot: () => {
+                h.setRequester("u-owner");
+            },
+        });
+
+        await assert.rejects(
+            h.linked.read(sourceId, { to: "session-worker" }),
+            (err: unknown) => err instanceof HttpError && err.status === 403,
+        );
+        assert.equal(h.counts.conversation, 0);
     }
 });
 
