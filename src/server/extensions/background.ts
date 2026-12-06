@@ -127,7 +127,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
     const tool = defineTool({
         name: "background",
         description:
-            "Run a background command across server restarts. start takes a command. To resume an ended job, also pass jobId and expectedAttempt. Each launch has its own output and attempt ID. output reads new output by id (20,000 characters max); list shows this session's commands. jobs shows current attempts and recent adverse outcomes here and in authorized immediate workers, without their logs. stop takes id for a single task, or jobId and expectedAttempt for a job.",
+            "Run a background command across server restarts. start takes a command. To resume an ended job, also pass jobId and expectedAttempt. Each launch has its own output and attempt ID. output reads new output by id (20,000 characters max); list shows this session's commands. jobs shows current attempts and recent adverse outcomes here and in authorized immediate workers, without their logs. runtime shows live server runtime facts (boot time, build/restart state, host load, heavy jobs). stop takes id for a single task, or jobId and expectedAttempt for a job.",
         parameters: obj(
             {
                 action: union([
@@ -135,6 +135,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                     literal("output"),
                     literal("list"),
                     literal("jobs"),
+                    literal("runtime"),
                     literal("stop"),
                 ]),
                 command: opt(
@@ -209,6 +210,16 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                 return reply(
                     JSON.stringify(await host.jobSupervision(api.conversationId, args.after)),
                 );
+            }
+
+            if (args.action === "runtime") {
+                const facts = host.runtimeFacts?.();
+
+                if (facts === undefined) {
+                    throw new Error("Runtime facts need a newer running server.");
+                }
+
+                return reply(facts);
             }
 
             if (args.action === "list") {
