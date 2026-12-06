@@ -39,7 +39,7 @@ import {
 import { literal } from "../tool-schema.ts";
 
 /** How a session that can start linked sessions hands work to them. */
-const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work the user may want to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (a quick search, one test run, a summary). If unsure, start a linked session. A linked session is an ordinary session in the user's list, in this folder: give parallel ones different files, or read-only work. It does not see your history: brief it fully (goal, paths, what is known, limits, the checks to run). Start the sessions you need, end your turn, and wait. Their final answers, failures, or stops wake you. Do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once. A working status proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. Workers that may change the same files at once: start each with worktree: true and merge their branches after, or run them in turn.`;
+const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work the user may want to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (a quick search, one test run, a summary). If unsure, start a linked session. Each is an ordinary session in this folder: for parallel edits to the same files, use worktree: true (merge after) or run in turn. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). Start them, end your turn, and wait: final answers, failures, or stops wake you. Do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once. A working status proves neither progress nor failure. Ask the worker for the missing fact only if you still need it.`;
 
 /** A worker's part, for a session that another session started: it cannot start sessions. */
 const WORKER = `Do the task your lead gives you (its newest message wins), and run the checks it names (if it names none, the ones that cover your change); run one again only after a change it covers. Add no review, audit, or test run of your own. For a decision that only the person can make (publish, delete, spend money), ask the person with ask: do not send it through the lead. At the start of each long phase, call team step with one line and, if you know it, the minutes left (eta). You cannot start sessions: use a subagent if you need a helper. Send one short update when a blocker, handoff, or changed expectation affects the lead's next decision; no routine progress or acknowledgments. Only your lead gets your final answer automatically; if another session asks for an answer, send it once.`;
@@ -57,7 +57,7 @@ function leadGuide(hasWatchPr: boolean, watchPrWaiting: boolean): string {
         ? ` Use watch_pr${watchPrWaiting ? " (load it with tool_search if waiting)" : ""} instead of polling PR bots.`
         : "";
 
-    return `- Answer first (after 1-2 quick reads if unsure of live facts): start your turn with 1 or 2 lines saying what you will do, then call team start in the same turn (do not end your turn before delegating). When you start workers, name each one, its task, the checks it will run, and a rough time.
+    return `- Answer first (after 1-2 quick reads if unsure of live facts): say in 1-2 lines what you will do, then call team start in the same turn before ending it; name each one, its task, the checks it will run, and a rough time.
 - Stay free: hand real work (beyond a few quick tool calls) to a linked session, fully briefed, then end your turn.${watch}
 - Read each answer before you report. Trust the checks that a worker says it ran: do not run them again. Add no review, audit, or test run that the person did not ask for; if you think one is necessary, say what it costs in time and ask first.`;
 }
@@ -974,19 +974,19 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const workerTeamDeclaration = toToolDeclaration({
         name: "team",
         description:
-            "Linked sessions (worker actions). list: addresses; send: message an address; " +
-            "read: clipped answer; step: status + eta.",
+            "Linked sessions (worker actions). list: addresses; send: message; " +
+            "read: clipped answer; step: status+eta.",
         parameters: obj(
             {
                 action: union([literal("list"), literal("send"), literal("step"), literal("read")]),
                 to: opt(str({ description: "send/read: address" })),
-                message: opt(str({ description: "send: text; step: status line" })),
-                eta: opt(num({ description: "step: minutes left" })),
-                interrupt: opt(bool({ description: "send: stop and replace current work" })),
-                steer: opt(bool({ description: "send: false waits for run end" })),
+                message: opt(str({ description: "send: text; step: status" })),
+                eta: opt(num({ description: "step: min left" })),
+                interrupt: opt(bool({ description: "send: stop/replace work" })),
+                steer: opt(bool({ description: "send: false waits for idle" })),
                 report: opt(str({ description: "read: report ref" })),
-                from: opt(num({ description: "read: char offset (default 0)" })),
-                limit: opt(num({ description: "read: max chars (up to 12,000)" })),
+                from: opt(num({ description: "read: char offset" })),
+                limit: opt(num({ description: "read: max chars (<=12000)" })),
             },
             { open: true },
         ),
@@ -995,9 +995,9 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const team = defineTool({
         name: "team",
         description:
-            "Linked sessions (default for delegated work). start: title + message; list: addresses; " +
-            "send: message (answers return by itself); read: clipped answer; " +
-            "stop: end run/queue/jobs (unless keepJobs); archive: hide/restore; step: status + eta.",
+            "Linked sessions (default for delegated work). start: title+message; list: addresses; " +
+            "send: message (answers auto-return); read: clipped answer; " +
+            "stop: end run/queue/jobs; archive: hide/restore; step: status+eta.",
         parameters: obj(
             {
                 action: union([
@@ -1009,27 +1009,27 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     literal("archive"),
                     literal("step"),
                 ]),
-                title: opt(str({ description: "start: session title" })),
-                message: opt(str({ description: "start/send: text; step: status line" })),
-                eta: opt(num({ description: "step: minutes left" })),
+                title: opt(str({ description: "start: title" })),
+                message: opt(str({ description: "start/send: text; step: status" })),
+                eta: opt(num({ description: "step: min left" })),
                 model: opt(str({ description: "start: provider/modelId" })),
                 thinking: opt(
                     union(
                         levels.map((level) => literal(level)),
-                        { description: "start: thinking level" },
+                        { description: "start: thinking" },
                     ),
                 ),
-                worktree: opt(bool({ description: "start: own git worktree" })),
+                worktree: opt(bool({ description: "start: git worktree" })),
                 cwd: opt(str({ description: "start: folder" })),
                 to: opt(str({ description: "send/read/stop/archive: address" })),
                 report: opt(str({ description: "read: report ref" })),
-                from: opt(num({ description: "read: char offset (default 0)" })),
-                limit: opt(num({ description: "read: max chars (up to 12,000)" })),
+                from: opt(num({ description: "read: char offset" })),
+                limit: opt(num({ description: "read: max chars (<=12000)" })),
                 archived: opt(bool({ description: "archive: false restores" })),
-                reason: opt(str({ description: "stop: short reason" })),
-                keepJobs: opt(bool({ description: "stop: keep background jobs" })),
-                interrupt: opt(bool({ description: "send: stop and replace current work" })),
-                steer: opt(bool({ description: "send: false waits for run end" })),
+                reason: opt(str({ description: "stop: reason" })),
+                keepJobs: opt(bool({ description: "stop: keep jobs" })),
+                interrupt: opt(bool({ description: "send: stop/replace work" })),
+                steer: opt(bool({ description: "send: false waits for idle" })),
             },
             { open: true },
         ),

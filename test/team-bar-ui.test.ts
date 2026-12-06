@@ -15,7 +15,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -82,9 +82,27 @@ before(async () => {
     }
 
     app = await openApp(scriptedModel(route));
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const appHandler = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+    const isolatedHtml = readFileSync(
+        join(import.meta.dirname, "../web/index.html"),
+        "utf8",
+    ).replace('<script type="module" src="/app.js"></script>', "");
+
+    server = createServer((req, res) => {
+        // Test-only isolated shell: real stylesheets + importmap without `/app.js` / live SSE.
+        if (req.url === "/__test/team-bar") {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end(isolatedHtml);
+
+            return;
+        }
+
+        appHandler(req, res);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     browsers = new Browsers({
@@ -283,19 +301,94 @@ test(
             assert.deepEqual(theirs.peers, {});
             assert.equal(theirs.bar, false, "no worker they may see, so no bar");
         } finally {
-            guest.close();
+            await browsers.close(2);
         }
 
-        // A list from a server before 0.33 has no step, start, stop, or card: the bar still draws its rows.
-        await inPage(`
-        const { store } = await import("/store.js");
-        store.set({ teamOpen: ${Number(lead)}, sessions: [...store.state.sessions, { id: 987654, title: "Old worker", cwd: "/w", linkedFrom: { id: ${Number(lead)} }, busy: true, waiting: false, updatedAt: Date.now(), createdAt: Date.now() }] });
-        return "null";
-    `);
-        await see(
-            `return JSON.stringify([...document.querySelectorAll(".team-row.working .agent-when")].some((when) => when.textContent === "works"))`,
-            "the old worker's row",
-        );
+        // A list from a server before 0.33 has no step, start, stop, or card: render the real TeamBar on an isolated
+        // page (no live SSE overwriting store.state.sessions) at phone width and verify the legacy row draws cleanly.
+        const legacy = await browsers.open(3);
+
+        try {
+            await legacy.setViewport(VIEWPORTS.mobile);
+            await legacy.navigate(`${base}/__test/team-bar`);
+            const drawn = JSON.parse(
+                await legacy.evaluate(`
+                    const { h, render } = await import("preact");
+                    const { useEffect, useState } = await import("preact/hooks");
+                    const { store } = await import("/store.js");
+                    const { TeamBar } = await import("/team-bar.js");
+                    const leadId = ${Number(lead)};
+                    const now = Date.now();
+
+                    store.set({
+                        conversationId: leadId,
+                        teamOpen: leadId,
+                        me: { id: "owner", name: "Owner", role: "owner" },
+                        sessions: [
+                            { id: leadId, title: "Lead the team", cwd: "/w", busy: false, waiting: false, updatedAt: now, createdAt: now },
+                            { id: 987654, title: "Old worker", cwd: "/w", linkedFrom: { id: leadId }, busy: true, waiting: false, updatedAt: now, createdAt: now },
+                        ],
+                    });
+
+                    function Harness() {
+                        const [, setTick] = useState(0);
+
+                        useEffect(() => store.subscribe(() => setTick((n) => n + 1)), []);
+
+                        return h("div", { class: "dock" }, h(TeamBar, null));
+                    }
+
+                    const host = document.createElement("div");
+
+                    document.body.append(host);
+
+                    try {
+                        render(h(Harness, null), host);
+                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const row = host.querySelector(".team-row.working");
+                        const rect = row?.getBoundingClientRect();
+                        const summary = host.querySelector(".team-bar .agents-summary");
+                        const openLabel = summary?.getAttribute("aria-label") ?? null;
+                        const name = row?.querySelector(".agent-name")?.textContent?.trim() ?? null;
+                        const when = row?.querySelector(".agent-when")?.textContent?.trim() ?? null;
+                        const hasStep = row?.querySelector(".team-step") !== null;
+
+                        summary?.click();
+                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const foldedLabel =
+                            host.querySelector(".team-bar .agents-summary")?.getAttribute("aria-label") ?? null;
+
+                        return JSON.stringify({
+                            visible: rect !== undefined && rect.width > 0 && rect.height > 0,
+                            name,
+                            when,
+                            hasStep,
+                            openLabel,
+                            foldedLabel,
+                        });
+                    } finally {
+                        render(null, host);
+                        host.remove();
+                    }
+                `),
+            ) as {
+                visible: boolean;
+                name: string | null;
+                when: string | null;
+                hasStep: boolean;
+                openLabel: string | null;
+                foldedLabel: string | null;
+            };
+
+            assert.equal(drawn.visible, true, "the old worker's row is visible");
+            assert.equal(drawn.name, "Old worker");
+            assert.equal(drawn.when, "works");
+            assert.equal(drawn.hasStep, false);
+            assert.equal(drawn.openLabel, "Work: 1 works");
+            assert.equal(drawn.foldedLabel, "Work: 1 works. Old worker: Working…");
+        } finally {
+            await browsers.close(3);
+        }
     },
 );
 
