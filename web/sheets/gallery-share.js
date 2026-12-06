@@ -140,7 +140,7 @@ export function GalleryShareSheet({ file, theme = false }) {
 
     return html`<${Sheet} title=${`Share ${shareName}`} onClose=${closeSheet} wide=${true} className="gallery">
         <p class="muted small">
-            To share it, add its entry to the gallery's index with a pull request. Pi Pocket makes no GitHub calls: you put its files on GitHub and open the pull request yourself.
+            Submit via a GitHub pull request. Pi Pocket makes no GitHub API calls.
         </p>
         ${
             data.problems.length > 0
@@ -163,7 +163,7 @@ export function GalleryShareSheet({ file, theme = false }) {
         <div class="group">
             <div class="group-title">1. Put its files on GitHub</div>
             <p class="small">
-                Make a public GitHub repository, and commit these files to it with the same names, at its top or in one folder:
+                Commit these files to a public GitHub repo (root or one subfolder) with the same names:
             </p>
             <div class="sheet-list gallery-files">
                 ${data.entry.files.map(
@@ -188,7 +188,7 @@ export function GalleryShareSheet({ file, theme = false }) {
                 <${Field}
                     id="share-commit"
                     label="Commit"
-                    hint="The full ID of the commit with these files (git rev-parse HEAD)."
+                    hint="Full 40-char SHA (git rev-parse HEAD)."
                     placeholder="40 letters and digits"
                     value=${form.commit}
                     onInput=${set("commit")}
@@ -197,7 +197,7 @@ export function GalleryShareSheet({ file, theme = false }) {
                 <${Field}
                     id="share-path"
                     label="Folder (optional)"
-                    hint="Only when the files are not at the top of the repository."
+                    hint="Leave blank if files are in the repo root."
                     placeholder=${theme ? "theme" : "extension"}
                     value=${form.path}
                     onInput=${set("path")}
@@ -206,7 +206,6 @@ export function GalleryShareSheet({ file, theme = false }) {
                 <${Field}
                     id="share-tags"
                     label="Tags"
-                    hint=${`A few words people search for, such as ${theme ? "dark, calm" : "usage, time"}.`}
                     placeholder=${theme ? "dark, minimal" : "usage, limits"}
                     value=${form.tags}
                     onInput=${set("tags")}

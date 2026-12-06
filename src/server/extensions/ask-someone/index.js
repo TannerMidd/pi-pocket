@@ -217,10 +217,7 @@ export default function setup(pocket) {
                 value=${text}
                 onInput=${(event) => setText(event.currentTarget.value)}
             ></textarea>
-            <p class="muted small">
-                Read it as the person you send it to: leave out keys, private data, and what they do
-                not need.
-            </p>
+            <p class="muted small">Remove keys and private data before sharing.</p>
             <div class="ask-label">The link stays open for</div>
             <div class="ask-life" role="radiogroup" aria-label="The link stays open for">
                 ${LIFE.map(
@@ -415,8 +412,7 @@ export default function setup(pocket) {
             ${
                 list.length === 0 &&
                 html`<p class="muted">
-                    No questions yet. Under one of Pi's answers, tap Ask someone, and Pi writes a
-                    question that someone outside this chat can answer.
+                    No questions yet. Tap Ask someone under a reply to draft one.
                 </p>`
             }
             ${list.map((question) =>

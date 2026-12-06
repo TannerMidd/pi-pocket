@@ -1045,8 +1045,7 @@ const discord: RelayConnector = {
     // Discord's own limits: 10 files a message; 10 MB each in a server without boosts.
     files: { max: 10, maxBytes: 10 * 1024 * 1024 },
     fetch: download,
-    description:
-        "A Discord bot: it hears messages in your servers and direct messages, and replies.",
+    description: "Server channels and direct messages.",
     shape: "stream",
     mentions: true,
     fields: [
@@ -1055,15 +1054,13 @@ const discord: RelayConnector = {
             label: "Bot token",
             type: "secret",
             required: true,
-            description:
-                "From the Developer Portal: your application, then Bot. Turn on Message Content Intent there too.",
+            description: "Requires Message Content Intent in the Discord Developer Portal.",
         },
         {
             name: "channels",
             label: "Channels",
             type: "text",
-            description:
-                "Channel IDs to listen in, separated by commas. Leave empty for every channel the bot can see.",
+            description: "Comma-separated channel IDs (empty for all).",
             placeholder: "123456789012345678, 234567890123456789",
         },
         {
@@ -1071,26 +1068,25 @@ const discord: RelayConnector = {
             label: "Direct messages",
             type: "boolean",
             default: true,
-            description: "Hear messages that people send to the bot directly.",
         },
         {
             name: "replyChannel",
             label: "Reply channel",
             type: "text",
-            description: "A channel ID for a reply that does not answer a message.",
+            description: "Fallback channel ID for unprompted replies.",
         },
         {
             name: "apiUrl",
             label: "API address",
             type: "text",
-            description: "Leave empty for the service's own address.",
+            description: "Empty uses Discord's default.",
             placeholder: API,
         },
         {
             name: "gatewayUrl",
             label: "Gateway address",
             type: "text",
-            description: "Leave empty to ask Discord for it.",
+            description: "Empty uses Discord's default.",
         },
     ],
     check(values) {

@@ -136,14 +136,8 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             file?.kind === "image" &&
             html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`
         }
-        ${
-            file?.kind === "binary" &&
-            html`<p class="muted">A binary file: nothing to show as text.</p>`
-        }
-        ${
-            file?.kind === "other" &&
-            html`<p class="muted">Not a regular file (a pipe or a device, say): nothing to show.</p>`
-        }
+        ${file?.kind === "binary" && html`<p class="muted">Binary file.</p>`}
+        ${file?.kind === "other" && html`<p class="muted">Cannot preview non-regular file.</p>`}
         ${
             file?.kind === "folder" &&
             html`<div class="group">
@@ -189,7 +183,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
                     : html`<${HtmlPreview} source=${file.text} title=${name} />`
             }
             <p class="muted small file-note">
-                The files it links to (styles, scripts, images) do not load here.
+                Linked styles, scripts, and images do not load in preview.
                 ${
                     store.state.me?.role === "owner" &&
                     browserAvailable() &&
@@ -252,7 +246,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
         running !== null &&
         html`<button
             class=${`button small ${running ? "on" : ""}`}
-            title=${running ? "Stop its scripts" : "Run its scripts in a sandbox, as an artifact runs: it can reach the internet, not the app"}
+            title=${running ? "Stop its scripts" : "Run scripts in a sandbox (can access the internet, not Pi Pocket)"}
             onClick=${() => onRun(!running)}
         >
             ${running ? "■ Stop" : "▶ Run"}

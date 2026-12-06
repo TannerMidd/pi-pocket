@@ -313,10 +313,7 @@ export default function setup(pocket) {
 
         if (current.connectors.length === 0) {
             return html`<div class="relay-sheet relay-empty">
-                <p>
-                    The relay brings messages from Discord, Telegram, Slack, and other services into
-                    a session. Pi reads them there, and can answer.
-                </p>
+                <p>Connect Discord, Telegram, Slack, Matrix, RSS, or HTTP to a session.</p>
                 <button class="button primary" onClick=${add}>Add connector</button>
             </div>`;
         }
@@ -351,7 +348,6 @@ export default function setup(pocket) {
         }
 
         return html`<div class="relay-sheet">
-            <p class="muted small">What does the new connector connect to?</p>
             <ul class="relay-list">
                 ${current.kinds.map(
                     (kind) =>
@@ -366,7 +362,7 @@ export default function setup(pocket) {
                                     html`<span class="muted small">${kind.description}</span>`
                                 }
                                 <span class="muted small">
-                                    ${kind.reply ? "Pi can answer there." : "Pi only reads it."}
+                                    ${kind.reply ? "Read & reply" : "Read-only"}
                                 </span>
                             </button>
                         </li>`,
@@ -739,11 +735,6 @@ export default function setup(pocket) {
                     <${Status} connector=${connector} />
                 </div>`
             }
-            ${
-                !connector &&
-                kind.description &&
-                html`<p class="muted small">${kind.description}</p>`
-            }
             <div class="relay-field">
                 <label class="relay-label" for="relay-name">Name</label>
                 <input
@@ -779,7 +770,6 @@ export default function setup(pocket) {
                             </option>`,
                     )}
                 </select>
-                <div class="muted small">Messages go to this session, and Pi reads them there.</div>
             </div>
             ${kind.fields.map(
                 (field) =>
@@ -816,9 +806,7 @@ export default function setup(pocket) {
                     value=${form.owners}
                     onInput=${(event) => set("owners", event.currentTarget.value)}
                 ></textarea>
-                <div class="muted small">
-                    Only authenticated account IDs match. HTTP and RSS have none.
-                </div>
+                <div class="muted small">Only authenticated account IDs match (not HTTP/RSS).</div>
             </div>
             ${
                 kind.mentions &&
@@ -967,7 +955,6 @@ export default function setup(pocket) {
         if (!kind) {
             return html`<div class="relay-sheet">
                 <p class="muted">${`${connector?.kind ?? kindName} is not loaded.`}</p>
-                <p class="muted small">This form cannot show its fields until it is.</p>
                 ${connector && html`<${Status} connector=${connector} />`}
             </div>`;
         }

@@ -485,8 +485,7 @@ export function createWorkspace(env) {
             <${Ico} name="design" size=${34} />
             <h3>No designs yet</h3>
             <p class="muted">
-                Ask Pi to design something: a prototype, a screen, a one-pager, or a slide deck. It
-                shows up here, where you can point at things, comment, tweak, and compare versions.
+                Ask Pi for a prototype, screen, page, or deck to preview, comment, and compare here.
             </p>
             ${
                 canEdit &&

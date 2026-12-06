@@ -133,8 +133,8 @@ export function TrustBar() {
         <span class="grow">
             <strong>Trust this project?</strong>${" "}${
                 info.settings
-                    ? `Its .pi/settings.json can set the model and thinking level of later new sessions. This session will not change.${info.skills.length > 0 ? ` Its skills in .agents/skills (${skillNames(info.skills)}) also need trust.` : ""}`
-                    : `Its skills in .agents/skills (${skillNames(info.skills)}) load only in a project Pi trusts.`
+                    ? `.pi/settings.json sets model/thinking for new sessions only.${info.skills.length > 0 ? ` Also unlocks .agents/skills (${skillNames(info.skills)}).` : ""}`
+                    : `Trust to load .agents/skills (${skillNames(info.skills)}).`
             }
         </span>
         <span class="trust-actions">
@@ -259,7 +259,7 @@ export function TrustSheet() {
         ${
             info.settings &&
             html`<p>
-                In .pi/settings.json: model and thinking defaults apply only to later new sessions, after trust. This session will not change. The owner's Default model still wins; clear it in Menu → Default model to use project defaults. No project setting can grant trust to itself. Extra skill and prompt paths and per-project run policy are not supported yet.
+                In .pi/settings.json: model and thinking defaults apply to new sessions after trust (overridden if Menu → Default model is set).
             </p>`
         }
         <p class="muted small">

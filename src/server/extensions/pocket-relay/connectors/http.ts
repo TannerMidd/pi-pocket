@@ -22,15 +22,14 @@ const fields: readonly RelayField[] = [
         type: "text",
         required: true,
         placeholder: "https://example.com/api/messages",
-        description: "The address to poll. It must answer with JSON.",
+        description: "Must return JSON.",
     },
     {
         name: "headers",
         label: "Headers",
         type: "secret",
         multiline: true,
-        description:
-            "One Name: value on each line, for example Authorization: Bearer … . Sent with every poll.",
+        description: "One Name: value per line, sent on every poll.",
     },
     {
         name: "interval",
@@ -45,61 +44,58 @@ const fields: readonly RelayField[] = [
         label: "Items path",
         type: "text",
         placeholder: "data.messages",
-        description:
-            "Dot path to the list in the answer. Leave empty when the answer is the list. The list must run oldest first: the connector delivers new items in the order the API lists them.",
+        description: "Dot path to an oldest-first array (empty if root is the array).",
     },
     {
         name: "idField",
         label: "Id field",
         type: "text",
         default: "id",
-        description: "Dot path in an item to its unique id.",
+        description: "Dot path to each item's unique ID.",
     },
     {
         name: "authorIdField",
         label: "Author id field",
         type: "text",
-        description: "Optional. Dot path to the author ID for rate limits, not authentication.",
+        description: "Dot path for rate limits only (not authentication).",
     },
     {
         name: "authorNameField",
         label: "Author name field",
         type: "text",
-        description: "Optional. Dot path in an item to the author's name.",
     },
     {
         name: "channelField",
         label: "Channel field",
         type: "text",
-        description: "Optional. Dot path in an item to the channel a reply goes to.",
+        description: "Dot path to the reply channel.",
     },
     {
         name: "textTemplate",
         label: "Text template",
         type: "text",
         default: "{{text}}",
-        description: "The text of an event. {{a.b}} is replaced with that dot path of the item.",
+        description: "Supports {{dot.path}} placeholders.",
     },
     {
         name: "cursorParam",
         label: "Cursor parameter",
         type: "text",
         description:
-            "Optional. The query parameter that carries the cursor. Use it with the cursor field. Without both, the connector watches the newest 500 items and remembers the ids it has seen (up to 2,000).",
+            "Query param for pagination (pair with Cursor field; otherwise tracks up to 2,000 seen IDs).",
     },
     {
         name: "cursorField",
         label: "Cursor field",
         type: "text",
-        description:
-            "Optional. Dot path in an item. The last item's value is sent as the cursor parameter on the next poll.",
+        description: "Dot path on the last item sent as the next cursor.",
     },
     {
         name: "replyUrl",
         label: "Reply address",
         type: "text",
         description:
-            "Optional. Where a reply goes. {{channel}}, {{thread}} and {{replyTo}} are filled in, URL-encoded. Without it, this connector cannot reply.",
+            "Supports {{channel}}, {{thread}}, {{replyTo}} (URL-encoded). Empty disables replies.",
     },
     {
         name: "replyMethod",
@@ -116,7 +112,7 @@ const fields: readonly RelayField[] = [
         label: "Reply headers",
         type: "secret",
         multiline: true,
-        description: "One Name: value on each line, sent with a reply.",
+        description: "One Name: value per line.",
     },
     {
         name: "replyBody",
@@ -551,7 +547,7 @@ async function reply(
 const connector: RelayConnector = {
     kind: "http",
     label: "HTTP (JSON)",
-    description: "Polls any JSON address for new items, and can send a reply with a request.",
+    description: "Polls any JSON endpoint and optionally posts replies.",
     shape: "poll",
     authorLimit: "authorIdField",
     interval: 60,

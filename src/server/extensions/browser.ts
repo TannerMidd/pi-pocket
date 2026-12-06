@@ -137,7 +137,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 name: "triageScreenshots",
                 label: "Triage screenshots",
                 description:
-                    "A classifier reads each screenshot and adds a line saying what it shows (content, error, broken layout, loading; loading is shot again once). Needs image input. Sends each screenshot, the page address (no query) and title to the classifier's provider. Off by default.",
+                    "Classifies each screenshot (retries once if still loading). Needs image input; sends screenshot, page URL (no query), and title to the classifier provider.",
                 type: "boolean",
                 default: false,
             },
@@ -145,7 +145,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 name: "classifyModel",
                 label: "Screenshot classifier model",
                 description:
-                    "Optional own classifier, provider/modelId, with image input. Empty: the one chosen in Providers. With neither, screenshots get no line.",
+                    "provider/modelId with image input. Empty uses the Providers classifier.",
                 type: "text",
                 default: "",
             },

@@ -77,7 +77,7 @@ function Activity() {
         ]),
         sessionShown() &&
             menuGroup("This session", [
-                sheetRow("Background", "terminal", "background", "Job status and command output"),
+                sheetRow("Background", "terminal", "background"),
                 schedulesAvailable() && sheetRow("Scheduled messages", "clock", "schedules"),
             ]),
     ];
@@ -120,7 +120,7 @@ function ToolGroups({ changes = null }) {
                         closeSheet();
                         store.set({ launcher: true });
                     },
-                    { icon: "command", hint: "Sessions, actions, themes" },
+                    { icon: "command" },
                 ),
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),

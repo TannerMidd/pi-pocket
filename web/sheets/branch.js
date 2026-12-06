@@ -360,7 +360,7 @@ export function BranchPicker() {
                         !blocked &&
                         branches.changed > 0 &&
                         html`<p class="muted">
-                            ${branches.changed} ${branches.changed === 1 ? "file has" : "files have"} uncommitted changes: they come along, unless the other branch changes them too.
+                            ${branches.changed} uncommitted ${branches.changed === 1 ? "file" : "files"} (carried over unless conflicting).
                         </p>`
                     }
                     ${

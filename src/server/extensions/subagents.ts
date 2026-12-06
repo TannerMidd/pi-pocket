@@ -1,5 +1,5 @@
 /**
- * Persistent background subagents, after Pi Durable's example 23. One `subagent` tool spawns named subagents,
+ * Persistent background subagents that work in their own conversations and report back to the parent session. One `subagent` tool spawns named subagents,
  * messages them, stops them, and lists them. Each subagent is its own conversation, so a user can open it, watch it
  * work, and talk to it. Their answers go back to the parent at its next pause: after a tool call, or, when it is idle,
  * a moment after. Answers that arrive meanwhile wait together, and go as one message, so many subagents cost the
@@ -1812,7 +1812,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             name: "stalledMinutes",
             label: "Stalled after (minutes)",
             description:
-                "A subagent at work with no progress for this long (no new message, tool call, tool result, or output) is stalled: its parent gets one message about it, with what it waits on, and status says so. Nothing is stopped yet.",
+                "Marks a quiet subagent stalled and notifies its parent without stopping it.",
             type: "number",
             default: STALLED_MINUTES,
             min: 1,
@@ -1822,7 +1822,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             name: "stopMinutes",
             label: "Stop a stalled call after (minutes)",
             description:
-                "With no progress for this long, Pi Pocket stops the subagent's stuck call (or its run, when no call runs), and its parent and you are told. At most 2 times until it answers again: after that, a person decides. A call with its own timeout runs until then. 0: never stop.",
+                "Stops a stuck call or run (max 2 times before leaving it to you). 0: never stop.",
             type: "number",
             default: STOP_MINUTES,
             min: 0,
@@ -1832,7 +1832,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall (or active loop check when enabled) it sends the subagent's last 5 calls with arguments and 800 characters of output.",
+                "provider/modelId (empty uses Providers classifier). Sends the last 5 calls, arguments, and 800 chars of output.",
             type: "text",
             default: "",
         },
@@ -1840,7 +1840,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
             name: "activeLoopChecks",
             label: "Check active workers for loops",
             description:
-                "Every 5 minutes while a subagent is busy (after at least 4 tool calls), send its recent 5 calls and 800 characters of output to the classifier to catch repeating failure loops early. Off by default to avoid periodic classifier calls.",
+                "Every 5 min while busy, sends the last 5 calls and 800 chars of output to the classifier to catch loops. Adds periodic classifier calls.",
             type: "boolean",
             default: false,
         },

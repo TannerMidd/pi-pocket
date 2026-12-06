@@ -105,7 +105,7 @@ export function PiSessionsSheet() {
 
     return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet}>
         <p class="muted small">
-            Sessions of Pi in the terminal on this computer. One continues here as a new session; its file stays as it is.
+            Terminal sessions on this computer. Continuing creates a new session without modifying the original file.
         </p>
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${sessions === null && problem === null && html`<${Loader} label="Finding Pi's sessions" />`}
@@ -223,14 +223,12 @@ export function PiSessionSheet({ path }) {
         </dl>
         ${
             !info.cwdExists &&
-            html`<div class="error-box small">
-                The folder it worked in is not there anymore, so it cannot continue here.
-            </div>`
+            html`<div class="error-box small">Folder no longer exists; cannot continue here.</div>`
         }
         ${
             info.model &&
             !info.modelHere &&
-            html`<p class="muted small">It continues with Pi Pocket's usual model.</p>`
+            html`<p class="muted small">Will continue with the default model.</p>`
         }
         ${
             info.pocket &&
@@ -257,7 +255,7 @@ export function PiSessionSheet({ path }) {
                 ${info.pocket ? "Continue it here again" : "Continue in Pocket"}
             </button>
             <p class="muted small">
-                Pi gets the conversation as Pi left it, with Pi Pocket's instructions and tools. Nothing Pi did runs again, and the session's file stays as it is.
+                Imports history without re-running tools or modifying the original file.
             </p>
         </div>
     <//>`;

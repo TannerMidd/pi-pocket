@@ -182,20 +182,12 @@ function blocker() {
 }
 
 const KINDS = [
-    ["done", "Pi finished", "when a run you took part in ends"],
-    [
-        "approval",
-        "Approvals",
-        "when Lancet Guard asks before a command; allow or deny it from the notification",
-    ],
-    ["limit", "Waiting to retry", "when a model request waits ten minutes or more to retry"],
-    [
-        "stalled",
-        "Stalled work",
-        "when a subagent or linked session makes no progress past its hard limit",
-    ],
-    ["mention", "Mentions", "when someone writes @your name in a chat"],
-    ["chat", "Chat messages", "in sessions you take part in"],
+    ["done", "Pi finished", "Runs you took part in"],
+    ["approval", "Approvals", "LANCET Guard prompts (allow or deny from notification)"],
+    ["limit", "Waiting to retry", "Waits 10+ minutes to retry"],
+    ["stalled", "Stalled work", "Subagent or linked session hits its stall limit"],
+    ["mention", "Mentions", ""],
+    ["chat", "Chat messages", "In sessions you take part in"],
 ];
 
 export function NotificationsSheet() {
@@ -279,7 +271,7 @@ export function NotificationsSheet() {
     const test = () =>
         attempt(async () => {
             await api("push/test", {});
-            notify("info", "Test sent. It shows as a system notification.");
+            notify("info", "Test notification sent.");
         });
 
     const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
@@ -289,9 +281,6 @@ export function NotificationsSheet() {
         onClose=${closeSheet}
         className="notifications-sheet"
     >
-        <p class="muted small">
-            Get a notification on this device when you are not looking at the session: Pi finished, Pi needs approval, or someone wrote to you.
-        </p>
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
             !info || subscription === undefined
@@ -300,9 +289,12 @@ export function NotificationsSheet() {
                     <div class="extension">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
-                            <div class="muted small">
-                                ${on ? "Notifications are on." : "Notifications are off."} ${info.devices > 0 ? `${info.devices} device${info.devices === 1 ? "" : "s"} of yours ${info.devices === 1 ? "gets" : "get"} them.` : ""}
-                            </div>
+                            ${
+                                info.devices > 0 &&
+                                html`<div class="muted small">
+                                    ${info.devices} of your ${info.devices === 1 ? "device" : "devices"} subscribed
+                                </div>`
+                            }
                         </div>
                         <div class="extension-actions">
                             <${Switch}
@@ -320,7 +312,7 @@ export function NotificationsSheet() {
                         ([key, title, hint]) => html`<div class="extension">
                             <div class="extension-main">
                                 <div>${title}</div>
-                                <div class="muted small">${hint}</div>
+                                ${hint && html`<div class="muted small">${hint}</div>`}
                             </div>
                             <div class="extension-actions">
                                 <${Switch}

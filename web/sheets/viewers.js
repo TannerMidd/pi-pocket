@@ -63,7 +63,7 @@ export function ArtifactsSheet() {
         ${
             items.length === 0 &&
             html`<p class="muted">
-                No artifacts yet. Ask Pi to build something you can look at: a chart, a demo, a game.
+                No artifacts yet. Ask Pi to create a chart, demo, or page.
             </p>`
         }
         <div class="artifact-grid">
@@ -331,8 +331,7 @@ export function ArtifactShareSheet({ id, version }) {
         wide=${true}
     >
         <p class="muted small">
-            A published page needs no sign-in: anyone with its address can open it. It is the artifact's own sandboxed
-            page, which still cannot reach this app or its cookies.
+            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
         </p>
         ${
             steer &&
@@ -356,7 +355,7 @@ export function ArtifactShareSheet({ id, version }) {
                         </button>
                     </div>
                     <div class="muted small">
-                        ${pin ? "Stays at this version, whatever you publish after." : "Follows the artifact: every new version shows here too."}
+                        ${pin ? "Pinned to this version." : "Always shows the latest version."}
                     </div>
                 </div>
                 <div class="field">
@@ -379,10 +378,7 @@ export function ArtifactShareSheet({ id, version }) {
             </div>`
         }
         ${!list && html`<${Loader} label="Reading the links" />`}
-        ${
-            list?.length === 0 &&
-            html`<p class="muted small">No link yet. A published page stays out of the app, and out of everything an invite to this session gave.</p>`
-        }
+        ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
         ${list?.map((share) =>
             ShareRow({
                 share,
@@ -392,7 +388,7 @@ export function ArtifactShareSheet({ id, version }) {
                 onRevoke: () => revoke(share),
             }),
         )}
-        ${base ? "" : html`<p class="muted small">Links start at ${location.origin}, so whoever opens one must be able to reach it: a tunnel's address works for anyone.</p>`}
+        ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}
     <//>`;
 }
 

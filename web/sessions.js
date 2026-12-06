@@ -1420,7 +1420,6 @@ function SessionRow({
                     data-part="session-review"
                     data-review=${session.id}
                     aria-expanded=${expanded}
-                    title="See the call, then allow or deny it"
                     onClick=${() => onReview(session.id)}
                 >
                     Review
@@ -3309,9 +3308,7 @@ function AllSessions({ compact = false, explorer = null }) {
                                     ? "No archived sessions."
                                     : needle
                                       ? "No matches."
-                                      : canStart
-                                        ? "No sessions yet. Start one with New."
-                                        : "No sessions yet."
+                                      : "No sessions yet."
                         }
                     </p>
                     ${
@@ -3635,9 +3632,7 @@ function Rail({ folded = false, mobile = false }) {
             </button>`
         }
         ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-            title: mobile
-                ? "Sessions"
-                : `Sessions (${keys} ${folded ? "unfolds" : "folds"} the list)`,
+            title: mobile ? "Sessions" : `Sessions (${keys})`,
             description: needs
                 ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} you`
                 : "Sessions",

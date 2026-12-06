@@ -62,8 +62,8 @@ const VISUAL_LABELS = {
 /** What the overlay says without Hush: the owner sets it up in Pocket Models; anyone else asks the owner to. */
 const noHushMessage = () =>
     store.state.me?.role === "owner"
-        ? "Assistant mode listens with Hush, the local dictation. Set it up in Pocket Models: one button turns it on and downloads its model."
-        : "Assistant mode listens with Hush, the local dictation. Ask the owner to set up dictation in Pocket Models.";
+        ? "Set up local dictation in Pocket Models to use Assistant mode."
+        : "Ask the owner to set up local dictation in Pocket Models.";
 
 function splitWords(text) {
     const trimmed = String(text ?? "").trim();
@@ -119,8 +119,8 @@ function HintContent({ visualState }) {
 
     if (visualState === "ready") {
         return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> or the mic to talk</span
-            ><span class="assistant-phone">Hold to talk</span>`;
+            >Hold <${ShortcutKeys} /> or the mic to talk</span
+        >`;
     }
 
     if (visualState === "error") {

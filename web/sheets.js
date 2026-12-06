@@ -503,7 +503,7 @@ function sheetBody(sheet) {
         case "reset":
             body = html`<${TextSheet}
                 title="New context"
-                hint="Pi starts fresh: it no longer sees the messages so far, though everyone here still does."
+                hint="Pi starts without prior messages; chat history stays visible."
                 label="Handoff note (optional)"
                 placeholder="e.g. We fixed the login bug; next is the signup form."
                 multiline=${true}
@@ -514,7 +514,7 @@ function sheetBody(sheet) {
         case "instructions":
             body = html`<${TextSheet}
                 title="Instructions for Pi"
-                hint="Pi gets these with every message in this session, after its own instructions. Everyone here can see them. Leave empty for none."
+                hint="Sent with every message in this session. Visible to everyone here."
                 label="Instructions"
                 initial=${view.agent?.instructions ?? ""}
                 placeholder="e.g. Use pnpm, not npm. Ask before adding dependencies."
