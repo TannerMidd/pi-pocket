@@ -3306,29 +3306,24 @@ export class PocketApp {
         });
     }
 
-    /** Whether the app is currently shutting down (`close()` has been called). */
     get closing(): boolean {
         return this.#closing !== undefined;
     }
 
-    /** Whether an error is an expected shutdown refusal while this app is closing. */
     isClosingError(error: unknown): boolean {
         return (
             this.#closing !== undefined && /(?:Harness|Session) is closed\b/.test(describe(error))
         );
     }
 
-    /** When a busy conversation's run started, if known in memory. */
     runAt(id: ConversationId): number | undefined {
         return this.#busy.has(id) ? this.#runAt.get(id) : undefined;
     }
 
-    /** How many messages wait in a conversation's inbox, from memory. */
     inboxCount(id: ConversationId): number {
         return this.#inbox.get(id) ?? 0;
     }
 
-    /** How many background commands run in a conversation, from memory. */
     backgroundCount(id: ConversationId): number {
         return this.#background.get(id) ?? 0;
     }

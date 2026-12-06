@@ -46,7 +46,6 @@ const plural = (count, one, more = `${one}s`) => `${count} ${count === 1 ? one :
 
 const since = (ms) => formatDuration(Date.now() - fromServer(ms));
 
-/** How long, in short: "45s", "41m", "1h 12m". */
 function brief(ms) {
     const minutes = Math.floor((Date.now() - fromServer(ms)) / 60_000);
 
@@ -57,7 +56,6 @@ function brief(ms) {
     return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-/** "6m ago", "just now". */
 function ago(ms) {
     const said = ms === undefined ? undefined : timeAgo(fromServer(ms));
 
@@ -212,10 +210,8 @@ function stopWords(stop) {
     }
 }
 
-/** What a worker does this moment, from its peek, as a subagent's row says it. */
 const doing = (session) => nowDoing(session, store.state.peeks?.[session.id]);
 
-/** What waits for a person in a worker: the call for approval, or the card. */
 function waitWords(session) {
     if (session.approval) {
         return `${session.approval.tool} ${session.approval.subject}`.trim();
@@ -236,7 +232,6 @@ function subagentCall(agent) {
     return ask?.conversationId === agent.conversationId ? ask : undefined;
 }
 
-/** One entry of the bar, a worker or a subagent, with what every part reads. */
 function workerItem(session, jobs) {
     const state = workerState(session, jobs);
 
@@ -279,7 +274,6 @@ function subagentItem(agent) {
 /** In the list: what runs, waits, or failed with nobody dealing with it yet, and a worker whose jobs still run. */
 const listed = (item) => LIVE.has(item.state) || item.trouble || item.running;
 
-/** Stop a worker's jobs, as Running now's Stop does: a person's stop. */
 const stopJobs = (session, jobs) =>
     Promise.all(
         liveJobs(jobs).map((job) => api(`c/${session.id}/background/${job.taskId}/stop`, {})),
@@ -712,7 +706,6 @@ function FinishedRow({ item }) {
     </button>`;
 }
 
-/** The subagents board, in the conversation's place: the rest of the finished subagents. */
 const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */

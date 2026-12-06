@@ -77,7 +77,6 @@ test("reusable provider prefix stays identical across differing runtime facts an
             /^Runtime: up since .+, build 1111111 \(restart needed: no\); host load (normal|high)\.$/,
         );
 
-        // Turn 1: baseline runtime facts.
         await say(app, id, "turn 1");
         assert.notEqual(supportsMidConvo, true);
 
@@ -92,16 +91,13 @@ test("reusable provider prefix stays identical across differing runtime facts an
         );
         assert.notEqual(changedFacts, initialFacts);
 
-        // Turn 2: differing checkout HEAD and active heavy jobs.
         await say(app, id, "turn 2");
 
-        // Turn 3: differing boot time, build, restart flag, host load, and heavy-job state.
         app.runtimeFacts = () =>
             "Runtime: up since 2099-01-01 00:05Z, build 3333333 (restart needed: yes); host load high, heavy jobs active.";
         await say(app, id, "turn 3");
         await app.close();
 
-        // Turn 4: server restart / resume with a new boot time and new boot HEAD (2222222).
         const restarted = await openWithRoot(model, dataDir, appRoot);
 
         try {
