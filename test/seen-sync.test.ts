@@ -173,8 +173,6 @@ test("a tab that comes later hears the looks that still read a run, and only its
     }
 });
 
-// ─── Over HTTP ──────────────────────────────────────────────────────────────
-
 const post = (body: unknown) =>
     fetch(`${base}/api/seen`, {
         method: "POST",
