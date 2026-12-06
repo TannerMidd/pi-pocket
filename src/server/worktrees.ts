@@ -429,7 +429,7 @@ export async function checkWorktreeDestination(
                 part === "." ||
                 part === ".." ||
                 part.includes("/") ||
-                part.includes("\\"),
+                (sep === "\\" && part.includes("\\")),
         )
     ) {
         return undefined;

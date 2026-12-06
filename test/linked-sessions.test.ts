@@ -1238,6 +1238,52 @@ test("after a restart, an older undelivered run is still reported once even when
     }
 });
 
+test("after a restart, an older lead-stopped run stays suppressed even after a newer run delivers", async () => {
+    const dataDir = join(root, "sweep-suppressed-stop-data");
+    const model = scriptedModel((request) =>
+        lastText(request as never).text.includes("STREAM_AND_STOP")
+            ? fauxAssistantMessage([fauxText("word ".repeat(80_000))])
+            : fauxAssistantMessage([fauxText("NEWER_DONE")]),
+    );
+    const ended = /Linked session \S+ (finished its run|was stopped)/;
+    const reported = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && ended.test(text));
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+    let session: ConversationId;
+    let address: string;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        ({ session, address } = await first.linkedSessions.start(
+            origin,
+            { message: "STREAM_AND_STOP" },
+            "stop-a",
+        ));
+        await until(() => first.isBusy(session), "run A to start");
+        await first.linkedSessions.stop(origin, { to: address, reason: "superseded" }, "stop-call");
+        await until(() => !first.isBusy(session), "run A to stop");
+        await first.linkedSessions.send(origin, { to: address, message: "RUN_B" }, "send-b");
+        await until(async () => (await reported(first, origin)).length === 1, "run B delivered");
+        assert.match((await reported(first, origin))[0]!, /NEWER_DONE/);
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        const afterRestart = await reported(second, origin!);
+
+        assert.equal(afterRestart.length, 1, "lead-stopped run A must not report after restart");
+        assert.match(afterRestart[0]!, /NEWER_DONE/);
+    } finally {
+        await second.close();
+    }
+});
+
 test("after a restart, a run stopped with no known cause is reported as stopped, not finished", async () => {
     const dataDir = join(root, "sweep-stopped-data");
     const model = scriptedModel((request) =>

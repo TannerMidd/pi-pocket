@@ -24,7 +24,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -479,11 +479,22 @@ test("worktree destination confinement policy allows confined missing leaves and
     }
 
     // Denied: invalid or reserved path segments.
-    for (const badParts of [[], [""], ["."], [".."], [".git", "config"], ["a/b"], ["a\\b"]]) {
+    for (const badParts of [[], [""], ["."], [".."], [".git", "config"], ["a/b"]]) {
         assert.equal(
             await checkWorktreeDestination(base, badParts, async () => ({ kind: "missing" })),
             undefined,
         );
+    }
+
+    // Backslash is a separator only on Windows; on POSIX it is an ordinary filename character.
+    const backslashResult = await checkWorktreeDestination(base, ["a\\b.txt"], async () => ({
+        kind: "missing",
+    }));
+
+    if (sep === "\\") {
+        assert.equal(backslashResult, undefined);
+    } else {
+        assert.deepEqual(backslashResult, { dest: join(base, "a\\b.txt"), missingFrom: -1 });
     }
 });
 

@@ -33,6 +33,7 @@ import {
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
     PlanDoc,
+    RunFailureDoc,
     type RunStop,
     SessionsDoc,
     TurnsDoc,
@@ -852,6 +853,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             const live = await tx.doc(LiveDoc, id);
+            const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
             const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
             const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
@@ -866,7 +868,14 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     const end = endOf(run, undefined, undefined, undefined, Number(latest), false);
 
-                    return end === undefined ? [] : [end];
+                    if (
+                        end === undefined ||
+                        (end.outcome === "aborted" && suppressed.has(end.anchor))
+                    ) {
+                        return [];
+                    }
+
+                    return [end];
                 }
 
                 // Skip only the lead-stopped newest run; earlier runs before it still report if missed.
@@ -890,7 +899,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                           )
                         : endOf(run, undefined, undefined, undefined, Number(latest), false);
 
-                return end === undefined ? [] : [end];
+                if (
+                    end === undefined ||
+                    (end.outcome === "aborted" && suppressed.has(end.anchor))
+                ) {
+                    return [];
+                }
+
+                return [end];
             });
             const missing: RunEnd[] = [];
 
