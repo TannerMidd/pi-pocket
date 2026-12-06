@@ -199,6 +199,10 @@ test("isolated sessions cannot be moved across the boundary or escape via linked
         const isoId = await newSession(app, uri);
         const plainId = await newSession(app, work);
 
+        // Its prompt has no team part: team is refused there.
+        assert.equal(app.linkedSessions.role(isoId), "isolated");
+        assert.equal(app.linkedSessions.role(plainId), "lead");
+
         // Moving isolated -> host is refused.
         await assert.rejects(
             app.commands.configure(isoId, owner(app), { cwd: work }),

@@ -26,8 +26,17 @@ let stuckCalls = 0;
 
 before(async () => {
     STALL_LOOK.ms = 100;
-    const model = scriptedModel((request) => {
+    const model = scriptedModel((request, options) => {
         const { text, role } = lastText(request as never);
+
+        // A model request that never answers, with no call to stop: only a stop of the run ends it.
+        if (role === "user" && text.includes("MODEL_HANG")) {
+            return new Promise((resolve) => {
+                options?.signal?.addEventListener("abort", () =>
+                    resolve(fauxAssistantMessage([fauxText("cut")], { stopReason: "aborted" })),
+                );
+            });
+        }
 
         if (role === "user" && text.includes("START_A_TEAM")) {
             return fauxAssistantMessage(
@@ -139,6 +148,23 @@ test("a linked session that waits long for an approval stays watched, and its qu
     await until(async () => (await told(id)).includes("stalled: no progress"), "the lead told");
     app.approvals.forConversation = forConversation;
     await app.commands.abort(target, owner(app));
+});
+
+test("a linked session that hangs on its model past the hard limit has its run stopped, and its lead hears why", async () => {
+    const [id, target] = await team();
+
+    await until(() => !app.isBusy(target), "its first answer");
+    await app.commands.submit(target, owner(app), { text: "MODEL_HANG", requestId: "model" });
+    await until(() => app.isBusy(target), "the hanging request");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    offset += 61 * 60_000;
+    await until(() => !app.isBusy(target), "its run stopped");
+    await until(
+        async () =>
+            (await told(id)).includes("was stopped by Pi Pocket: it made no progress for “1 h”"),
+        "the lead told why",
+    );
+    assert.equal(app.runStop(target)?.by, "deadline");
 });
 
 test("a started session cannot stop a call of its lead", async () => {

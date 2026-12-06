@@ -73,9 +73,11 @@ function delivery(kind: Delivery) {
         requireDriver: PocketApp.prototype.requireDriver,
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
+        isBusy: () => false,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
-        spend: { check: () => {} },
+        spend: { check: () => {}, onLimitsChanged: () => () => {} },
+        endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
         config: { subagentModels: [], users: [user], userById: () => undefined },
         agentState: () => ({ model: { provider: "fixture", modelId: "fixture" } }),
@@ -179,11 +181,11 @@ for (const kind of ["send", "report", "extension first message"] as const) {
         "source plan",
         "target plan",
     ] as const) {
+        // A run-end report is the source's output: only the target's checks hold it (since 0.33.0).
         const rejected =
             change === "source access" ||
             change === "target driver" ||
-            (kind !== "extension first message" &&
-                (change === "source plan" || change === "source driver"));
+            (kind === "send" && (change === "source plan" || change === "source driver"));
 
         test(`${kind}: ${change} during annotation ${rejected ? "blocks" : "permits"} delivery`, async () => {
             const f = delivery(kind);
@@ -224,14 +226,12 @@ for (const kind of ["send", "report", "extension first message"] as const) {
             assert.equal(f.notices.length, rejected && kind === "report" ? 1 : 0);
 
             if (rejected && kind === "report") {
-                assert.match(f.notices[0]!, /report was not taken/);
+                // Someone else's turn in the lead passes: the report waits for it. Lost access does not.
                 assert.match(
                     f.notices[0]!,
-                    change === "source plan"
-                        ? /plan mode/i
-                        : change === "source access"
-                          ? /where Pi works for someone/
-                          : /drive|wheel/i,
+                    change === "source access"
+                        ? /report was not taken.*where Pi works for someone/
+                        : /its report waits until this session can take it.*(drive|wheel)/i,
                 );
             } else if (kind === "report") {
                 assert.match(f.messages[0]!, /finished its run/);

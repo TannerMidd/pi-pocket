@@ -13,6 +13,8 @@ const {
     folderRoots,
     INLINE_FAMILY_LIMIT,
     recentRows,
+    SHORTCUT_LIMIT,
+    shortcutsMore,
 } = families;
 
 const record = (id: number, parent?: number) => ({
@@ -52,6 +54,10 @@ test("nested families count each visible session once and cap recent shortcuts i
     assert.deepEqual(
         rows.candidates.map((s: { id: number }) => s.id),
         [4, 6, 8, 10],
+    );
+    assert.deepEqual(
+        rows.overflow.map((s: { id: number }) => s.id),
+        [8, 10],
     );
     assert.equal(rows.roots.length, 2);
 });
@@ -183,4 +189,73 @@ test("expandFamilyRows starts collapsed, draws nested connectors when expanded, 
         [2],
     );
     assert.deepEqual(rExpanded.shortcuts, []);
+});
+
+test("recent shortcuts past the limit are overflow, counted once, and say where +N more goes", () => {
+    // Root 1 with working children 2 to 6, newest first; idle child 7; root 8 with a working child 9.
+    const sessions = [
+        record(1),
+        ...[2, 3, 4, 5, 6].map((id) => ({ ...record(id, 1), busy: true })),
+        record(7, 1),
+        record(8),
+        { ...record(9, 8), busy: true },
+    ];
+    const index = familyIndex(sessions);
+    const workers = sessions.filter((s) => s.id >= 2 && s.id <= 6);
+    const ids = (list: { id: number }[]) => list.map((s) => s.id);
+
+    const rows = (list: typeof sessions, open: number, expanded?: Set<number>) => {
+        const result = recentRows(list, index, [], open, expanded);
+
+        return { shortcuts: ids(result.shortcuts), overflow: ids(result.overflow) };
+    };
+
+    assert.equal(SHORTCUT_LIMIT, 2);
+
+    const family = [sessions[0]!, ...workers, sessions[6]!];
+
+    // The root open: two shortcuts, three more.
+    assert.deepEqual(rows(family, 1), { shortcuts: [2, 3], overflow: [4, 5, 6] });
+    // The fourth worker open: it joins the shortcuts and is not counted again.
+    assert.deepEqual(rows(family, 5), { shortcuts: [2, 3, 5], overflow: [4, 6] });
+    // An idle child open: a shortcut, but not a candidate.
+    assert.deepEqual(rows(family, 7), { shortcuts: [2, 3, 7], overflow: [4, 5, 6] });
+    // An expanded parent shows its children inline: neither shortcuts nor overflow.
+    assert.deepEqual(rows(family, 1, new Set([1])), { shortcuts: [], overflow: [] });
+    assert.deepEqual(rows(sessions, 1, new Set([8])), { shortcuts: [2, 3], overflow: [4, 5, 6] });
+
+    // One lead, all working: that lead's index, filtered to Working.
+    assert.deepEqual(shortcutsMore(recentRows(family, index, [], 1).overflow, index, []), {
+        scope: "1",
+        lead: sessions[0],
+        count: 3,
+        filter: "working",
+    });
+    // Two leads: Pinned & working; a pinned idle child and workers: no filter.
+    const spread = recentRows(sessions, index, [7], 1).overflow;
+
+    assert.deepEqual(ids(spread), [4, 5, 6, 7, 9]);
+    assert.deepEqual(shortcutsMore(spread, index, [7]), {
+        scope: "work",
+        lead: null,
+        count: 5,
+        filter: "all",
+    });
+    // All pinned: filtered to Pinned.
+    const idle = [record(10), record(11, 10), record(12, 10), record(13, 11)];
+    const idleIndex = familyIndex(idle);
+    const pinnedOnly = recentRows(idle, idleIndex, [11, 12, 13], 10).overflow;
+
+    assert.deepEqual(ids(pinnedOnly), [13]);
+    assert.equal(shortcutsMore(pinnedOnly, idleIndex, [11, 12, 13]).filter, "pinned");
+    assert.equal(shortcutsMore([], index, []), null);
+    // An overflow entry absent from the index falls back to itself without throwing.
+    const orphan = { ...record(99), busy: true };
+
+    assert.deepEqual(shortcutsMore([orphan], index, []), {
+        scope: "99",
+        lead: orphan,
+        count: 1,
+        filter: "working",
+    });
 });

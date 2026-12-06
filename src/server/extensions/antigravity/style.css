@@ -101,9 +101,21 @@
     max-height: 92dvh;
 }
 
+/* Wide screens: a window in the middle of the screen, as tall as a full sheet (86dvh: 7vh above it and 7vh below),
+   and from 1000px as wide as the Providers sheet. */
 @media (min-width: 700px) {
+    .overlay:has(> .sheet > .sheet-body > .agt) {
+        align-items: center;
+        padding-top: 16px;
+    }
     .sheet:has(> .sheet-body > .agt) {
-        height: min(92dvh, 1024px);
+        height: min(86dvh, 1024px);
+    }
+}
+
+@media (min-width: 1000px) {
+    .sheet:has(> .sheet-body > .agt) {
+        max-width: 1280px;
     }
 }
 

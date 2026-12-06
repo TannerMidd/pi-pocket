@@ -322,6 +322,19 @@ export class Spend {
         return undefined;
     }
 
+    /** Each root session's total spend (itself plus its subagents) computed in one O(M) pass. */
+    spentBySession(): Map<ConversationId, number> {
+        const totals = new Map<ConversationId, number>();
+
+        for (const [id, cost] of this.#costs) {
+            const root = this.#app.rootOf(id);
+
+            totals.set(root, (totals.get(root) ?? 0) + cost);
+        }
+
+        return totals;
+    }
+
     /** Throw unless this person may start more work in this session. */
     check(user: User, id: ConversationId): void {
         const reached = this.#reached(id, user.id);
@@ -397,7 +410,8 @@ export class Spend {
             this.#stopping.add(id);
             app.notice("warning", `Pi stopped: ${why}.`, id);
             void app
-                .conversation(id)
+                .noteStop(id, { by: "spend", note: why })
+                .then(() => app.conversation(id))
                 .then((conversation) => conversation.abort(context))
                 .catch((error: unknown) => {
                     // The next count tries again.

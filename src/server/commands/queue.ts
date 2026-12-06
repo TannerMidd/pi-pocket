@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { HeldDoc, type HeldMessage, InterruptsDoc, SubagentsDoc } from "../docs.ts";
+import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc } from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
 import { canRequeue, type CanSteer, type Interrupt, type Requeue } from "../resend.ts";
@@ -44,17 +44,35 @@ export class RunQueue {
         this.#interruptTask = interruptTask;
     }
 
-    /** Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. */
-    async abort(id: ConversationId, user: User): Promise<void> {
+    /**
+     * Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. With
+     * `cause`, its lead session or the stall watch stops it for `user`. A lead's stop withdraws the messages that agents
+     * queued, rather than holding them. Returns how many were withdrawn that way.
+     */
+    async abort(
+        id: ConversationId,
+        user: User,
+        cause?: { by: "lead" | "deadline"; note?: string },
+    ): Promise<{ withdrawn: number }> {
         const app = this.#app;
 
         app.requireSee(user, id);
         app.requireSteer(user);
         const conversation = await app.conversation(id);
         const busy = app.isBusy(id);
+
+        await app.noteStop(id, {
+            by: cause?.by ?? "person",
+            who: user.name,
+            ...(cause?.note === undefined ? {} : { note: cause.note }),
+        });
         // People's waiting messages are held, before the stop can withdraw them: they wait until someone sends them. PiP's
-        // panel has no place to show them, so a Stop there withdraws them, as before.
-        const held = app.pip.ownerOf(id) === undefined ? await this.#hold(id) : 0;
+        // panel has no place to show them, so a Stop there withdraws them, as before. Lead and stall-watch stops withdraw
+        // agent-queued messages rather than stranding them in HeldDoc.
+        const { held, withdrawn } =
+            app.pip.ownerOf(id) === undefined
+                ? await this.#hold(id, cause?.by === "lead" || cause?.by === "deadline")
+                : { held: 0, withdrawn: 0 };
 
         // Subagents' reports go: a person meant the work stopped.
         await this.#discardReports(id);
@@ -64,14 +82,21 @@ export class RunQueue {
             .catch((error: unknown) => app.notice("error", `Abort failed: ${describe(error)}`, id));
 
         if (busy || held > 0) {
+            const what =
+                cause === undefined
+                    ? "stopped the run"
+                    : `stopped the run, through ${cause.by === "lead" ? "Pi in the lead session" : "the stall watch of its lead"}`;
+
             await app.collab.activity(
                 id,
                 user,
                 held === 0
-                    ? "stopped the run"
-                    : `stopped the run; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`,
+                    ? what
+                    : `${what}; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`,
             );
         }
+
+        return { withdrawn };
     }
 
     /** A subagent a person stops: its report to its parent says a person did, not that it failed. */
@@ -175,9 +200,13 @@ export class RunQueue {
 
     /**
      * Take the queue's messages out of it into `HeldDoc`, in one commit, so the stop that follows cannot withdraw them.
-     * Writes stay queued, and a batch of subagents' reports goes back to its courier. How many were held.
+     * Writes stay queued, and a batch of subagents' reports goes back to its courier. With `agentsOut`, only people's
+     * own messages are held, and those that agents queued are withdrawn. How many were held, and withdrawn that way.
      */
-    async #hold(id: ConversationId): Promise<number> {
+    async #hold(
+        id: ConversationId,
+        agentsOut = false,
+    ): Promise<{ held: number; withdrawn: number }> {
         const app = this.#app;
 
         return app.harness.commit(async (tx) => {
@@ -191,6 +220,7 @@ export class RunQueue {
             const now = app.now();
             const taken = new Set<SubmissionId>();
             const adding: HeldMessage[] = [];
+            let withdrawn = 0;
 
             for (const item of items) {
                 if (item.mode === "write" || item.id === batch?.id) {
@@ -201,6 +231,11 @@ export class RunQueue {
                 const person = requestPerson(first);
 
                 taken.add(item.id);
+
+                if (agentsOut && person?.wrote !== true) {
+                    withdrawn += 1;
+                    continue;
+                }
 
                 if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
                     continue;
@@ -221,7 +256,7 @@ export class RunQueue {
             }
 
             if (taken.size === 0) {
-                return 0;
+                return { held: 0, withdrawn: 0 };
             }
 
             for (let at = items.length - 1; at >= 0; at--) {
@@ -238,7 +273,7 @@ export class RunQueue {
                 tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
             }
 
-            return adding.length;
+            return { held: adding.length, withdrawn };
         }, context);
     }
 
@@ -646,6 +681,19 @@ export class RunQueue {
 
             if (run !== undefined) {
                 await this.#markStopped(tx, id);
+
+                // Its lead hears that it works on the new message, not that it was stopped.
+                if (app.sessionMeta(id) !== undefined) {
+                    const who = app.config.userById(
+                        requestPerson(input.requestId)?.userId ?? "",
+                    )?.name;
+
+                    (await tx.doc(RunFailureDoc, id)).stop = {
+                        by: "interrupt",
+                        ...(who === undefined ? {} : { who }),
+                        at: app.now(),
+                    };
+                }
             }
 
             check();

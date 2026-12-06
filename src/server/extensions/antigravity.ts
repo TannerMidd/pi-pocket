@@ -2420,21 +2420,31 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     if (CONVERSATION_ID.test(resume)) {
                         conversation = resume.toLowerCase();
                     } else if (RUN_ID.test(resume)) {
-                        if ((await find(resume.toLowerCase())) === undefined) {
-                            throw new Error(
-                                `There is no Antigravity run ${resume} in this session to resume.`,
-                            );
-                        }
+                        const runId = resume.toLowerCase();
 
-                        conversation = await conversationOfRun(
-                            conversationId,
-                            resume.toLowerCase(),
-                        );
+                        if ((await find(runId)) !== undefined) {
+                            conversation = await conversationOfRun(conversationId, runId);
 
-                        if (conversation === undefined) {
-                            throw new Error(
-                                `Antigravity run ${resume} has not printed a conversation id yet. Try again later.`,
-                            );
+                            if (conversation === undefined) {
+                                throw new Error(
+                                    `Antigravity run ${resume} has not printed a conversation id yet. Try again later.`,
+                                );
+                            }
+                        } else {
+                            // Runs evicted from the 20-task background list still keep their 30-day per-session sidecar.
+                            const kept = (
+                                await readFile(keptFileFor(conversationId, runId), "utf8").catch(
+                                    () => "",
+                                )
+                            ).trim();
+
+                            if (!CONVERSATION_ID.test(kept)) {
+                                throw new Error(
+                                    `There is no Antigravity run ${resume} in this session to resume.`,
+                                );
+                            }
+
+                            conversation = kept.toLowerCase();
                         }
                     } else {
                         throw new Error(
@@ -2514,6 +2524,11 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 const ask = judged?.decision.action === "ask" || web.setting("approve") !== false;
 
                 if (ask) {
+                    const createdAt = await api.memo(
+                        "antigravity.approval.at",
+                        Date.now(),
+                        context,
+                    );
                     const answer =
                         (await api.memo<ApprovalAnswer>("antigravity.approval", context)) ??
                         (await api.memo<ApprovalAnswer>(
@@ -2531,7 +2546,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                                         judged?.decision.action === "ask"
                                             ? `Lancet Guard asks: ${judged.decision.reason}`
                                             : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
-                                    createdAt: Date.now(),
+                                    createdAt,
                                 },
                                 context,
                             ),

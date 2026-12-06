@@ -12,9 +12,11 @@ import {
     EXTENSION_MODELS,
     getAssistantReady,
     LOCAL_CLASSIFIER,
+    modelSizeMb,
     modelsState,
     removeModel,
     removePulse,
+    setHushTier,
     setModuleOn,
     setUpLancet,
     setUpModel,
@@ -71,18 +73,20 @@ const CAN_CLOSE = "You can close this sheet; setup goes on.";
 const NO_PIP = "Assistant mode also needs PiP, which is off here: turn it on in Menu → Extensions.";
 const NOT_YOURS =
     "The mic in the message box uses Hush. Assistant mode talks to PiP, which is the owner's alone here.";
-const removeWords = (sizeMb) =>
-    `Its files are deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
+const removeWords = (sizeMb, both = false) =>
+    `${both ? "Both its models are" : "Its files are"} deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
 const REMOVE_PULSE =
     "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
 const GUARD_OFF =
     "bash, background, write, and edit calls run without its check in every session here until it is on again.";
 const PIPPEN_CREDIT =
     "ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (about 38 MB) on the CPU. Its weights and tokenizer are licensed under CC-BY-4.0, derived from Kyutai's pocket-tts-without-voice-cloning and the Mimi decoder, fine-tuned on synthetic Pippen speech only: no real human voice was recorded or cloned. It comes from the TannerMidd/pippen-voice release on GitHub, checked against pinned SHA-256 sums.";
+const HUSH_ACCURATE_CREDIT =
+    "ONNX Runtime (MIT) runs NVIDIA's Parakeet TDT 0.6B v2 speech model on the CPU, quantized to 4 bits for Pi Pocket from the ONNX export at istupakov/parakeet-tdt-0.6b-v2-onnx. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v2); NVIDIA does not endorse Pi Pocket. Silero VAD (MIT) finds where each phrase ends. The files come from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
 /** A setup's failure in words: the server's own, but a timeout says how long it ran. */
 const failureText = (detail) =>
     /aborted due to timeout/i.test(detail ?? "")
-        ? "Setup failed: the download ran past the server's 10-minute limit. Try again."
+        ? "Setup failed: the download ran past the server's time limit (10 minutes, or 30 for Hush's Accurate model). Try again."
         : detail;
 
 /** Each state's chip: its tone, icon, and word. */
@@ -220,6 +224,7 @@ function ModelCard({
     note = null,
     noteWarn = false,
     error = null,
+    choice = null,
     credit = null,
     confirm = null,
     foot = null,
@@ -255,6 +260,7 @@ function ModelCard({
                     )}
                 </dl>`
             }
+            ${choice}
             ${progress && html`<${Progress} name=${name} ...${progress} />`}
             ${error && html`<div class="error-box small" role="alert">${error}</div>`}
             ${
@@ -314,11 +320,50 @@ function extensionKind(id, status, run) {
     return state;
 }
 
+/**
+ * Hush's tier: Lite or Accurate, each with its engine, what it downloads, and the memory it uses while dictating. The
+ * owner's choice; a tier whose model is on disk says so.
+ */
+function TierChoice({ status, disabled }) {
+    const tiers = Array.isArray(status?.tiers) ? status.tiers : [];
+
+    if (tiers.length < 2) {
+        return null;
+    }
+
+    return html`<div class="models-tiers" role="group" aria-label="Hush model">
+        ${tiers.map((tier) => {
+            const on = tier.id === status.tier;
+
+            return html`<button
+                key=${tier.id}
+                type="button"
+                class=${`models-tier ${on ? "on" : ""}`}
+                data-tier=${tier.id}
+                aria-label=${`${tier.label}${tier.installed && !on ? ", on disk" : ""}: ${tierFacts(tier)}`}
+                aria-pressed=${on ? "true" : "false"}
+                disabled=${disabled}
+                onClick=${() => !on && setHushTier(tier.id)}
+            >
+                <span class="models-tier-name">
+                    ${tier.label}
+                    ${tier.installed && !on && html`<span class="models-tier-disk">On disk</span>`}
+                </span>
+                <span class="models-tier-facts">${tierFacts(tier)}</span>
+            </button>`;
+        })}
+    </div>`;
+}
+
+const tierFacts = (tier) => `${tier.engine} · ${tier.sizeMb} MB · about ${tier.ramMb} MB of memory`;
+
 /** Hush or Pippen voice: the extension's switch, its model's status, and Set up, Update, Remove. */
 function ExtensionCard({ id, owner, confirm, setConfirm }) {
     const { statuses, enabled, busy, errors, run } = modelsState();
     const status = statuses[id];
-    const { file, name, sizeMb } = EXTENSION_MODELS[id];
+    const { file, name } = EXTENSION_MODELS[id];
+    const sizeMb = modelSizeMb(id);
+    const tier = status?.tiers?.find((each) => each.id === status.tier);
     const kind = extensionKind(id, status, run);
     const on = enabled?.[file] === true;
     const ready = kind === "ready" || kind === "update";
@@ -327,7 +372,7 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
     const facts = [
         ["Version", status?.version ? `v${status.version}` : ""],
         [ready ? "On disk" : "Size", ready ? `${status.sizeMb ?? sizeMb} MB` : `≈${sizeMb} MB`],
-        id === "hush" ? ["Engine", "Moonshine"] : ["Licence", "CC-BY-4.0"],
+        id === "hush" ? ["Engine", tier?.engine ?? "Moonshine"] : ["Licence", "CC-BY-4.0"],
     ];
     const note =
         kind === "waiting"
@@ -419,12 +464,29 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
                   ? `Update failed: ${failureText(status.updateError)}`
                   : null)
         }
-        credit=${id === "pippen" ? PIPPEN_CREDIT : null}
+        choice=${
+            id === "hush" &&
+            owner &&
+            html`<${TierChoice}
+                status=${status}
+                disabled=${working || ["installing", "loading", "unavailable"].includes(kind)}
+            />`
+        }
+        credit=${
+            id === "pippen"
+                ? PIPPEN_CREDIT
+                : status?.tier === "accurate"
+                  ? HUSH_ACCURATE_CREDIT
+                  : null
+        }
         confirm=${
             asking &&
             html`<${Confirm}
                 title=${`Remove ${name}'s model?`}
-                text=${removeWords(sizeMb)}
+                text=${removeWords(
+                    sizeMb,
+                    (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
+                )}
                 yes="Remove"
                 onYes=${() => {
                     setConfirm(null);
@@ -695,7 +757,7 @@ const STEP_NAMES = { hush: "Hush", pippen: "Pippen voice", speak: "Spoken replie
 const PHASE_WORDS = { enabling: "turning on", loading: "starting", downloading: "downloading" };
 
 function stepValue(id, phase, statuses) {
-    const size = EXTENSION_MODELS[id]?.sizeMb;
+    const size = modelSizeMb(id);
     const progress = downloadProgress(statuses[id]);
 
     switch (phase) {
@@ -722,7 +784,7 @@ function overallPercent(steps, statuses) {
     let done = 0;
 
     for (const { id, phase } of steps) {
-        const size = EXTENSION_MODELS[id]?.sizeMb;
+        const size = modelSizeMb(id);
 
         if (size === undefined) {
             continue;
@@ -886,12 +948,12 @@ const whyNotHere = () => {
 };
 
 /** What Get assistant ready downloads: `spoken` true, false, or "ready" (Pippen voice is set up already). */
-const downloadWords = (spoken) =>
+const downloadWords = (spoken, hush = modelSizeMb("hush"), voice = modelSizeMb("pippen")) =>
     spoken === "ready"
-        ? "Downloads about 74 MB: Hush. Pippen voice is set up already."
+        ? `Downloads about ${hush} MB: Hush. Pippen voice is set up already.`
         : spoken
-          ? "Downloads about 112 MB: Hush 74 MB, Pippen voice 38 MB."
-          : "Downloads about 74 MB: Hush only.";
+          ? `Downloads about ${hush + voice} MB: Hush ${hush} MB, Pippen voice ${voice} MB.`
+          : `Downloads about ${hush} MB: Hush only.`;
 
 /** The Assistant's group: what it needs, Get assistant ready, its progress, and the person's own settings. */
 function AssistantHero({ owner, focus }) {

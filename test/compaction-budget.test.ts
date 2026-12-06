@@ -92,6 +92,41 @@ test("a reserve the owner set in Pi's settings wins over the room for a summary"
     assert.equal(general.modelOverrides, undefined);
 });
 
+test("compactionReader reuses its result while settings and models stay the same, and updates when either changes", () => {
+    const settings = SettingsManager.inMemory({});
+    let list = [model("a", 200_000, 32_768)];
+    const read = compactionReader(
+        settings,
+        () => {},
+        () => list,
+    );
+    const first = read();
+    const second = read();
+
+    assert.equal(second, first, "same settings and model list reuse the computed object");
+
+    list = [model("a", 200_000, 32_768), model("b", 128_000, 16_384)];
+    const withNewModel = read();
+
+    assert.notEqual(withNewModel, first);
+    assert.deepEqual(withNewModel.modelOverrides, {
+        "cliproxy/a": { reserveTokens: 32_768 },
+        "cliproxy/b": { reserveTokens: 20_480 },
+    });
+
+    settings.applyOverrides({ compaction: { reserveTokens: 12_000 } });
+    const withGeneral = read();
+
+    assert.equal(withGeneral.reserveTokens, 12_000);
+    assert.equal(withGeneral.modelOverrides, undefined);
+
+    settings.getCompactionSettings = () =>
+        ({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 50 }) as never;
+    const overridden = read();
+
+    assert.equal(overridden.keepRecentTokens, 50);
+});
+
 test("a session whose summary needs more than 13,107 tokens still compacts", async () => {
     // The summary of a long session: its model writes 15,000 tokens of it (thinking included) and stops at the
     // limit with less room, as claude-opus-5-5 did with Pi Durable's 13,107.

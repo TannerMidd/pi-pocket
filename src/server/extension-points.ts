@@ -62,7 +62,7 @@ function choicesOf(given: unknown): AskChoice[] {
 }
 
 /** One person per asking task. The document retires with the task; answers never enter it. */
-const AskRequester = defineDoc<{ by?: string | null }>({
+const AskRequester = defineDoc<{ by?: string | null; at?: number }>({
     kind: "pocket.ask-requester",
     version: 1,
     scope: "task",
@@ -144,7 +144,7 @@ export async function ask(
                 : "Send"
             : line(request.submit, "submit", 30);
     const candidate = app.attribution.requesterOf(conversationId);
-    const by = await app.harness.commit(async (tx) => {
+    const pinned = await app.harness.commit(async (tx) => {
         const task = await tx.task(taskId);
 
         if (task?.conversationId !== conversationId || task.state.status === "terminal") {
@@ -158,13 +158,16 @@ export async function ask(
             pin.by = Number(taskId) > restoredThrough ? (candidate ?? null) : null;
         }
 
-        return pin.by;
+        pin.at ??= Date.now();
+
+        return { by: pin.by, at: pin.at };
     }, context);
 
     if (
-        by === null ||
-        app.attribution.requesterOf(conversationId) !== by ||
-        !app.steeringUser(conversationId, by)
+        pinned === null ||
+        pinned.by === null ||
+        app.attribution.requesterOf(conversationId) !== pinned.by ||
+        !app.steeringUser(conversationId, pinned.by)
     ) {
         return { answered: false, by: "Pi Pocket" };
     }
@@ -183,7 +186,7 @@ export async function ask(
                     .filter((field) => field.choices !== undefined)
                     .map((field) => field.label)
                     .join(" · "),
-            createdAt: Date.now(),
+            createdAt: pinned.at,
             form: { title, ...(text ? { text } : {}), fields, submit },
         },
         context,

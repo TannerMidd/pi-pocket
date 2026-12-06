@@ -92,6 +92,7 @@ export const emptyView = () => ({
     watch: null,
     branch: null,
     subagentsHeld: null,
+    linkedReportsHeld: null,
     held: [],
 });
 
@@ -113,6 +114,11 @@ export const store = {
         sessions: [],
         /** This person's favorite folders, in shortcut order, sent by the server to every signed-in device. */
         folderFavorites: [],
+        /**
+         * When this person looked at sessions on any of their devices, by id, on the server's clock: what the server
+         * sends (`seen`), which `seen.js` takes into `peekSeen` when it is later.
+         */
+        seenRemote: {},
         /** False until the server's first session list arrives: an empty list until then means "not here yet". */
         sessionsLoaded: false,
         /** Sessions on their way into the archive (true) or out of it (false), by id, until the list catches up (`sessions.js`). */
@@ -165,8 +171,8 @@ export const store = {
         templates: null,
         /** Whether Pi trusts a conversation's project, for its own skills (`trust.js`): `{ conversationId, cwd, info }`. */
         trust: null,
-        /** The conversation whose subagents bar shows a row for each subagent (`subagents.js`); null for none. */
-        subagentsOpen: null,
+        /** The conversation whose work bar is unfolded, a row for each worker and subagent (`team-bar.js`); null for none. */
+        teamOpen: null,
         /**
          * What shows in the conversation's place: `"subagents"`, the subagents board (`subagents-board.js`), or
          * `"running"`, the Running now board (`running-board.js`); false for neither.

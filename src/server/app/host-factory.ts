@@ -48,6 +48,7 @@ export function createPocketHost(
         agentDir: getAgentDir(),
         dataDir: app.dataDir,
         pocketVersion: pocketVersion(),
+        runtimeFacts: () => app.runtimeFacts(),
         modelInfo: (spec) => modelInfo(app.models, spec),
         skillPaths: () => {
             try {
@@ -123,6 +124,7 @@ export function createPocketHost(
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
         linkedSessions: app.linkedSessions,
         sessions: app.extensionSessions,
+        compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         schedules: app.schedules,
         sessionCleanup: app.sessionCleanup,

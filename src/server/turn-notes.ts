@@ -51,6 +51,10 @@ export class TurnNotes {
         this.#app = app;
     }
 
+    get hasAnnotators(): boolean {
+        return this.#annotators.length > 0;
+    }
+
     add(name: string, annotate: TurnAnnotator): () => void {
         if (typeof name !== "string" || !NAME.test(name)) {
             throw new Error(

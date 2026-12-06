@@ -1,5 +1,6 @@
 // Session tags' browser module: each session's tags as chips on its row, as words for the session search and the
-// launcher, a filter beside the search, and sheets to edit tags (Edit tags on a held row, or for selected sessions).
+// launcher, a filter beside the search, and sheets to edit tags (Edit tags on a held row, for selected sessions, or in
+// the open session's top bar).
 // It uses only `pocket`. Tags are shared; the filter is this tab's own.
 export const pocketApi = 2;
 
@@ -490,22 +491,29 @@ export default function setup(pocket) {
     pocket.sessionAction({ id: "edit", label: "Edit tags", iconPath: TAG_PATH, sheet: "edit" });
 
     if (pocket.me()?.role !== "viewer") {
+        const editOpen = () => {
+            const id = pocket.conversationId();
+
+            if (id === null) {
+                pocket.notify("info", "Open a session first, or select sessions in the list.");
+
+                return;
+            }
+
+            pocket.openSheet("edit", { sessions: [id] });
+        };
+
         pocket.launcher({
             id: "edit",
             label: "Edit this session's tags",
             iconPath: TAG_PATH,
             keywords: ["tags", "labels"],
-            run: () => {
-                const id = pocket.conversationId();
-
-                if (id === null) {
-                    pocket.notify("info", "Open a session first, or select sessions in the list.");
-
-                    return;
-                }
-
-                pocket.openSheet("edit", { sessions: [id] });
-            },
+            run: editOpen,
         });
+
+        // The open session's top bar has it too. An app older than 0.19.0 has no top bar for modules.
+        if (typeof pocket.topbar === "function") {
+            pocket.topbar({ id: "edit", title: "Edit tags", iconPath: TAG_PATH, run: editOpen });
+        }
     }
 }

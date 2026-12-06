@@ -967,3 +967,21 @@ test("a session lesson is stored as a project no folder is, so an older server u
     assert.equal(lesson.project, `pocket-session:${String(id)}`);
     await clear();
 });
+
+test("a bare repository inside another checkout resolves to its own project, not the outer repo", async () => {
+    await clear();
+    const mirror = join(repo, "mirror.git");
+
+    mkdirSync(mirror, { recursive: true });
+    execFileSync("git", ["init", "--bare", "-q"], { cwd: mirror });
+
+    const outerSession = await newSession(app, repo);
+    const mirrorSession = await newSession(app, mirror);
+    const outerProject = await app.memory.project(outerSession, repo);
+    const mirrorProject = await app.memory.project(mirrorSession, mirror);
+
+    assert.ok(outerProject !== undefined && mirrorProject !== undefined);
+    assert.notEqual(mirrorProject.key, outerProject.key);
+    assert.equal(mirrorProject.name, "mirror");
+    await clear();
+});

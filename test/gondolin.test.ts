@@ -454,6 +454,11 @@ test("SandboxManager seeds a repo one-way, persists workspace across stop/restar
 
         assert.equal(written.ok, true);
         assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "# Demo\nhello\n");
+        assert.equal((await env.flushDir(".", BACKGROUND_CONTEXT)).ok, true);
+
+        const flushedFile = await env.flushDir("README.md", BACKGROUND_CONTEXT);
+
+        assert.equal(flushedFile.ok ? undefined : flushedFile.error.code, "not_directory");
 
         // Stop (snapshots /workspace) and verify persistence on next boot.
         await manager.stop(created.id, { saveSnapshot: true });

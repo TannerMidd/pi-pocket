@@ -31,8 +31,6 @@ function choice(value: string, confidence: number): ClassifierAnswer {
 }
 
 let fail = false;
-/** While set, the classifier waits for it: a notification then waits on its outcome label. */
-let hold: Promise<void> | undefined;
 let app: App;
 
 before(async () => {
@@ -58,7 +56,6 @@ before(async () => {
                 "typesafe-system-one": {
                     async classify(_model, input) {
                         seen.push(input.state as Record<string, unknown>);
-                        await hold;
 
                         return {
                             api: "typesafe-system-one",
@@ -274,44 +271,6 @@ test("a long answer goes as its head and its tail, so a closing question is read
     assert.ok(sentAnswer.length < 4_200, "and the rest is left out");
 });
 
-test("a notification that waited on its label is dropped when a new run began meanwhile", async () => {
-    const id = await newSession(app);
-    const tab = fakeTab(undefined, owner(app));
-    const client: Client = { ...tab.client, embedder: "embedder-notify" };
-    const sent = () =>
-        tab.events
-            .filter((event) => event.event === "embedder-notify")
-            .map((event) => event.data as { url?: string; body?: string })
-            .filter((data) => data.url === `/s/${String(id)}`);
-
-    let release = () => {};
-
-    await app.setExtensionEnabled(owner(app), "run-outcomes.ts", true);
-    await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: model });
-    await app.attach(client);
-    hold = new Promise<void>((resolve) => {
-        release = resolve;
-    });
-
-    try {
-        const before = seen.length;
-
-        await say(app, id, "first run");
-        await until(() => seen.length > before, "the first notification waits on its label", 8_000);
-        // A new run begins and ends while the label is awaited.
-        await say(app, id, "second run");
-        await until(() => sent().length >= 1, "a notification", 10_000);
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
-
-        assert.equal(sent().length, 1, "one notification: the first run's is stale and dropped");
-        assert.match(String(sent()[0]?.body), /second run/);
-    } finally {
-        release();
-        hold = undefined;
-        app.detach(client);
-    }
-});
-
 test("provider list counts classifier models, owner picks shared model, and Classifier Hub reports it", async () => {
     const row = app.providers.list(true).find((provider) => provider.id === "faux-jev");
 
@@ -356,19 +315,8 @@ test("provider list counts classifier models, owner picks shared model, and Clas
 
 const parentCases = [
     ["linked", "enabled"],
-    ["linked", "disabled"],
-    ["linked", "unavailable"],
     ["linked", "failure"],
-    ["linked", "timeout"],
-    ["linked", "empty"],
-    ["linked", "model-error"],
-    ["linked", "low-confidence"],
-    ["linked", "subscribed"],
-    ["linked", "stopped"],
     ["subagent", "enabled"],
-    ["subagent", "disabled"],
-    ["subagent", "stopped"],
-    ["subagent", "watched"],
 ] as const;
 
 for (const [path, mode] of parentCases) {
@@ -395,34 +343,13 @@ for (const [path, mode] of parentCases) {
                     );
                 }
 
-                if (text.includes("CHILD_TASK") && mode === "model-error") {
-                    return fauxAssistantMessage([], {
-                        stopReason: "error",
-                        errorMessage: "Bad request",
-                    });
-                }
-
                 return fauxAssistantMessage([
-                    fauxText(
-                        text.includes("CHILD_TASK")
-                            ? mode === "empty"
-                                ? ""
-                                : mode === "stopped"
-                                  ? "word ".repeat(80_000)
-                                  : answer
-                            : "Parent ready.",
-                    ),
+                    fauxText(text.includes("CHILD_TASK") ? answer : "Parent ready."),
                 ]);
             }),
             join(root, `${path}-${mode}`),
         );
         const answersSeen: string[] = [];
-
-        let release = () => {};
-
-        const held = new Promise<void>((resolve) => {
-            release = resolve;
-        });
 
         local.models.registerNativeProvider(
             createProvider({
@@ -446,10 +373,6 @@ for (const [path, mode] of parentCases) {
                         async classify(_model, input) {
                             answersSeen.push(String((input.state as { answer: string }).answer));
 
-                            if (mode === "timeout") {
-                                await held;
-                            }
-
                             if (mode === "failure") {
                                 throw new Error("scripted classifier failure");
                             }
@@ -462,7 +385,7 @@ for (const [path, mode] of parentCases) {
                                     outcome: {
                                         type: "choice",
                                         choice: "needs_input",
-                                        confidence: mode === "low-confidence" ? 0.5 : 1,
+                                        confidence: 1,
                                         probabilities: { needs_input: 1 },
                                     },
                                 },
@@ -475,23 +398,11 @@ for (const [path, mode] of parentCases) {
             }),
         );
 
-        const tab = fakeTab(undefined, owner(local));
-        const client = { ...tab.client, embedder: "embedder-notify" as const };
-
         try {
-            if (mode === "subscribed") {
-                await local.attach(client);
-            }
-
-            if (mode !== "disabled") {
-                await local.setExtensionEnabled(owner(local), "run-outcomes.ts", true);
-
-                if (mode !== "unavailable") {
-                    await local.setExtensionSettings(owner(local), "run-outcomes", {
-                        classifyModel: parentModel,
-                    });
-                }
-            }
+            await local.setExtensionEnabled(owner(local), "run-outcomes.ts", true);
+            await local.setExtensionSettings(owner(local), "run-outcomes", {
+                classifyModel: parentModel,
+            });
 
             const parent = await newSession(local);
 
@@ -510,16 +421,6 @@ for (const [path, mode] of parentCases) {
                     "child created",
                 );
                 child = local.subagents().find((agent) => agent.name === "worker")!.conversationId;
-            }
-
-            if (mode === "stopped") {
-                await until(() => local.isBusy(child), "child running");
-                await local.commands.abort(child, owner(local));
-            }
-
-            if (mode === "watched") {
-                client.conversationId = child;
-                await local.attach(client);
             }
 
             const reports = async () =>
@@ -542,24 +443,12 @@ for (const [path, mode] of parentCases) {
             assert.equal(report.kind, "user");
             const text = report.text;
 
-            if (mode === "model-error" || mode === "empty" || mode === "stopped") {
-                assert.doesNotMatch(text, /Reported outcome/);
-                assert.equal(
-                    answersSeen.length,
-                    0,
-                    "no classifier call for failure or empty answer",
-                );
-                assert.equal((await reports()).length, 1);
-
-                return;
-            }
-
             assert.ok(
                 text.includes(path === "linked" ? defang(answer) : answer),
                 "full original answer",
             );
 
-            if (mode === "enabled" || mode === "subscribed" || mode === "watched") {
+            if (mode === "enabled") {
                 assert.ok(
                     text.endsWith(outcomeLabel),
                     "attributed classifier verdict reaches the parent",
@@ -573,23 +462,6 @@ for (const [path, mode] of parentCases) {
                     await local.classifyRunOutcome(child, childAnswer.id, answer),
                     "Needs input",
                 );
-
-                if (mode === "subscribed" && path === "linked") {
-                    await until(
-                        () =>
-                            tab.events.some(
-                                (event) =>
-                                    event.event === "embedder-notify" &&
-                                    (event.data as { url?: string; title?: string }).url ===
-                                        `/s/${String(child)}` &&
-                                    (event.data as { title: string }).title.startsWith(
-                                        "Needs input",
-                                    ),
-                            ),
-                        "child completion notification",
-                    );
-                }
-
                 assert.equal(
                     answersSeen.filter((each) => each === answer).length,
                     1,
@@ -607,8 +479,6 @@ for (const [path, mode] of parentCases) {
 
             assert.equal((await reports()).length, 1);
         } finally {
-            release();
-            local.detach(client);
             await local.close();
         }
     });

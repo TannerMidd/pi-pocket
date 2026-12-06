@@ -5,9 +5,10 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { copyFile, lstat, mkdir } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import { git, GitError } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
@@ -18,10 +19,307 @@ export type Worktree = {
     branch: string;
     /** The folder the session came from, where it goes back to when the worktree is removed. */
     source: string;
+    /** The commit HEAD was at when the worktree was created (optional, for fast diff/merge preflight). */
+    base?: string;
+    /** The repository's common `.git` folder (optional, for zero-subprocess ref checks). */
+    gitDir?: string;
 };
 
 /** How many bytes of new files a new worktree gets, all together; any file that would go past it is left out. */
 const MAX_COPIED_BYTES = 50 * 1024 * 1024;
+/** Maximum size of a repo-root `.worktreeinclude` manifest. */
+const MAX_INCLUDE_BYTES = 64 * 1024;
+/** Maximum parallel `git worktree add` commands per repository. */
+const MAX_CONCURRENT_WORKTREE_ADDS = 8;
+
+type RepoGate = {
+    readers: number;
+    writer: boolean;
+    waiters: { kind: "read" | "write"; run: () => void }[];
+};
+
+/** Per-repository read/write gate: concurrent `worktree add`s run bounded in parallel while `remove`/`branch -D` hold exclusive access. */
+const repoGates = new Map<string, RepoGate>();
+
+function gateOf(key: string): RepoGate {
+    let gate = repoGates.get(key);
+
+    if (gate === undefined) {
+        gate = { readers: 0, writer: false, waiters: [] };
+        repoGates.set(key, gate);
+    }
+
+    return gate;
+}
+
+function drainGate(key: string, gate: RepoGate): void {
+    while (gate.waiters.length > 0) {
+        const next = gate.waiters[0]!;
+
+        if (next.kind === "write") {
+            if (gate.writer || gate.readers > 0) {
+                break;
+            }
+
+            gate.waiters.shift();
+            gate.writer = true;
+            next.run();
+            break;
+        }
+
+        if (gate.writer || gate.readers >= MAX_CONCURRENT_WORKTREE_ADDS) {
+            break;
+        }
+
+        gate.waiters.shift();
+        gate.readers++;
+        next.run();
+    }
+
+    if (gate.readers === 0 && !gate.writer && gate.waiters.length === 0) {
+        repoGates.delete(key);
+    }
+}
+
+async function withRepoRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const gate = gateOf(key);
+
+    if (!gate.writer && gate.waiters.length === 0 && gate.readers < MAX_CONCURRENT_WORKTREE_ADDS) {
+        gate.readers++;
+    } else {
+        await new Promise<void>((resolveWait) => {
+            gate.waiters.push({ kind: "read", run: resolveWait });
+        });
+    }
+
+    try {
+        return await fn();
+    } finally {
+        gate.readers--;
+        drainGate(key, gate);
+    }
+}
+
+async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const gate = gateOf(key);
+
+    if (!gate.writer && gate.readers === 0 && gate.waiters.length === 0) {
+        gate.writer = true;
+    } else {
+        await new Promise<void>((resolveWait) => {
+            gate.waiters.push({ kind: "write", run: resolveWait });
+        });
+    }
+
+    try {
+        return await fn();
+    } finally {
+        gate.writer = false;
+        drainGate(key, gate);
+    }
+}
+
+type SourceSnapshot = {
+    root: string;
+    within: string;
+    gitDir: string;
+    head: string;
+    changes: string;
+    untracked: readonly string[];
+};
+
+/** Singleflight map coalescing strictly overlapping source-repo snapshots for the same `cwd` (deleted on settlement). */
+const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
+
+function snapshotSource(cwd: string): Promise<SourceSnapshot> {
+    const existing = sourceSnapshots.get(cwd);
+
+    if (existing !== undefined) {
+        return existing;
+    }
+
+    const promise = (async () => {
+        const { root, within, gitDir, head } = await inspectRepo(cwd);
+
+        try {
+            // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
+            const [changesRaw, untrackedRaw] = await Promise.all([
+                git(root, ["stash", "create"]),
+                git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+            ]);
+
+            return {
+                root,
+                within,
+                gitDir,
+                head,
+                changes: changesRaw.trim(),
+                untracked: untrackedRaw.split("\0").filter((path) => path !== ""),
+            };
+        } catch (error) {
+            throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
+        }
+    })().finally(() => {
+        if (sourceSnapshots.get(cwd) === promise) {
+            sourceSnapshots.delete(cwd);
+        }
+    });
+
+    sourceSnapshots.set(cwd, promise);
+
+    return promise;
+}
+
+const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
+
+/** The common `.git` folder of the repository `cwd` is in, or undefined when it is in none. */
+async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
+    return git(cwd, ["rev-parse", "--git-common-dir"]).then(
+        (dir) => (dir.trim() === "" ? undefined : real(resolve(cwd, dir.trim()))),
+        () => undefined,
+    );
+}
+
+/** Resolve a git HEAD file directly without spawning git (returns undefined if packed/unreadable). */
+function resolveHeadFileSync(headPath: string, gitCommonDir: string): string | undefined {
+    try {
+        const head = readFileSync(headPath, "utf8").trim();
+
+        if (head.startsWith("ref:")) {
+            const ref = head.slice(4).trim();
+
+            if (!ref.startsWith("refs/") || ref.includes("..")) {
+                return undefined;
+            }
+
+            const value = readFileSync(join(gitCommonDir, ...ref.split("/")), "utf8").trim();
+
+            return /^[0-9a-f]{40,64}$/i.test(value) ? value : undefined;
+        }
+
+        return /^[0-9a-f]{40,64}$/i.test(head) ? head : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Resolve the worktree's current HEAD commit from its `.git` file without spawning git (returns undefined if packed/unreadable). */
+function readWorktreeHeadSync(worktreePath: string, gitCommonDir: string): string | undefined {
+    try {
+        const dotGit = readFileSync(join(worktreePath, ".git"), "utf8").trim();
+        const match = /^gitdir:\s*(.+)$/.exec(dotGit);
+
+        if (match === null) {
+            return undefined;
+        }
+
+        const worktreeGitDir = resolve(worktreePath, match[1]!.trim());
+
+        return resolveHeadFileSync(join(worktreeGitDir, "HEAD"), gitCommonDir);
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Return true when `base` is provably an ancestor of `tip` by walking up to 8 loose commit objects in `gitCommonDir`.
+ * Returns false on packed/unreadable objects, merge commits, or deeper histories so callers fall back to `git merge-tree`.
+ */
+function isFastForwardSync(gitCommonDir: string, base: string, tip: string): boolean {
+    let current = tip;
+
+    for (let depth = 0; depth < 8; depth++) {
+        if (current === base) {
+            return true;
+        }
+
+        if (!/^[0-9a-f]{40,64}$/i.test(current)) {
+            return false;
+        }
+
+        try {
+            const compressed = readFileSync(
+                join(gitCommonDir, "objects", current.slice(0, 2), current.slice(2)),
+            );
+            const raw = inflateSync(compressed);
+            const nul = raw.indexOf(0);
+
+            if (nul < 0) {
+                return false;
+            }
+
+            const header = raw.subarray(0, nul).toString("utf8");
+
+            if (!header.startsWith("commit ")) {
+                return false;
+            }
+
+            const body = raw.subarray(nul + 1).toString("utf8");
+            const parents: string[] = [];
+
+            for (const line of body.split("\n")) {
+                if (line === "") {
+                    break;
+                }
+
+                if (line.startsWith("parent ")) {
+                    parents.push(line.slice(7).trim());
+                }
+            }
+
+            if (parents.includes(base)) {
+                return true;
+            }
+
+            if (parents.length !== 1) {
+                return false;
+            }
+
+            current = parents[0]!;
+        } catch {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+/** Resolve HEAD of a repository checkout (main or linked worktree, or a subdirectory of one) without spawning git. */
+function readRepoHeadSync(dir: string, gitCommonDir: string): string | undefined {
+    try {
+        let current = dir;
+
+        for (let depth = 0; depth < 32; depth++) {
+            const dotGit = join(current, ".git");
+
+            if (existsSync(dotGit)) {
+                const stats = statSync(dotGit);
+
+                if (stats.isDirectory()) {
+                    return resolveHeadFileSync(join(dotGit, "HEAD"), gitCommonDir);
+                }
+
+                if (stats.isFile()) {
+                    return readWorktreeHeadSync(current, gitCommonDir);
+                }
+
+                return undefined;
+            }
+
+            const parent = dirname(current);
+
+            if (parent === current) {
+                return undefined;
+            }
+
+            current = parent;
+        }
+
+        return undefined;
+    } catch {
+        return undefined;
+    }
+}
 
 /** The top folder of the repository `cwd` is in, or undefined when it is in none. */
 async function repositoryOf(cwd: string): Promise<string | undefined> {
@@ -31,14 +329,132 @@ async function repositoryOf(cwd: string): Promise<string | undefined> {
     );
 }
 
+/** Inspect repository root, subdir prefix, common git dir, and HEAD in one git invocation. */
+async function inspectRepo(
+    cwd: string,
+): Promise<{ root: string; within: string; gitDir: string; head: string }> {
+    try {
+        const out = await git(cwd, [
+            "rev-parse",
+            "--show-toplevel",
+            "--show-prefix",
+            "--git-common-dir",
+            "--verify",
+            "HEAD",
+        ]);
+        const lines = out.replace(/\r\n/g, "\n").split("\n");
+
+        if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
+            return {
+                root: lines[0]!.trim(),
+                within: lines[1]!.trim(),
+                gitDir: real(resolve(cwd, lines[2]!.trim())),
+                head: lines[3]!.trim(),
+            };
+        }
+    } catch {
+        // Fall through to distinguish "not a git repository" from "no commits yet".
+    }
+
+    const root = await repositoryOf(cwd);
+
+    if (root === undefined) {
+        throw new HttpError(
+            400,
+            `${cwd} is not in a git repository, so it cannot have a worktree.`,
+        );
+    }
+
+    throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
+}
+
+/**
+ * Bootstrap optional repo-root `.worktreeinclude` entries into `into`: directories (such as `node_modules`) are
+ * symlinked, regular files are copied up to `MAX_COPIED_BYTES`. Only safe relative paths resolving inside `root`
+ * (never `.git`) are allowed.
+ */
+async function applyWorktreeInclude(root: string, into: string): Promise<void> {
+    const manifest = join(root, ".worktreeinclude");
+    const stats = await lstat(manifest).catch(() => undefined);
+
+    if (stats === undefined || !stats.isFile() || stats.size > MAX_INCLUDE_BYTES) {
+        return;
+    }
+
+    const raw = await readFile(manifest, "utf8").catch(() => "");
+    const realRoot = real(root);
+    const realInto = real(into);
+    let copied = 0;
+
+    for (const rawLine of raw.split(/\r?\n/)) {
+        const line = rawLine.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+
+        if (line === "" || line.startsWith("#")) {
+            continue;
+        }
+
+        if (isAbsolute(line) || /^[A-Za-z]:/.test(line)) {
+            continue;
+        }
+
+        const parts = line.split("/");
+
+        if (
+            parts.some((part) => part === "" || part === "." || part === "..") ||
+            parts[0] === ".git"
+        ) {
+            continue;
+        }
+
+        const from = resolve(realRoot, line);
+        const dest = resolve(realInto, line);
+
+        if (
+            !from.startsWith(realRoot + sep) ||
+            !dest.startsWith(realInto + sep) ||
+            existsSync(dest)
+        ) {
+            continue;
+        }
+
+        const entry = await lstat(from).catch(() => undefined);
+
+        if (entry === undefined) {
+            continue;
+        }
+
+        const resolvedFrom = real(from);
+
+        // Reject symlinks escaping the repository root.
+        if (resolvedFrom !== realRoot && !resolvedFrom.startsWith(realRoot + sep)) {
+            continue;
+        }
+
+        if (entry.isDirectory()) {
+            await mkdir(dirname(dest), { recursive: true });
+            await symlink(resolvedFrom, dest, "junction").catch(() => undefined);
+        } else if (entry.isFile() && copied + entry.size <= MAX_COPIED_BYTES) {
+            await mkdir(dirname(dest), { recursive: true });
+            await copyFile(resolvedFrom, dest).catch(() => undefined);
+            copied += entry.size;
+        }
+    }
+}
+
 /** Copy the repository's new (untracked, not ignored) files into the worktree. Returns the ones left out for size. */
-async function copyNewFiles(root: string, into: string): Promise<string[]> {
+async function copyNewFiles(
+    root: string,
+    into: string,
+    untracked: readonly string[],
+): Promise<string[]> {
+    if (untracked.length === 0) {
+        return [];
+    }
+
     const skipped: string[] = [];
     let copied = 0;
 
-    for (const path of (
-        await git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-    ).split("\0")) {
+    for (const path of untracked) {
         if (path === "") {
             continue;
         }
@@ -77,27 +493,7 @@ export async function createWorktree(
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
     }
 
-    const root = await repositoryOf(cwd);
-
-    if (root === undefined) {
-        throw new HttpError(
-            400,
-            `${cwd} is not in a git repository, so it cannot have a worktree.`,
-        );
-    }
-
-    // Where `cwd` is within the repository, as git sees it: `cwd` may be reached through a symbolic link, `root` not.
-    const within = (await git(cwd, ["rev-parse", "--show-prefix"])).trim();
-
-    if (
-        !(await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(
-            () => true,
-            () => false,
-        ))
-    ) {
-        throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
-    }
-
+    const { root, within, gitDir, head, changes, untracked } = await snapshotSource(cwd);
     const slug =
         label
             .toLowerCase()
@@ -105,7 +501,13 @@ export async function createWorktree(
             .replace(/^-+|-+$/g, "")
             .slice(0, 40) || "session";
     const name = `${slug}-${randomUUID().slice(0, 6)}`;
-    const worktree: Worktree = { path: join(folder, name), branch: `pocket/${name}`, source: cwd };
+    const worktree: Worktree = {
+        path: join(folder, name),
+        branch: `pocket/${name}`,
+        source: cwd,
+        base: head,
+        gitDir,
+    };
 
     if (guard === undefined) {
         mkdirSync(folder, { recursive: true });
@@ -113,18 +515,33 @@ export async function createWorktree(
         guard.root();
     }
 
-    await git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, "HEAD"]);
-    guard?.created(worktree);
+    // Run `worktree add` with bounded parallelism per repo; retry exclusively if git hits a transient lock race.
+    const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
 
     try {
-        // Uncommitted changes to tracked files, as a commit object that changes nothing here; empty when there are none.
-        const changes = (await git(root, ["stash", "create"])).trim();
+        await withRepoRead(gitDir, async () => {
+            await git(root, addArgs);
+            guard?.created(worktree);
+        });
+    } catch (error) {
+        if (!(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
+            throw error;
+        }
 
+        await withRepoLock(gitDir, async () => {
+            await git(root, addArgs);
+            guard?.created(worktree);
+        });
+    }
+
+    try {
         if (changes !== "") {
             await git(worktree.path, ["stash", "apply", changes]);
         }
 
-        const skipped = await copyNewFiles(root, worktree.path);
+        const skipped = await copyNewFiles(root, worktree.path, untracked);
+
+        await applyWorktreeInclude(root, worktree.path);
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
     } catch (error) {
@@ -197,18 +614,26 @@ export async function removeWorktree(
 
     check?.();
 
-    try {
-        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
-    } catch (error) {
-        const message = describe(error);
+    const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
 
-        // Git runs in English here (see git.ts), so its words can be matched.
-        if (!force && error instanceof GitError && /modified or untracked files/.test(message)) {
-            throw new HttpError(409, "The worktree has uncommitted changes.");
+    await withRepoLock(lockKey, async () => {
+        try {
+            await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+        } catch (error) {
+            const message = describe(error);
+
+            // Git runs in English here (see git.ts), so its words can be matched.
+            if (
+                !force &&
+                error instanceof GitError &&
+                /modified or untracked files/.test(message)
+            ) {
+                throw new HttpError(409, "The worktree has uncommitted changes.");
+            }
+
+            throw new HttpError(500, `The worktree could not be removed: ${message}`);
         }
-
-        throw new HttpError(500, `The worktree could not be removed: ${message}`);
-    }
+    });
 }
 
 /** Undo a worktree that a session never got: its folder and its branch. */
@@ -217,6 +642,84 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
     const root = await repositoryOf(worktree.source);
 
     if (root !== undefined) {
-        await git(root, ["branch", "-D", worktree.branch]);
+        const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
+
+        await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
     }
+}
+
+/**
+ * Inspect committed changes on a worktree branch for its lead's report: returns committed file paths (so even `bash`
+ * edits feed same-file detection) and a read-only merge-tree preflight line against the source repo's HEAD.
+ * Fast path: resolves the worktree's current HEAD directly from its `.git/HEAD` ref file; if it still matches
+ * `worktree.base`, returns `undefined` with zero subprocesses.
+ */
+export async function worktreeReportFacts(
+    worktree: Worktree,
+): Promise<{ files: string[]; mergeNote?: string } | undefined> {
+    if (
+        worktree.base === undefined ||
+        worktree.gitDir === undefined ||
+        !existsSync(worktree.path)
+    ) {
+        return undefined;
+    }
+
+    const tip =
+        readWorktreeHeadSync(worktree.path, worktree.gitDir) ??
+        (await git(worktree.path, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
+            .then((out) => out.trim())
+            .catch(() => undefined));
+
+    if (tip === undefined || tip === "" || tip === worktree.base) {
+        return undefined;
+    }
+
+    const sourceHead =
+        readRepoHeadSync(worktree.source, worktree.gitDir) ??
+        (await git(worktree.source, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
+            .then((out) => out.trim())
+            .catch(() => ""));
+
+    // When source HEAD has not moved from `worktree.base` and `tip` is a direct loose descendant, a 3-way merge is
+    // provably a clean fast-forward with zero conflicts, avoiding a `git merge-tree` subprocess.
+    const fastForwardClean =
+        sourceHead !== "" &&
+        sourceHead === worktree.base &&
+        isFastForwardSync(worktree.gitDir, worktree.base, tip);
+
+    const [diff, mergeNote] = await Promise.all([
+        git(worktree.path, ["diff", "--name-only", "-z", `${worktree.base}..${tip}`], {
+            timeoutMs: 10_000,
+        }).catch(() => ""),
+        fastForwardClean
+            ? Promise.resolve("Clean merge.")
+            : sourceHead !== "" && sourceHead !== tip
+              ? git(
+                    worktree.path,
+                    ["merge-tree", "--write-tree", "--name-only", "--no-messages", sourceHead, tip],
+                    { allowExit: [1], timeoutMs: 10_000 },
+                )
+                    .then((out) => {
+                        const conflicts = [
+                            ...new Set(
+                                out
+                                    .replace(/\r\n/g, "\n")
+                                    .split("\n")
+                                    .slice(1)
+                                    .map((line) => line.trim())
+                                    .filter((line) => line !== ""),
+                            ),
+                        ];
+
+                        return conflicts.length === 0
+                            ? "Clean merge."
+                            : `Merge conflict on: ${conflicts.slice(0, 10).join(", ")}${conflicts.length > 10 ? ` (+${conflicts.length - 10} more)` : ""}.`;
+                    })
+                    .catch(() => undefined)
+              : Promise.resolve(undefined),
+    ]);
+    const files = diff.split("\0").filter((file) => file !== "");
+
+    return { files, ...(mergeNote === undefined ? {} : { mergeNote }) };
 }

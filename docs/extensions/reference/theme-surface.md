@@ -178,7 +178,7 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `composer`                                | All of it, under the conversation                                                                                                         |
 | `dock`                                    | What sits above the message box: the queue and the bars                                                                                   |
-| `subagents-bar`                           | The subagents' bar                                                                                                                        |
+| `subagents-bar`                           | The work bar above the message box: linked sessions and subagents (since 0.33.0; before, subagents only)                                  |
 | `message-box`                             | The box you type in, with its buttons                                                                                                     |
 | `quote-strip`                             | Above a box: a passage quoted (Ask PiP's, or Reply's in Separate), with a button to remove it (since 0.27.0)                              |
 | `quote-count`                             | Above the session's box: how many quotes Reply put in it, with Clear quotes (since 0.29.0)                                                |

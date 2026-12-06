@@ -2,8 +2,9 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { BackgroundJobView } from "./background.ts";
 import type { User } from "./config.ts";
-import { type BackgroundJobSummary, LinkedSessionPeersDoc } from "./docs.ts";
+import { LinkedSessionPeersDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 
 const MAX_WORKERS = 3;
@@ -11,13 +12,13 @@ const MAX_CURRENT = 20;
 const MAX_FAILURES = 10;
 const FRESH_PROCESS_MS = 30_000;
 
-type Row = BackgroundJobSummary & {
+type Row = BackgroundJobView & {
     worker: string;
     processFreshness: "fresh" | "stale" | "unknown";
 };
 export type JobSupervision = { current: Row[]; failures: Row[]; truncated: boolean; next?: string };
 
-function row(worker: string, item: BackgroundJobSummary, now: number): Row {
+function row(worker: string, item: BackgroundJobView, now: number): Row {
     const age = now - (item.processObservedAt ?? NaN);
     const processFreshness =
         typeof item.processAlive !== "boolean" || !Number.isFinite(age) || age < 0
@@ -35,6 +36,7 @@ function row(worker: string, item: BackgroundJobSummary, now: number): Row {
         resumedFrom: item.resumedFrom,
         startedAt: item.startedAt,
         status: item.status,
+        ...(item.queued === true ? { queued: true as const } : {}),
         outcome: item.outcome,
         endedAt: item.endedAt,
         code: item.code,

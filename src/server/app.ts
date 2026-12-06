@@ -7,9 +7,10 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { cpus, homedir, loadavg } from "node:os";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -29,10 +30,13 @@ import {
     createRegistry,
     defineExtension,
     type DocumentCommitChange,
+    type EntryId,
     hook,
     ToolTask,
     Harness,
     type HarnessSettings,
+    InboxDoc,
+    type InboxState,
     LiveDoc,
     type LiveState,
     ProviderDoc,
@@ -60,6 +64,7 @@ import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
 import { Commands } from "./commands.ts";
+import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
@@ -78,6 +83,7 @@ import {
     FolderFavoritesDoc,
     MemoryDoc,
     RunFailureDoc,
+    type RunStop,
     type RemovedSession,
     type SessionMeta,
     SessionsDoc,
@@ -115,7 +121,7 @@ import { Updates } from "./updates.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
-import { compactionReader } from "./compaction.ts";
+import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
 import { workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
@@ -163,6 +169,7 @@ import {
 import { whyUnanswered } from "./subagent-runs.ts";
 import { Schedules } from "./schedules.ts";
 import { CoreSecrets } from "./secrets.ts";
+import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
@@ -279,6 +286,69 @@ type SubagentsValue = {
 };
 
 type SubagentsOf = { agents: Record<string, SubagentRecord>; reporting: Set<string> };
+
+/** Read the short 7-character git HEAD SHA of `dir` without spawning git (returns undefined outside a git checkout). */
+function readGitHeadSync(dir: string): string | undefined {
+    try {
+        const dotGitPath = join(dir, ".git");
+        let gitDir = dotGitPath;
+        let commonDir = dotGitPath;
+
+        try {
+            const pointer = readFileSync(dotGitPath, "utf8").trim();
+            const match = /^gitdir:\s*(.+)$/.exec(pointer);
+
+            if (match !== null) {
+                gitDir = resolve(dir, match[1]!.trim());
+
+                try {
+                    const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+
+                    commonDir = resolve(gitDir, common);
+                } catch {
+                    commonDir = gitDir;
+                }
+            }
+        } catch {
+            // `.git` is a directory, not a file.
+        }
+
+        const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+
+        if (head.startsWith("ref:")) {
+            const ref = head.slice(4).trim();
+
+            if (!ref.startsWith("refs/") || ref.includes("..")) {
+                return undefined;
+            }
+
+            const refPath = join(commonDir, ...ref.split("/"));
+
+            try {
+                const sha = readFileSync(refPath, "utf8").trim();
+
+                return /^[0-9a-f]{7,64}$/i.test(sha) ? sha.slice(0, 7) : undefined;
+            } catch {
+                // Packed ref fallback.
+                const packed = readFileSync(join(commonDir, "packed-refs"), "utf8");
+
+                for (const line of packed.split(/\r?\n/)) {
+                    if (line.endsWith(` ${ref}`)) {
+                        const sha = line.split(" ")[0] ?? "";
+
+                        return /^[0-9a-f]{7,64}$/i.test(sha) ? sha.slice(0, 7) : undefined;
+                    }
+                }
+
+                return undefined;
+            }
+        }
+
+        return /^[0-9a-f]{7,64}$/i.test(head) ? head.slice(0, 7) : undefined;
+    } catch {
+        return undefined;
+    }
+}
 
 export type { ArtifactOverviewEntry } from "./app/artifact-reads.ts";
 
@@ -425,10 +495,13 @@ export class PocketApp {
     models!: ModelRuntime;
     settings!: SettingsManager;
     loader!: ExtensionLoader;
+    /** Whether a change of the modules that send their extensions to PiP tunes each PiP now: once the harness opened. */
+    #pipTuned = false;
     readonly commands = new Commands(this);
     readonly extensionCommands = new ExtensionCommands(this);
     readonly linkedSessions = new LinkedSessions(this);
     readonly extensionSessions = new ExtensionSessions(this);
+    readonly extensionCompaction = new ExtensionCompaction(this);
     readonly collab = new Collab(this);
     readonly alerts = new Alerts(this);
     /** Surface actions recorded but not yet delivered to their session (`surfaces/pending.ts`). */
@@ -476,6 +549,8 @@ export class PocketApp {
     readonly memory = new Memory(this);
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
+    /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
+    readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
     readonly sessionCleanup = new SessionCleanup(this);
@@ -527,8 +602,22 @@ export class PocketApp {
      * server started: the session list marks them until their next run starts.
      */
     readonly #failed = new Map<ConversationId, string>();
+    /** The newest stop cause recorded in each session (`RunFailureDoc.stop`), before the stop it names. */
+    readonly #stopping = new Map<ConversationId, RunStop>();
+    /** Why each session's last run was stopped, when Pi Pocket knows: until its next run. */
+    readonly #stopped = new Map<ConversationId, RunStop>();
     /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
     readonly #background = new Map<ConversationId, number>();
+    /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
+    readonly #runAt = new Map<ConversationId, number>();
+    /** The first entry of each busy conversation's run whose time `#runAt` holds, or is being read. */
+    readonly #runFirst = new Map<ConversationId, EntryId>();
+    /** The oldest card Pi waits on in each conversation (an open `ui` surface with a wait): it needs a person. */
+    readonly #cards = new Map<ConversationId, { title: string; at: number }>();
+    /** How many messages wait in each conversation's queue, for a lead's Team bar. */
+    readonly #inbox = new Map<ConversationId, number>();
+    /** Volatile live step reported by `team step` (kept in memory and cleared on run end, zero `SessionsDoc` writes). */
+    readonly #steps = new Map<ConversationId, NonNullable<SessionMeta["step"]>>();
     readonly #agents = new Map<ConversationId, AgentState>();
 
     /** The newest chat message (not activity) of each conversation, for unread dots in the session list. */
@@ -537,6 +626,13 @@ export class PocketApp {
     readonly #parents = new Map<ConversationId, ConversationId>();
     /** Each conversation's subagents, and those with a report on its way to it: for the board and the session list. */
     readonly #subagents = new Map<ConversationId, SubagentsOf>();
+    /** Subagent conversation id → its name and stall state, kept in sync with `#subagents` for O(1) board lookups. */
+    readonly #subagentMeta = new Map<
+        ConversationId,
+        { name: string; stall?: { since: number; told?: boolean } }
+    >();
+    /** Linked-session parent id → direct child session ids, kept in sync with `#sessions` for O(team) family lookups. */
+    readonly #linkedChildren = new Map<number, Set<number>>();
     #sessions: Record<string, SessionMeta> = {};
     /** Removed conversations and the only background folders their watches or sweeper may still use. */
     #removed = new Map<string, ManagedFolderProof | undefined>();
@@ -544,6 +640,10 @@ export class PocketApp {
     #removedForks = new Map<string, SessionMeta["forkedFrom"]>();
     #sessionsTimer: NodeJS.Timeout | undefined;
     #usageTimer: NodeJS.Timeout | undefined;
+    #pipTuneTimer: NodeJS.Timeout | undefined;
+    #seenPruneTimer: NodeJS.Timeout | undefined;
+    #moveUpTimer: NodeJS.Timeout | undefined;
+    readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
@@ -567,6 +667,11 @@ export class PocketApp {
         refreshClients: (to) => this.#refreshClients(to),
         log: (line) => this.#log(line),
     };
+    /** Known models cached briefly for Pi Durable's frequent settings reads (`#harnessSettings`). */
+    #modelCache:
+        { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
+    /** Short git HEAD commit of `APP_ROOT` captured at server boot, for live `restart needed` runtime facts. */
+    readonly #bootHead: string | undefined;
     /**
      * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
      * Pi's runtime, and removing it puts back the one before.
@@ -580,6 +685,7 @@ export class PocketApp {
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
         this.#appRoot = options.appRoot ?? APP_ROOT;
+        this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
         this.dataDir = options.dataDir;
@@ -832,6 +938,8 @@ export class PocketApp {
 
     /** Pi refreshes a provider locally once it changes: tabs get the models it has then, and sessions their state. */
     #modelProviderChanged(provider: string): void {
+        this.#modelCache = undefined;
+
         if (this.#closing !== undefined) {
             return;
         }
@@ -1082,8 +1190,35 @@ export class PocketApp {
             host,
             { builtIn: join(APP_ROOT, "src", "server", "extensions"), dropIn },
             (file) => this.config.extensionChoice(file),
-            // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
-            { webs: this.webs, notify: (level, message) => this.ownerNotice(level, message) },
+            {
+                webs: this.webs,
+                // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
+                notify: (level, message) => this.ownerNotice(level, message),
+                // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
+                // harness opens, the start's own tune does it. Debounced so bursty module edits tune once.
+                pipChanged: () => {
+                    if (this.#pipTuned && this.#closing === undefined) {
+                        clearTimeout(this.#pipTuneTimer);
+                        this.#pipTuneTimer = setTimeout(() => {
+                            this.#pipTuneTimer = undefined;
+
+                            if (this.#closing !== undefined) {
+                                return;
+                            }
+
+                            void this.pip
+                                .tuneAll((line) => this.#log(line))
+                                .catch((error: unknown) => {
+                                    if (!this.isClosingError(error)) {
+                                        this.#log(
+                                            `PiP's extensions not updated: ${describe(error)}`,
+                                        );
+                                    }
+                                });
+                        }, 200);
+                    }
+                },
+            },
         );
         await this.themes.load().catch((error: unknown) => {
             this.#log(`Themes could not be read: ${describe(error)}`);
@@ -1124,7 +1259,13 @@ export class PocketApp {
                     await tx.doc(ArtifactsDoc, conversation.id);
                     await tx.doc(SubagentsDoc, conversation.id);
                 },
-                onReport: (report) => this.notice("warning", describe(report.error)),
+                onReport: (report) => {
+                    if (this.isClosingError(report.error)) {
+                        return;
+                    }
+
+                    this.notice("warning", describe(report.error));
+                },
             },
             context,
         );
@@ -1203,11 +1344,19 @@ export class PocketApp {
 
         // Core's secrets are hidden before any work goes on, with the settings the modules that loaded declare.
         this.secrets.sync();
+        this.#pipTuned = true;
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
         this.harness.resume();
         this.surfacePending.resume();
+        this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
+        this.#seenPruneTimer.unref();
+        void this.linkedSessions
+            .sweep()
+            .catch((error: unknown) =>
+                this.#log(`linked session reports not swept: ${describe(error)}`),
+            );
         void this.sessionCleanup
             .resume()
             .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`));
@@ -1228,6 +1377,7 @@ export class PocketApp {
         this.#restoredThrough = Number(newest.items[0]?.id ?? 0);
         this.#noteRemoved((await this.harness.snapshot(DeletedDoc, context))?.items);
         this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
+        this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
         let cursor: Cursor | undefined;
@@ -1244,6 +1394,12 @@ export class PocketApp {
 
                 if (live?.run !== undefined) {
                     this.#busy.set(id, live.run.taskId);
+                    const started = await this.#storageEntryTime(storage, live.run.first);
+
+                    if (started !== undefined) {
+                        this.#runAt.set(id, started);
+                        this.#runFirst.set(id, live.run.first!);
+                    }
                 }
 
                 if (this.#sessions[String(id)] !== undefined) {
@@ -1280,11 +1436,12 @@ export class PocketApp {
 
                 this.#noteSubagents(id, await this.harness.snapshot(SubagentsDoc, id, context));
                 this.#noteBackground(id, await this.harness.snapshot(BackgroundDoc, id, context));
+                const surfaces = (await this.harness.snapshot(SurfacesDoc, id, context))?.items;
+
                 // An action a restart cut off between its record and its delivery.
-                this.surfacePending.note(
-                    id,
-                    (await this.harness.snapshot(SurfacesDoc, id, context))?.items,
-                );
+                this.surfacePending.note(id, surfaces);
+                this.#noteCards(id, surfaces);
+                this.#noteInbox(id, await this.harness.snapshot(InboxDoc, id, context));
             }
 
             cursor = page.next;
@@ -1304,11 +1461,18 @@ export class PocketApp {
         const abortedNow = new Set<ConversationId>();
         // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
         const settledNow = new Map<ConversationId, Set<number>>();
+        const entryTimes = new Map<EntryId, number>();
         const touched = new Set<ConversationId>();
 
         for (const change of publication.changes) {
             if (change.type === "entry") {
                 touched.add(change.value.conversationId);
+                const at = (change.value.model?.[0] as { timestamp?: number } | undefined)
+                    ?.timestamp;
+
+                if (typeof at === "number" && Number.isFinite(at)) {
+                    entryTimes.set(change.value.id, at);
+                }
             } else if (change.type === "document" && change.conversationId !== undefined) {
                 touched.add(change.conversationId);
             }
@@ -1377,7 +1541,9 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "document") {
-                if (this.#documentCommitted(change, failedNow, abortedNow, settledNow)) {
+                if (
+                    this.#documentCommitted(change, failedNow, abortedNow, settledNow, entryTimes)
+                ) {
                     sessionsChanged = true;
                 }
             } else if (change.type === "submission") {
@@ -1427,21 +1593,66 @@ export class PocketApp {
     /**
      * Pi started work in session `id` at `at`: it moves up the list, as a message sent there does, whatever started it
      * (a scheduled message, a subagent's report, a message sent again after a restart). One moved up since `at` (a
-     * message through `Commands.submit` moves it too) is left as it is. A commit listener may not commit, so this commits
-     * after it.
+     * message through `Commands.submit` moves it too) is left as it is. Coalesced across bursts so parallel worker
+     * starts/resumes share one `SessionsDoc` commit (or zero when `Commands.submit` already moved them up).
      */
     #movedUp(id: ConversationId, at: number): void {
-        setImmediate(() => {
-            this.harness
-                .commit(async (tx) => {
-                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+        if (this.#closing !== undefined) {
+            return;
+        }
 
-                    if (meta !== undefined && meta.updatedAt < at) {
-                        meta.updatedAt = Date.now();
+        const prev = this.#pendingMoveUp.get(id) ?? 0;
+
+        if (at > prev) {
+            this.#pendingMoveUp.set(id, at);
+        }
+
+        if (this.#moveUpTimer !== undefined) {
+            return;
+        }
+
+        this.#moveUpTimer = setTimeout(() => {
+            this.#moveUpTimer = undefined;
+
+            if (this.#closing !== undefined || this.#pendingMoveUp.size === 0) {
+                this.#pendingMoveUp.clear();
+
+                return;
+            }
+
+            const batch = [...this.#pendingMoveUp];
+
+            this.#pendingMoveUp.clear();
+
+            const needed = batch.filter(([cid, when]) => {
+                const meta = this.#sessions[String(cid)];
+
+                return meta !== undefined && meta.updatedAt < when;
+            });
+
+            if (needed.length === 0) {
+                return;
+            }
+
+            void this.harness
+                .commit(async (tx) => {
+                    const items = (await tx.doc(SessionsDoc)).items;
+                    const now = Date.now();
+
+                    for (const [cid, when] of needed) {
+                        const meta = items[String(cid)];
+
+                        if (meta !== undefined && meta.updatedAt < when) {
+                            meta.updatedAt = now;
+                        }
                     }
                 }, context)
-                .catch((error: unknown) => this.log(`session not moved up: ${describe(error)}`));
-        });
+                .catch((error: unknown) => {
+                    if (!this.isClosingError(error)) {
+                        this.log(`session not moved up: ${describe(error)}`);
+                    }
+                });
+        }, 100);
     }
 
     /** A document changed: the views that show it update. True when the session list changed too. */
@@ -1450,6 +1661,7 @@ export class PocketApp {
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
         settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
+        entryTimes: ReadonlyMap<EntryId, number>,
     ): boolean {
         const kind = change.record.kind;
         const id = change.conversationId;
@@ -1465,6 +1677,25 @@ export class PocketApp {
             sessionsChanged = true;
         }
 
+        if (
+            kind === InboxDoc.definition.kind &&
+            id !== undefined &&
+            this.#noteInbox(id, value as InboxState | null)
+        ) {
+            sessionsChanged = true;
+        }
+
+        // Why a run stops is stored before the stop, so the run's end below finds it here.
+        if (kind === RunFailureDoc.definition.kind && id !== undefined) {
+            const stop = (value as { stop?: RunStop } | null)?.stop;
+
+            if (stop === undefined) {
+                this.#stopping.delete(id);
+            } else {
+                this.#stopping.set(id, stop);
+            }
+        }
+
         if (kind === "pi.live" && id !== undefined) {
             const run = (value as LiveState | null)?.run;
             const wasBusy = this.#busy.has(id);
@@ -1472,8 +1703,16 @@ export class PocketApp {
 
             if (run !== undefined) {
                 this.#busy.set(id, run.taskId);
+
+                if (!wasBusy) {
+                    this.#runAt.set(id, Date.now());
+                }
+
+                this.#readRunStart(id, run, entryTimes);
             } else {
                 this.#busy.delete(id);
+                this.#runAt.delete(id);
+                this.#runFirst.delete(id);
             }
 
             // A compaction asks the model too (an idle session's manual one has no run): it may wait for a limit.
@@ -1488,6 +1727,28 @@ export class PocketApp {
                 const failure = busy ? undefined : (failedNow.get(id) ?? this.#failed.get(id));
                 const outcome =
                     failure !== undefined ? "failed" : abortedNow.has(id) ? "aborted" : "done";
+                // A cause recorded since the last run ended is this run's (none is recorded while idle). A run that
+                // ended by itself after its stop was asked for was not stopped.
+                const recorded = this.#stopping.get(id);
+                const stop =
+                    outcome === "aborted" &&
+                    recorded !== undefined &&
+                    recorded.at >= (this.#endedAt.get(id) ?? 0)
+                        ? recorded
+                        : undefined;
+
+                if (stop === undefined) {
+                    this.#stopped.delete(id);
+                } else {
+                    this.#stopped.set(id, stop);
+                }
+
+                if (!busy && this.#sessions[String(id)] !== undefined) {
+                    const at = Date.now();
+
+                    this.#endedAt.set(id, at);
+                    this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
+                }
 
                 // For extensions (`host.on`): PiP's runs are its person's alone.
                 if (this.#sessions[String(session)]?.pip === undefined) {
@@ -1499,14 +1760,17 @@ export class PocketApp {
                             : {
                                   outcome,
                                   ...(failure === undefined ? {} : { failure }),
+                                  ...(stop === undefined ? {} : { stop }),
                               }),
                     });
                 }
 
                 if (busy) {
-                    // A new run starts over: whether it fails is its own to say.
+                    // A new run starts over: whether it fails, why it stops, and its live step are its own to say.
+                    this.#steps.delete(id);
                     this.#failed.delete(id);
-                    this.#storeRunFailure(id, undefined);
+                    this.#stopped.delete(id);
+                    this.#storeRunFailure(id, undefined, this.now());
 
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
@@ -1522,13 +1786,6 @@ export class PocketApp {
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
-
-                    if (this.#sessions[String(id)] !== undefined) {
-                        const at = Date.now();
-
-                        this.#endedAt.set(id, at);
-                        this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
-                    }
                 }
 
                 // A parent shows its subagents' busy state.
@@ -1566,6 +1823,17 @@ export class PocketApp {
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
             };
+
+            for (const key of Object.keys(before)) {
+                if (!Object.hasOwn(this.#sessions, key)) {
+                    const num = Number(key);
+
+                    this.#steps.delete(num as unknown as ConversationId);
+                    this.seen.forgetSession(num);
+                }
+            }
+
+            this.#rebuildLinkedChildren();
             sessionsChanged = true;
             this.#sessionEvents(before, this.#sessions);
 
@@ -1604,14 +1872,15 @@ export class PocketApp {
                     sessionsChanged = true;
                 }
             } else if (kind === SurfacesDoc.definition.kind) {
-                this.alerts.announceSurfaces(
-                    id,
-                    (value as { items?: Record<string, Surface> } | null)?.items,
-                );
-                this.surfacePending.note(
-                    id,
-                    (value as { items?: Record<string, Surface> } | null)?.items,
-                );
+                const items = (value as { items?: Record<string, Surface> } | null)?.items;
+
+                this.alerts.announceSurfaces(id, items);
+                this.surfacePending.note(id, items);
+
+                // A card Pi waits on needs a person, as a call waiting for approval does.
+                if (this.#noteCards(id, items)) {
+                    sessionsChanged = true;
+                }
             } else if (kind === SubagentsDoc.definition.kind) {
                 this.#noteSubagents(id, value as SubagentsValue | null);
                 // The list counts each session's subagents, and the board lists them.
@@ -1675,12 +1944,30 @@ export class PocketApp {
 
         const registry = () => this.#registry;
         const stream = () => this.streamSettings();
+
+        const knownModels = (): readonly ReserveModel[] => {
+            const now = Date.now();
+            const providers = safe(() => this.models.getProviders()) ?? [];
+            const cached = this.#modelCache;
+
+            if (
+                cached === undefined ||
+                now - cached.at >= 5_000 ||
+                providers.length !== cached.providers.length ||
+                providers.some((provider, index) => provider !== cached.providers[index])
+            ) {
+                this.#modelCache = {
+                    models: safe(() => this.models.getModels()) ?? [],
+                    providers,
+                    at: now,
+                };
+            }
+
+            return this.#modelCache!.models;
+        };
+
         // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`).
-        const compaction = compactionReader(
-            settings,
-            (line) => this.#log(line),
-            () => safe(() => this.models.getModels()) ?? [],
-        );
+        const compaction = compactionReader(settings, (line) => this.#log(line), knownModels);
 
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
@@ -2116,6 +2403,7 @@ export class PocketApp {
 
         client.send("hello", this.#helloFor(client, hello));
         this.#sendSessions(client, this.sessions(client.user));
+        this.seen.attached(client);
         this.#sendPip(client);
         this.#sendUsage(client);
 
@@ -2928,11 +3216,270 @@ export class PocketApp {
         return true;
     }
 
+    /** Keep the oldest card Pi waits on in a conversation. True when what the list shows changed. */
+    #noteCards(id: ConversationId, items: Record<string, Surface> | undefined): boolean {
+        let oldest: { title: string; at: number } | undefined;
+
+        for (const surface of Object.values(items ?? {})) {
+            if (
+                surface.status === "open" &&
+                surface.wait !== undefined &&
+                (oldest === undefined || surface.createdAt < oldest.at)
+            ) {
+                oldest = { title: surface.title, at: surface.createdAt };
+            }
+        }
+
+        const kept = this.#cards.get(id);
+
+        if (kept?.title === oldest?.title && kept?.at === oldest?.at) {
+            return false;
+        }
+
+        if (oldest === undefined) {
+            this.#cards.delete(id);
+        } else {
+            this.#cards.set(id, oldest);
+        }
+
+        return true;
+    }
+
+    /** Count the messages that wait in a conversation's queue, as `team list` does. True when the count changed. */
+    #noteInbox(id: ConversationId, doc: InboxState | null | undefined): boolean {
+        const count = (doc?.items ?? []).filter((item) => item.mode !== "write").length;
+
+        if (count === (this.#inbox.get(id) ?? 0)) {
+            return false;
+        }
+
+        if (count === 0) {
+            this.#inbox.delete(id);
+        } else {
+            this.#inbox.set(id, count);
+        }
+
+        return true;
+    }
+
+    /**
+     * Take a run's start from its first entry, once it has one: the time a restart reads back too. Until then, the moment
+     * this server saw it start stands.
+     */
+    #readRunStart(
+        id: ConversationId,
+        run: NonNullable<LiveState["run"]>,
+        entryTimes: ReadonlyMap<EntryId, number>,
+    ): void {
+        const first = run.first;
+
+        if (first === undefined || this.#runFirst.get(id) === first) {
+            return;
+        }
+
+        this.#runFirst.set(id, first);
+        const committedAt = entryTimes.get(first);
+
+        if (committedAt !== undefined) {
+            this.#runAt.set(id, committedAt);
+
+            return;
+        }
+
+        // After the commit that called it: no commit starts while one is published.
+        setImmediate(() => {
+            if (this.#closing !== undefined) {
+                return;
+            }
+
+            void this.#entryTime(first).then((at) => {
+                if (
+                    at !== undefined &&
+                    this.#closing === undefined &&
+                    this.#runFirst.get(id) === first &&
+                    this.#busy.has(id)
+                ) {
+                    this.#runAt.set(id, at);
+                    this.#scheduleSessions();
+                }
+            });
+        });
+    }
+
+    /** Whether the app is currently shutting down (`close()` has been called). */
+    get closing(): boolean {
+        return this.#closing !== undefined;
+    }
+
+    /** Whether an error is an expected shutdown refusal while this app is closing. */
+    isClosingError(error: unknown): boolean {
+        return (
+            this.#closing !== undefined && /(?:Harness|Session) is closed\b/.test(describe(error))
+        );
+    }
+
+    /** When a busy conversation's run started, if known in memory. */
+    runAt(id: ConversationId): number | undefined {
+        return this.#busy.has(id) ? this.#runAt.get(id) : undefined;
+    }
+
+    /** How many messages wait in a conversation's inbox, from memory. */
+    inboxCount(id: ConversationId): number {
+        return this.#inbox.get(id) ?? 0;
+    }
+
+    /** How many background commands run in a conversation, from memory. */
+    backgroundCount(id: ConversationId): number {
+        return this.#background.get(id) ?? 0;
+    }
+
+    /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
+    waitingForPerson(id: ConversationId): boolean {
+        for (const approval of this.approvals.all()) {
+            if (this.rootOf(approval.conversationId) === id) {
+                return true;
+            }
+        }
+
+        for (const conversation of this.#cards.keys()) {
+            if (this.rootOf(conversation) === id) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A subagent's name and stall record from the in-memory subagents index, in O(1) without reading storage. */
+    subagentInfo(
+        conversationId: ConversationId,
+    ): { name: string; stall?: { since: number; told?: boolean } } | undefined {
+        return this.#subagentMeta.get(conversationId);
+    }
+
+    /** Visible session ids in the same linked-session family as `source`, walked in O(team size). */
+    linkedFamilyIds(source: ConversationId, user: User): number[] {
+        const start = Number(source);
+        const startMeta = this.#sessions[String(start)];
+
+        if (
+            startMeta === undefined ||
+            startMeta.pip !== undefined ||
+            (user.sessions !== undefined && !user.sessions.includes(String(start)))
+        ) {
+            return [];
+        }
+
+        const visible = (id: number): boolean => {
+            const key = String(id);
+            const meta = this.#sessions[key];
+
+            return (
+                meta !== undefined &&
+                meta.pip === undefined &&
+                (user.sessions === undefined || user.sessions.includes(key))
+            );
+        };
+
+        const found = new Set<number>([start]);
+        const queue: number[] = [start];
+
+        for (let at = 0; at < queue.length; at++) {
+            const current = queue[at]!;
+            const origin = this.#sessions[String(current)]?.linkedFrom?.id;
+
+            if (origin !== undefined && !found.has(origin) && visible(origin)) {
+                found.add(origin);
+                queue.push(origin);
+            }
+
+            const children = this.#linkedChildren.get(current);
+
+            if (children !== undefined) {
+                for (const child of children) {
+                    if (!found.has(child) && visible(child)) {
+                        found.add(child);
+                        queue.push(child);
+                    }
+                }
+            }
+        }
+
+        return [...found];
+    }
+
+    #rebuildLinkedChildren(): void {
+        this.#linkedChildren.clear();
+
+        for (const [key, meta] of Object.entries(this.#sessions)) {
+            if (meta.pip !== undefined || meta.linkedFrom === undefined) {
+                continue;
+            }
+
+            const parent = meta.linkedFrom.id;
+            let children = this.#linkedChildren.get(parent);
+
+            if (children === undefined) {
+                children = new Set<number>();
+                this.#linkedChildren.set(parent, children);
+            }
+
+            children.add(Number(key));
+        }
+    }
+
+    /** When an entry was written, read directly from `storage` during startup recovery without a commit. */
+    async #storageEntryTime(
+        storage: Storage,
+        entry: EntryId | undefined,
+    ): Promise<number | undefined> {
+        if (entry === undefined) {
+            return undefined;
+        }
+
+        const at = await storage.entry(entry, context).then(
+            (record) => (record?.entry.model?.[0] as { timestamp?: number } | undefined)?.timestamp,
+            () => undefined,
+        );
+
+        return typeof at === "number" && Number.isFinite(at) ? at : undefined;
+    }
+
+    /** When an entry was written, from its first model message; undefined when unknown. */
+    async #entryTime(entry: EntryId | undefined): Promise<number | undefined> {
+        if (entry === undefined) {
+            return undefined;
+        }
+
+        const at = await this.harness
+            .commit(
+                async (tx) =>
+                    ((await tx.entry(entry))?.model?.[0] as { timestamp?: number } | undefined)
+                        ?.timestamp,
+                context,
+            )
+            .catch(() => undefined);
+
+        return typeof at === "number" && Number.isFinite(at) ? at : undefined;
+    }
+
     #noteSubagents(id: ConversationId, doc: SubagentsValue | null | undefined): void {
+        const previous = this.#subagents.get(id)?.agents;
+
+        if (previous !== undefined) {
+            for (const record of Object.values(previous)) {
+                this.#subagentMeta.delete(record.conversationId);
+            }
+        }
+
         const agents = doc?.agents ?? {};
 
-        for (const record of Object.values(agents)) {
+        for (const [name, record] of Object.entries(agents)) {
             this.#parents.set(record.conversationId, id);
+            this.#subagentMeta.set(record.conversationId, {
+                name,
+                ...(record.stall === undefined ? {} : { stall: record.stall }),
+            });
         }
 
         if (Object.keys(agents).length === 0) {
@@ -3205,12 +3752,17 @@ export class PocketApp {
     }
 
     #scheduleSessions(): void {
-        if (this.#sessionsTimer !== undefined) {
+        if (this.#closing !== undefined || this.#sessionsTimer !== undefined) {
             return;
         }
 
         this.#sessionsTimer = setTimeout(() => {
             this.#sessionsTimer = undefined;
+
+            if (this.#closing !== undefined) {
+                return;
+            }
+
             const all = this.sessions();
             const allJson = JSON.stringify(all);
             let board: SubagentEntry[] | undefined;
@@ -3281,14 +3833,81 @@ export class PocketApp {
         return asks;
     }
 
+    /**
+     * Fresh on-demand runtime facts line: boot time (minute precision), running build vs git HEAD
+     * (`restart needed: yes/no`), and threshold-bucketed host load / active heavy jobs. Zero subprocesses; kept out
+     * of the system prompt so volatile values never rewrite a reusable prompt prefix.
+     */
+    runtimeFacts(): string {
+        const boot = new Date(this.startedAt).toISOString().slice(0, 16).replace("T", " ") + "Z";
+        const currentHead = readGitHeadSync(this.#appRoot);
+        const buildPart =
+            this.#bootHead === undefined
+                ? `build ${this.build.slice(0, 7)}`
+                : `build ${this.#bootHead} (restart needed: ${currentHead !== undefined && currentHead !== this.#bootHead ? "yes" : "no"})`;
+        const cores = Math.max(1, cpus().length);
+        const load1 = loadavg()[0] ?? 0;
+        const pressure = load1 > cores * 0.75 ? "high" : "normal";
+        const heavy = this.background.activeHeavyTurns();
+        const heavyPart = heavy > 0 ? `, heavy jobs active` : "";
+
+        return `Runtime: up since ${boot}, ${buildPart}; host load ${pressure}${heavyPart}.`;
+    }
+
+    /** Schedule a debounced session-list broadcast (e.g. when a heavy job changes queued status). */
+    scheduleSessions(): void {
+        this.#scheduleSessions();
+    }
+
+    /** Schedule a room update for `id` when open (e.g. when linked-session reports become held or clear). */
+    scheduleRoom(id: ConversationId): void {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        void this.#rooms.get(id)?.then(
+            (room) => room.schedule(),
+            () => {},
+        );
+    }
+
+    /** Whether `id` currently has any live background task tracked in memory. */
+    hasRunningBackground(id: ConversationId): boolean {
+        return (this.#background.get(id) ?? 0) > 0;
+    }
+
+    /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
+    setStep(id: ConversationId, step: SessionMeta["step"]): void {
+        if (step === undefined) {
+            this.#steps.delete(id);
+        } else {
+            this.#steps.set(id, step);
+        }
+
+        this.#scheduleSessions();
+    }
+
     /** The session list, with who is in each session and its newest chat message. Scoped people see only theirs. */
     sessions(user?: User) {
         const waiting = new Set(
             this.approvals.all().map((approval) => String(this.rootOf(approval.conversationId))),
         );
+        // The oldest card Pi waits on in each session, its subagents' included: it needs a person, as an approval does.
+        const cards = new Map<string, { title: string; at: number; conversationId: number }>();
+
+        for (const [conversation, card] of this.#cards) {
+            const session = String(this.rootOf(conversation));
+            const kept = cards.get(session);
+
+            if (kept === undefined || card.at < kept.at) {
+                cards.set(session, { ...card, conversationId: Number(conversation) });
+            }
+        }
+
         const people = new Map<string, Map<string, string>>();
         const subagents = this.#subagentsBySession();
         const asks = this.#oldestAsks();
+        const spentBySession = this.spend.spentBySession();
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -3327,11 +3946,23 @@ export class PocketApp {
                 const endedAt = this.#endedAt.get(Number(id) as unknown as ConversationId);
                 const counts = countSubagents(subagents.get(id) ?? []);
                 const background = this.#background.get(Number(id) as unknown as ConversationId);
+                const backgroundQueued =
+                    background !== undefined && background > 0
+                        ? this.background.queuedCount(Number(id) as unknown as ConversationId)
+                        : 0;
+                const spent = spentBySession.get(Number(id) as unknown as ConversationId) ?? 0;
                 const failure = this.#failed.get(Number(id) as unknown as ConversationId);
                 const failedAgents = failedSubagents(subagents.get(id) ?? []);
                 const ask = asks.get(id);
+                const card = cards.get(id);
+                const runAt = busy
+                    ? this.#runAt.get(Number(id) as unknown as ConversationId)
+                    : undefined;
+                const stopped = this.runStop(Number(id) as unknown as ConversationId);
+                const queued = this.#inbox.get(Number(id) as unknown as ConversationId);
+                const step = this.#steps.get(Number(id) as unknown as ConversationId);
                 // Which of Pi's sessions it continues is the owner's to know (the Pi sessions sheet), not the list's.
-                const { fromPi: _fromPi, linkedFrom, ...shown } = meta;
+                const { fromPi: _fromPi, linkedFrom, step: _step, ...shown } = meta;
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
                     linkedFrom === undefined ? undefined : this.#sessions[String(linkedFrom.id)];
@@ -3352,8 +3983,13 @@ export class PocketApp {
                     id: Number(id),
                     ...shown,
                     ...linkage,
+                    ...(step === undefined ? {} : { step }),
                     busy,
-                    waiting: waiting.has(id),
+                    waiting: waiting.has(id) || card !== undefined,
+                    ...(card === undefined ? {} : { card }),
+                    ...(runAt === undefined ? {} : { runAt }),
+                    ...(stopped === undefined ? {} : { stopped }),
+                    ...(queued === undefined ? {} : { queued }),
                     ...(limited.has(id) ? { limited: limited.get(id)! } : {}),
                     ...(endedAt === undefined ? {} : { endedAt }),
                     ...(failure === undefined ? {} : { failed: true, failure }),
@@ -3364,6 +4000,8 @@ export class PocketApp {
                     ...(chat === undefined ? {} : { chatAt: chat.at, chatBy: chat.userId }),
                     ...(counts === undefined ? {} : { subagents: counts }),
                     ...(background === undefined ? {} : { background }),
+                    ...(backgroundQueued > 0 ? { backgroundQueued } : {}),
+                    ...(spent >= 0.01 ? { spend: Math.round(spent * 100) / 100 } : {}),
                 };
             })
             .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -3404,6 +4042,33 @@ export class PocketApp {
      */
     runFailure(id: ConversationId): string | undefined {
         return this.#busy.has(id) ? undefined : this.#failed.get(id);
+    }
+
+    /** Why the session's last run was stopped, while it is idle after it, when Pi Pocket knows. */
+    runStop(id: ConversationId): RunStop | undefined {
+        return this.#busy.has(id) ? undefined : this.#stopped.get(id);
+    }
+
+    /**
+     * Record why session `id`'s run stops, before it is stopped: its end says so to extensions (`run.ended`), and to its
+     * lead. Only while a run goes (and its task is `task`, when given), and only for a session.
+     */
+    async noteStop(
+        id: ConversationId,
+        stop: Omit<RunStop, "at">,
+        task?: NonNullable<LiveState["run"]>["taskId"],
+    ): Promise<void> {
+        if (this.#sessions[String(id)] === undefined) {
+            return;
+        }
+
+        await this.harness.commit(async (tx) => {
+            const run = (await tx.doc(LiveDoc, id)).run;
+
+            if (run !== undefined && (task === undefined || run.taskId === task)) {
+                (await tx.doc(RunFailureDoc, id)).stop = { ...stop, at: this.now() };
+            }
+        }, context);
     }
 
     async classifyRunOutcome(id: ConversationId, answerId: number, answer: string) {
@@ -3505,11 +4170,18 @@ export class PocketApp {
     async #failureOf(
         storage: Storage,
         id: ConversationId,
-        live: { run?: unknown } | null | undefined,
+        live: { run?: { taskId: unknown } } | null | undefined,
     ): Promise<string | undefined> {
-        const stored = (await this.harness.snapshot(RunFailureDoc, id, context))?.text;
+        const failure = await this.harness.snapshot(RunFailureDoc, id, context);
+        const stored = failure?.text;
+        const stop = failure?.stop;
 
         if (live?.run !== undefined) {
+            // A stop that a crash cut off (an Interrupt's) still holds: the recovered task stops the run.
+            if (stop !== undefined) {
+                this.#stopping.set(id, stop);
+            }
+
             if (stored !== undefined) {
                 this.#storeRunFailure(id, undefined);
             }
@@ -3544,6 +4216,22 @@ export class PocketApp {
             record?.status === "unanswered"
                 ? failureText(record.status, record.reason, record.detail)
                 : undefined;
+        // Why it stopped holds only when its last run was stopped, after that run took its input: a crash may have kept
+        // the cause of an earlier run.
+        const taken =
+            stop === undefined || record?.entry === undefined
+                ? undefined
+                : await this.#storageEntryTime(storage, record.entry);
+
+        if (
+            stop !== undefined &&
+            record?.status === "unanswered" &&
+            record.reason === "aborted" &&
+            stop.at >= (taken ?? 0)
+        ) {
+            this.#stopping.set(id, stop);
+            this.#stopped.set(id, stop);
+        }
 
         if (text !== stored) {
             this.#storeRunFailure(id, text);
@@ -3552,8 +4240,11 @@ export class PocketApp {
         return text;
     }
 
-    /** Keep or clear a session's failure line, so the next process still knows. A listener may not commit. */
-    #storeRunFailure(id: ConversationId, text: string | undefined): void {
+    /**
+     * Keep or clear a session's failure line, so the next process still knows. With `startedAt`, a run started then:
+     * also clear a stop cause recorded before it. A listener may not commit.
+     */
+    #storeRunFailure(id: ConversationId, text: string | undefined, startedAt?: number): void {
         if (this.#sessions[String(id)] === undefined) {
             return;
         }
@@ -3567,6 +4258,14 @@ export class PocketApp {
                         delete record.text;
                     } else {
                         record.text = text;
+                    }
+
+                    if (
+                        startedAt !== undefined &&
+                        record.stop !== undefined &&
+                        record.stop.at < startedAt
+                    ) {
+                        delete record.stop;
                     }
                 }, context)
                 .catch((error: unknown) => this.log(`run failure not stored: ${describe(error)}`));
@@ -3768,9 +4467,18 @@ export class PocketApp {
         personId?: string,
     ): Promise<void> {
         const queues = this.commands.pruneQueued(conversations, personId);
-        const stops = this.attribution
-            .revokedRuns(this.#busy, personId)
-            .map((task) => this.harness.abortTask(task, context));
+        const revoked = new Set(this.attribution.revokedRuns(this.#busy, personId));
+        const who = personId === undefined ? undefined : this.config.userById(personId)?.name;
+        const stops = [...this.#busy]
+            .filter(([, task]) => revoked.has(task))
+            .map(async ([id, task]) => {
+                await this.noteStop(
+                    id,
+                    { by: "access", ...(who === undefined ? {} : { who }) },
+                    task,
+                );
+                await this.harness.abortTask(task, context);
+            });
 
         await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
     }
@@ -3898,6 +4606,7 @@ export class PocketApp {
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
+        this.seen.forget(userId);
 
         // Their open tabs end now; reconnecting fails, so they land on the sign-in screen.
         for (const client of [...this.#clients]) {
@@ -4120,6 +4829,10 @@ export class PocketApp {
         this.#closing ??= (async () => {
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
+            clearTimeout(this.#pipTuneTimer);
+            clearTimeout(this.#moveUpTimer);
+            this.#pendingMoveUp.clear();
+            clearInterval(this.#seenPruneTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();
@@ -4130,8 +4843,6 @@ export class PocketApp {
             this.limits.close();
             this.background.close();
             this.#unsetComponents?.();
-            this.#unsubscribeCommits?.();
-            this.#unsubscribeRunEnds?.();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
@@ -4176,6 +4887,10 @@ export class PocketApp {
                     await this.#openingStorage?.close(context);
                 }
 
+                // Unsubscribe commit & run-end listeners only after storage stops accepting commits so no late
+                // commit during shutdown slips through unobserved.
+                this.#unsubscribeCommits?.();
+                this.#unsubscribeRunEnds?.();
                 storageClosed = true;
 
                 for (const env of this.#envs.values()) {

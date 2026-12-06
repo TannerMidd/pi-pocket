@@ -24,6 +24,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
+    CompactionResult,
     ConversationId,
     DocumentReader,
     Extension,
@@ -99,6 +100,13 @@ export interface Module {
      * @since 0.14.0
      */
     pocketApi?: number;
+    /**
+     * True: the module's extensions also go to PiP's conversation, while the module is on. An extension with an
+     * `afterRun` hook cannot go there: the module is refused. An older Pi Pocket ignores it.
+     * @since 0.33.0
+     * @experimental
+     */
+    pip?: boolean;
 }
 
 /**
@@ -387,6 +395,13 @@ export interface Host {
      */
     readonly sessions: Sessions;
     /**
+     * Compacts a session's context for the person Pi works for there, with the checks of a person's compaction.
+     * Check that it is there on an older server.
+     * @since 0.33.0
+     * @experimental
+     */
+    readonly compaction: Compaction;
+    /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
      */
@@ -569,6 +584,19 @@ export interface AppEvents {
          * @experimental
          */
         failure?: string;
+        /**
+         * Why a session's run was stopped, only when `outcome` is `aborted` and Pi Pocket knows: a person's Stop, its
+         * lead, a spend limit, an Interrupt, lost access, or the stall watch. `who` is the person, `note` the lead's
+         * reason, the limit, or how long it made no progress.
+         * @since 0.33.0
+         * @experimental
+         */
+        stop?: {
+            by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+            who?: string;
+            note?: string;
+            at: number;
+        };
     };
 }
 
@@ -1175,7 +1203,9 @@ export interface LinkedSessions {
      * an older Pi Pocket ignores it, and starts the session in the source's folder. A blank `cwd` counts as none; a
      * relative one resolves against the server process's folder, not the source's. `answers` (since 0.29.0) says
      * whether its final answer comes back to the source by itself: false when the source turned its answers off with
-     * `reports`. An older Pi Pocket does not return it.
+     * `reports`. An older Pi Pocket does not return it. With `worktree` (since 0.33.0), it works in a git worktree of
+     * its own made from that folder, and `worktree` in the result names it; a folder outside a git repository, a
+     * remote workspace, or a sandbox is refused.
      * @since 0.14.0
      * @experimental
      */
@@ -1187,32 +1217,47 @@ export interface LinkedSessions {
             model?: string;
             thinking?: string;
             cwd?: string;
+            worktree?: boolean;
         },
         key: string,
-    ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers?: boolean;
+        worktree?: { path: string; branch: string };
+    }>;
     /**
      * Sends `message` to the linked session at the address `to`: at its next pause (since 0.28.0; before, only with
      * `steer: true`), or with `steer: false` after its run. `answers` (since 0.28.0) says whether its final answer comes
      * back to the source by itself, which it does when the source started it; otherwise the message asks it to reply
-     * when an answer is needed. An older Pi Pocket does not return it.
+     * when an answer is needed. An older Pi Pocket does not return it. `busy` says whether it was at work, and
+     * `queued` how many messages wait in its queue before this one (since 0.33.0).
      * @since 0.14.0
      * @experimental
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean },
+        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
         key: string,
-    ): Promise<{ answers?: boolean }>;
+    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**
-     * Stops the run of the linked session at the address `to`, and withdraws what waits in its queue. When it is idle,
-     * it has no run to stop, and the call only withdraws the queue. `busy` says whether it was working.
+     * Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may, with
+     * no turn, plan mode off, or room under a spend limit needed; the messages that agents queued there are withdrawn
+     * (`withdrawn`), a person's own are held, and its background jobs stop too (`jobs`) unless `keepJobs`; no run-end
+     * report follows. `busy` says whether it was working. Before 0.33.0 any team member could stop it, with the checks
+     * of `send`, and agents' messages were held.
      * @since 0.28.0
      * @experimental
      */
-    stop(source: ConversationId, request: { to: string }, key: string): Promise<{ busy: boolean }>;
+    stop(
+        source: ConversationId,
+        request: { to: string; reason?: string; keepJobs?: boolean },
+        key: string,
+    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
     /**
      * Archives the linked session at the address `to`, or brings it back when `archived` is false. `archived` says
-     * whether it is archived now. `repeating` is how many of its repeating schedules keep running.
+     * whether it is archived now. `repeating` is how many of its repeating schedules keep running. Since 0.33.0 only
+     * the session that started it may.
      * @since 0.28.0
      * @experimental
      */
@@ -1272,6 +1317,27 @@ export interface Sessions {
 }
 
 /**
+ * Compaction of a session's context that an extension asks for. Each call acts as the person Pi works for in
+ * `source`, with the checks of that person's own compaction. One compaction runs at a time in a session. A call again
+ * with the same `key` returns what the first call returned, and starts nothing.
+ * @since 0.33.0
+ * @experimental
+ */
+export interface Compaction {
+    /**
+     * Starts compacting the context of `source`, with `instructions` for the summary. `"running"`: a compaction ran
+     * there already, and `taskId` is its task; nothing new starts. Wait for the task to know how it ended.
+     * @since 0.33.0
+     * @experimental
+     */
+    start(
+        source: ConversationId,
+        request: { instructions?: string },
+        key: string,
+    ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
+}
+
+/**
  * A linked session, as `list` gives it to the session that asks.
  * @since 0.14.0
  * @experimental
@@ -1314,6 +1380,43 @@ export interface LinkedSession {
      * @experimental
      */
     failed?: string;
+    /**
+     * Why its last run was stopped, while it is idle after it, when Pi Pocket knows; with the same condition as
+     * `title`, as are the fields below.
+     * @since 0.33.0
+     * @experimental
+     */
+    stopped?: NonNullable<AppEvents["run.ended"]["stop"]>;
+    /**
+     * It waits for a person: an approval or a question.
+     * @since 0.33.0
+     * @experimental
+     */
+    waiting?: true;
+    /**
+     * How many messages wait in its queue.
+     * @since 0.33.0
+     * @experimental
+     */
+    queued?: number;
+    /**
+     * How many background jobs run there now.
+     * @since 0.33.0
+     * @experimental
+     */
+    jobs?: number;
+    /**
+     * While it works: when its run started.
+     * @since 0.33.0
+     * @experimental
+     */
+    since?: number;
+    /**
+     * While it works: what it waits on now, in words ("its bash call", "its model").
+     * @since 0.33.0
+     * @experimental
+     */
+    doing?: string;
 }
 
 /**
@@ -2494,7 +2597,8 @@ export interface SessionChipsSpec {
      */
     id: string;
     /**
-     * The chips for a session: up to 6 show. Keep it fast, and do not call `pocket` in it.
+     * The chips for a session: up to 10 show (6 before 0.33.0), wrapped onto as many lines as they need. Keep it fast,
+     * and do not call `pocket` in it.
      * @since 0.20.0
      * @experimental
      */

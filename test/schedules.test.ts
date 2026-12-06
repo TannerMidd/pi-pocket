@@ -742,3 +742,23 @@ test("a person pauses a schedule and resumes it: paused, nothing goes out; resum
         "once, with the edited text",
     );
 });
+
+test("a repeating schedule survives a spend limit by skipping its occurrence instead of being deleted", async () => {
+    const id = await newSession(app);
+
+    await app.commands.schedule(id, owner(app), { when: "every 10m repeat check", zone: "UTC" });
+    await app.spend.setSessionBudget(owner(app), id, 1);
+    await recordCost(app, id, 2);
+    await until(() => app.spend.sessionSpent(id) === 2, "the spend to be known");
+
+    await restartLater(11);
+    await until(
+        async () => (await items(id)).some((each) => (each.skipped ?? 0) >= 1),
+        "the repeating schedule skipped instead of deleted",
+    );
+    const kept = await items(id);
+
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0]!.skipped, 1);
+    assert.ok(kept[0]!.next > app.now(), "next time moved forward");
+});

@@ -3,6 +3,7 @@ import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type {
+    CompactionResult,
     ConversationId,
     DocumentReader,
     Extension,
@@ -58,6 +59,18 @@ export interface LinkedSession {
      * everyone who sees the asking session sees this one too. A later run clears it.
      */
     failed?: string;
+    /** Why its last run was stopped, while it is idle after it, when Pi Pocket knows. Since 0.33.0, as below. */
+    stopped?: NonNullable<AppEvents["run.ended"]["stop"]>;
+    /** It waits for a person: an approval or a question. */
+    waiting?: true;
+    /** How many messages wait in its queue. */
+    queued?: number;
+    /** How many background jobs run there now. */
+    jobs?: number;
+    /** While it works: when its run started. */
+    since?: number;
+    /** While it works: what it waits on now, in words ("its bash call", "its model"). */
+    doing?: string;
 }
 
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
@@ -73,6 +86,8 @@ export interface LinkedActivity {
     waiting: string;
     /** The call it waits on, when one runs. */
     callId?: string;
+    /** Else its run's task now: a stop of the run (`stopCall` with no `callId`) names it. Since 0.33.0. */
+    run?: number;
     /** The `timeout` that call gave itself, in ms: it runs until then. */
     timeoutMs?: number;
     /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
@@ -87,6 +102,8 @@ export interface LinkedSessionsApi {
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
+     * With `worktree` (since 0.33.0), it works in a git worktree of its own made from that folder, as a person's
+     * worktree session does, and the result names it.
      */
     start(
         source: ConversationId,
@@ -96,27 +113,42 @@ export interface LinkedSessionsApi {
             model?: string;
             thinking?: string;
             cwd?: string;
+            worktree?: boolean;
         },
         key: string,
-    ): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
+    ): Promise<{
+        session: ConversationId;
+        address: string;
+        answers?: boolean;
+        worktree?: { path: string; branch: string };
+    }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
      * `answers` says whether its final answer comes back to the source by itself (the source started it, and did not
-     * turn its answers off with `reports`); otherwise the message asks it to reply when an answer is needed.
+     * turn its answers off with `reports`); otherwise the message asks it to reply when an answer is needed. `busy`
+     * says whether it was at work, and `queued` how many messages wait before this one (since 0.33.0).
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean },
+        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
         key: string,
-    ): Promise<{ answers?: boolean }>;
+    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**
-     * Stop the run of the linked session at address `to`, and withdraw what waits in its queue. Idle is a no-op.
-     * Returns whether it was working.
+     * Stop the run of the linked session at address `to`, as the session that started it (no other may), with an
+     * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
+     * held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. Idle stops only jobs.
+     * Returns whether it was working. Since 0.33.0: lead only, no plan, turn, or spend check, `reason`, `keepJobs`,
+     * `withdrawn`, and `jobs`.
      */
-    stop(source: ConversationId, request: { to: string }, key: string): Promise<{ busy: boolean }>;
+    stop(
+        source: ConversationId,
+        request: { to: string; reason?: string; keepJobs?: boolean },
+        key: string,
+    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
-     * archived now, and how many of its repeating schedules keep running.
+     * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it
+     * may.
      */
     archive(
         source: ConversationId,
@@ -134,10 +166,35 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /**
+     * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
+     * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
+     */
+    changed?(
+        source: ConversationId,
+        path: string,
+    ): Promise<{ address: string; title?: string; at: number } | undefined>;
+    /**
+     * Store the step `source` says it is at: one line (cut to 80 characters), and `eta`, the minutes left when it knows
+     * them (0 to 1440). The session list carries it as `step` (`at`, and `eta` as a time). No message goes. Since 0.33.0.
+     */
+    step?(source: ConversationId, request: { text: string; eta?: number }): Promise<void>;
+    /**
+     * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
+     * (where `team` is refused), else `lead`. @experimental @since 0.33.0
+     */
+    role?(source: ConversationId): "lead" | "worker" | "isolated";
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
-    /** Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. */
-    stopCall?(source: ConversationId, request: { to: string; callId: string }): Promise<boolean>;
+    /**
+     * Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. Since 0.33.0, with
+     * no `callId` it stops the run itself while it is still the task `run`, and its lead hears that it made no
+     * progress for `quiet`.
+     */
+    stopCall?(
+        source: ConversationId,
+        request: { to: string; callId?: string; run?: number; quiet?: string },
+    ): Promise<boolean>;
     /** Call `start` with the lead each time a session it leads starts a run, whoever woke it: for a stall watch. */
     onLedRun?(
         start: (
@@ -170,6 +227,23 @@ export interface SessionsApi {
         },
         key: string,
     ): Promise<{ session: ConversationId }>;
+}
+
+/**
+ * A session's compaction that an extension asks for (`extension-compaction.ts`), as the person Pi works for there, with
+ * the checks of a person's compaction. One runs at a time, and a call repeated with its key acts once.
+ */
+export interface CompactionApi {
+    /**
+     * Start compacting the context of `source`, with `instructions` for its summary, or find the one that runs.
+     *
+     * @experimental @since 0.33.0
+     */
+    start(
+        source: ConversationId,
+        request: { instructions?: string },
+        key: string,
+    ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
 
 /** What `host.inbox.deliver` delivers. */
@@ -537,6 +611,8 @@ export interface PocketHost {
     readonly dataDir: string;
     /** The running server's Pi Pocket package version, not the extension API level. */
     readonly pocketVersion: string;
+    /** Fresh on-demand runtime facts line (boot time, build vs HEAD restart state, host load, heavy jobs). */
+    runtimeFacts?(): string | undefined;
     /** Local metadata for an exact provider/modelId; no sign-in check or network request. */
     modelInfo(spec: string):
         | {
@@ -713,6 +789,13 @@ export interface PocketHost {
      * @experimental In 0.28: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     readonly sessions: SessionsApi;
+    /**
+     * Compaction of a session's context that an extension asks for (`extension-compaction.ts`): as the person Pi works
+     * for in the source, with the checks of a person's compaction, one at a time, and once for a key.
+     *
+     * @experimental @since 0.33.0 (docs/extensions/policies/api-stability.md).
+     */
+    readonly compaction: CompactionApi;
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
@@ -748,6 +831,8 @@ export interface PocketHost {
         | "task"
         | "describe"
         | "summarizeEnd"
+        | "takesTurns"
+        | "heavyTurns"
     >;
     /** Sessions' goals: the goals extension runs their checks and counts them. */
     readonly goals: Pick<Goals, "get" | "run" | "record" | "mayContinue">;
@@ -1078,4 +1163,6 @@ export type ExtensionModule = {
     ) => Extension | readonly Extension[] | void | Promise<Extension | readonly Extension[] | void>;
     /** The version of the extension API the module needs, when it says: a newer one than the app's is not loaded. */
     pocketApi?: unknown;
+    /** True: the module's extensions also go to PiP's conversation (`pip.ts`). Anything but a boolean is refused. */
+    pip?: unknown;
 };

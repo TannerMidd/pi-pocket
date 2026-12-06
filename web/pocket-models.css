@@ -437,6 +437,68 @@
     font-family: inherit;
 }
 
+/* Hush's tier: Lite or Accurate, side by side. */
+.models-tiers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.models-tier {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-row);
+    background: transparent;
+    color: var(--body);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .models-tier:not(.on, :disabled):hover {
+        background: var(--hover);
+    }
+}
+
+.models-tier.on {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    cursor: default;
+}
+
+.models-tier:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.models-tier-name {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.models-tier-disk {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 400;
+}
+
+.models-tier-facts {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
 .models-note {
     margin: 0;
 }

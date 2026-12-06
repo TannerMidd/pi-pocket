@@ -337,6 +337,9 @@ const SETUP_ABOUT =
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
     "ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the CPU, with the Silero voice detector (MIT) — about 74 MB total, reusing the local ONNX runtime when Pulse Nano is installed. The model comes from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+/** The Accurate tier's credits: NVIDIA's model, under CC-BY-4.0, which asks for this attribution. */
+const ACCURATE_CREDITS =
+    "ONNX Runtime runs NVIDIA's Parakeet TDT 0.6B v2 model on the CPU, quantized to 4 bits for Pi Pocket from the ONNX export at istupakov/parakeet-tdt-0.6b-v2-onnx, with the Silero voice detector (MIT) — about 344 MB total. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v2); NVIDIA does not endorse Pi Pocket. It comes from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -450,7 +453,9 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot give the mic to Hush.
                 </div>`
             }
-            <p class="muted small">${SETUP_CREDITS}</p>
+            <p class="muted small">
+                ${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}
+            </p>
         </div>`;
     }
 

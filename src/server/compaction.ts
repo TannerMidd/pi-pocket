@@ -43,8 +43,8 @@ export function summaryReserve(model: ReserveModel): number {
 }
 
 /** The model names that Pi's settings (user and project, merged) give compaction values of their own. */
-function overridden(settings: SettingsManager): string[] {
-    return Object.keys(settings.getSettings().compaction?.modelOverrides ?? {});
+function overridden(raw: ReturnType<SettingsManager["getSettings"]>["compaction"]): string[] {
+    return Object.keys(raw?.modelOverrides ?? {});
 }
 
 const FIELDS = ["reserveTokens", "keepRecentTokens"] as const;
@@ -97,14 +97,33 @@ export function compactionReader(
         }
     };
 
+    let cachedKey: string | undefined;
+    let cachedModels: Iterable<ReserveModel> | undefined;
+    let cachedCount: number | undefined;
+    let cachedResult: CompactionSettings | undefined;
+
     return () => {
         const general = readGeneral(settings, once);
+        const raw = settings.getSettings().compaction;
+        const key = JSON.stringify([general, raw]);
+        const list = raw?.reserveTokens === undefined ? models() : undefined;
+        const count = Array.isArray(list) ? list.length : undefined;
+
+        if (
+            cachedResult !== undefined &&
+            key === cachedKey &&
+            list === cachedModels &&
+            count === cachedCount
+        ) {
+            return cachedResult;
+        }
+
         const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
 
-        for (const name of overridden(settings)) {
+        for (const name of overridden(raw)) {
             try {
                 const slash = name.indexOf("/");
-                const entry = settings.getSettings().compaction?.modelOverrides?.[name];
+                const entry = raw?.modelOverrides?.[name];
 
                 if (slash <= 0) {
                     throw new Error("the name must be provider/modelId");
@@ -141,22 +160,27 @@ export function compactionReader(
         }
 
         // No reserve set in Pi's settings: each model gets room for its summary. One the owner gave its own keeps it.
-        if (settings.getSettings().compaction?.reserveTokens === undefined) {
-            for (const model of models()) {
+        if (list !== undefined) {
+            for (const model of list) {
                 const name = `${model.provider}/${model.id}`;
                 const own = modelOverrides[name];
 
                 if (own === undefined) {
                     modelOverrides[name] = { reserveTokens: summaryReserve(model) };
-                } else if (
-                    settings.getSettings().compaction?.modelOverrides?.[name]?.reserveTokens ===
-                    undefined
-                ) {
+                } else if (raw?.modelOverrides?.[name]?.reserveTokens === undefined) {
                     own.reserveTokens = summaryReserve(model);
                 }
             }
         }
 
-        return Object.keys(modelOverrides).length === 0 ? general : { ...general, modelOverrides };
+        const result =
+            Object.keys(modelOverrides).length === 0 ? general : { ...general, modelOverrides };
+
+        cachedKey = key;
+        cachedModels = list;
+        cachedCount = count;
+        cachedResult = result;
+
+        return result;
     };
 }

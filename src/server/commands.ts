@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
     AgentDoc,
+    type CompactionResult,
     type Conversation,
     type ConversationId,
     type InputSubmissionDraft,
@@ -44,7 +45,7 @@ import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
 import { RunQueue } from "./commands/queue.ts";
-import { SessionCommands } from "./commands/sessions.ts";
+import { type Place, SessionCommands } from "./commands/sessions.ts";
 import {
     type Dismissal,
     type Followed,
@@ -141,6 +142,19 @@ export class Commands {
         options: Parameters<SessionCommands["createSession"]>[2] = {},
     ): Promise<{ id: ConversationId }> {
         return this.#sessions.createSession(user, request, options);
+    }
+
+    /**
+     * Run `create` with the folder a new session works in: `cwd`, or with `isolated` the matching folder in a new git
+     * worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
+     */
+    inPlace<T>(
+        cwd: string,
+        isolated: boolean,
+        label: string,
+        create: (place: Place) => Promise<T>,
+    ): Promise<T> {
+        return this.#sessions.inPlace(cwd, isolated, label, create);
     }
 
     /** Continue one of Pi's sessions from the terminal here (`pi-sessions.ts`). */
@@ -298,8 +312,13 @@ export class Commands {
         const failure = await this.#failures.failureOf(id);
 
         // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
-        const known =
+        // Only run a standalone pre-check commit when annotators or Interrupt need `known` before admission; otherwise
+        // `#submitInput` checks `submissionByRequest` inside its own admission commit.
+        const precheckKnown =
             app.pip.ownerOf(id) === undefined &&
+            (app.turnNotes.hasAnnotators || (request.mode === "interrupt" && via === undefined));
+        let known =
+            precheckKnown &&
             (await app.harness.commit((tx) => tx.submissionByRequest(id, requestId), context)) !==
                 undefined;
         let submitContext = context;
@@ -358,6 +377,10 @@ export class Commands {
             submissionId = sent.id;
         } else {
             submissionId = admitted.submissionId;
+
+            if ("known" in admitted && admitted.known === true) {
+                known = true;
+            }
         }
 
         const submission = (await app.harness.submission(submissionId, context))!;
@@ -366,7 +389,7 @@ export class Commands {
         // The title comes from the message as it was stored: without hidden values.
         const titled = app.hidden.replace(typed, id);
 
-        await this.#prep.touched(id, titled, text === titled ? undefined : text);
+        await this.#prep.touched(id, titled, text === titled ? undefined : text, via !== undefined);
         this.#prep.reportUnanswered(id, submission.wait(context));
 
         if (failure !== undefined) {
@@ -399,7 +422,7 @@ export class Commands {
         submitContext: Context,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
-    ): Promise<{ submissionId: SubmissionId }> {
+    ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
         const check = () => {
@@ -428,18 +451,20 @@ export class Commands {
             return { submissionId: noted };
         }
 
-        const submissionId = await app.harness.commit(async (tx) => {
+        return app.harness.commit(async (tx) => {
             await checkPolicy?.(tx);
             check();
 
+            const existed =
+                !known && app.pip.ownerOf(conversation.id) === undefined
+                    ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
+                    : known;
             const id = await conversation.admit(tx, draft);
 
             check();
 
-            return id;
+            return { submissionId: id, known: existed };
         }, submitContext);
-
-        return { submissionId };
     }
 
     /** Submissions `message.sent` went out for lately: a retry that raced its first try finds its id here. */
@@ -529,9 +554,16 @@ export class Commands {
         return sent;
     }
 
-    /** Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. */
-    abort(id: ConversationId, user: User): Promise<void> {
-        return this.#queue.abort(id, user);
+    /**
+     * Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. With
+     * `cause`, its lead session or the stall watch stops it (`RunQueue.abort`).
+     */
+    abort(
+        id: ConversationId,
+        user: User,
+        cause?: { by: "lead" | "deadline"; note?: string },
+    ): Promise<{ withdrawn: number }> {
+        return this.#queue.abort(id, user, cause);
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
@@ -975,26 +1007,46 @@ export class Commands {
     }
 
     async compact(id: ConversationId, user: User, instructions: string | undefined): Promise<void> {
+        await this.mayCompact(id, user);
+        const conversation = await this.#app.conversation(id);
+        const taskId = await conversation.compact(instructions, context);
+
+        await this.compacting(id, user, taskId, "started compacting the context");
+    }
+
+    /**
+     * The checks of a compaction for `user`, a person's or an extension's (`extension-compaction.ts`, in its commit
+     * `tx`): they see the session and may drive it, PiP is on for PiP's own, and a summary fits the spend limit.
+     */
+    async mayCompact(id: ConversationId, user: User, tx?: Tx): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
-        await app.requireDriver(id, user);
+        await app.requireDriver(id, user, tx);
+
         // PiP's summaries are its own, written by its extension's hook with outside text left out: while PiP is off,
         // there is no hook, and Pi Durable's summary would read what came from outside as it is.
-        const pip = app.pip.ownerOf(id) !== undefined;
-
-        if (pip && !app.pip.available(user)) {
+        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
             throw new HttpError(409, "PiP is turned off in Extensions.");
         }
 
         // Compacting asks the model for a summary, which costs like any other request.
         app.spend.check(user, id);
-        const conversation = await app.conversation(id);
-        const taskId = await conversation.compact(instructions, context);
+    }
+
+    /** Tell the session that compaction `taskId` started (`activity`, as `user`'s chat line), and later how it ended. */
+    async compacting(
+        id: ConversationId,
+        user: User,
+        taskId: TaskId<CompactionResult>,
+        activity: string,
+    ): Promise<void> {
+        const app = this.#app;
+        const pip = app.pip.ownerOf(id) !== undefined;
         const done = pip ? "PiP's context compacted." : "Compacted.";
 
         app.notice("info", pip ? "Compacting PiP's context…" : "Compacting…", id);
-        await app.collab.activity(id, user, "started compacting the context", false);
+        await app.collab.activity(id, user, activity, false);
         void app.harness.waitForTask(taskId, context).then(
             (receipt) => {
                 const outcome = receipt.state.outcome;

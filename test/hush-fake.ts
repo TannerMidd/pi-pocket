@@ -1,8 +1,9 @@
 // A stand-in for Hush's ONNX runtime (`onnxruntime-node`) and model files, for tests: nothing to download. Its Silero
 // VAD stand-in scores any frame with a sample louder than 0.02 as speech, and its Moonshine encoder/decoder stand-in
-// emits "zyzzyva" (two tokens) for each second of loud audio it got — in either the slim v0.3.1 graph shape (encoder
-// emits `encoder_kv.*`) or the legacy v0.3.0 merged shape (`last_hidden_state` + `use_cache_branch`). A session made
-// with `optimizedModelFilePath` writes that file, as the real runtime does.
+// emits "zyzzyva" (two tokens) for each second of loud audio it got (or, with HUSH_FAKE_BEAM, a phrase where greedy
+// decoding and beam search differ) — in either the slim v0.3.1 graph shape (encoder emits `encoder_kv.*`) or the
+// legacy v0.3.0 merged shape (`last_hidden_state` + `use_cache_branch`). A session made with `optimizedModelFilePath`
+// writes that file, as the real runtime does.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -35,6 +36,10 @@ function isSlimModel(modelPath) {
  * the best at each word's start, and "on" after "▁Ne": 0.5 below for "near", 2 below for "far", 3 for "stops".
  */
 function fakeLogits(emitted, words, last) {
+    if (process.env.HUSH_FAKE_BEAM) {
+        return beamLogits(emitted, last);
+    }
+
     const mode = process.env.HUSH_FAKE_TERM;
     const logits = new Float32Array(mode ? 30000 : 32);
     const next = emitted < 2 * words ? 10 + (emitted % 2) : 2;
@@ -48,6 +53,129 @@ function fakeLogits(emitted, words, last) {
     }
 
     return logits;
+}
+
+/**
+ * With HUSH_FAKE_BEAM set, whatever the audio: "▁zyzz" is the best first token and "b" close behind, but "yva" after
+ * "▁zyzz" is barely ahead of 31 other tokens, while the end after "b" is sure. Greedy decoding says "zyzzyva", and a
+ * beam search that weighs the whole phrase says "b". With HUSH_FAKE_BEAM=empty, the end is the best first token and
+ * "b" then a sure end close behind: greedy decoding hears nothing, and so must the beam.
+ */
+function beamLogits(emitted, last) {
+    const logits = new Float32Array(32);
+
+    if (process.env.HUSH_FAKE_BEAM === "empty") {
+        // The end first, and "b" just behind it, then a sure end.
+        logits[2] = 10;
+        logits[6] = emitted === 0 ? 9.9 : 0;
+
+        return logits;
+    }
+
+    if (emitted === 0) {
+        logits[10] = 10;
+        logits[6] = 9.5;
+    } else if (last === 10) {
+        logits.fill(4.9);
+        logits[11] = 5;
+    } else {
+        logits[2] = 10;
+    }
+
+    return logits;
+}
+
+/** The Parakeet TDT stand-in's pieces (\`vocab.txt\`): "▁zyzz" and "yva" make one word; "Neon" is "▁N", "e", "on". */
+const TDT_PIECES = ["<unk>", "▁zyzz", "yva", "▁N", "e", "o", "n", "on", "▁", "N", "<blk>"];
+const TDT_BLANK = TDT_PIECES.length - 1;
+/** Encoder frames a second, after the encoder's 8-fold subsampling of 100 mel frames a second. */
+const TDT_FRAMES = 12;
+
+/**
+ * The Parakeet TDT encoder stand-in: one frame per 8 mel frames, each frame's one number 1 where a word starts (once a
+ * second of audio, rounded), else 0.
+ */
+function fakeTdtEncoder() {
+    return {
+        inputNames: ["audio_signal", "length"],
+        outputNames: ["outputs", "encoded_lengths"],
+        async run({ audio_signal, length }) {
+            if (audio_signal.dims.length !== 3 || audio_signal.dims[1] !== 128) {
+                throw new Error("the encoder takes 128 mel bands");
+            }
+
+            const valid = Number(length.data[0]);
+            const steps = Math.max(1, Math.floor(valid / 8));
+            const words = Math.round(valid / 100);
+            const data = new Float32Array(steps);
+
+            for (let w = 0; w < words && w * TDT_FRAMES < steps; w++) {
+                data[w * TDT_FRAMES] = 1;
+            }
+
+            return {
+                outputs: new Tensor("float32", data, [1, 1, steps]),
+                encoded_lengths: new Tensor("int64", BigInt64Array.from([BigInt(steps)]), [1]),
+            };
+        },
+    };
+}
+
+/**
+ * The Parakeet TDT decoder-and-joint stand-in, batched: at a word's frame it emits "▁zyzz" (staying there), then
+ * "yva" (moving on); elsewhere a blank. With HUSH_FAKE_TERM set, "▁N" is close behind "▁zyzz" (0.5 below for
+ * "near", 3 below for "far"), and after it "e", then "on", come first.
+ */
+function fakeTdtDecoder() {
+    const hidden = 4;
+
+    return {
+        inputNames: ["encoder_outputs", "targets", "target_length", "input_states_1", "input_states_2"],
+        inputMetadata: [{ name: "input_states_1", shape: [2, "batch", hidden] }],
+        outputNames: ["outputs", "prednet_lengths", "output_states_1", "output_states_2"],
+        async run(feeds) {
+            const n = feeds.targets.dims[0];
+            const width = TDT_PIECES.length + 5;
+            const logits = new Float32Array(n * width);
+            const mode = process.env.HUSH_FAKE_TERM;
+
+            for (let b = 0; b < n; b++) {
+                const row = b * width;
+                const word = feeds.encoder_outputs.data[b] > 0.5;
+                const last = feeds.targets.data[b];
+                let token = TDT_BLANK;
+                let stay = false;
+
+                if (word && (last === TDT_BLANK || last === 2 || last === 7)) {
+                    token = 1;
+                    stay = true;
+
+                    if (mode) {
+                        logits[row + 3] = mode === "near" ? 9.5 : 7;
+                    }
+                } else if (word && last === 1) {
+                    token = 2;
+                } else if (word && last === 3) {
+                    token = 4;
+                    stay = true;
+                } else if (word && last === 4) {
+                    token = 7;
+                }
+
+                logits[row + token] = 10;
+                logits[row + TDT_PIECES.length + (stay ? 0 : 1)] = 10;
+            }
+
+            const states = () => new Tensor("float32", new Float32Array(2 * n * hidden), [2, n, hidden]);
+
+            return {
+                outputs: new Tensor("float32", logits, [n, 1, 1, width]),
+                prednet_lengths: new Tensor("int32", new Int32Array(n).fill(1), [n]),
+                output_states_1: states(),
+                output_states_2: states(),
+            };
+        },
+    };
 }
 
 class InferenceSession {
@@ -89,6 +217,14 @@ class InferenceSession {
                     };
                 },
             };
+        }
+
+        if (name.startsWith("encoder-model.")) {
+            return fakeTdtEncoder();
+        }
+
+        if (name.startsWith("decoder_joint-model.")) {
+            return fakeTdtDecoder();
         }
 
         if (name.startsWith("encoder_model_quantized.")) {
@@ -190,8 +326,25 @@ class InferenceSession {
     }
 }
 
-module.exports = { Tensor, InferenceSession };
+module.exports = { Tensor, InferenceSession, TDT_PIECES };
 `;
+
+/** The Parakeet TDT stand-in's \`vocab.txt\` (see \`TDT_PIECES\` in the stand-in runtime). */
+export const FAKE_TDT_VOCAB = `${[
+    "<unk>",
+    "▁zyzz",
+    "yva",
+    "▁N",
+    "e",
+    "o",
+    "n",
+    "on",
+    "▁",
+    "N",
+    "<blk>",
+]
+    .map((piece, id) => `${piece} ${id}`)
+    .join("\n")}\n`;
 
 const FAKE_PIECES = [
     "<unk>",

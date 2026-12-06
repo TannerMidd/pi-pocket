@@ -65,7 +65,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 
 - **Keys of one `composerKey`:** a list of 8 at most.
 - **`ComposerBox.set`:** a text of 1,000,000 characters at most. A longer one throws.
-- **Chips under one row:** 6 at most for each module.
+- **Chips under one row:** 10 at most for each module (6 before 0.33.0). They wrap onto more lines, and a "+N" chip counts the rest.
 - **A chip's `label`:** past 32 characters, it is cut to 31 characters and "…".
 - **Words of one session for `sessionSearch`:** 32 at most, of 100 characters each at most.
 - **Filters:** 3 show in the search field, and only those 3 filter the list.

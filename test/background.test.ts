@@ -8,12 +8,14 @@ import {
     newSession,
     openApp,
     owner,
+    recordCost,
     root,
     say as sayIn,
     scriptedModel,
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +38,12 @@ import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
 import { runningNow } from "../src/server/running.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
+/** Heavy tasks take turns with util-linux's flock only (`takesTurns`). */
+const turns =
+    skip ||
+    (spawnSync("flock", ["-n", "-E", "75", "/dev/null", "true"]).status === 0
+        ? false
+        : "no util-linux flock on this machine");
 
 /** Pi runs the background tool as the last message asks: `bg <json args>`. A message starting "hold" keeps the run
  * open for a moment, so a task can end while Pi works. */
@@ -1641,6 +1649,15 @@ test("tasks that end while their message is gathered stay until it goes", { skip
     }
 });
 
+test("a wait on a signal that aborted already ends at once", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+
+    controller.abort();
+    await wait(10_000, controller.signal);
+    assert.ok(Date.now() - started < 1000);
+});
+
 test("waiting leaves no listener on the signal", async () => {
     const controller = new AbortController();
 
@@ -1703,6 +1720,301 @@ test(
         assert.match((await userTexts(id)).join("\n"), /stopped by Pi Pocket: it printed nothing/);
     },
 );
+
+test(
+    "a silent task at work on the CPU outlives its quiet limit, also in a group of its own",
+    { skip },
+    async () => {
+        const id = await session();
+        const busy = "end=$((SECONDS + 3)); while [ $SECONDS -lt $end ]; do :; done";
+
+        // `timeout` runs its command in a process group of its own.
+        for (const command of [busy, `timeout 20 bash -c '${busy}'`]) {
+            await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command,
+                quietMinutes: 0.01,
+                notify: false,
+            });
+        }
+
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "their ends",
+            15_000,
+        );
+        assert.deepEqual(
+            (await items(id)).map((item) => [item.status, item.code]),
+            [
+                ["exited", 0],
+                ["exited", 0],
+            ],
+        );
+    },
+);
+
+test("a task that ends past a spend limit is told once the limit is raised", { skip }, async () => {
+    const id = await session();
+
+    await app.spend.setSessionBudget(owner(app), id, 1);
+    await recordCost(app, id, 2);
+
+    const item = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo done-while-held",
+    });
+    const told = async () =>
+        (await userTexts(id)).some((text) => text.includes(`Task ${item.id} exited`));
+
+    await until(async () => (await one(id)).status === "exited", "its end");
+    // Past the message's gathering moment: it waits, untold, and wakes no turn.
+    await wait(3000);
+    assert.equal(await told(), false);
+    assert.equal((await one(id)).toldAt, undefined);
+    assert.equal((await one(id)).untold, true);
+    await app.spend.setSessionBudget(owner(app), id, null);
+    await until(told, "Pi's message once the limit is raised");
+    await until(async () => (await one(id)).toldAt !== undefined, "it to be marked told");
+});
+
+/** A heavy task's marker and lock files. */
+const queuedFile = (id: ConversationId, taskId: string) =>
+    join(dataDir, "background", String(id), `${taskId}.queued`);
+
+test(
+    "heavy tasks take turns; one that waits is queued, and its quiet limit waits too",
+    { skip: turns },
+    async () => {
+        const id = await session();
+        const first = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "sleep 1.5; echo first-done",
+            heavy: true,
+            notify: false,
+        });
+
+        assert.equal(first.queued, undefined);
+        await say(
+            id,
+            `bg ${JSON.stringify({ action: "start", command: "echo second-ran", heavy: true, quietMinutes: 0.005, notify: false })}`,
+        );
+        assert.match(await answers(id), /Queued \w+: 1 heavy task runs now \(“[^”]+”, \d+s\)/);
+
+        const second = (await items(id)).find((item) => item.id !== first.id)!;
+
+        assert.ok(existsSync(queuedFile(id, second.id)));
+        assert.match(
+            (await app.background.list(id)).map((item) => outcome(item)).join("\n"),
+            /queued: it waits for a turn/,
+        );
+        assert.equal((await app.background.jobs(id)).jobs.filter((job) => job.queued).length, 1);
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "both to end",
+        );
+
+        const ended = await items(id);
+
+        assert.deepEqual(
+            ended.map((item) => [item.status, item.code]),
+            [
+                ["exited", 0],
+                ["exited", 0],
+            ],
+        );
+        assert.ok(
+            ended.find((item) => item.id === second.id)!.endedAt! >=
+                ended.find((item) => item.id === first.id)!.endedAt!,
+        );
+        assert.match((await app.background.read(id, second.id))?.text ?? "", /second-ran/);
+        assert.equal(existsSync(queuedFile(id, second.id)), false);
+    },
+);
+
+test(
+    "a stop of a queued heavy task ends it, and the next one takes the turn",
+    { skip: turns },
+    async () => {
+        const id = await session();
+        const start = (command: string) =>
+            app.background.start(id, { requestedBy: owner(app).id, command, heavy: true });
+        const holder = await start("exec tail -f /dev/null");
+        const stopped = await start("echo never");
+        const next = await start("echo next-ran");
+
+        assert.equal(stopped.queued, true);
+        assert.equal(next.queued, true);
+        assert.equal((await app.background.stop(id, stopped.id))?.status, "stopped");
+        assert.equal(
+            (await app.background.list(id)).find((item) => item.id === holder.id)?.queued,
+            undefined,
+        );
+        await app.background.stop(id, holder.id);
+        await until(
+            async () => (await items(id)).find((item) => item.id === next.id)?.status === "exited",
+            "the next one to run",
+        );
+        assert.equal((await app.background.read(id, stopped.id))?.text, "");
+        assert.match((await app.background.read(id, next.id))?.text ?? "", /next-ran/);
+    },
+);
+
+test(
+    "a queued start, also replayed, names the session whose turn it is only to those who see it",
+    { skip: turns },
+    async () => {
+        const mine = await session();
+        const shared = await session();
+        const holder = await app.background.start(mine, {
+            requestedBy: owner(app).id,
+            command: "exec tail -f /dev/null",
+            heavy: true,
+        });
+        const request = {
+            requestedBy: owner(app).id,
+            command: "echo waited",
+            heavy: true,
+            key: "queued-replay",
+        };
+
+        assert.equal((await app.background.start(shared, request)).queued, true);
+        assert.equal((await app.background.start(shared, request)).queued, true, "a replay");
+        assert.ok((await app.background.heavyTurns(shared, owner(app).id))[0]?.title);
+
+        const guest = app.config.addUser("Sam", "guest", [String(shared)]).user;
+
+        try {
+            assert.deepEqual(
+                (await app.background.heavyTurns(shared, owner(app).id)).map((turn) => turn.title),
+                [undefined],
+            );
+        } finally {
+            app.config.removeUser(guest.id);
+        }
+
+        await app.background.stop(mine, holder.id);
+        await until(async () => (await one(shared)).status === "exited", "the queued task to run");
+    },
+);
+
+test(
+    "a child that a heavy command leaves in its group keeps the turn",
+    { skip: turns },
+    async () => {
+        const id = await session();
+        const start = (command: string) =>
+            app.background.start(id, {
+                requestedBy: owner(app).id,
+                command,
+                heavy: true,
+                notify: false,
+            });
+        const left = await start("sleep 2 > /dev/null 2>&1 &");
+
+        await wait(500);
+
+        const next = await start("echo next");
+
+        assert.equal(next.queued, true);
+        await until(
+            async () => (await items(id)).every((item) => item.status !== "running"),
+            "both to end",
+        );
+        assert.ok(
+            (await items(id)).find((item) => item.id === next.id)!.endedAt! >=
+                (await items(id)).find((item) => item.id === left.id)!.endedAt!,
+        );
+    },
+);
+
+test("a lower count of heavy tasks holds for a task that waits", { skip: turns }, async () => {
+    const id = await session();
+    const limits = app.background.limits;
+    const start = (command: string) =>
+        app.background.start(id, { requestedBy: owner(app).id, command, heavy: true });
+
+    limits.heavy = 2;
+
+    try {
+        // The short one takes the first lock, so the one that waits finds it free while the long one runs.
+        const short = await start("sleep 1");
+        const long = await start("exec tail -f /dev/null");
+        const waiting = await start("echo waited");
+
+        assert.deepEqual([short.queued, long.queued, waiting.queued], [undefined, undefined, true]);
+        limits.heavy = 1;
+        await until(
+            async () => (await items(id)).find((item) => item.id === short.id)?.status === "exited",
+            "the short one to end",
+        );
+        await wait(1500);
+        assert.equal(
+            (await app.background.list(id)).find((item) => item.id === waiting.id)?.queued,
+            true,
+        );
+        await app.background.stop(id, long.id);
+        await until(
+            async () =>
+                (await items(id)).find((item) => item.id === waiting.id)?.status === "exited",
+            "the waiting one to run",
+        );
+    } finally {
+        limits.heavy = 1;
+    }
+});
+
+test(
+    "without a flock that takes turns, a heavy task starts at once, and Pi is told so",
+    { skip },
+    async () => {
+        const id = await session();
+        const takesTurns = app.background.takesTurns;
+
+        app.background.takesTurns = () => false;
+
+        try {
+            await say(
+                id,
+                `bg ${JSON.stringify({ action: "start", command: "echo alone", heavy: true, notify: false })}`,
+            );
+            assert.match(await answers(id), /Heavy tasks do not take turns on this machine/);
+            await until(async () => (await one(id)).status === "exited", "it to run");
+        } finally {
+            app.background.takesTurns = takesTurns;
+        }
+    },
+);
+
+test("a restart while a heavy task waits keeps both", { skip: turns }, async () => {
+    const id = await session();
+    const first = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "sleep 2",
+        heavy: true,
+        notify: false,
+    });
+    const second = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "echo after-restart",
+        heavy: true,
+        quietMinutes: 0.005,
+        notify: false,
+    });
+
+    assert.equal(second.queued, true);
+    await app.close();
+    app = await openApp(model, dataDir);
+    quick();
+    await until(
+        async () => (await items(id)).every((item) => item.status !== "running"),
+        "both to end",
+    );
+    assert.deepEqual((await items(id)).map((item) => [item.id, item.status, item.code]).sort(), [
+        [first.id, "exited", 0],
+        [second.id, "exited", 0],
+    ]);
+    assert.match((await app.background.read(id, second.id))?.text ?? "", /after-restart/);
+});
 
 test(
     "a person's stop tells Pi once, as an end does; Pi's own stop does not",

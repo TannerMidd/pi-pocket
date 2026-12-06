@@ -49,6 +49,12 @@ export interface TaskProcesses {
     killSpawned(task: TaskRef, pid: number): Promise<void>;
     /** A start a crash cut off. Null means no process; undefined means the backend cannot tell. */
     find(task: TaskRef): Promise<{ pid: number; start?: number } | null | undefined>;
+    /**
+     * The CPU time of the task in seconds: the processes of its group and every process they started, also in a group
+     * of its own (`timeout`, `setsid`), with the children they waited for. Undefined where it cannot be read (only Linux
+     * reads it).
+     */
+    cpu?(task: TaskRef): Promise<number | undefined>;
     close(): void;
 }
 
@@ -93,7 +99,15 @@ function spawnDetached(
     return child;
 }
 
-type Proc = { pid: number; pgid: number; state: string; start: number };
+/** `cpu`: user and system time, its own and its waited-for children's, in the table's `ticks`. `ppid`: its parent. */
+type Proc = {
+    pid: number;
+    pgid: number;
+    state: string;
+    start: number;
+    cpu?: number;
+    ppid?: number;
+};
 
 const gone = (info: Proc) => info.state === "Z" || info.state === "X";
 
@@ -102,6 +116,8 @@ interface ProcTable {
     readonly boot: string | undefined;
     /** Start times in whole seconds (macOS): a reused pid can have the same start, so a leader needs the marker too. */
     readonly coarse: boolean;
+    /** Clock ticks in a second of `Proc.cpu`, where the table reads CPU time. */
+    readonly ticks?: number;
     unsupported(): string | undefined;
     begin(): void;
     stat(pid: number, fresh?: boolean): Proc | undefined;
@@ -109,6 +125,8 @@ interface ProcTable {
     zombiesOnly?(task: TaskRef): boolean;
     /** `guess`: the answer while the environment is not read yet (macOS). */
     marked(pid: number, marker: string, guess?: boolean): boolean;
+    /** Optional fast path when a `Proc` record (with `ppid` and `start`) is already known from `list()`. */
+    markedProc?(proc: Proc, marker: string): boolean;
     /** False when the reads since `begin` missed nothing. */
     fill(): Promise<boolean>;
     known(): boolean;
@@ -144,14 +162,18 @@ function unrestrictedProc(proc: string): boolean {
 
 export class LinuxTable implements ProcTable {
     readonly coarse = false;
+    /** `/proc` counts CPU time in USER_HZ, which is 100 on each architecture Linux runs on today. */
+    readonly ticks = 100;
     readonly boot: string | undefined;
     readonly #proc: string;
     readonly #now: () => number;
+    readonly #selfStart: number | undefined;
     #zombieBackoff = new Map<number, number>();
 
     constructor(proc = "/proc", now = () => performance.now()) {
         this.#proc = proc;
         this.#now = now;
+        this.#selfStart = proc === "/proc" ? this.stat(process.pid)?.start : undefined;
 
         try {
             this.boot = readFileSync(`${proc}/sys/kernel/random/boot_id`, "utf8").trim();
@@ -161,6 +183,11 @@ export class LinuxTable implements ProcTable {
     }
 
     #scan: { at: number; all: Proc[] } | undefined;
+    /**
+     * Real Linux `/proc` cache of PIDs confirmed to carry no `PI_POCKET_BACKGROUND=` marker, keyed by `pid -> start`.
+     * Existing non-background processes never gain a background task marker without a new PID/start.
+     */
+    #unmarked = new Map<number, number>();
 
     unsupported(): string | undefined {
         return existsSync(`${this.#proc}/self/stat`)
@@ -176,9 +203,14 @@ export class LinuxTable implements ProcTable {
             // After the name, which can hold spaces and parentheses: state (3), ppid (4), pgrp (5), …, starttime (22).
             const rest = text.slice(text.lastIndexOf(")") + 2).split(" ");
 
-            const [state, , pgid, sid] = rest;
+            const [state, ppid, pgid, sid] = rest;
             const threads = rest[17];
             const start = rest[19];
+            // utime, stime, cutime, cstime (14 to 17): read apart, so a field that is not a count changes nothing else.
+            const times = rest.slice(11, 15).map(Number);
+            const cpu = times.every((each) => Number.isSafeInteger(each) && each >= 0)
+                ? times.reduce((sum, each) => sum + each, 0)
+                : undefined;
 
             if (
                 !text.startsWith(`${pid} (`) ||
@@ -195,6 +227,8 @@ export class LinuxTable implements ProcTable {
                 sid: Number(sid),
                 threads: Number(threads),
                 start: Number(start),
+                ...(cpu === undefined ? {} : { cpu }),
+                ...(/^\d+$/.test(ppid ?? "") ? { ppid: Number(ppid) } : {}),
             };
         } catch {
             return undefined;
@@ -222,6 +256,16 @@ export class LinuxTable implements ProcTable {
         }
 
         this.#scan = { at: now, all };
+
+        if (this.#unmarked.size > 0) {
+            const livePids = new Set(all.map((each) => each.pid));
+
+            for (const pid of this.#unmarked.keys()) {
+                if (!livePids.has(pid)) {
+                    this.#unmarked.delete(pid);
+                }
+            }
+        }
 
         return all;
     }
@@ -334,10 +378,43 @@ export class LinuxTable implements ProcTable {
 
     marked(pid: number, marker: string): boolean {
         try {
-            return readFileSync(`${this.#proc}/${pid}/environ`, "utf8")
-                .split("\0")
-                .includes(`${BACKGROUND_MARKER}=${marker}`);
+            const text = readFileSync(`${this.#proc}/${pid}/environ`, "utf8");
+            const needle = `${BACKGROUND_MARKER}=${marker}`;
+
+            return hasEnvironEntry(text, needle);
         } catch {
+            return false;
+        }
+    }
+
+    markedProc(proc: Proc, marker: string): boolean {
+        // Only cache processes that started strictly before this server process: they cannot be mid-fork/exec of a new
+        // child, and any surviving background job from before a restart already carries its marker in environ.
+        const cacheable =
+            this.#selfStart !== undefined &&
+            proc.start < this.#selfStart &&
+            proc.ppid !== process.pid;
+
+        if (cacheable && this.#unmarked.get(proc.pid) === proc.start) {
+            return false;
+        }
+
+        try {
+            const text = readFileSync(`${this.#proc}/${proc.pid}/environ`, "utf8");
+
+            if (cacheable && !text.includes(`${BACKGROUND_MARKER}=`)) {
+                this.#unmarked.set(proc.pid, proc.start);
+
+                return false;
+            }
+
+            return hasEnvironEntry(text, `${BACKGROUND_MARKER}=${marker}`);
+        } catch (error) {
+            // Different-UID processes (EACCES) can never be our spawned background tasks.
+            if (cacheable && (error as NodeJS.ErrnoException)?.code === "EACCES") {
+                this.#unmarked.set(proc.pid, proc.start);
+            }
+
             return false;
         }
     }
@@ -705,12 +782,52 @@ function groupMembers(
     return undefined;
 }
 
+function hasEnvironEntry(text: string, needle: string): boolean {
+    let at = text.indexOf(needle);
+
+    while (at >= 0) {
+        const after = at + needle.length;
+
+        if (
+            (at === 0 || text.charCodeAt(at - 1) === 0) &&
+            (after === text.length || text.charCodeAt(after) === 0)
+        ) {
+            return true;
+        }
+
+        at = text.indexOf(needle, at + 1);
+    }
+
+    return false;
+}
+
 function markedProcesses(table: ProcTable, marker: string): Proc[] {
-    return table.list(true).filter((each) => !gone(each) && table.marked(each.pid, marker));
+    return table
+        .list(true)
+        .filter(
+            (each) =>
+                !gone(each) &&
+                (table.markedProc !== undefined
+                    ? table.markedProc(each, marker)
+                    : table.marked(each.pid, marker)),
+        );
 }
 
 export class PosixProcesses implements TaskProcesses {
     readonly #table: ProcTable;
+    /**
+     * Shared `/proc` snapshot for `cpu()`: one scan per tick across different tasks, while a repeat look for the same
+     * task always takes a fresh scan so fast tests and consecutive ticks see CPU growth.
+     */
+    #cpuScan:
+        | {
+              at: number;
+              all: Proc[];
+              byPid: Map<number, Proc>;
+              children: Map<number, Proc[]>;
+              seen: Set<number>;
+          }
+        | undefined;
 
     constructor(table: ProcTable) {
         this.#table = table;
@@ -877,7 +994,109 @@ export class PosixProcesses implements TaskProcesses {
         });
     }
 
-    close(): void {}
+    async cpu(task: TaskRef): Promise<number | undefined> {
+        const ticks = this.#table.ticks;
+
+        if (ticks === undefined) {
+            return undefined;
+        }
+
+        return this.#look(() => {
+            const now = Date.now();
+            let scan = this.#cpuScan;
+
+            if (scan === undefined || now - scan.at >= 2_000 || scan.seen.has(task.pid)) {
+                const all = this.#table.list(true);
+                const byPid = new Map<number, Proc>();
+                const children = new Map<number, Proc[]>();
+
+                for (const each of all) {
+                    byPid.set(each.pid, each);
+
+                    if (each.ppid !== undefined) {
+                        const siblings = children.get(each.ppid);
+
+                        if (siblings !== undefined) {
+                            siblings.push(each);
+                        } else {
+                            children.set(each.ppid, [each]);
+                        }
+                    }
+                }
+
+                scan = { at: now, all, byPid, children, seen: new Set([task.pid]) };
+                this.#cpuScan = scan;
+            } else {
+                scan.seen.add(task.pid);
+            }
+
+            // Only a group known to be the task's: a group id can be reused. Reuse the snapshot without a second scan.
+            if (
+                task.pid <= 0 ||
+                (task.boot !== undefined &&
+                    this.#table.boot !== undefined &&
+                    task.boot !== this.#table.boot) ||
+                kill(-task.pid, 0) !== true
+            ) {
+                return undefined;
+            }
+
+            const found = scan.all.filter((each) => each.pgid === task.pid);
+            const live = found.filter((each) => !gone(each));
+
+            if (live.length === 0) {
+                return undefined;
+            }
+
+            const leader = scan.byPid.get(task.pid);
+            const reused = (info: Proc | undefined) =>
+                info !== undefined &&
+                task.startTicks !== undefined &&
+                info.start !== task.startTicks;
+
+            if (reused(leader)) {
+                return undefined;
+            }
+
+            const owned =
+                leader === undefined || gone(leader)
+                    ? live.some((each) => this.#table.marked(each.pid, task.marker))
+                    : ownsLeader(this.#table, task, leader) ||
+                      this.#table.marked(leader.pid, task.marker);
+
+            if (!owned) {
+                return undefined;
+            }
+
+            // The group, then what its processes started, down the parent links: one walk.
+            const walk = [...found];
+            const seen = new Set(walk.map((each) => each.pid));
+            let used = 0;
+
+            for (let at = 0; at < walk.length; at++) {
+                const each = walk[at]!;
+
+                if (each.cpu === undefined) {
+                    return undefined;
+                }
+
+                used += each.cpu;
+
+                for (const child of scan.children.get(each.pid) ?? []) {
+                    if (!seen.has(child.pid)) {
+                        seen.add(child.pid);
+                        walk.push(child);
+                    }
+                }
+            }
+
+            return used / ticks;
+        }).catch(() => undefined);
+    }
+
+    close(): void {
+        this.#cpuScan = undefined;
+    }
 }
 
 /**
