@@ -29,7 +29,13 @@ import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
-import { createWorktree, discardWorktree, worktreeReportFacts } from "../src/server/worktrees.ts";
+import {
+    checkWorktreeDestination,
+    createWorktree,
+    discardWorktree,
+    type WorktreeDestProbe,
+    worktreeReportFacts,
+} from "../src/server/worktrees.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -395,4 +401,133 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
         discardWorktree(conflictTree.worktree),
         ...wave2.map((entry) => discardWorktree(entry.worktree)),
     ]);
+});
+
+test("worktree destination confinement policy allows confined missing leaves and fails closed on links, replacements, and errors", async () => {
+    const base = join(root, "policy-wt");
+    const realDir = (rel: string): WorktreeDestProbe => ({
+        kind: "dir",
+        realPath: join(base, rel),
+    });
+
+    // Allowed: top-level missing leaf.
+    const top = await checkWorktreeDestination(base, [".env.local"], async () => ({
+        kind: "missing",
+    }));
+
+    assert.deepEqual(top, { dest: join(base, ".env.local"), missingFrom: -1 });
+
+    // Allowed: nested path under existing confined real directories, with missing leaf.
+    const existingParents = await checkWorktreeDestination(
+        base,
+        ["packages", "web", "local.env"],
+        async (target) => {
+            if (target === join(base, "packages")) {
+                return realDir("packages");
+            }
+
+            if (target === join(base, "packages", "web")) {
+                return realDir(join("packages", "web"));
+            }
+
+            return { kind: "missing" };
+        },
+    );
+
+    assert.deepEqual(existingParents, {
+        dest: join(base, "packages", "web", "local.env"),
+        missingFrom: -1,
+    });
+
+    // Allowed: nested path where an intermediate parent does not exist yet.
+    const missingParent = await checkWorktreeDestination(
+        base,
+        ["config", "local", "dev.env"],
+        async (target) =>
+            target === join(base, "config") ? realDir("config") : { kind: "missing" },
+    );
+
+    assert.deepEqual(missingParent, {
+        dest: join(base, "config", "local", "dev.env"),
+        missingFrom: 1,
+    });
+
+    // Denied: parent is a symlink, non-directory, outside-resolving directory, or ambiguous error.
+    for (const badParent of [
+        { kind: "symlink" },
+        { kind: "other" },
+        { kind: "error" },
+        { kind: "dir", realPath: join(root, "elsewhere") },
+    ] satisfies WorktreeDestProbe[]) {
+        assert.equal(
+            await checkWorktreeDestination(base, ["parent", "file.env"], async () => badParent),
+            undefined,
+        );
+    }
+
+    // Denied: leaf exists as a symlink (valid or dangling), regular file, directory, or ambiguous error.
+    for (const badLeaf of [
+        { kind: "symlink" },
+        { kind: "other" },
+        realDir("file.env"),
+        { kind: "error" },
+    ] satisfies WorktreeDestProbe[]) {
+        assert.equal(
+            await checkWorktreeDestination(base, ["file.env"], async () => badLeaf),
+            undefined,
+        );
+    }
+
+    // Denied: invalid or reserved path segments.
+    for (const badParts of [[], [""], ["."], [".."], [".git", "config"], ["a/b"], ["a\\b"]]) {
+        assert.equal(
+            await checkWorktreeDestination(base, badParts, async () => ({ kind: "missing" })),
+            undefined,
+        );
+    }
+});
+
+test(".worktreeinclude bootstraps nested files and directories while leaving tracked user files untouched", async () => {
+    const includeRepo = join(root, "include-benign-repo");
+    const outDir = join(root, "include-benign-worktrees");
+
+    mkdirSync(join(includeRepo, "packages", "web", "cache"), { recursive: true });
+    mkdirSync(join(includeRepo, "config", "local"), { recursive: true });
+    writeFileSync(join(includeRepo, ".gitignore"), "config/local/\npackages/web/cache/\n");
+    writeFileSync(join(includeRepo, "packages", "web", "index.ts"), "export const ok = true;\n");
+    writeFileSync(join(includeRepo, "tracked.txt"), "committed\n");
+    writeFileSync(join(includeRepo, "config", "local", "dev.env"), "MODE=dev\n");
+    writeFileSync(join(includeRepo, "config", "local", "override.json"), '{"port":3000}\n');
+    writeFileSync(join(includeRepo, "packages", "web", "cache", "item.txt"), "cached\n");
+    writeFileSync(
+        join(includeRepo, ".worktreeinclude"),
+        "config/local/dev.env\nconfig/local/override.json\npackages/web/cache\ntracked.txt\n",
+    );
+    execFileSync("git", ["init", "-q"], { cwd: includeRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: includeRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: includeRepo });
+    execFileSync("git", ["add", "."], { cwd: includeRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: includeRepo });
+    // Uncommitted tracked edit must survive untouched even though tracked.txt is listed in .worktreeinclude.
+    writeFileSync(join(includeRepo, "tracked.txt"), "edited-uncommitted\n");
+
+    const made = await createWorktree(includeRepo, outDir, "benign");
+
+    try {
+        assert.equal(
+            readFileSync(join(made.worktree.path, "config", "local", "dev.env"), "utf8"),
+            "MODE=dev\n",
+        );
+        assert.equal(
+            readFileSync(join(made.worktree.path, "config", "local", "override.json"), "utf8"),
+            '{"port":3000}\n',
+        );
+        assert.ok(lstatSync(join(made.worktree.path, "packages", "web", "cache")).isSymbolicLink());
+        assert.equal(
+            readFileSync(join(made.worktree.path, "tracked.txt"), "utf8"),
+            "edited-uncommitted\n",
+        );
+    } finally {
+        await discardWorktree(made.worktree);
+    }
 });
