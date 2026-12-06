@@ -423,7 +423,7 @@ const slack: RelayConnector = {
             name: "apiUrl",
             label: "API address",
             type: "text",
-            description: "Leave empty for the service's own address.",
+            description: "Empty uses Slack's default.",
         },
     ],
     check(values) {

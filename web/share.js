@@ -101,7 +101,7 @@ export function ShareSheet({ share }) {
             !canSteer()
                 ? html`<p class="muted">You can view sessions here but not send to Pi.</p>`
                 : html`<p class="muted small">
-                    It goes into the message box, so you can add to it before you send.
+                    Opens as a draft — nothing sends automatically.
                 </p>
                 ${
                     !scoped() &&

@@ -104,15 +104,14 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                 name: "suggestLessons",
                 label: "Suggest lessons",
                 description:
-                    "A classifier reads each message; one that states a standing rule, preference, or correction gets a note telling Pi to consider the memory tool's add (the owner approves lessons). Sends every message (6,000 characters) and its sender to the classifier's provider. Off by default.",
+                    "Suggests saving standing rules or preferences (owner still approves). Sends every message (up to 6,000 chars) and sender to the classifier provider.",
                 type: "boolean",
                 default: false,
             },
             {
                 name: "classifyModel",
                 label: "Classify model",
-                description:
-                    "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, nothing is suggested.",
+                description: "provider/modelId. Empty uses the Providers classifier.",
                 type: "text",
                 default: "",
             },

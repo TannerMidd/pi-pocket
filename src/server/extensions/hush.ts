@@ -400,7 +400,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "tier",
             label: "Model",
             description:
-                "Lite is small and fast. Accurate makes about a third fewer mistakes, and less than half as many in noise, but downloads more and uses more memory while you dictate. A change downloads the model if it is missing.",
+                "Accurate makes fewer mistakes (especially in noise) using more disk and RAM; switching downloads the model if missing.",
             type: "choice",
             default: "lite",
             choices: TIER_IDS.map((id) => ({
@@ -412,7 +412,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "termBias",
             label: "Recognise in-house terms",
             description:
-                "Boosts a short list of names such as Pi Pocket, PiP, Pippen, Neon, agy, and Greptile while Hush decodes, so they come out spelled right. A change counts from the next dictation.",
+                "Boosts terms like Pi Pocket, PiP, Pippen, Neon, and agy. Applies on the next dictation.",
             type: "boolean",
             default: true,
         },
@@ -420,7 +420,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "finalBeam",
             label: "Weigh each phrase again when it ends",
             description:
-                "When a phrase ends, Hush compares a few likely wordings of it and keeps the best, for fewer wrong words. Words still coming show as fast as before; each finished phrase takes about a third of a second longer. A change counts from the next dictation.",
+                "Improves final accuracy with ~0.3 s extra delay per phrase. Applies on the next dictation.",
             type: "boolean",
             default: true,
         },

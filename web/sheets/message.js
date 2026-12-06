@@ -292,7 +292,7 @@ export function MessageSheet({ entryId }) {
 
         return html`<${Sheet} title="Edit and send again" onClose=${closeSheet}>
             <p class="muted small">
-                Pi gets the edited message in a new session that forks just before the original. The original stays as it is.
+                Forks into a new session before this message; the original is unchanged.
             </p>
             <textarea
                 ref=${field}
@@ -354,7 +354,7 @@ export function MessageSheet({ entryId }) {
             </p>`
         }
         <div class="sheet-list message-actions">
-            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "everything up to this reply", branching)}
+            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), undefined, branching)}
             ${canBranch && toPi && again && !waiting && actionItem("Edit and send again…", () => setDraft(text), undefined, branching)}
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
             ${
@@ -365,7 +365,7 @@ export function MessageSheet({ entryId }) {
                 actionItem(
                     "Remember…",
                     () => openSheet({ type: "memory", draft: lessonFrom(text) }),
-                    "keep it as a lesson for Pi",
+                    undefined,
                     branching,
                 )
             }

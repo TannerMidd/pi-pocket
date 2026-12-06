@@ -300,12 +300,7 @@ export function BackgroundSheet({ task: opened }) {
     >
         <${JobStatus} conversationId=${conversationId} />
         ${tasks === null && html`<${Loader} label="Looking" />`}
-        ${
-            tasks?.length === 0 &&
-            html`<p class="muted">
-                No command has run in the background in this session. Pi starts one with its background tool.
-            </p>`
-        }
+        ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
         ${
             (tasks?.length ?? 0) > 0 &&
             html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
@@ -356,29 +351,23 @@ export function BackgroundSheet({ task: opened }) {
                                 openAgyRun(conversationId, task.id, live ? undefined : "report")}
                         >
                             <${Icon} name="terminal" size=${14} />
-                            Open in the run viewer
+                            Open Antigravity run
                         </button>
-                        <span class="muted small">
-                            An Antigravity run: its steps, tools, plan, and report. The raw log is below.
-                        </span>
                     </div>`
                 }
                 <div class="muted small background-said">
                     ${log.item?.outcome ?? task.outcome} · ${took(log.item ?? task)}
-                    ${live ? "" : " · it ends here"}
                 </div>
                 <div class="background-log" ref=${box} onScroll=${onScroll} tabindex="0">
                     ${
                         log.text === ""
-                            ? html`<p class="muted small">It printed nothing yet.</p>`
+                            ? html`<p class="muted small">No output yet.</p>`
                             : html`<pre>${log.text}</pre>`
                     }
                 </div>
                 ${
                     log.skipped > 0 &&
-                    html`<p class="muted small">
-                        ${`${log.skipped} bytes before this not shown: the log grew past what the sheet keeps, or its oldest part went.`}
-                    </p>`
+                    html`<p class="muted small">${`${log.skipped} earlier bytes omitted.`}</p>`
                 }
                 ${
                     !follow &&

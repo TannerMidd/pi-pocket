@@ -62,7 +62,7 @@ export default function createRunOutcomes(host: PocketHost, web?: ExtensionWeb):
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Own classifier (provider/modelId), else Providers choice; neither: unchanged. Sends final-answer head (1,000) and tail (3,000 chars), including linked sessions and subagents even without watchers or notifications. Reports/pushes wait up to 1.5 s. Labels are not proof of success.",
+                "provider/modelId (empty uses Providers classifier). Sends up to 4,000 chars of every final answer (including subagents/linked sessions); labels are not proof of success.",
             type: "text",
             default: "",
         },

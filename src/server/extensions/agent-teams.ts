@@ -692,7 +692,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "stalledMinutes",
             label: "Stalled after (minutes)",
             description:
-                "A linked session at work with no progress for this long (no new message, tool call, tool result, or output) is stalled: the session that started it gets one message about it. Nothing is stopped yet. With a classifier model chosen, a verdict of progressing delays that message to twice this time.",
+                "Marks a quiet linked session stalled and notifies its lead (doubled if a classifier sees progress).",
             type: "number",
             default: STALLED_MINUTES,
             min: 1,
@@ -702,7 +702,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "stopMinutes",
             label: "Stop a stalled call after (minutes)",
             description:
-                "With no progress for this long, Pi Pocket stops the linked session's stuck call, and its lead and you are told. At most 2 times until the lead sends it more work: after that, a person decides. 0: never stop.",
+                "Stops a stuck call (max 2 times before leaving it to you). 0: never stop.",
             type: "number",
             default: STOP_MINUTES,
             min: 0,
@@ -712,7 +712,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, only time rules apply. On a stall (or active loop check when enabled) it sends the session's last 5 calls with arguments and 800 characters of output to its provider.",
+                "provider/modelId (empty uses Providers classifier). Sends the last 5 calls, arguments, and 800 chars of output.",
             type: "text",
             default: "",
         },
@@ -720,7 +720,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "lead",
             label: "Lead",
             description:
-                "A session you talk to leads: it answers you at once and hands real work to linked sessions (reviews and small tasks to subagents), so it stays free to talk. Off: it does the work itself, as before.",
+                "Chat sessions delegate longer work to linked sessions and stay free to reply.",
             type: "boolean",
             default: true,
         },
@@ -728,7 +728,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             name: "activeLoopChecks",
             label: "Check active workers for loops",
             description:
-                "Every 5 minutes while a linked session is busy (after at least 4 tool calls), send its recent 5 calls and 800 characters of output to the classifier to catch repeating failure loops early. Off by default to avoid periodic classifier calls.",
+                "Every 5 min while busy, sends the last 5 calls and 800 chars of output to the classifier to catch loops. Adds periodic classifier calls.",
             type: "boolean",
             default: false,
         },

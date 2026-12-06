@@ -122,8 +122,7 @@ const INLINE_KEY = "pocket.inlineFiles";
 const queuedReports = (item) => item.reports ?? null;
 
 /** What Interrupt does to a message waiting in the queue: the others there stay queued. */
-const QUEUED_INTERRUPT_HINT =
-    "Stops the run right now (also its tool call), then sends this one. The other queued messages stay queued";
+const QUEUED_INTERRUPT_HINT = "Stop the run now and send this; other queued messages stay queued.";
 
 /**
  * Whether a queued message's Interrupt asks first: the first tap reads "Interrupt now?", a second within 4 s sends it.
@@ -1409,7 +1408,7 @@ export function Composer() {
             <${ParentSessionButton} />
             <div class="view-only">
                 <span>
-                    <strong>View only.</strong> You can read along, react, and chat with the people here.
+                    <strong>View only.</strong> You can read along and chat here.
                 </span>
                 <button class="button small" onClick=${() => openSheet({ type: "chat" })}>
                     <${Icon} name="chat" size=${15} /> Chat
@@ -1537,7 +1536,7 @@ export function Composer() {
                                         class=${`button small ${interrupting === item.id ? "danger" : ""}`}
                                         title=${
                                             interrupting === item.id
-                                                ? "Tap again to stop the run and send this now. The other queued messages stay queued"
+                                                ? "Tap again to stop the run and send now."
                                                 : QUEUED_INTERRUPT_HINT
                                         }
                                         onClick=${() => {
@@ -1586,7 +1585,7 @@ export function Composer() {
                           ref=${list}
                       >
                           <div class="file-note">
-                              Sent in this session${text.trim() ? ` with “${text.trim()}”` : ""} · Enter puts it in the box · Esc closes
+                              History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
                           </div>
                           ${recalled.map(
                               (each) => html`<button
@@ -1607,7 +1606,7 @@ export function Composer() {
                           ${
                               recalled.length === 0 &&
                               html`<div class="file-note">
-                                  Nothing you sent from this browser in this session matches.
+                                  No matching messages from this browser.
                               </div>`
                           }
                       </div>`
@@ -1616,7 +1615,7 @@ export function Composer() {
                     browsing !== null &&
                     !searching &&
                     html`<div class="command-hint history-hint" data-part="history-hint">
-                        <span class="muted">History · ↓ back to draft</span>
+                        <span class="muted">History · ↓</span>
                         ${" "}
                         <button
                             type="button"
@@ -1637,7 +1636,7 @@ export function Composer() {
                 ${
                     shell &&
                     html`<div class="command-hint">
-                        <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in this session's folder · ${shell.context ? "Pi sees the output (!! to keep it from Pi)" : "only the people here see the output"}</span>
+                        <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in folder · ${shell.context ? "Pi sees output (!! hides from Pi)" : "hidden from Pi"}</span>
                     </div>`
                 }
                 ${
@@ -1704,7 +1703,7 @@ export function Composer() {
                         ${
                             found.truncated &&
                             html`<div class="file-note">
-                                A large folder: only the files nearest its top are listed.
+                                Large folder — showing top-level files only.
                             </div>`
                         }
                     </div>`
@@ -1749,7 +1748,7 @@ export function Composer() {
                         ${
                             template.args &&
                             html` <span class="command-args">${template.args}</span>`
-                        } <span class="muted">· ${template.skill ? "skill · Pi gets its instructions with your request" : "prompt template · Pi gets it filled in"}</span>
+                        } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
                     </div>`
                 }
                 <div

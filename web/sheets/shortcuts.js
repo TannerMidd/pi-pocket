@@ -34,15 +34,15 @@ const SHORTCUTS = [
         "Panels",
         [
             ["Alt B", "Open or close the browser"],
-            ["Alt E", "Open or close the Files tile: the folder's files, and what changed"],
-            ["Alt A", "Open or close PiP, your assistant"],
+            ["Alt E", "Toggle Files & Changes panel"],
+            ["Alt A", "Toggle PiP"],
             [
                 // The person's own keys, or the platform's default, read as the sheet draws.
                 shortcutChords,
-                "Hold for Assistant mode: speak to PiP (works in text fields too; App settings changes the keys)",
+                "Hold for Assistant mode (change in App settings)",
             ],
             ["Alt P", "Show or hide peek tiles"],
-            ["Alt T", "Show thinking: turn the live disclosure on or off"],
+            ["Alt T", "Toggle thinking display"],
             ["Mod F", "Find in this session"],
         ],
     ],
@@ -53,9 +53,9 @@ const SHORTCUTS = [
             ["@", "Mention a file or folder"],
             ["!", "Run a command (!! keeps it from Pi)"],
             ["↑", "In an empty box: what you sent before"],
-            ["Mod Enter", "Send the other way: queue when Steer is chosen, steer when Queue is"],
+            ["Mod Enter", "Send with the other mode (Steer / Queue)"],
             ["Ctrl R", "Search what you sent before"],
-            ["Alt V", "Dictate into the message box, or stop (where the browser can)"],
+            ["Alt V", "Start or stop dictation"],
             ["Esc Esc", "Stop Pi while it works"],
         ],
     ],
@@ -74,7 +74,7 @@ const SHORTCUTS = [
         [
             ["?", "This list"],
             ["Esc", "Close what is open"],
-            ["Mod Click", "On a file path: show it in the server machine's file manager (owner)"],
+            ["Mod Click", "Reveal file path in server file manager (owner)"],
         ],
     ],
 ];
@@ -115,7 +115,7 @@ export function ShortcutsSheet() {
             </div>`,
         )}
         <p class="muted small">
-            In the launcher, start with <kbd>></kbd> for actions, <kbd>@</kbd> for sessions, or <kbd>#</kbd> for themes. Arrowing onto colors shows them; Enter keeps them.
+            Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
         </p>
     <//>`;
 }

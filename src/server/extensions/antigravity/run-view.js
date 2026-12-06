@@ -236,9 +236,9 @@ export function createRunView(pocket) {
         }
 
         const words = {
-            clean: "No change against HEAD now: the file is as git has it.",
+            clean: "No changes against HEAD.",
             missing: "The file is not there now.",
-            "no-git": "This folder is not in a git repository: only the path is known.",
+            "no-git": "Not a git repository.",
         };
         // git's own header lines (diff, index, ---, +++) say what the block's line says already.
         const all = diff.data.diff.split("\n");
@@ -268,12 +268,12 @@ export function createRunView(pocket) {
             ${
                 (lines.length > shown.length || diff.data.clipped) &&
                 html`<p class="agt-ln agt-dim">
-                    ${"… the diff goes on: open the file to read the rest."}
+                    ${"… diff truncated; open the file for the rest."}
                 </p>`
             }
             <p class="agt-ln agt-dim agt-note">
                 ${[
-                    `From git now (${diff.data.state === "untracked" ? "a file git does not track yet" : "the working tree against HEAD"}): the stream sends only the path, so this can hold other edits too. `,
+                    `Current git ${diff.data.state === "untracked" ? "untracked file" : "working tree vs HEAD"} (may include other edits). `,
                     html`<button class="agt-link" type="button" onClick=${onLoad}>
                         Read it again
                     </button>`,
@@ -428,9 +428,7 @@ export function createRunView(pocket) {
             }
             ${
                 step.hasReport &&
-                html`<p class="agt-ln agt-dim agt-under">
-                    ${"⎿ agy-report: in the box at the end"}
-                </p>`
+                html`<p class="agt-ln agt-dim agt-under">${"⎿ agy-report below"}</p>`
             }
         </div>`;
     }
@@ -452,7 +450,7 @@ export function createRunView(pocket) {
                         aria-expanded=${open ? "true" : "false"}
                         onClick=${() => setOpen(!open)}
                     >
-                        ${open ? "[- collapse]" : "[+ the whole task] tap to expand"}
+                        ${open ? "[- collapse]" : "[+ expand task]"}
                     </button>`
                 }
             </div>
@@ -569,9 +567,7 @@ export function createRunView(pocket) {
             ${
                 !report &&
                 !meta.reportError &&
-                html`<p class="agt-ln agt-dim">
-                    ${"No agy-report block: this run's agent does not write one. Its last words are above."}
-                </p>`
+                html`<p class="agt-ln agt-dim">${"No agy-report from this agent."}</p>`
             }
             <h4>usage</h4>
             <p class="agt-ln" data-part="agy-usage">
@@ -622,7 +618,7 @@ export function createRunView(pocket) {
                 </p>`
             }
             <p class="agt-ln agt-dim">
-                ${"No agy-report: the turn did not finish, so the work can be incomplete. Ask Pi to resume the run to go on."}
+                ${"Turn did not finish; work may be incomplete. Ask Pi to resume."}
             </p>
             <div class="agt-keys agt-inbox">
                 <button class="agt-key" type="button" onClick=${onRaw}>≡ raw log</button>
@@ -1041,7 +1037,7 @@ export function createRunView(pocket) {
                     return step.opening
                         ? null
                         : html`<p class="agt-ln agt-b" key=${step.key} data-step=${step.key}>
-                              › input delivered: a steering message, or the next turn
+                              › input delivered
                           </p>`;
                 case "checkpoint":
                     return html`<p class="agt-ln agt-dim" key=${step.key} data-step=${step.key}>
@@ -1116,7 +1112,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                               ${
                                   model.gone > 0 &&
                                   html`<p class="agt-gone" data-part="agy-gone">
-                                      ${`··· earlier steps are gone: the log's oldest ${tokens(model.gone)}B were removed to keep it under its limit`}
+                                      ${`··· oldest ${tokens(model.gone)}B of log trimmed`}
                                   </p>`
                               }
                               ${
@@ -1133,7 +1129,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                                       ${`··· ${model.earlier.count} earlier steps `}<span
                                           class="agt-dim"
                                           >(${model.earlier.summary})</span
-                                      >${" · tap to load"}
+                                      >${" · load"}
                                   </button>`
                               }
                               ${model.order.map(drawStep)}

@@ -21,7 +21,6 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         {
             name: "perSession",
             label: "Schedules per session",
-            description: "How many scheduled messages one session can have at once.",
             type: "number",
             default: defaults.perSession,
             min: 1,
@@ -30,7 +29,6 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         {
             name: "chars",
             label: "Longest message (characters)",
-            description: "The longest text a scheduled message can have.",
             type: "number",
             default: defaults.chars,
             min: 100,
@@ -39,8 +37,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         {
             name: "repeatMinutes",
             label: "Shortest repeat (minutes)",
-            description:
-                "The least time between two sendings of a repeat, such as every 10m. A short repeat can cost money: each sending is a model call.",
+            description: "Each repeat triggers a model call and counts toward spend.",
             type: "number",
             default: defaults.repeatMinutes,
             min: 1,
@@ -49,7 +46,6 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         {
             name: "aheadDays",
             label: "Furthest ahead (days)",
-            description: "How far ahead a message can be set with “in …”, such as in 30d.",
             type: "number",
             default: defaults.aheadDays,
             min: 1,

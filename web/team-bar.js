@@ -369,7 +369,7 @@ function StopConfirm({ item, onClose }) {
     const question = idle
         ? `Stop ${jobWords}? The worker hears that you stopped it.`
         : item.kind === "session"
-          ? `Stop “${item.title}”? Pi hears that you stopped it, and does not send the work again.`
+          ? `Stop “${item.title}”? Pi will be notified and won’t retry it.`
           : `Stop ${item.title}? Pi hears that you stopped it.`;
 
     return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`}>
@@ -593,8 +593,7 @@ function ItemRow({ item }) {
                     ${
                         state === "queued" &&
                         html`<span class="agent-now">
-                            ${plural(queuedCount || 1, "heavy job")} waits for its turn among the
-                            heavy jobs
+                            ${plural(queuedCount || 1, "heavy job")} queued
                         </span>`
                     }
                     ${

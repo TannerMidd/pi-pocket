@@ -607,9 +607,7 @@ function ConsolePane({ conversationId, logs, steer, onClose }) {
                 entries === null
                     ? html`<div class="muted small">Loading…</div>`
                     : entries.length === 0
-                      ? html`<div class="muted small">
-                          Nothing yet. Logs, errors, and failed loads show here.
-                      </div>`
+                      ? html`<div class="muted small">No console output yet.</div>`
                       : entries.map((entry) =>
                             entry.level === "nav"
                                 ? html`<div key=${entry.seq} class="console-nav">
@@ -649,7 +647,7 @@ function StartScreen({ steer }) {
     return html`<div class="browser-start">
         <h2>Browser</h2>
         <p>
-            ${steer ? "Type an address above, such as localhost:5173, or ask Pi to open one." : "Nothing is open yet. Pi, or someone who can steer, opens pages here."}
+            ${steer ? "Enter an address above or ask Pi to open a page." : "Nothing open yet. Someone who can steer can open a page."}
         </p>
         ${owner && servers === null && html`<${Spinner} label="Looking for servers" />`}
         ${
@@ -881,7 +879,7 @@ export function BrowserPanel({ leaving = false }) {
         stage = html`<div class="browser-note">
             <${Icon} name="globe" size=${28} />
             <p>
-                No browser was found on the machine Pi Pocket runs on. Install Chromium or Google Chrome there (or set <code>PI_POCKET_BROWSER</code> to a browser's path), then restart Pi Pocket.
+                No browser found on the server. Install Chromium or Chrome (or set <code>PI_POCKET_BROWSER</code>), then restart.
             </p>
         </div>`;
     } else if (!open && why) {
@@ -1081,7 +1079,7 @@ export function BrowserPanel({ leaving = false }) {
             !steer &&
             open &&
             html`<div class="browser-foot muted small">
-                ${canSteer() ? "Take turns is on: the driver uses the page." : "You can watch; people who can steer use the page."}
+                ${canSteer() ? "View only — the driver controls the browser." : "View only."}
             </div>`
         }
     </section>`;

@@ -327,13 +327,13 @@ export function FindSheet({ initial }) {
             earlier.done &&
             !earlier.all &&
             html`<p class="muted small">
-                The oldest history was not searched: only the newest ${earlier.entries.length} earlier entries.
+                Searched only the latest ${earlier.entries.length} earlier entries.
             </p>`
         }
         ${
             allClipped.length > FULL_READS &&
             html`<p class="muted small">
-                Only the newest ${FULL_READS} long inputs were searched in full. Older ones were searched by their start and end.
+                Only the latest ${FULL_READS} long inputs were searched in full.
             </p>`
         }
         ${results.length === 100 && html`<p class="muted small">The newest 100 are listed.</p>`}

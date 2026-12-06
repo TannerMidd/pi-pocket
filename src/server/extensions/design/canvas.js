@@ -85,10 +85,10 @@ export function createCanvas(env) {
                 class="dsn-zoom-value"
                 title=${
                     zoom === "width"
-                        ? "The width of the room, the page scrolls. Tap for the whole page."
+                        ? "Fit width (tap for fit page)"
                         : zoom === "fit"
-                          ? "The whole page in the room. Tap for 100%."
-                          : "Tap to fit the room"
+                          ? "Fit page (tap for 100%)"
+                          : "Tap to fit"
                 }
                 onClick=${() => env.setZoom(nextZoom(following ? zoom : 1, narrow))}
             >

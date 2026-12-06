@@ -102,10 +102,7 @@ async function askForReview(name) {
     await api(`c/${id}/submit`, { text: prompt, requestId: uid() });
     closeSheet();
     navigate(id);
-    notify(
-        "info",
-        "Pi reviews it in plan mode: it reads the files, and plan mode keeps it from changing them.",
-    );
+    notify("info", "Reviewing in plan mode (read-only).");
 }
 
 /** Turn an installed extension on (once the owner said they trust it, in its entry) or off. */
@@ -134,7 +131,7 @@ function EntryFrame({ embedded, title, children }) {
 const UpdateCallout = ({ installed, name, busy }) =>
     installed?.update &&
     html`<div class="ext-callout">
-        <span class="grow">Version ${installed.update.version} is ready. See what changes first.</span>
+        <span class="grow">Version ${installed.update.version} is available.</span>
         <button
             class="button small primary"
             disabled=${busy}
@@ -155,7 +152,7 @@ const Changed = ({ installed }) =>
 const Remove = ({ label, text, busy, onClick }) =>
     html`<div class="ext-remove">
         <button class="button small ghost" disabled=${busy} onClick=${onClick}>${label}</button>
-        <span class="muted small">${text}</span>
+        ${text && html`<span class="muted small">${text}</span>`}
     </div>`;
 
 /** The files the index pins, with their sizes. */
@@ -255,14 +252,12 @@ function ReachSection({ declares, found, problem, edited = false }) {
         ${
             missing.length > 0 &&
             html`<p class="ext-quiet">
-                The scan found nothing for ${sentence(missing)}. It reads the code's text for addresses, keys, programs, and files, so the code can still reach more than it finds.
+                No ${sentence(missing)} references found. Static scan only — code can still reach more.
             </p>`
         }
         ${
             !found &&
-            html`<p class="ext-quiet">
-                ${problem ?? "Its code is not read yet for this version: what it reaches in its code shows here once it is."}
-            </p>`
+            html`<p class="ext-quiet">${problem ?? "Code not scanned yet for this version."}</p>`
         }
     </section>`;
 }
@@ -390,7 +385,7 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                       </p>`
                     : found
                       ? html`<p class="ext-quiet">
-                            The scan of its code found no address, key, program, or file, and it declares no hooks. The scan reads text, so the code can still reach more.
+                            Static scan found no network, key, program, or file access, and no hooks declared. Code can still reach more.
                         </p>`
                       : html`<p class="ext-quiet">Its code is not read yet: read it with View source first.</p>`
             }
@@ -565,9 +560,7 @@ export function GalleryEntrySheet({
             status &&
             html`<div class="ext-standing">
                 <${Status} status=${status} />
-                <span class="muted small">
-                    ${on ? "Runs in every session." : installed.revoked === null ? "Installed, turned off: nothing runs." : ""}
-                </span>
+                ${on && html`<span class="muted small">Runs in every session.</span>`}
             </div>`
         }
         ${why && html`<div class=${`ext-why ${why.kind} small`}>${why.text}</div>`}
@@ -645,15 +638,7 @@ export function GalleryEntrySheet({
                 <${Declares} declares=${declares} />
             </div>
         </details>
-        ${
-            installed &&
-            html`<${Remove}
-                label="Uninstall"
-                text=${installed.enabled ? "Turns it off and deletes its files." : "Deletes its files."}
-                busy=${busy}
-                onClick=${uninstall}
-            />`
-        }
+        ${installed && html`<${Remove} label="Uninstall" busy=${busy} onClick=${uninstall} />`}
         ${
             asking &&
             html`<${TurnOnDialog}
@@ -690,10 +675,7 @@ function themeChanges(files, palette) {
 
     return [
         ["swatch", palette ? `Colors, ${modeWords(palette)}` : "Its own colors"],
-        names.some((file) => file.endsWith("layout.css")) && [
-            "tiles",
-            "A layout of its own: it moves and restyles parts of the app",
-        ],
+        names.some((file) => file.endsWith("layout.css")) && ["tiles", "Custom app layout"],
         fonts.length > 0 && [
             "file",
             `Its own ${fonts.length === 1 ? "font" : "fonts"}: ${sentence(fonts)}`,
@@ -769,7 +751,7 @@ function ThemeEntry({ name, entry, installed, palette, problem, busy, run, embed
         <div class=${`ext-preview ${palette?.colorsLight ? "pair" : ""}`}>
             <figure>
                 <${ThemeDesk} colors=${palette?.colors ?? null} big=${true} />
-                <figcaption>${palette ? (palette.colorsLight || palette.colors.mode !== "light" ? "Dark" : "Light") : "Its colors show once the gallery reads them"}</figcaption>
+                <figcaption>${palette ? (palette.colorsLight || palette.colors.mode !== "light" ? "Dark" : "Light") : "Colors not scanned yet"}</figcaption>
             </figure>
             ${
                 palette?.colorsLight &&
@@ -811,7 +793,7 @@ function ThemeEntry({ name, entry, installed, palette, problem, busy, run, embed
             </button>
         </div>
         <p class="ext-quiet">
-            ${installed ? "Each person picks a theme for their own browser: using it here changes nothing for anyone else." : "Installing adds it to Appearance. Nothing changes until someone picks it."}
+            ${installed ? "Applies to this browser only." : "Adds to Appearance without applying it."}
         </p>
         ${
             installed?.problem &&
@@ -860,7 +842,7 @@ function ThemeEntry({ name, entry, installed, palette, problem, busy, run, embed
             installed &&
             html`<${Remove}
                 label="Remove"
-                text="Moves it to themes/.removed/ in the data folder."
+                text="Moves to themes/.removed/."
                 busy=${busy}
                 onClick=${uninstall}
             />`

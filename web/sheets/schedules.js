@@ -517,9 +517,7 @@ function ScheduleEditor({ schedule, onDone }) {
                 />
                 Compact before each run
             </label>
-            <p class="muted small">
-                ${"Pi starts on its last run and what was said since; everything older is summarized."}
-            </p>`
+            <p class="muted small">${"Summarizes older messages before each run."}</p>`
         }
         <div class=${`sched-preview ${timeWrong ? "wrong" : ""}`} data-part="schedule-preview">
             ${
@@ -539,21 +537,19 @@ function ScheduleEditor({ schedule, onDone }) {
         </div>
         ${
             schedule?.paused !== undefined &&
-            html`<p class="muted small">
-                ${"Paused: it stays paused when you save, until someone resumes it."}
-            </p>`
+            html`<p class="muted small">${"Paused: stays paused after saving."}</p>`
         }
         ${
             schedule?.held &&
             html`<p class="sched-changed sched-held-banner" role="status" data-part="schedule-held">
                 <${Icon} name="shield" size=${13} />
-                <span>Held: ${schedule.held}. At its time it is cancelled, unless that changes first.</span>
+                <span>Held: ${schedule.held}. Cancelled at run time unless cleared.</span>
             </p>`
         }
         ${
             otherZone &&
             html`<p class="muted small">
-                Set in ${schedule.zone}. A new time of day uses this device's time zone, ${deviceZone()}.
+                Set in ${schedule.zone}. Changing the time uses ${deviceZone()}.
             </p>`
         }
         ${
@@ -668,7 +664,7 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
                 ${
                     held &&
                     html`<span class="sched-held" data-part="schedule-held">
-                        Held: ${schedule.held}. At its time it is cancelled, unless that changes first.
+                        Held: ${schedule.held}. Cancelled at run time unless cleared.
                     </span>`
                 }
                 ${
@@ -795,9 +791,7 @@ export function SchedulesSheet() {
             html`<div class="sched-empty">
                 <${Icon} name="clock" size=${22} />
                 <p>Nothing is scheduled.</p>
-                <p class="muted small">
-                    ${"Pi gets a scheduled message at its time, also when nobody is here, and the people in this session get a notification when it is done."}
-                </p>
+                <p class="muted small">${"Scheduled messages run even when nobody is here."}</p>
             </div>`
         }
         ${
@@ -823,7 +817,7 @@ export function SchedulesSheet() {
             </div>`
         }
         <button class="sched-board" onClick=${() => openSheet({ type: "running" })}>
-            See every session's schedules on Running now
+            All schedules (Running now)
             <${Icon} name="chevron" size=${14} />
         </button>
     <//>`;

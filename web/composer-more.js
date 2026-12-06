@@ -218,7 +218,6 @@ export function ComposerMoreSheet() {
     }
 
     return html`<${Sheet} title="More actions" onClose=${close} className="more-sheet">
-        <p class="muted small more-lead">From the message box, in its order.</p>
         <div class="more-list" data-part="composer-more-sheet">
             ${entries.map(
                 (entry) => html`<button
@@ -247,6 +246,5 @@ export function ComposerMoreSheet() {
                 </button>`,
             )}
         </div>
-        <p class="muted small more-foot">Appearance sets the order and what shows.</p>
     <//>`;
 }

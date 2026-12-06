@@ -74,7 +74,7 @@ function usageWords(view, now) {
           ? "does not report usage"
           : view.state === "ok"
             ? "limits open"
-            : "reset, waiting for new numbers";
+            : "reset";
 }
 
 /** One row over the models: the session's provider and how much of its limits is left, opening every provider's. */
@@ -188,8 +188,8 @@ export function ModelPicker() {
         models.some((model) => (!favoritesOnly || isFavorite(model)) && matches(model, query));
     const lockedReason =
         pipId !== undefined && view.conversation?.id !== pipId
-            ? "Loading PiP — model and thinking controls will unlock in a moment."
-            : "PiP is working — wait for it to finish before changing model or thinking.";
+            ? "Loading PiP…"
+            : "Wait for PiP to finish before changing model or thinking.";
     const busy = saving !== null;
     // The list can change while the picker is open.
     const active = Math.max(0, Math.min(picked, shown.length - 1));
@@ -536,7 +536,7 @@ export function ModelPicker() {
                     : forDefault
                       ? html`<div class="pop-menu-foot pop-menu-default">
                           <span class="muted">
-                              The owner default wins over project settings. Clear it to use a trusted project's model and thinking defaults for later new sessions. Existing sessions do not change.
+                              Overrides project defaults for new sessions. Existing sessions are unchanged.
                           </span>
                           ${
                               chosen
@@ -544,10 +544,10 @@ export function ModelPicker() {
                                         class="pop-menu-link"
                                         onClick=${() => attempt(() => actions.setDefaultModel(null))}
                                     >
-                                        Clear owner default: use project defaults, then last picked
+                                        Clear owner default
                                     </button>`
                                   : html`<span class="muted">
-                                        No owner default: new sessions use trusted project defaults, then the last model picked, then Pi's global default.
+                                        No default set: falls back to project default, last picked, then Pi's global default.
                                     </span>`
                           }
                       </div>`

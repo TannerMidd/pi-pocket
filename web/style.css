@@ -5686,6 +5686,7 @@ pre.diff .del {
 .usage-foot-link {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
     width: 100%;
     min-height: 32px;

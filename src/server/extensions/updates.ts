@@ -50,8 +50,7 @@ export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
         {
             name: "check",
             label: "Look for new versions",
-            description:
-                "Ask npm (for an npm install) or GitHub for the newest release every 6 hours, and say when there is one.",
+            description: "Checks npm or GitHub every 6 hours.",
             type: "boolean",
             default: true,
         },
@@ -59,15 +58,14 @@ export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
             name: "auto",
             label: "Install new versions by themselves",
             description:
-                "Update and restart while no session has worked for 10 minutes. Never for a release whose notes have a warning, or a checkout with changes of its own.",
+                "Updates and restarts after 10 min idle. Skips releases with warnings or dirty git checkouts.",
             type: "boolean",
             default: false,
         },
         {
             name: "beta",
             label: "Beta updates",
-            description:
-                "Also offer beta versions (such as 0.27.0-beta.1) before the stable release. A beta can be less tested. Off keeps stable releases only; a beta then still gets the next stable release.",
+            description: "Include pre-release betas (less tested).",
             type: "boolean",
             default: false,
         },

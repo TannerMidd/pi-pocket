@@ -332,14 +332,14 @@ class HushRecognition {
 // the space at a line break.
 /** What the setup sheet says Hush does. */
 const SETUP_ABOUT =
-    "Dictation recognised on this server: the mic in the message box records in your browser and sends the audio here, never to anyone else. Audio and words stay in memory, and after setup Hush uses no network.";
+    "Runs dictation locally on this server; audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
-    "ONNX Runtime runs Useful Sensors' Moonshine Base model (MIT), int8 quantized, on the CPU, with the Silero voice detector (MIT) — about 74 MB total, reusing the local ONNX runtime when Pulse Nano is installed. The model comes from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+    "Moonshine Base (MIT) and Silero VAD (MIT) via ONNX Runtime (~74 MB, SHA-256 verified).";
 /** The Accurate tier's credits: NVIDIA's model, under CC-BY-4.0, which asks for this attribution. */
 const ACCURATE_CREDITS =
-    "ONNX Runtime runs NVIDIA's Parakeet TDT 0.6B v2 model on the CPU, quantized to 4 bits for Pi Pocket from the ONNX export at istupakov/parakeet-tdt-0.6b-v2-onnx, with the Silero voice detector (MIT) — about 344 MB total. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v2); NVIDIA does not endorse Pi Pocket. It comes from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+    "Parakeet TDT 0.6B v2 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v2; 4-bit quantized from istupakov/parakeet-tdt-0.6b-v2-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~344 MB, SHA-256 verified).";
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
