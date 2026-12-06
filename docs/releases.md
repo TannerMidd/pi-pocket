@@ -2,6 +2,8 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
+**Latest patch: [0.33.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.1).** Compaction keeps the last error lines from long tool results, and a lead can read a clipped worker report in full.
+
 ## The week
 
 | When                    | What happens                                                                                                                                                                                       |
