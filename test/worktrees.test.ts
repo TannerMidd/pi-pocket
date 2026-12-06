@@ -515,6 +515,8 @@ test(".worktreeinclude bootstraps nested files and directories while leaving tra
         "config/local/dev.env\nconfig/local/override.json\npackages/web/cache\ntracked.txt\n",
     );
     execFileSync("git", ["init", "-q"], { cwd: includeRepo });
+    // As written: a Windows runner's `core.autocrlf` would check files out with CRLF.
+    execFileSync("git", ["config", "--local", "core.autocrlf", "false"], { cwd: includeRepo });
     execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: includeRepo });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: includeRepo });
     execFileSync("git", ["add", "."], { cwd: includeRepo });
