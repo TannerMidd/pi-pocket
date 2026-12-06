@@ -71,7 +71,7 @@ const liveJobs = (jobs) =>
     (jobs ?? []).filter((job) => job.status === "running" || job.status === "starting");
 
 /** Where a worker is: waiting for a person, working, its heavy job queued, failed, stopped, or done. */
-export function workerState(session, jobs) {
+function workerState(session, jobs) {
     if (session.waiting) {
         return "waiting";
     }
@@ -126,7 +126,7 @@ function stepOf(session, state) {
 }
 
 /** The minutes left of a step, as the row draws it: overdue steps show "+Xm over" once past 2 minutes. */
-export function leftOf(step) {
+function leftOf(step) {
     if (step?.eta === undefined) {
         return undefined;
     }
