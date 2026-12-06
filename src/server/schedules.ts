@@ -359,6 +359,7 @@ export class Schedules {
                     whenBusy: "followUp",
                     requestId,
                 });
+                doc.delivered = true;
             } else if (refusal.transient && item.every !== undefined) {
                 // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.
                 item.skipped = (item.skipped ?? 0) + 1;
@@ -1014,35 +1015,13 @@ export class Schedules {
     }
 
     /**
-     * Whether `[scheduled]` guidance is relevant to `conversationId`: it has an active schedule, or its active
-     * context already contains a `[scheduled]` user message (including after a one-shot schedule deleted itself
-     * on delivery or across a server restart).
+     * Whether `[scheduled]` guidance is relevant to `conversationId`: O(1) scoped check of `ScheduleDoc`
+     * for active schedules or a prior scheduled delivery (preserving one-shot delivery across restarts
+     * without scanning conversation history on every prompt render).
      */
     async relevant(conversationId: ConversationId): Promise<boolean> {
-        const items = (await this.#app.harness.snapshot(ScheduleDoc, conversationId, context))
-            ?.items;
+        const doc = await this.#app.harness.snapshot(ScheduleDoc, conversationId, context);
 
-        if (items !== undefined && Object.keys(items).length > 0) {
-            return true;
-        }
-
-        const view = await (await this.#app.conversation(conversationId)).context(context);
-
-        return view.messages.some((message) => {
-            if (message.role !== "user") {
-                return false;
-            }
-
-            const text =
-                typeof message.content === "string"
-                    ? message.content
-                    : message.content
-                          .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                          .join("\n");
-
-            return (
-                text.startsWith(SCHEDULED_PREFIX) || /^\[from: [^\]\n]+\] \[scheduled\] /.test(text)
-            );
-        });
+        return doc !== undefined && (doc.delivered === true || Object.keys(doc.items).length > 0);
     }
 }

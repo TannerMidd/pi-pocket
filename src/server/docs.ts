@@ -675,7 +675,7 @@ export type Schedule = {
 };
 
 /** Messages that go to Pi later, or on repeat. A fork starts without them: they belong to who set them up. */
-export const ScheduleDoc = defineDoc<{ items: Record<string, Schedule> }>({
+export const ScheduleDoc = defineDoc<{ items: Record<string, Schedule>; delivered?: true }>({
     kind: "pocket.schedules",
     version: 1,
     ...rebased,

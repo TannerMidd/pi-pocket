@@ -134,7 +134,6 @@ export function createPocketHost(
         browsers: app.browsers,
         pip: app.pip,
         pipCompaction: app.pipCompaction,
-        sessionCompaction: app.sessionCompaction,
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,

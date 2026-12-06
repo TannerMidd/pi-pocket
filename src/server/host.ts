@@ -20,7 +20,6 @@ import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
 import type { Pip } from "./pip.ts";
 import type { PipCompaction } from "./pip-compact.ts";
-import type { SessionCompaction } from "./session-compact.ts";
 import type { Schedules } from "./schedules.ts";
 import type { SessionCleanup } from "./session-cleanup.ts";
 import type { BackgroundTasks } from "./background.ts";
@@ -186,13 +185,22 @@ export interface LinkedSessionsApi {
      */
     role?(source: ConversationId): "lead" | "worker" | "isolated";
     /**
-     * Read a bounded slice of a linked peer's latest finished assistant answer, without waking it.
-     * Requires the requester and every viewer of `source` to see the target.
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
+     * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
      */
     read?(
         source: ConversationId,
-        request: { to: string; from?: number; limit?: number },
-    ): Promise<{ text: string; total: number; from: number; end: number; more: boolean }>;
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }>;
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /**
@@ -875,8 +883,6 @@ export interface PocketHost {
     >;
     /** PiP's compactions: its extension's hook has PiP write its own summaries. */
     readonly pipCompaction: Pick<PipCompaction, "summarize">;
-    /** Ordinary sessions' compactions: bounded, tail-preserving serialization (`session-compact.ts`). */
-    readonly sessionCompaction: Pick<SessionCompaction, "summarize">;
     /** Sessions' watches of their pull requests: Pi's watch_pr tool starts and stops them. */
     readonly watches: Pick<Watches, "task" | "start" | "stop" | "get">;
     /** Repository watches: the triggers extension runs their task; PiP's repo_watch tool sets them up. */

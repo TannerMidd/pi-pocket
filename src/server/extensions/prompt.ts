@@ -9,7 +9,6 @@ import { statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { getDocsPath, loadProjectContextFiles, type Skill } from "@earendil-works/pi-coding-agent";
 import {
-    CompactionTask,
     defineExtension,
     GenerationTask,
     hook,
@@ -185,15 +184,6 @@ export default function createPrompt(host: PocketHost) {
             }),
         ],
         hooks: [
-            hook(CompactionTask, {
-                beforeCompact: (compaction, api, context) => {
-                    const compactor = (host as Partial<PocketHost>).sessionCompaction;
-
-                    return typeof compactor?.summarize === "function"
-                        ? compactor.summarize(compaction, api, context)
-                        : undefined;
-                },
-            }),
             hook(GenerationTask, {
                 beforeRequest: async (request, api, context) => {
                     const runtime = api as typeof api & Partial<Pick<ToolExecutionApi, "agent">>;

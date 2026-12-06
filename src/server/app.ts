@@ -1101,6 +1101,8 @@ export class PocketApp {
         this.limits.install(this.models);
         // Outermost: it sees each real request finish, and replays it through the wrappers below.
         this.cacheKeeper.install(this.models);
+        // Shapes Pi Durable's ordinary-session `CompactionTask.summarize` input without altering its lifecycle.
+        this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
 
         const registry = createRegistry();
@@ -1253,6 +1255,7 @@ export class PocketApp {
                 models: this.models,
                 registry,
                 settings: this.#harnessSettings(),
+                telemetry: this.sessionCompaction.telemetry,
                 now: this.now,
                 env: ({ conversationId, cwd }) =>
                     this.#wrapped(conversationId, cwd ?? this.defaultCwd),

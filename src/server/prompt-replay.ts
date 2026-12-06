@@ -1,12 +1,13 @@
 /**
  * Compact adjacent delete-all + re-add-all system message pairs produced by Pi Durable's order-preserving
- * `planSections()` when a mid-conversation section activates out of canonical order on a model that accepts
- * mid-conversation system messages (`supportsMidConvoSystemMessages: true`).
+ * `planSections()` when a mid-conversation section activates or reorders on a model that accepts mid-conversation
+ * system messages (`supportsMidConvoSystemMessages: true`).
  *
- * Each compacted pair becomes a single minimal delta system message containing only genuinely added, modified, or
- * removed sections, while preserving `toolsAdded`, `toolsRemoved`, `effort`, and `timestamp` verbatim. Models that
- * collapse system messages (`supportsMidConvoSystemMessages !== true`) bypass this so `collapseSystemMessages()`
- * retains exact canonical section order in message 0 without duplication.
+ * Computes the longest prefix of `desired` achievable by the existing Map insertion order after deletions, deletes
+ * only obsolete and displaced suffix keys, updates modified prefix keys in place, and re-adds only the required
+ * suffix in canonical order (or leaves the original pair intact when no prefix key can be preserved). Replaying
+ * `getCurrentSystemMessage()` on the output yields identical ordered `Object.entries(sections)`, values, `content`,
+ * `toolsAdded`, `toolsRemoved`, and `effort`.
  */
 import type { Message, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -18,6 +19,15 @@ function hasTextContent(message: SystemMessage): boolean {
     }
 
     return message.content.length > 0;
+}
+
+function hasExtraMeta(message: SystemMessage): boolean {
+    return (
+        hasTextContent(message) ||
+        (message.toolsAdded?.length ?? 0) > 0 ||
+        (message.toolsRemoved?.length ?? 0) > 0 ||
+        (message as SystemMessageWithEffort).effort !== undefined
+    );
 }
 
 function applySections(
@@ -39,16 +49,7 @@ function applySections(
 
 /** Whether `message` is the delete-all half of a `planSections()` delete-all/re-add-all pair. */
 function isDeleteAll(message: SystemMessage, active: ReadonlyMap<string, string>): boolean {
-    if (active.size === 0 || message.sections === undefined) {
-        return false;
-    }
-
-    if (
-        hasTextContent(message) ||
-        (message.toolsAdded?.length ?? 0) > 0 ||
-        (message.toolsRemoved?.length ?? 0) > 0 ||
-        (message as SystemMessageWithEffort).effort !== undefined
-    ) {
+    if (active.size === 0 || message.sections === undefined || hasExtraMeta(message)) {
         return false;
     }
 
@@ -77,8 +78,8 @@ function isReAddAll(message: Message | undefined): message is SystemMessage {
 }
 
 /**
- * Replace adjacent `[delete-all, re-add-all]` system message pairs with minimal delta system messages.
- * Returns `undefined` when no pair was rewritten so callers can keep the original array unchanged.
+ * Replace adjacent `[delete-all, re-add-all]` system message pairs with the smallest order-preserving
+ * section delta(s). Returns `undefined` when no pair was rewritten so callers keep the original array.
  */
 export function compactSystemReplays(messages: readonly Message[]): Message[] | undefined {
     const active = new Map<string, string>();
@@ -95,36 +96,106 @@ export function compactSystemReplays(messages: readonly Message[]): Message[] | 
 
         if (index > 0 && isDeleteAll(message, active) && isReAddAll(messages[index + 1])) {
             const next = messages[index + 1] as SystemMessage;
-            const desired = next.sections as Record<string, string>;
-            const delta: Record<string, string | null> = {};
+            const desiredEntries = Object.entries(next.sections as Record<string, string>);
+            const desiredMap = new Map(desiredEntries);
+
+            const activePos = new Map<string, number>();
+            let posIndex = 0;
 
             for (const key of active.keys()) {
-                if (!Object.hasOwn(desired, key)) {
-                    delta[key] = null;
+                activePos.set(key, posIndex++);
+            }
+
+            // Longest prefix of `desired` that already appears in strictly increasing order in `active`.
+            let keptLen = 0;
+            let lastPos = -1;
+
+            for (const [key] of desiredEntries) {
+                const pos = activePos.get(key);
+
+                if (pos === undefined || pos <= lastPos) {
+                    break;
+                }
+
+                lastPos = pos;
+                keptLen++;
+            }
+
+            const keptKeys = new Set<string>();
+
+            for (let i = 0; i < keptLen; i++) {
+                keptKeys.add(desiredEntries[i]![0]);
+            }
+
+            const toDelete: string[] = [];
+
+            for (const key of active.keys()) {
+                if (!keptKeys.has(key)) {
+                    toDelete.push(key);
                 }
             }
 
-            for (const [key, value] of Object.entries(desired)) {
+            const needsSeparateDelete = toDelete.some((key) => desiredMap.has(key));
+
+            // If no prefix key can be preserved and a separate delete pass is still required with every
+            // original deletion, keep the original pair untouched.
+            if (
+                keptLen === 0 &&
+                needsSeparateDelete &&
+                toDelete.length === Object.keys(message.sections!).length
+            ) {
+                applySections(active, message.sections);
+                applySections(active, next.sections);
+                out.push(message, next);
+                index++;
+                continue;
+            }
+
+            const updatesAndAdds: Record<string, string | null> = {};
+
+            if (!needsSeparateDelete) {
+                for (const key of toDelete) {
+                    updatesAndAdds[key] = null;
+                }
+            }
+
+            // Modified keys inside the kept prefix update in place without changing Map insertion order.
+            for (let i = 0; i < keptLen; i++) {
+                const [key, value] = desiredEntries[i]!;
+
                 if (active.get(key) !== value) {
-                    delta[key] = value;
+                    updatesAndAdds[key] = value;
                 }
             }
 
-            applySections(active, delta);
+            // Remaining desired suffix appends in exact canonical order after deletions.
+            for (let i = keptLen; i < desiredEntries.length; i++) {
+                const [key, value] = desiredEntries[i]!;
+
+                updatesAndAdds[key] = value;
+            }
+
+            if (needsSeparateDelete) {
+                const deleteSections: Record<string, null> = {};
+
+                for (const key of toDelete) {
+                    deleteSections[key] = null;
+                }
+
+                applySections(active, deleteSections);
+                out.push({ ...message, sections: deleteSections });
+            }
+
+            applySections(active, updatesAndAdds);
             changed = true;
             index++;
 
-            const hasDelta = Object.keys(delta).length > 0;
-            const hasMeta =
-                hasTextContent(next) ||
-                (next.toolsAdded?.length ?? 0) > 0 ||
-                (next.toolsRemoved?.length ?? 0) > 0 ||
-                (next as SystemMessageWithEffort).effort !== undefined;
+            const hasDelta = Object.keys(updatesAndAdds).length > 0;
 
-            if (hasDelta || hasMeta) {
+            if (hasDelta || hasExtraMeta(next)) {
                 const { sections: _ignored, ...rest } = next;
 
-                out.push(hasDelta ? { ...rest, sections: delta } : rest);
+                out.push(hasDelta ? { ...rest, sections: updatesAndAdds } : rest);
             }
 
             continue;

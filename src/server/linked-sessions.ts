@@ -13,6 +13,7 @@ import {
     type AgentState,
     AssistantEntry,
     type ConversationId,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     type LiveRun,
@@ -999,12 +1000,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("")
             .trim();
+        const reportRef = end.answer === undefined ? undefined : `r-${String(end.answer)}`;
+        const readHint =
+            reportRef === undefined
+                ? `call team read with from=${String(REPORT_HEAD)}`
+                : `call team read with report="${reportRef}" from=${String(REPORT_HEAD)}`;
         const body =
             end.outcome === "done"
                 ? text === ""
                     ? "(no final answer: open the session for what it did)"
                     : text.length > MAX_REPORT
-                      ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; call team read with from=${String(REPORT_HEAD)} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
+                      ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; ${readHint} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
                       : text
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
@@ -1647,14 +1653,24 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Read a bounded slice of a linked peer's latest finished assistant answer, without waking it.
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * When `report` is given (`r-<entryId>` from a clipped report notice), reads that exact answer entry
+     * scoped to the target conversation and marks `superseded: true` if a newer finished answer exists.
      * Requires the requester to see both sessions and every viewer of `source` to see the target,
      * so a private peer's text is never copied into a shared transcript.
      */
     async read(
         source: ConversationId,
-        request: { to: string; from?: number; limit?: number },
-    ): Promise<{ text: string; total: number; from: number; end: number; more: boolean }> {
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }> {
         const app = this.#app;
         const peers =
             (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
@@ -1683,11 +1699,67 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
-        const view = await (await app.conversation(id)).context(context);
-        const lastAnswer = view.messages.findLast(
-            (message) => message.role === "assistant" && message.stopReason === "stop",
-        ) as AssistantMessage | undefined;
-        const full = (lastAnswer?.content ?? [])
+        const conversation = await app.conversation(id);
+        const view = await conversation.context(context);
+        let latestAnswer: AssistantMessage | undefined;
+        let latestEntryId: number | undefined;
+
+        for (let i = view.entries.length - 1; i >= 0; i--) {
+            const candidate = view.contributions[i]?.findLast(
+                (message) => message.role === "assistant" && message.stopReason === "stop",
+            ) as AssistantMessage | undefined;
+
+            if (candidate !== undefined) {
+                latestAnswer = candidate;
+                latestEntryId = Number(view.entries[i]!.id);
+                break;
+            }
+        }
+
+        let selected: AssistantMessage | undefined = latestAnswer;
+        let reportRef: string | undefined =
+            latestEntryId === undefined ? undefined : `r-${String(latestEntryId)}`;
+        let superseded = false;
+
+        if (request.report !== undefined) {
+            const match = /^r-(\d+)$/.exec(request.report.trim());
+            const entryId = match === null ? Number.NaN : Number(match[1]);
+
+            if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+                throw new HttpError(400, "Invalid report reference.");
+            }
+
+            const page = await conversation.entries(
+                {
+                    minEntryId: entryId as unknown as EntryId,
+                    maxEntryId: entryId as unknown as EntryId,
+                },
+                1,
+                undefined,
+                context,
+            );
+            const entry = page.items[0];
+            const pinned =
+                entry !== undefined && Number(entry.conversationId) === Number(id)
+                    ? (entry.model?.findLast(
+                          (message) =>
+                              message.role === "assistant" && message.stopReason === "stop",
+                      ) as AssistantMessage | undefined)
+                    : undefined;
+
+            if (pinned === undefined) {
+                throw new HttpError(
+                    404,
+                    "No finished answer matches that report reference in that linked session.",
+                );
+            }
+
+            selected = pinned;
+            reportRef = `r-${String(entryId)}`;
+            superseded = latestEntryId !== undefined && latestEntryId !== entryId;
+        }
+
+        const full = (selected?.content ?? [])
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("")
             .trim();
@@ -1703,11 +1775,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         const end = Math.min(total, start + size);
 
         return {
+            ...(reportRef === undefined ? {} : { report: reportRef }),
             text: full.slice(start, end),
             total,
             from: start,
             end,
             more: end < total,
+            ...(superseded ? { superseded: true } : {}),
         };
     }
 

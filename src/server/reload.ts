@@ -43,42 +43,37 @@ let imports = 0;
 
 /** Built-in extension modules, in install order. Other `.ts` files in the directory load after them, by name. */
 const ORDER = [
-    // Always-on core and baseline capability modules (stable leading prefix).
     "prompt.ts",
     "artifacts.ts",
-    "agent-teams.ts",
-    "codemode.ts",
-    "ask.ts",
-    "tool-search.ts",
-    // Conditional on-demand tool and integration modules (sections appear only when loaded or bound).
     "browser.ts",
     "diagrams.ts",
     "subagents.ts",
+    "agent-teams.ts",
     "schedules.ts",
     "background.ts",
     "antigravity.ts",
-    "surfaces.ts",
-    "design.ts",
-    "gondolin.ts",
-    "pocket-relay.ts",
-    "relay-triage.ts",
-    // Dynamic session-level overrides (after tool guides, before drop-ins and session instructions).
-    // `plan.ts` stays before `guard.ts` so plan mode blocks before Lancet Guard asks for approval.
     "goals.ts",
-    "memory.ts",
     "plan.ts",
-    "guard.ts",
-    // Remaining modules (no ordinary-session prompt sections).
     "anthropic-subscription.ts",
+    "guard.ts",
+    "codemode.ts",
+    "memory.ts",
     "pip.ts",
     "triggers.ts",
+    "pocket-relay.ts",
+    "relay-triage.ts",
     "run-outcomes.ts",
     "classifier-hub.ts",
     "gallery.ts",
     "session-cleanup.ts",
     "session-tags.ts",
+    "ask.ts",
     "ask-someone.ts",
+    "surfaces.ts",
     "updates.ts",
+    "design.ts",
+    "tool-search.ts",
+    "gondolin.ts",
     "hush.ts",
     "pippen-voice.ts",
 ];
