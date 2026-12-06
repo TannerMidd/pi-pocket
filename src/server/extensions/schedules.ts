@@ -164,6 +164,31 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         name: SCHEDULES_EXTENSION,
         tasks: [host.schedules.task],
         tools: [schedule],
-        sections: [section("schedules", () => GUIDE)],
+        sections: [
+            section("schedules", async ({ agent, conversationId, shown }) => {
+                if (
+                    shown.schedules !== undefined ||
+                    agent.tools.some((tool) => tool.name === "schedule") ||
+                    agent.callable.some(
+                        (tool) =>
+                            tool.name === "schedule" && tool.callers?.includes("model") === false,
+                    )
+                ) {
+                    return GUIDE;
+                }
+
+                const relevant = (
+                    host.schedules as { relevant?: (id: typeof conversationId) => Promise<boolean> }
+                ).relevant;
+
+                if (typeof relevant === "function") {
+                    return (await relevant.call(host.schedules, conversationId))
+                        ? GUIDE
+                        : undefined;
+                }
+
+                return (await host.schedules.list(conversationId)).length > 0 ? GUIDE : undefined;
+            }),
+        ],
     });
 }

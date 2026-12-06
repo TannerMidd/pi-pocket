@@ -132,6 +132,7 @@ import { setComponentSource } from "./surfaces/components.ts";
 import { PendingActions } from "./surfaces/pending.ts";
 import type { Surface } from "./surfaces/types.ts";
 import { PipCompaction } from "./pip-compact.ts";
+import { SessionCompaction } from "./session-compact.ts";
 import { RepoWatches } from "./repo-watches.ts";
 import { snippet } from "./projection.ts";
 import type { PromptTemplate, SkillCommand } from "./prompts.ts";
@@ -537,6 +538,8 @@ export class PocketApp {
     readonly assistantTurns = new AssistantTurns(this);
     /** PiP's context kept small: compacted sooner than a session's, with summaries of its own (`pip-compact.ts`). */
     readonly pipCompaction = new PipCompaction(this);
+    /** Ordinary sessions' compactions: bounded, tail-preserving, tool-labeled serialization (`session-compact.ts`). */
+    readonly sessionCompaction = new SessionCompaction(this);
     /** Sessions' watches of their pull requests (`watches.ts`). */
     readonly watches = new Watches(this);
     /** PiP's standing orders on GitHub repositories: what happens there goes to PiP or a session (`repo-watches.ts`). */

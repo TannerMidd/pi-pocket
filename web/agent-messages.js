@@ -65,7 +65,9 @@ const REPORT_STATES = {
 
 function reportCard(match) {
     const [, name, verb, after, written] = match;
-    const { text, outcome } = takeOutcome(written);
+    const { text: unlabelled, outcome } = takeOutcome(written);
+    const fenced = /^\s*<subagent-report>\n([\s\S]*)\n<\/subagent-report>\s*$/.exec(unlabelled);
+    const text = fenced ? fenced[1] : unlabelled;
     // One that did not answer says why: "failed: Bad request", "stalled again: no progress for 1 h…". Its words before
     // the colon ("again", "by Pi Pocket") join its state.
     const said = verb === "answered" ? undefined : /^([^:]*):\s*([\s\S]*)$/.exec(after);

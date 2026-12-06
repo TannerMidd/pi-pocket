@@ -97,9 +97,15 @@ function presetHint(name: ViewportPreset): string {
     return `${name} (${width}×${height})`;
 }
 
-const GUIDE = `The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files on this machine, any site).
-- Start a dev server in the background with bash first (\`nohup npm run dev > /tmp/dev.log 2>&1 &\`), then navigate to it.
+function guide(hasBackground: boolean, backgroundWaiting: boolean): string {
+    const devServer = hasBackground
+        ? `Start a dev server with the background tool${backgroundWaiting ? " (load it with tool_search if waiting)" : ""} (pass quietMinutes: 0 so a quiet server stays up), then navigate to it, and stop it when done.`
+        : "Start a dev server in the background before navigating to it, and stop it when done.";
+
+    return `The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files on this machine, any site).
+- ${devServer}
 - snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size, for example ${presetHint("desktop")}. After a change, check console for errors.`;
+}
 
 function clip(text: string, max = MAX_TEXT): string {
     return text.length > max
@@ -612,14 +618,26 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
         tools: [browser],
         sections: [
             // Offered, or for scripts alone (codemode's Only mode).
-            section("browser", ({ agent }) =>
-                agent.tools.some((tool) => tool.name === "browser") ||
-                agent.callable.some(
-                    (tool) => tool.name === "browser" && tool.callers?.includes("model") === false,
-                )
-                    ? GUIDE
-                    : undefined,
-            ),
+            section("browser", ({ agent }) => {
+                const offered =
+                    agent.tools.some((tool) => tool.name === "browser") ||
+                    agent.callable.some(
+                        (tool) =>
+                            tool.name === "browser" && tool.callers?.includes("model") === false,
+                    );
+
+                if (!offered) {
+                    return undefined;
+                }
+
+                const hasBackground =
+                    agent.tools.some((tool) => tool.name === "background") ||
+                    agent.deferred.some((tool) => tool.name === "background") ||
+                    agent.callable.some((tool) => tool.name === "background");
+                const backgroundWaiting = agent.deferred.some((tool) => tool.name === "background");
+
+                return guide(hasBackground, backgroundWaiting);
+            }),
         ],
     });
 }

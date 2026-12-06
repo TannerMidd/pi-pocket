@@ -72,6 +72,7 @@ import type {
 type Internal =
     | "pip"
     | "pipCompaction"
+    | "sessionCompaction"
     | "gallery"
     | "updates"
     | "watches"

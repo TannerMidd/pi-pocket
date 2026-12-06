@@ -6,6 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { defineExtension } from "@earendil-works/pi-durable";
+import { renderDesignGuide } from "../design/guide.ts";
 import { designGuide, designRoutes, designTools } from "../design/index.ts";
 import {
     type ArtifactMeta,
@@ -687,6 +688,15 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
 
             return { type: "toast", level: "info", message: "Opening Design" };
         },
+    });
+
+    // Expose the live design guide (including `.pi/design/` summary) for `tool-search.ts` codemode fallback.
+    web.provide({
+        guide: async (
+            _model: unknown,
+            cwd?: string,
+            conversationId?: Parameters<PocketHost["notice"]>[2],
+        ) => renderDesignGuide(host, cwd, cwd, conversationId),
     });
 
     // Export (`POST export`) is the agent side's; the file comes through core's download route.

@@ -1012,4 +1012,37 @@ export class Schedules {
 
         return items.sort((a, b) => a.next - b.next);
     }
+
+    /**
+     * Whether `[scheduled]` guidance is relevant to `conversationId`: it has an active schedule, or its active
+     * context already contains a `[scheduled]` user message (including after a one-shot schedule deleted itself
+     * on delivery or across a server restart).
+     */
+    async relevant(conversationId: ConversationId): Promise<boolean> {
+        const items = (await this.#app.harness.snapshot(ScheduleDoc, conversationId, context))
+            ?.items;
+
+        if (items !== undefined && Object.keys(items).length > 0) {
+            return true;
+        }
+
+        const view = await (await this.#app.conversation(conversationId)).context(context);
+
+        return view.messages.some((message) => {
+            if (message.role !== "user") {
+                return false;
+            }
+
+            const text =
+                typeof message.content === "string"
+                    ? message.content
+                    : message.content
+                          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                          .join("\n");
+
+            return (
+                text.startsWith(SCHEDULED_PREFIX) || /^\[from: [^\]\n]+\] \[scheduled\] /.test(text)
+            );
+        });
+    }
 }

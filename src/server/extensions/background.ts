@@ -119,6 +119,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
 
     apply();
     web.onSettings(apply);
+    web.provide({ guide: async () => guide(...notes()) });
 
     const tool = defineTool({
         name: "background",
