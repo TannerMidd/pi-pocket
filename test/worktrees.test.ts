@@ -29,10 +29,12 @@ import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { git as runGit, GitError } from "../src/server/git.ts";
 import {
     checkWorktreeDestination,
     createWorktree,
     discardWorktree,
+    setWorktreeGitForTest,
     type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
@@ -542,5 +544,269 @@ test(".worktreeinclude bootstraps nested files and directories while leaving tra
         );
     } finally {
         await discardWorktree(made.worktree);
+    }
+});
+
+test("worktree per-repo gate keeps setup git reads exclusive with discard mutations, allows parallel setup, and cleans up failed stash apply without deadlock or double creation", async () => {
+    const gateRepo = join(root, "gate-repo");
+    const subDir = join(gateRepo, "sub");
+    const outDir = join(root, "gate-worktrees");
+
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(gateRepo, "tracked.txt"), "base\n");
+    execFileSync("git", ["init", "-q"], { cwd: gateRepo });
+    execFileSync("git", ["config", "--local", "core.autocrlf", "false"], { cwd: gateRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: gateRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: gateRepo });
+    execFileSync("git", ["add", "."], { cwd: gateRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: gateRepo });
+    // Dirty tracked file ensures `createWorktree` runs `git stash apply`.
+    writeFileSync(join(gateRepo, "tracked.txt"), "dirty\n");
+
+    const seed1 = await createWorktree(subDir, outDir, "seed-1");
+    const seed2 = await createWorktree(subDir, outDir, "seed-2");
+    const seed3 = await createWorktree(subDir, outDir, "seed-3");
+
+    const flush = async () => {
+        for (let i = 0; i < 4; i++) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+    };
+
+    try {
+        // 1. `stash apply` stays inside the per-repo read gate so `discardWorktree` cannot start any git call.
+        let releaseStash!: () => void;
+        let stashStarted!: () => void;
+        const stashStartedPromise = new Promise<void>((resolve) => {
+            stashStarted = resolve;
+        });
+        const stashGate = new Promise<void>((resolve) => {
+            releaseStash = resolve;
+        });
+        let stashActive = false;
+        const overlappedWhileStashActive: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply") {
+                stashActive = true;
+                stashStarted();
+                await stashGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    stashActive = false;
+                }
+            }
+
+            if (stashActive) {
+                overlappedWhileStashActive.push(args.join(" "));
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const creating = createWorktree(subDir, outDir, "during-stash");
+
+        await stashStartedPromise;
+        const discarding = discardWorktree(seed1.worktree);
+
+        await flush();
+        assert.deepEqual(
+            overlappedWhileStashActive,
+            [],
+            "discard must not run git commands while stash apply holds the read gate",
+        );
+        releaseStash();
+        const [createdTree] = await Promise.all([creating, discarding]);
+
+        assert.equal(existsSync(seed1.worktree.path), false);
+        assert.equal(
+            readFileSync(join(createdTree.worktree.path, "tracked.txt"), "utf8"),
+            "dirty\n",
+        );
+
+        // 2. While `branch -D` holds the exclusive lock, concurrent create (including snapshot) and discard wait.
+        let releaseBranchDelete!: () => void;
+        let branchDeleteStarted!: () => void;
+        const branchDeleteStartedPromise = new Promise<void>((resolve) => {
+            branchDeleteStarted = resolve;
+        });
+        const branchDeleteGate = new Promise<void>((resolve) => {
+            releaseBranchDelete = resolve;
+        });
+        let branchDeleteActive = false;
+        const overlappedDuringBranchDelete: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "branch" && args[1] === "-D" && args[2] === seed2.worktree.branch) {
+                branchDeleteActive = true;
+                branchDeleteStarted();
+                await branchDeleteGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    branchDeleteActive = false;
+                }
+            }
+
+            if (branchDeleteActive) {
+                overlappedDuringBranchDelete.push(args.join(" "));
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const discarding2 = discardWorktree(seed2.worktree);
+
+        await branchDeleteStartedPromise;
+        const creatingAfter = createWorktree(subDir, outDir, "after-branch-delete");
+        const discarding3 = discardWorktree(seed3.worktree);
+
+        await flush();
+        assert.deepEqual(
+            overlappedDuringBranchDelete,
+            [],
+            "create snapshot and other discards must not read git config while branch -D holds the exclusive lock",
+        );
+        releaseBranchDelete();
+        const [, createdAfter] = await Promise.all([discarding2, creatingAfter, discarding3]);
+
+        assert.equal(existsSync(seed2.worktree.path), false);
+        assert.equal(existsSync(seed3.worktree.path), false);
+
+        // 3. Concurrent `createWorktree` calls still overlap `worktree add` + `stash apply` in parallel.
+        let releaseParallel!: () => void;
+        let bothInStashApply!: () => void;
+        const bothInStashApplyPromise = new Promise<void>((resolve) => {
+            bothInStashApply = resolve;
+        });
+        const parallelGate = new Promise<void>((resolve) => {
+            releaseParallel = resolve;
+        });
+        let activeStashApplies = 0;
+        let maxConcurrentStashApplies = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply") {
+                activeStashApplies++;
+                maxConcurrentStashApplies = Math.max(maxConcurrentStashApplies, activeStashApplies);
+
+                if (activeStashApplies === 2) {
+                    bothInStashApply();
+                }
+
+                await parallelGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    activeStashApplies--;
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const parallelCreates = Promise.all([
+            createWorktree(subDir, outDir, "par-a"),
+            createWorktree(subDir, outDir, "par-b"),
+        ]);
+
+        await bothInStashApplyPromise;
+        assert.equal(maxConcurrentStashApplies, 2, "parallel worktree setups must not serialize");
+        releaseParallel();
+        const parallelMade = await parallelCreates;
+
+        // 4. `stash apply` failure (even matching LOCK_RACE) does not double-create or deadlock during cleanup.
+        let worktreeAddCalls = 0;
+        let createdPath = "";
+        let createdBranch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                worktreeAddCalls++;
+                createdBranch = args[3]!;
+                createdPath = args[4]!;
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                throw new GitError(
+                    "fatal: Unable to create '.../.git/config.lock': File exists",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(createWorktree(subDir, outDir, "fail-stash"), {
+            status: 500,
+            message: /The worktree could not be set up:.*config\.lock/,
+        });
+        assert.equal(worktreeAddCalls, 1, "stash apply failure must not retry git worktree add");
+        assert.equal(existsSync(createdPath), false, "partial worktree folder was cleaned up");
+        assert.equal(
+            gitIn(gateRepo, "branch", "--list", createdBranch),
+            "",
+            "partial worktree branch was deleted",
+        );
+
+        // 5. Exclusive retry path: `worktree add` hits LOCK_RACE, retry under `withRepoLock` succeeds, then `stash apply` fails and cleans up without deadlock.
+        let retryAddCalls = 0;
+        let retryPath = "";
+        let retryBranch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                retryAddCalls++;
+
+                if (retryAddCalls === 1) {
+                    throw new GitError(
+                        "fatal: Unable to create '.../.git/packed-refs.lock': File exists",
+                        128,
+                    );
+                }
+
+                retryBranch = args[3]!;
+                retryPath = args[4]!;
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                throw new GitError("error: could not apply stash on retry", 1);
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(createWorktree(subDir, outDir, "fail-after-retry"), {
+            status: 500,
+            message: /The worktree could not be set up:.*could not apply stash on retry/,
+        });
+        assert.equal(
+            retryAddCalls,
+            2,
+            "worktree add retries once under exclusive lock after LOCK_RACE",
+        );
+        assert.equal(
+            existsSync(retryPath),
+            false,
+            "partial worktree from exclusive retry was cleaned up",
+        );
+        assert.equal(
+            gitIn(gateRepo, "branch", "--list", retryBranch),
+            "",
+            "partial branch from exclusive retry was deleted",
+        );
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(createdTree.worktree),
+            discardWorktree(createdAfter.worktree),
+            ...parallelMade.map((entry) => discardWorktree(entry.worktree)),
+        ]);
+    } finally {
+        setWorktreeGitForTest();
     }
 });
