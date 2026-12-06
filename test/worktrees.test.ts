@@ -753,6 +753,53 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             "partial worktree branch was deleted",
         );
 
+        // 5. Exclusive retry path: `worktree add` hits LOCK_RACE, retry under `withRepoLock` succeeds, then `stash apply` fails and cleans up without deadlock.
+        let retryAddCalls = 0;
+        let retryPath = "";
+        let retryBranch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                retryAddCalls++;
+
+                if (retryAddCalls === 1) {
+                    throw new GitError(
+                        "fatal: Unable to create '.../.git/packed-refs.lock': File exists",
+                        128,
+                    );
+                }
+
+                retryBranch = args[3]!;
+                retryPath = args[4]!;
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                throw new GitError("error: could not apply stash on retry", 1);
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(createWorktree(subDir, outDir, "fail-after-retry"), {
+            status: 500,
+            message: /The worktree could not be set up:.*could not apply stash on retry/,
+        });
+        assert.equal(
+            retryAddCalls,
+            2,
+            "worktree add retries once under exclusive lock after LOCK_RACE",
+        );
+        assert.equal(
+            existsSync(retryPath),
+            false,
+            "partial worktree from exclusive retry was cleaned up",
+        );
+        assert.equal(
+            gitIn(gateRepo, "branch", "--list", retryBranch),
+            "",
+            "partial branch from exclusive retry was deleted",
+        );
+
         setWorktreeGitForTest();
         await Promise.all([
             discardWorktree(createdTree.worktree),
