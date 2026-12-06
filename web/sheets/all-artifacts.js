@@ -94,7 +94,7 @@ export function AllArtifactsSheet() {
         ${
             entries?.length === 0 &&
             html`<p class="muted">
-                No artifacts yet. Ask Pi to build something you can look at: a chart, a demo, a game.
+                No artifacts yet. Ask Pi to create a chart, demo, or page.
             </p>`
         }
         ${bySession(entries ?? []).map(

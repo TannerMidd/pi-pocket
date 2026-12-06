@@ -321,8 +321,7 @@ export default function setup(pocket) {
                         current.available &&
                         current.last.toVersion === latest.version &&
                         html`<div class="muted small">
-                            Pi Pocket does not try this version again by itself. The button below
-                            does.
+                            Auto-update will skip this version; use the button below to retry.
                         </div>`
                     }
                 </div>`
@@ -421,8 +420,7 @@ export default function setup(pocket) {
             }
             ${!current.available && error && html`<div class="error-box">${error.text}</div>`}
             <p class="muted small">
-                To look for new versions, install them by themselves, or turn Beta updates on or
-                off, open Menu → Extensions → Installed → Pi Pocket updates.
+                Auto-update and beta settings are in Menu → Extensions → Pi Pocket updates.
             </p>
         </div>`;
     }

@@ -193,7 +193,8 @@ function actionItems() {
         },
         {
             label: "Appearance",
-            detail: "theme, colors, tiling, motion, text size, thinking, reply speed",
+            detail: "theme, layout, display",
+            keywords: "colors tiling motion text size thinking reply speed",
             icon: "palette",
             run: () => openSheet({ type: "appearance" }),
         },
@@ -205,21 +206,22 @@ function actionItems() {
         },
         {
             label: prefs().peeks ? "Hide peek tiles" : "Show peek tiles",
-            detail: "Peeks: other sessions' live work beside this one",
+            detail: "other sessions beside this one",
+            keywords: "peeks live",
             icon: "tiles",
             keys: "Alt P",
             run: togglePeeks,
         },
         {
             label: prefs().showThinking ? "Hide thinking" : "Show thinking",
-            detail: "Pi's thoughts above the live line and in the conversation",
+            keywords: "thoughts reasoning",
             icon: "sparkle",
             keys: "Alt T",
             run: () => setPrefs({ showThinking: !prefs().showThinking }),
         },
         {
             label: prefs().speed ? "Hide reply speed" : "Show reply speed",
-            detail: "how fast the last answer came, under the message box",
+            keywords: "tokens ttft fast",
             icon: "pulse",
             run: () => setPrefs({ speed: !prefs().speed }),
         },
@@ -232,14 +234,15 @@ function actionItems() {
         store.state.me?.role === "owner" &&
             store.state.server?.defaultModel !== undefined && {
                 label: "Default model",
-                detail: "owner default first; otherwise project, last picked, then Pi global",
+                detail: "fallback for new sessions",
+                keywords: "owner project global",
                 icon: "sparkle",
                 run: () => openSheet({ type: "model", id: "default", forDefault: true }),
             },
         conversation &&
             browserAvailable() && {
                 label: store.state.browserOpen ? "Close the browser" : "Open the browser",
-                detail: "see and test pages with Pi",
+                keywords: "pages web",
                 icon: "globe",
                 keys: "Alt B",
                 run: toggleBrowser,
@@ -251,7 +254,7 @@ function actionItems() {
         },
         {
             label: "All artifacts",
-            detail: "every session, with its current version",
+            detail: "across sessions",
             icon: "artifact",
             run: () => openSheet({ type: "all-artifacts" }),
         },
@@ -261,7 +264,7 @@ function actionItems() {
                     store.state.filesOpen && store.state.filesTab === "files"
                         ? "Close the files"
                         : "Files",
-                detail: "browse the folder, read files",
+                keywords: "browse folder",
                 icon: "folder",
                 keys: "Alt E",
                 run: () => toggleFiles("files"),
@@ -269,8 +272,7 @@ function actionItems() {
         conversation &&
             filesAvailable() && {
                 label: "Changes",
-                detail: "review what changed, file by file",
-                keywords: "diff",
+                keywords: "diff review",
                 icon: "fork",
                 run: () => toggleFiles("changes"),
             },
@@ -289,8 +291,7 @@ function actionItems() {
             },
         conversation && {
             label: "Find in this session",
-            detail: "messages, by words",
-            keywords: "search",
+            keywords: "search messages",
             icon: "search",
             keys: "Mod F",
             run: () => openSheet({ type: "find" }),
@@ -347,7 +348,7 @@ function actionItems() {
               }
             : session && {
                   label: "Mark unread",
-                  detail: "this browser; opening it again clears it",
+                  detail: "this browser",
                   icon: "chat",
                   run: () => {
                       setUnread(conversation.id, true);
@@ -468,14 +469,14 @@ function actionItems() {
             },
         pipAvailable() && {
             label: "Ask PiP",
-            detail: "your assistant, over any screen",
+            detail: "your assistant",
             icon: "pip",
             keys: "Alt A",
             run: () => openPip(),
         },
         assistantEnabled() && {
             label: "Assistant",
-            detail: "talk to PiP by voice with Hush",
+            detail: "voice assistant",
             keywords: "voice assistant mode speak talk hush",
             icon: "mic",
             keys: shortcutKeys().join(" "),
@@ -498,55 +499,52 @@ function actionItems() {
         },
         {
             label: "Running now",
-            detail: "everything Pi is doing",
+            detail: "active runs and schedules",
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
         session && {
             label: "Background",
-            detail: "what commands print as they run",
+            detail: "running commands",
             icon: "terminal",
             run: () => openSheet({ type: "background" }),
         },
         {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
-            detail: "subagents in every session",
+            detail: "across sessions",
             icon: "fork",
             run: () => toggleBoard("subagents"),
         },
         collab() && {
             label: "Notifications",
-            detail: "Pi finished, approvals, chat",
+            keywords: "approvals chat finished alerts push",
             icon: "pulse",
             run: () => openSheet({ type: "notifications" }),
         },
         triggersOn() &&
             me?.role !== "viewer" && {
                 label: "Webhooks and watches",
-                detail: "GitHub, other services",
-                keywords: "hooks triggers watch pull request",
+                keywords: "github hooks triggers watch pull request",
                 icon: "external",
                 run: () => openSheet({ type: "hooks" }),
             },
         me?.role === "owner" && {
             label: "Providers",
-            detail: "sign in to model providers",
+            keywords: "sign in api key models",
             icon: "key",
             run: () => openSheet({ type: "providers" }),
         },
         modelRefreshAvailable() && {
             label: "Refresh models",
-            detail: store.state.modelRefresh.loading
-                ? "refresh in progress"
-                : "reload configured models and check providers",
+            detail: store.state.modelRefresh.loading ? "refresh in progress" : undefined,
+            keywords: "reload providers",
             icon: "reload",
             run: refreshModels,
         },
         { label: "Extensions", icon: "shield", run: () => openSheet({ type: "extensions" }) },
         galleryAvailable() && {
             label: "Find extensions",
-            detail: "browse and install drop-ins",
-            keywords: "gallery",
+            keywords: "gallery browse install drop-ins",
             icon: "search",
             run: () => openSheet({ type: "gallery" }),
         },
@@ -1340,7 +1338,6 @@ export function Launcher({ leaving, returnTo }) {
                 flat.length === 0 &&
                 html`<div class="launcher-empty">
                     <strong>No matches for “${needle}”.</strong>
-                    <span>Try fewer words, or search all types.</span>
                     <button class="button" onClick=${clear}>Clear search</button>
                 </div>`
             }
@@ -1360,7 +1357,7 @@ export function Launcher({ leaving, returnTo }) {
                     <kbd>></kbd> actions <kbd>@</kbd> sessions <kbd>#</kbd> themes
                 </span>
                 <span class="launcher-touch-help">
-                    Tap a result · > actions, @ sessions, # themes
+                    > actions · @ sessions · # themes
                 </span>
             </div>
         </section>

@@ -157,10 +157,7 @@ export function createViews(env, canvas) {
         return html`<div class="dsn-grid-view" data-no-swipe>
             <header class="dsn-grid-head">
                 <strong>${design.group}</strong>
-                <span class="muted small"
-                    >${members.length} variations. Open one, or choose the one to carry on
-                    with.</span
-                >
+                <span class="muted small">${members.length} variations</span>
             </header>
             <div class="dsn-grid">
                 ${members.map(

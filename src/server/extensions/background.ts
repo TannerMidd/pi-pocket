@@ -37,8 +37,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
         {
             name: "running",
             label: "Running tasks per session",
-            description:
-                "How many commands Pi can run in the background at once in one session. Each keeps running until it ends or is stopped, also across a restart of the server.",
+            description: "Tasks survive server restarts.",
             type: "number",
             default: DEFAULT_BACKGROUND_LIMITS.running,
             min: 1,
@@ -47,8 +46,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
         {
             name: "commandQuietMinutes",
             label: "Stop a command quiet for (minutes)",
-            description:
-                "A bash command of Pi's that prints nothing for this long is stopped, with the processes it started, and Pi gets what it printed. One that keeps printing (a long build) runs on, and Pi can give a call its own timeout. 0: no limit.",
+            description: "Stops silent bash commands unless Pi sets a timeout. 0: no limit.",
             type: "number",
             default: DEFAULT_BACKGROUND_LIMITS.commandQuietMs / 60_000,
             min: 0,
@@ -57,8 +55,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
         {
             name: "taskQuietMinutes",
             label: "Stop a background task quiet for (minutes)",
-            description:
-                "The same for a background task, unless Pi starts it with its own limit (0 for a server). Pi gets a message when one is stopped. 0: no limit.",
+            description: "Stops silent background tasks unless Pi sets a limit. 0: no limit.",
             type: "number",
             default: DEFAULT_BACKGROUND_LIMITS.taskQuietMs / 60_000,
             min: 0,
@@ -67,8 +64,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
         {
             name: "heavy",
             label: "Heavy tasks at once",
-            description:
-                "How many background tasks that Pi starts as heavy (a benchmark, a training run, a full test suite) run at once on this machine, in all sessions. The others wait for their turn and start by themselves. Linux only, with flock.",
+            description: "Across all sessions; extra heavy tasks queue automatically. Linux only.",
             type: "number",
             default: DEFAULT_BACKGROUND_LIMITS.heavy,
             min: 1,

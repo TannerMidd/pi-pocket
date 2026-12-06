@@ -126,8 +126,7 @@ export default function setup(pocket) {
                 html`<div class="classifier-hub-card classifier-hub-empty" role="status">
                     <div class="classifier-hub-source">No classifier model is chosen</div>
                     <div class="muted small">
-                        Pick one in Menu → Providers. Until then the classifier features do nothing,
-                        except a module with a Classify model of its own.
+                        Pick one in Menu → Providers (unless a module sets its own).
                     </div>
                 </div>`
             }
@@ -197,9 +196,7 @@ export default function setup(pocket) {
                       </ul>`
             }
             <p class="muted small">
-                Counts are since the hub started, and reset when the server restarts or the hub is
-                turned off and on. The rows show provider verdicts, not actions Pi Pocket took. The
-                hub keeps no prompts, no screenshots, and no transcript IDs.
+                ${"Counts reset on restart. Shows provider verdicts only; no prompts, screenshots, or transcript IDs are stored."}
             </p>
         </div>`;
     }

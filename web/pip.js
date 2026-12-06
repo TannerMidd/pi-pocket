@@ -118,8 +118,7 @@ function post(text) {
 
 const SCHEDULED = "[scheduled] ";
 
-const INTRO =
-    "I keep an eye on your sessions and repositories: ask what’s going on, start new work, have me check back later, or watch a repository and act when something happens.";
+const INTRO = "Ask about your sessions, start work, schedule check-ins, or watch repositories.";
 
 /** Things to ask PiP on its first open: sent at once, or (ending in "…") put in the box to finish. */
 const SUGGESTIONS = [
@@ -1436,7 +1435,7 @@ function PipPanel({ leaving, scrim }) {
             <button
                 class="icon-button"
                 aria-label="Compact"
-                title="Compact: PiP keeps a summary of older messages, and reads less each time"
+                title="Compact older messages"
                 disabled=${!ready || busy || compacting || rows.length === 0}
                 onClick=${() => compactPip(id)}
             >
@@ -1456,7 +1455,7 @@ function PipPanel({ leaving, scrim }) {
             <button
                 class="icon-button"
                 aria-label="Open full view"
-                title="Open full view: read older messages and use the full menu"
+                title="Open full view"
                 disabled=${!ready}
                 onClick=${() => openFullView(id)}
             >

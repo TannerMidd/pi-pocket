@@ -74,7 +74,7 @@ function WindowRow({ window, now }) {
     let sub = null;
 
     if (stale) {
-        sub = `Reset at ${formatWhen(resetLocal)}. Newer numbers arrive with the next response.`;
+        sub = `Reset at ${formatWhen(resetLocal)} · updates on next response`;
     } else if (window.resetAt !== undefined) {
         sub = `${detail}Resets in ${inWords(window.resetAt - now)} · ${formatWhen(resetLocal)}`;
     } else if (detail !== "") {
@@ -103,8 +103,8 @@ function Silent({ status, refreshable = false, refreshing = false }) {
             refreshable && refreshing
                 ? "Checking latest usage…"
                 : refreshable
-                  ? "No usage yet. Refresh or send a message to check."
-                  : "No usage yet. It updates after the next request.";
+                  ? "No usage yet. Refresh or send a message."
+                  : "No usage yet. Updates after next request.";
 
         return html`<p class="usage-note">
             <${Icon} path=${USAGE_ICONS.dash} size=${12} />
@@ -114,10 +114,7 @@ function Silent({ status, refreshable = false, refreshing = false }) {
 
     return html`<p class="usage-note">
         <${Icon} path=${USAGE_ICONS.slash} size=${12} />
-        <span>
-            This provider does not report usage.
-            <small>Its responses carry no limits, so there is nothing to read.</small>
-        </span>
+        <span>This provider does not report usage.</span>
     </p>`;
 }
 
@@ -380,12 +377,12 @@ function Panel({ onClose }) {
     const subtitle = refreshing
         ? "Checking latest usage…"
         : refreshNote === "cooldown"
-          ? cooldownText || "From each provider’s last response, or checked on demand."
+          ? cooldownText
           : refreshNote !== ""
             ? refreshNote
             : canRefresh
-              ? "From each provider’s last response, or checked on demand."
-              : "From each provider’s last response. Sends nothing.";
+              ? ""
+              : "From last response · sends no requests.";
     const refreshTitle =
         cooldownLeft > 0 ? `Refresh usage (ready in ${inWords(cooldownLeft)})` : "Refresh usage";
 
@@ -393,7 +390,7 @@ function Panel({ onClose }) {
             <div class="grip" aria-hidden="true"></div>
             <div class="usage-head-text">
                 <h2 id="usage-title">Usage</h2>
-                <p>${subtitle}</p>
+                ${subtitle && html`<p>${subtitle}</p>`}
             </div>
             <div class="usage-head-actions">
                 ${
@@ -508,7 +505,6 @@ function Panel({ onClose }) {
         <footer class="usage-foot">
             <button class="usage-foot-link" onClick=${() => openSheet({ type: "providers" })}>
                 <span>Menu → Providers</span>
-                <span class="usage-hint">Sign in, sign out, add</span>
                 <${Icon} name="chevron" size=${12} />
             </button>
         </footer>`;

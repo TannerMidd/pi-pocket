@@ -269,7 +269,7 @@ export default function setup(pocket) {
             <p class="muted small">
                 ${
                     chosen.size === 0
-                        ? "Choose tags to show only the sessions that have all of them."
+                        ? "Matches sessions with all selected tags."
                         : `Showing sessions tagged ${[...chosen].join(" and ")}.`
                 }
             </p>
@@ -395,8 +395,7 @@ export default function setup(pocket) {
             ${
                 ids.length > 1 &&
                 html`<p class="muted small">
-                    ${ids.length} sessions. Tags you add go on all of them; tags you take off come
-                    off all of them.
+                    Changes apply to all ${ids.length} selected sessions.
                 </p>`
             }
             <div class="tags-chips" aria-label="Tags">

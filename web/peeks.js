@@ -943,8 +943,8 @@ function PeekColumn({ tiles, leaving = false }) {
                 props.length === 0 &&
                 html`<div class="peeks-empty">
                     <${Icon} name="tiles" size=${28} />
-                    <p>Other sessions show here while they work, wait for you, or finish.</p>
-                    <p class="muted small">Pinned sessions stay here. Alt+P hides this.</p>
+                    <p>Active, waiting, or pinned sessions appear here.</p>
+                    <p class="muted small">Alt+P to hide</p>
                 </div>`
             }
         </div>

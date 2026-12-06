@@ -105,9 +105,7 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                             }
                         }}
                     ></textarea>
-                    <div class="muted small">
-                        Applies to future posts. Leave empty for the default instructions.
-                    </div>
+                    <div class="muted small">Leave empty for default instructions.</div>
                     <div class="hook-actions">
                         <button
                             class="button small ghost"
@@ -126,7 +124,13 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
         ${
             fresh &&
             html`<div class="mono small hook-address">${addressOf(base, hook)}</div>
-                ${hook.signed && html`<div class="mono small hook-address">Secret: ${hook.secret}</div>`}`
+                ${
+                    hook.signed &&
+                    html`<div class="mono small hook-address">Secret: ${hook.secret}</div>
+                        <div class="muted small">
+                            GitHub: Settings → Webhooks → Add webhook (application/json).
+                        </div>`
+                }`
         }
         <div class="hook-actions">
             <span class="muted small grow hook-status">${status}</span>
@@ -315,9 +319,6 @@ export function HooksSheet() {
     };
 
     return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet} wide=${true}>
-        <p class="muted small">
-            Other services (GitHub, a deploy, a monitor) post to a webhook's address, and each post becomes a message to Pi in a session, or to PiP: your instructions, then what came.
-        </p>
         ${
             steer &&
             targets.length > 0 &&
@@ -362,7 +363,7 @@ export function HooksSheet() {
                         </button>
                     </div>
                     <div class="muted small">
-                        ${github ? "Signed: GitHub gets the address and, separately, a secret; the address alone lets nothing in." : "The secret is in the address: anyone who has it can message Pi as you."}
+                        ${github ? "Signed with a separate secret." : "Secret is in the URL; anyone with it can message Pi as you."}
                     </div>
                 </div>
                 ${
@@ -373,10 +374,10 @@ export function HooksSheet() {
                             checked=${anyone}
                             onChange=${(event) => setAnyone(event.currentTarget.checked)}
                         />
-                        From anyone: issues, PRs, and comments by people outside the repository too
+                        Allow posts from anyone outside the repository
                     </label>
                     <div class="muted small">
-                        ${anyone ? "Strangers' words reach Pi too, fenced as data." : "Off: posts about issues, PRs, and comments by people who cannot write to the repository are dropped (a 202 says so), and their words in other posts are left out. GitHub is asked who can write: gh must be able to push there."}
+                        ${anyone ? "Issues, PRs, and comments from strangers on GitHub can reach Pi." : "Off: only repository writers can trigger this (requires gh push access)."}
                     </div>`
                 }
                 ${
@@ -393,9 +394,6 @@ export function HooksSheet() {
                                     ${label}
                                 </button>`,
                             )}
-                        </div>
-                        <div class="muted small">
-                            ${target === "pip" ? "PiP decides what to do: start a session, message one, or tell you." : `Pi in “${here?.title}” gets each post.`}
                         </div>
                     </div>`
                 }
@@ -446,12 +444,13 @@ export function HooksSheet() {
         )}
         ${
             list &&
-            html`<p class="muted small">
-                Ask PiP to watch a repository, such as “watch acme/api: when CI fails on main, fix it”. It needs no address.
-            </p>
-            <p class="muted small">
-                ${list.base ? "" : `Services post to ${location.origin}, so they must be able to reach it: a tunnel's address works for GitHub. `}For GitHub: the repository's Settings → Webhooks → Add webhook; paste the address as the Payload URL and the secret as the Secret, choose application/json, and pick the events.
-            </p>`
+            html`<p class="muted small">To watch a repository without a webhook URL, ask PiP.</p>
+                ${
+                    !list.base &&
+                    html`<p class="muted small">
+                        Webhook URLs use ${location.origin} and must be reachable externally.
+                    </p>`
+                }`
         }
     <//>`;
 }

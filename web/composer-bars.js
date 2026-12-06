@@ -33,13 +33,9 @@ export function ParentSessionButton() {
 
 /** How a message can go while Pi works: the value the server takes, its label, and what it does. */
 export const SEND_MODES = [
-    ["steer", "Steer", "Pi reads it now, between steps"],
-    ["followUp", "Queue", "Pi reads it when this run ends"],
-    [
-        "interrupt",
-        "Interrupt",
-        "Stops the run right now (also its tool call), then sends it. The queued messages stay queued",
-    ],
+    ["steer", "Steer", "Send between steps"],
+    ["followUp", "Queue", "Send after this run"],
+    ["interrupt", "Interrupt", "Stop run now and send; queued messages stay"],
 ];
 
 /** What a send mode does, for a queued message's buttons. */
@@ -286,7 +282,7 @@ export function HeldBar({ blocked, onEdit }) {
 
     return html`<div class="held-bar" data-part="held">
         <span class="grow">
-            <strong>${held.length === 1 ? "1 message held." : `${held.length} messages held.`}</strong> Stop kept ${held.length === 1 ? "it" : "them"} from Pi until sent.
+            <strong>${held.length === 1 ? "1 message held." : `${held.length} messages held.`}</strong> Held by Stop until sent.
         </span>
         <button class="link small" aria-expanded=${open} onClick=${() => setOpen(!open)}>
             ${open ? "Hide" : "Show"}
@@ -366,7 +362,7 @@ export function PlanBar({ blocked }) {
 
     return html`<div class="plan-bar">
         <span class="grow">
-            <strong>Plan mode.</strong> ${subagent ? "This subagent follows its session: it reads, and changes nothing." : "Pi reads and proposes; nothing changes until you approve."}
+            <strong>Plan mode.</strong> ${subagent ? "Read-only — follows parent session." : "Read-only until you approve a plan."}
         </span>
         ${
             !blocked &&
@@ -455,7 +451,7 @@ export function WatchBar() {
         title=${[
             watch.title,
             watch.unchecked &&
-                "Only the repository owner's comments count: gh cannot push there, so GitHub does not say who else can write.",
+                "Only the repository owner's comments count (write access cannot be verified).",
             watch.note,
         ]
             .filter(Boolean)

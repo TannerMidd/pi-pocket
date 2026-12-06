@@ -234,7 +234,7 @@ function Source({ lesson }) {
 /** Where a lesson applies, said where it waits: everywhere's reach every session and PiP. */
 const reach = (lesson) =>
     lesson.scope === "everywhere"
-        ? "everywhere: every session, and PiP"
+        ? "all sessions & PiP"
         : lesson.scope === "session"
           ? (lesson.projectName ?? "this session only")
           : (lesson.projectName ?? "this project");
@@ -325,7 +325,7 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
         ${
             (lesson.pending || lesson.proposal) &&
             !data.owner &&
-            html`<div class="muted small">Waits for the owner's approval; until then Pi goes on as before.</div>`
+            html`<div class="muted small">Waiting for owner approval.</div>`
         }
         <div class="lesson-foot">
             <${Source} lesson=${lesson} />
@@ -489,11 +489,14 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     const sessionEmpty = project
         ? "Nothing yet. These last for the rest of this session."
         : "Nothing yet.";
-    const own = !scopes.some(([which]) => which === "session")
-        ? ""
-        : project
-          ? "This session's own go to it and its subagents alone, and to its forks."
-          : "PiP's own go to PiP alone, no session.";
+    const scopeNote =
+        chosen === "project"
+            ? "Applies to every session in this project, including worktrees."
+            : chosen === "session"
+              ? project
+                  ? "Applies to this session, its subagents, and its forks."
+                  : "Applies to PiP only."
+              : "Applies to all sessions and PiP.";
     const goesTo =
         chosen === "project"
             ? `For ${project.name}`
@@ -528,9 +531,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
             className="pending-memories"
         >
             <p class="muted small">
-                Memories waiting for your approval, across every project, everywhere, and each
-                session's own.
-                Approve only what you want Pi to keep; until then Pi goes on as before.
+                Pending memories across all projects and sessions. Unapproved memories are not used.
             </p>
             <${Group}
                 title=${`To approve · ${waiting.length}`}
@@ -544,9 +545,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
-        <p class="muted small">
-            Short lessons Pi keeps across sessions: how to build and test, gotchas, conventions, preferences. ${project ? html`Those for <b>${project.name}</b> go to every session in it, worktrees too; the rest go everywhere.` : "PiP keeps lessons for everywhere."} ${own} Pi proposes one only when asked, or when sure it will help in many later sessions, and the owner approves; yours count at once.
-        </p>
+        <p class="muted small">${scopeNote}</p>
         ${
             scopes.length > 1 &&
             html`<${ScopeSwitch}
@@ -704,7 +703,7 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
     }
 
     if (!lesson.pending && !lesson.proposal) {
-        return html`<div class="lesson-call muted small">In memory: Pi goes by it.</div>`;
+        return html`<div class="lesson-call muted small">In memory.</div>`;
     }
 
     const what = lesson.pending

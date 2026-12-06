@@ -499,7 +499,6 @@ export default function setup(pocket) {
         const effectiveAgent =
             agentChoice === "" ? "" : agentChoice === CUSTOM ? customAgent.trim() : agentChoice;
         const baked = hasBakedEffort(effectiveModel, models);
-        const orchestrator = isOrchestrator(effectiveModel, models);
         const parsedLimit = timeLimit.trim() === "" ? 30 : Number(timeLimit);
 
         const values = settings.values ?? {};
@@ -618,25 +617,12 @@ export default function setup(pocket) {
         };
 
         const showAgentRow = agents.length > 0 || savedAgent !== "" || agentChoice !== "";
-        const cliSummary = [
-            effectiveModel !== "" ? `--model ${effectiveModel}` : null,
-            !baked && effort !== "default" ? `--effort ${effort}` : null,
-            effectiveAgent !== "" ? `--agent ${effectiveAgent}` : null,
-        ]
-            .filter(Boolean)
-            .join(" ");
 
         return html`<div class="agy-sheet">
-            <p class="small">
-                Configure how Pi delegates tasks to your local <span class="mono">agy</span> CLI
-                using your own Antigravity sign-in.
-            </p>
+            <p class="small">Uses your local <span class="mono">agy</span> CLI sign-in.</p>
             <div class="setting wrap">
                 <div class="grow">
                     <label class="small" for="agy-family-select">Model</label>
-                    <div class="muted small">
-                        Discovered directly from <span class="mono">agy models</span>.
-                    </div>
                 </div>
                 <div class="agy-row">
                     <select
@@ -668,13 +654,6 @@ export default function setup(pocket) {
                         <label class="small" for="agy-variant-select">
                             ${activeGroup.orchestrator ? "Planner variant" : "Thinking level"}
                         </label>
-                        <div class="muted small">
-                            ${
-                                activeGroup.orchestrator
-                                    ? "Selects the Orchestrator planner preset directly."
-                                    : "Selects the exact thinking-level model slug without conflicting --effort flags."
-                            }
-                        </div>
                     </div>
                     <select
                         id="agy-variant-select"
@@ -699,9 +678,6 @@ export default function setup(pocket) {
                 html`<div class="setting wrap">
                     <div class="grow">
                         <label class="small" for="agy-model-custom">Custom model slug</label>
-                        <div class="muted small">
-                            Passed verbatim to <span class="mono">--model</span>.
-                        </div>
                     </div>
                     <div class="agy-row">
                         <input
@@ -724,10 +700,6 @@ export default function setup(pocket) {
                 html`<div class="setting wrap">
                     <div class="grow">
                         <label class="small" for="agy-effort-select">Reasoning effort</label>
-                        <div class="muted small">
-                            Passed to <span class="mono">--effort</span> when not using a
-                            level-suffixed slug.
-                        </div>
                     </div>
                     <select
                         id="agy-effort-select"
@@ -745,14 +717,6 @@ export default function setup(pocket) {
                 </div>`
             }
             ${
-                cliSummary !== "" &&
-                html`<div class="muted small">
-                    CLI flags: <span class="mono">${cliSummary}</span>${
-                        orchestrator ? " (Orchestrator manages effort internally)" : ""
-                    }
-                </div>`
-            }
-            ${
                 catalog?.error &&
                 html`<div class="error-box small">
                     Could not load models from agy: ${catalog.error}
@@ -763,10 +727,6 @@ export default function setup(pocket) {
                 html`<div class="setting wrap">
                     <div class="grow">
                         <label class="small" for="agy-agent-select">Custom agent</label>
-                        <div class="muted small">
-                            Optional <span class="mono">--agent</span> from
-                            <span class="mono">agy agents</span>.
-                        </div>
                     </div>
                     <div class="agy-row">
                         <select
@@ -815,10 +775,6 @@ export default function setup(pocket) {
                 <div class="setting wrap">
                     <div class="grow">
                         <label class="small" for="agy-mode-select">Permission mode</label>
-                        <div class="muted small">
-                            Controls what <span class="mono">agy</span> may do without interactive
-                            prompts.
-                        </div>
                     </div>
                     <select
                         id="agy-mode-select"
@@ -837,9 +793,7 @@ export default function setup(pocket) {
                 <div class="setting">
                     <div class="grow">
                         <div class="small">Antigravity's sandbox</div>
-                        <div class="muted small">
-                            Pass <span class="mono">--sandbox</span> for terminal containment.
-                        </div>
+                        <div class="muted small">Restricts terminal access inside runs.</div>
                     </div>
                     <${pocket.Switch}
                         on=${sandbox}
@@ -854,9 +808,6 @@ export default function setup(pocket) {
                 <div class="setting">
                     <div class="grow">
                         <div class="small">Ask before each run</div>
-                        <div class="muted small">
-                            Show an owner-only approval card before starting each run.
-                        </div>
                     </div>
                     <${pocket.Switch}
                         on=${approve}
@@ -871,10 +822,7 @@ export default function setup(pocket) {
                 <div class="setting wrap">
                     <div class="grow">
                         <label class="small" for="agy-limit-input">Time limit (minutes)</label>
-                        <div class="muted small">
-                            Sets <span class="mono">--print-timeout</span> and matches background
-                            quiet timeout (0 = no limit).
-                        </div>
+                        <div class="muted small">0 for no limit.</div>
                     </div>
                     <input
                         id="agy-limit-input"
@@ -986,8 +934,7 @@ export default function setup(pocket) {
                 </div>`
             }
             <p class="muted small">
-                Binary path can be overridden in Menu → Extensions → Antigravity. Antigravity runs
-                unmodified under your own sign-in and is never exposed as a raw model for Pi.
+                ${"Uses your Antigravity sign-in and is never exposed as a raw model. Set a custom binary in Extensions → Antigravity."}
             </p>
         </div>`;
     }
@@ -1024,7 +971,7 @@ export default function setup(pocket) {
         pocket.launcher({
             id: "antigravity",
             label: "Antigravity model & runs",
-            detail: "Choose model, thinking level, guardrails, and inspect active runs",
+            detail: "Model, guardrails, and runs",
             icon: "pulse",
             keywords: ["antigravity", "agy", "model", "effort", "thinking", "runs"],
             sheet: "models",

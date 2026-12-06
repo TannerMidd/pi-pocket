@@ -42,10 +42,10 @@ export function WorktreeSheet() {
 
     return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
         <p>
-            This session works on the branch <span class="mono">${worktree.branch}</span>, in a checkout of its own: its changes stay apart from <span class="mono">${shortPath(worktree.source, server?.home)}</span>.
+            Branch <span class="mono">${worktree.branch}</span> in an isolated checkout of <span class="mono">${shortPath(worktree.source, server?.home)}</span>.
         </p>
         <p class="muted small">
-            Ask Pi to commit, merge, or open a pull request when it is done. Removing the worktree deletes its folder; the branch and its commits stay, and Pi works in the original folder again.
+            Removing the worktree deletes its folder and returns to the original folder; the branch and commits stay.
         </p>
         ${
             dirty

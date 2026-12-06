@@ -183,7 +183,7 @@ function SessionSpend({ data, owner, save }) {
         html`<div class="group spend-teams">
             <div class="group-title">Teams</div>
             <p class="muted small">
-                Team totals cover the sessions you can see, including their subagents. The lead's limit applies to the whole team.
+                Includes visible subagents. The lead's limit applies to the whole team.
             </p>
             ${teams.map(
                 (team) => html`<${TeamSpend}
@@ -259,7 +259,7 @@ export function SpendSheet() {
             </p>`
         }
         <p class="muted small">
-            Spend goes to whoever asked for the work. Past a limit, Pi takes no new messages there, a run that crosses it stops, and subagents' reports wait until it is raised.
+            Billed to whoever requested the work. Past a limit, active runs stop, new messages are refused, and reports wait until the limit is raised.
         </p>
         ${
             data &&

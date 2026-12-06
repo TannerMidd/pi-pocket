@@ -298,8 +298,7 @@ export function createSystemView(env, canvas, sections, widgets) {
                 </form>
                 ${slug !== "" && taken && html`<p class="dsy-problem">There is a mode by that name.</p>`}
                 <p class="muted small dsy-note">
-                    A new mode starts with the default's values. Change the tokens that differ, and
-                    Save.
+                    New modes inherit default values until overridden.
                 </p>
             </div>
         <//>`;
@@ -725,18 +724,14 @@ export function createSystemView(env, canvas, sections, widgets) {
             <span class="dsy-blank-mark"><${Ico} name="palette" size=${30} /></span>
             <h3>No design system yet</h3>
             <p class="muted">
-                A design system is the colors, type, spacing, and components of a product, kept in
-                the project. Pi reads it before it designs, and checks each design against it. Here
-                you see it, change it, and publish it.
+                ${"Stores project colors, type, spacing, and components so Pi can design and check against them."}
             </p>
             ${
                 legacy !== null &&
                 html`<p class="dsy-legacy">
                     <${Ico} name="book" size=${15} />
                     <span>
-                        This project has a Markdown design system
-                        (<code>.pi/design-system.md</code>${`, ${legacy < 1024 ? `${legacy} bytes` : `${(legacy / 1024).toFixed(1)} KB`}). `}Pi
-                        still reads it for its designs. Turn it into tokens to see and edit it here.
+                        ${"Found "}<code>.pi/design-system.md</code>${` (${legacy < 1024 ? `${legacy} bytes` : `${(legacy / 1024).toFixed(1)} KB`}). Convert it to tokens to edit here.`}
                     </span>
                 </p>`
             }
@@ -785,9 +780,7 @@ export function createSystemView(env, canvas, sections, widgets) {
                 <div class="dsy-preview-empty">
                     <${Ico} name="design" size=${28} />
                     <p class="muted">
-                        Open a design to see the system's changes on it as you make them. Designs
-                        that link
-                        <code>ds/tokens.css</code> follow the system.
+                        ${"Open a design linking "}<code>ds/tokens.css</code>${" to preview token changes live."}
                     </p>
                 </div>
             </div>`;
@@ -846,8 +839,7 @@ export function createSystemView(env, canvas, sections, widgets) {
             ${
                 edits > 0 &&
                 html`<div class="dsy-preview-note">
-                    <i></i> Showing ${edits} unsaved change${edits === 1 ? "" : "s"}. Designs that
-                    use the system's variables follow it.
+                    <i></i> Showing ${edits} unsaved change${edits === 1 ? "" : "s"}.
                 </div>`
             }
             <div class="dsy-preview-canvas" ref=${box}>
@@ -983,7 +975,7 @@ export function createSystemView(env, canvas, sections, widgets) {
                     narrow=${narrow}
                 />
                 ${current === "colors" && html`<${Notes} notes=${data.notes} has=${(name) => model.has(name)} />`}
-                ${!canEdit && html`<p class="dsy-readonly muted small"><${Ico} name="eye" size=${13} /> You can look at the system here. Only people who can steer the session change it.</p>`}
+                ${!canEdit && html`<p class="dsy-readonly muted small"><${Ico} name="eye" size=${13} /> Read-only. Only people who can steer can edit.</p>`}
                 <${Section} ctx=${ctx} />`;
         }
 

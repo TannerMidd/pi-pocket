@@ -113,7 +113,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "classifyModel",
             label: "Classify model",
             description:
-                "Optional classifier model (provider/modelId, including local/pulse-nano). Empty: the one in Providers. With neither, nothing is screened. Unmarked messages send sender, channel, file names, and up to 6,000 characters.",
+                "provider/modelId (empty uses Providers classifier). Sends sender, channel, file names, and up to 6,000 chars of unmarked messages.",
             type: "text",
             default: "",
         },
@@ -121,7 +121,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "confidenceThreshold",
             label: "Drop only above confidence",
             description:
-                "How sure the classifier must be, from 0 to 1, before a message is dropped as spam or injection, or a reply is held as holding a secret. Below it, the message is delivered named as what it might be. Default 0.8.",
+                "0–1 threshold to drop spam/injection or hold replies with secrets (default 0.8); below this, messages are delivered with a warning.",
             type: "number",
             default: DEFAULT_CONFIDENCE,
             min: 0,
@@ -131,7 +131,7 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
             name: "screenOutbound",
             label: "Screen replies before they leave",
             description:
-                "Classify each reply and hold one with a secret. Best effort, not a boundary: files by name only, encoded text passes, a failing classifier lets it go. Replies to owners are skipped. Up to 6,000 chars go to the classifier (or stay local with Pulse Nano).",
+                "Holds replies that look like secrets (skips owners). Best-effort only: files by name, fails open. Sends up to 6,000 chars to the classifier.",
             type: "boolean",
             default: true,
         },

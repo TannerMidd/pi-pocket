@@ -1185,7 +1185,7 @@ function Row({
                 ${run?.card && html`<span class="rb-badge warn"><i></i>Card waits</span>`}
                 ${
                     team > 0 &&
-                    html`<span class="rb-badge" title="Linked sessions it started, shown under it">
+                    html`<span class="rb-badge" title="Linked sessions started by this session">
                         <${Icon} name="fork" size=${10} />leads ${team}
                     </span>`
                 }
@@ -1240,9 +1240,7 @@ function Row({
                                   title=${
                                       task.stalled
                                           ? `No progress since ${new Date(task.stalled).toLocaleTimeString()}`
-                                          : task.status === "queued"
-                                            ? "A heavy job: it waits for its turn on this machine"
-                                            : undefined
+                                          : undefined
                                   }
                               >
                                   ${task.stalled ? "stalled" : task.status}
@@ -1268,8 +1266,8 @@ function Row({
                               html`<div class="rb-task-note" key=${`${task.id}-note`}>
                                   ${
                                       task.waitsFor?.title
-                                          ? `Starts when the heavy job in “${task.waitsFor.title}” ends.`
-                                          : "Starts when a heavy job of this machine ends."
+                                          ? `Waiting on “${task.waitsFor.title}”.`
+                                          : "Waiting on another heavy job."
                                   }
                               </div>`
                           }`;
@@ -1347,13 +1345,13 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         ${
             schedule.paused !== undefined &&
             html`<div class="rb-held rb-paused">
-                ${`Paused at ${clock(schedule.paused, schedule.zone, now, { day: "always" })}. It sends nothing until someone resumes it.`}
+                ${`Paused at ${clock(schedule.paused, schedule.zone, now, { day: "always" })}.`}
             </div>`
         }
         ${
             schedule.held &&
             html`<div class="rb-held">
-                Held: ${schedule.held}. At its time it is cancelled, unless that changes first.
+                Held: ${schedule.held}. Cancels at run time unless resolved.
             </div>`
         }
         <div class="rb-detail-body">

@@ -46,17 +46,13 @@ const ModelIcon = ({ name, size = 20 }) =>
         : html`<${Icon} name=${name} size=${size} stroke=${1.7} />`;
 
 // Long text lives in strings: htm drops the space at a line break inside a template.
-const ABOUT =
-    "Hush hears you; Pippen voice answers. Both run here, and no audio leaves this machine.";
+const ABOUT = "Hush (dictation) and Pippen voice run locally — no audio leaves this machine.";
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
 const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
-const NEEDS_VOICE = "Needs Pippen voice. Your setting.";
-const NOT_HERE_SAFE =
-    "Dictation is set up on the server, but this tab is in safe mode, with extensions' browser parts off: open Pi Pocket without ?noext=1 to talk here.";
-const NOT_HERE_YET =
-    "Dictation is set up on the server, but this tab has not loaded Hush yet: reload the page to talk here.";
-const NOT_HERE_INSECURE =
-    "Dictation is set up on the server, but browsers give the microphone only to secure pages: open Pi Pocket over HTTPS, or on this machine, to talk here.";
+const NEEDS_VOICE = "Requires Pippen voice · this browser";
+const NOT_HERE_SAFE = "Safe mode disables dictation in this tab. Reopen without ?noext=1.";
+const NOT_HERE_YET = "Hush isn't loaded in this tab yet. Reload the page.";
+const NOT_HERE_INSECURE = "Microphone access requires HTTPS or localhost.";
 const HIDDEN_WORDS =
     "Hush is for the owner and the people who can send messages here; you can view only.";
 const PULSE_DOES =
@@ -66,9 +62,7 @@ const PI_OFF =
 
 /** Pulse Nano set up but not in use: which classifier the features use now, if any. */
 const chooseWords = (chosen) =>
-    chosen
-        ? `The features use ${chosen} now: Use as classifier puts Pulse Nano in its place.`
-        : "Set up, but no classifier is chosen: Use as classifier turns it on.";
+    chosen ? `Currently using ${chosen}.` : "No classifier selected yet.";
 const CAN_CLOSE = "You can close this sheet; setup goes on.";
 const NO_PIP = "Assistant mode also needs PiP, which is off here: turn it on in Menu → Extensions.";
 const NOT_YOURS =
@@ -379,10 +373,12 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             ? "Starts when Hush is set up."
             : kind === "off"
               ? owner
-                  ? `Off. Set up turns it on and downloads its model (about ${sizeMb} MB).`
-                  : "Off on this server."
+                  ? `Downloads ~${sizeMb} MB and enables the extension.`
+                  : null
               : kind === "update"
-                ? `Update to v${status.latestVersion} available.`
+                ? owner
+                    ? null
+                    : `Update to v${status.latestVersion} available.`
                 : kind === "missing" || kind === "unavailable"
                   ? status?.state === "hidden"
                       ? "Only people who can send messages use it."
@@ -512,7 +508,7 @@ function PulseCard({ owner, confirm, setConfirm }) {
             id="pulse"
             name=${name}
             icon="pulse"
-            does="The owner manages the local classifier. Ask the owner about it."
+            does="Managed by the owner."
             kind="locked"
         />`;
     }
@@ -542,13 +538,11 @@ function PulseCard({ owner, confirm, setConfirm }) {
         ]}
         progress=${kind === "installing" && { line: status.detail }}
         note=${
-            kind === "update"
-                ? `Update to v${status.latestVersion} available.`
-                : kind === "missing" || kind === "unavailable"
-                  ? status.detail
-                  : ready && !used
-                    ? chooseWords(chosen)
-                    : null
+            kind === "missing" || kind === "unavailable"
+                ? status.detail
+                : ready && !used
+                  ? chooseWords(chosen)
+                  : null
         }
         noteWarn=${kind === "update"}
         error=${errors.pulse ?? (kind === "failed" ? failureText(status.detail) : null)}
@@ -874,7 +868,7 @@ function SpokenReplies() {
         <div class="grow">
             <div class="models-hero-row-title">Spoken replies</div>
             <div class="small muted">
-                ${has ? "PiP reads its answers aloud. Your setting." : NEEDS_VOICE}
+                ${has ? "PiP reads answers aloud · this browser" : NEEDS_VOICE}
             </div>
         </div>
         <${Switch}
@@ -928,14 +922,14 @@ function readyWords({ hush, voiceReady, owner, pip }) {
     }
 
     if (hush.updateAvailable && owner) {
-        return `Hush v${hush.latestVersion} is out. Update it in its card below; the assistant keeps working.`;
+        return `Hush v${hush.latestVersion} available in its card below.`;
     }
 
     if (voiceReady) {
-        return "Dictation and spoken replies run on this server.";
+        return "Dictation and spoken replies run locally.";
     }
 
-    return owner ? "Dictation runs on this server. Spoken replies are not set up." : ASK_VOICE;
+    return owner ? "Dictation runs locally. Spoken replies not set up." : ASK_VOICE;
 }
 
 /** Why the model the server has does not talk in this tab: a page that is not secure, safe mode, or a module not loaded. */
@@ -1093,7 +1087,7 @@ function AssistantHero({ owner, focus }) {
             ${!pip && html`<p class="small warn">${NO_PIP}</p>`}`;
     } else {
         title = "Dictation is not set up";
-        body = html`<p>Hush is the local dictation. ${ASK_DICTATION}</p>`;
+        body = html`<p>${ASK_DICTATION}</p>`;
     }
 
     return html`<section

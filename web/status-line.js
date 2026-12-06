@@ -487,7 +487,7 @@ function UsageItem() {
 defineItem("status", {
     id: "core:usage",
     label: "Provider usage",
-    note: "For the owner. The model sheet still shows it when hidden",
+    note: "Owner only; still shown in Model",
     order: 450,
     render: () => {
         const now = serverNow();
@@ -548,7 +548,7 @@ function backgroundNow() {
 }
 
 const backgroundTitle = (count) =>
-    `${count} ${count === 1 ? "command runs" : "commands run"} in the background: open Background to watch or stop ${count === 1 ? "it" : "them"}`;
+    `${count} ${count === 1 ? "command" : "commands"} running in background`;
 
 defineItem("status", {
     id: "core:background",
@@ -590,8 +590,8 @@ function schedulesTitle(schedules) {
     const pausedText = paused > 0 ? `${paused} paused` : "";
 
     return active.length === 0
-        ? `${pausedText}. Open the schedules`
-        : `${active.length} scheduled: the next goes out at ${formatWhen(active[0].next)}${paused > 0 ? `, ${pausedText}` : ""}. Open the schedules`;
+        ? pausedText
+        : `${active.length} scheduled · next ${formatWhen(active[0].next)}${paused > 0 ? ` · ${pausedText}` : ""}`;
 }
 
 /**
