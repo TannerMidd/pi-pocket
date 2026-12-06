@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to permanently erase them and reclaim database space. This cannot be undone."
-        : "Their files and artifact versions are deleted right away; their durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to permanently erase them and reclaim database space. This cannot be undone.";
+        ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by a live fork stay until that fork is removed too). This cannot be undone."
+        : "Their files and artifact versions are deleted right away; their durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by live forks stay until those forks are removed too). This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -137,7 +137,7 @@ export default function setup(pocket) {
         pocket.notify(
             job.failedCount === 0 ? "info" : "warning",
             job.failedCount === 0
-                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and deleted ${bytes(totalBytes)} of files` : ""}. Schedule a purge on restart to permanently erase transcript rows from pocket.sqlite.`
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and deleted ${bytes(totalBytes)} of files` : ""}. Schedule a purge on restart to erase eligible transcript rows from pocket.sqlite (rows needed by live forks stay until those forks are removed).`
                 : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
         );
     }
