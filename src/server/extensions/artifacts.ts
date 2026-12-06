@@ -721,14 +721,23 @@ export default function createArtifacts(_host: PocketHost) {
         name: "pocket-artifacts",
         tools: [artifact],
         sections: [
-            section("artifacts", (input) =>
-                guide(
-                    (
-                        input.agent.tools.find((tool) => tool.name === "artifact")?.parameters as
-                            { properties?: Record<string, unknown> } | undefined
-                    )?.properties?.inline !== undefined,
-                ),
-            ),
+            section("artifacts", ({ agent }) => {
+                const offered =
+                    agent.tools.find((each) => each.name === "artifact") ??
+                    agent.callable.find(
+                        (each) =>
+                            each.name === "artifact" && each.callers?.includes("model") === false,
+                    );
+
+                if (offered === undefined) {
+                    return undefined;
+                }
+
+                return guide(
+                    (offered.parameters as { properties?: Record<string, unknown> } | undefined)
+                        ?.properties?.inline !== undefined,
+                );
+            }),
         ],
         hooks: [
             hook(GenerationTask, {

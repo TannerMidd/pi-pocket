@@ -156,6 +156,14 @@ test("a subagent's report is a card; the outcome line is its footer", () => {
     assert.equal(card.subagent, "scout");
     assert.equal(card.body?.text, "Found it in web/ui.js.");
     assert.deepEqual(card.outcome, { key: "completed", label: "Completed" });
+
+    const fenced = only(
+        `[subagent scout answered, no reply needed] <subagent-report>\nFound it in web/ui.js.\n</subagent-report>${LABEL("Completed")}`,
+    );
+
+    assert.equal(fenced.kind, "subagent");
+    assert.equal(fenced.body?.text, "Found it in web/ui.js.");
+    assert.deepEqual(fenced.outcome, { key: "completed", label: "Completed" });
 });
 
 test("a report without a label has none", () => {

@@ -29,7 +29,7 @@ export interface LoopWatchState {
     warned?: true;
 }
 
-/** Shared `host.classify` question schema for both soft-stall verdicts and active loop detection. */
+/** Shared `host.classify` question schema for soft-stall verdicts (when the idle stall rule fired). */
 export const STALL_VERDICT_QUESTIONS: ClassifyRequest["questions"] = {
     verdict: {
         type: "choice",
@@ -41,6 +41,22 @@ export const STALL_VERDICT_QUESTIONS: ClassifyRequest["questions"] = {
             looping:
                 "It repeats the same work: turns or calls that cycle back to the same state, with nothing new. Likely looping.",
             stuck: "It waits on one call or its model with no change, and nothing suggests the work will move again. Likely stuck.",
+        },
+    },
+};
+
+/** Question schema for periodic active-loop checks while a helper session is actively executing tool calls. */
+export const ACTIVE_LOOP_QUESTIONS: ClassifyRequest["questions"] = {
+    verdict: {
+        type: "choice",
+        instructions:
+            "A helper session of a team is still active and has run several recent tool calls; this is a periodic active-loop check (the idle stall rule has not fired). Judge from its recent activity in state whether it is making genuine progress, looping on repeated work, or stuck.",
+        criteria: {
+            progressing:
+                "Its recent calls advance the task: inspecting different files, applying new changes, or running distinct checks.",
+            looping:
+                "It repeats the same work: turns or calls that cycle back to the same state or retry the same failing action with nothing new. Likely looping.",
+            stuck: "It is blocked on a call or repeated error with no clear path forward. Likely stuck.",
         },
     },
 };

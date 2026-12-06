@@ -184,6 +184,23 @@ export interface LinkedSessionsApi {
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0
      */
     role?(source: ConversationId): "lead" | "worker" | "isolated";
+    /**
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
+     * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
+     */
+    read?(
+        source: ConversationId,
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }>;
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /**
@@ -799,7 +816,7 @@ export interface PocketHost {
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
-    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "task">;
+    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "relevant" | "task">;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,

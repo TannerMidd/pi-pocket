@@ -13,6 +13,7 @@ import {
     type AgentState,
     AssistantEntry,
     type ConversationId,
+    type EntryId,
     InboxDoc,
     LiveDoc,
     type LiveRun,
@@ -106,8 +107,12 @@ const MAX_TITLE = 120;
 /** The longest step a session says it is at, and the most minutes left it may give. */
 const MAX_STEP = 80;
 const MAX_ETA_MINUTES = 24 * 60;
-/** How much of a linked session's final answer its report carries: the rest is in the session. */
+/** How much of a linked session's final answer its report carries: head + tail, with the rest readable via `team read`. */
 const MAX_REPORT = 6_000;
+const REPORT_HEAD = 3_000;
+const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
+/** Maximum characters returned by one read-only `linkedSessions.read` page. */
+const MAX_READ_SLICE = 12_000;
 const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
 
 function tooLong(message: string): void {
@@ -995,12 +1000,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("")
             .trim();
+        const reportRef = end.answer === undefined ? undefined : `r-${String(end.answer)}`;
+        const readHint =
+            reportRef === undefined
+                ? `call team read with from=${String(REPORT_HEAD)}`
+                : `call team read with report="${reportRef}" from=${String(REPORT_HEAD)}`;
         const body =
             end.outcome === "done"
                 ? text === ""
                     ? "(no final answer: open the session for what it did)"
                     : text.length > MAX_REPORT
-                      ? `${text.slice(0, MAX_REPORT)}\n… (${String(text.length - MAX_REPORT)} more characters: open the session for the rest)`
+                      ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; ${readHint} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
                       : text
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
@@ -1640,6 +1650,199 @@ export class LinkedSessions implements LinkedSessionsApi {
                 waiting: each.waiting,
                 jobs: each.background,
             }));
+    }
+
+    /**
+     * Synchronously check that `source` is authorized to read `target`'s answer right now:
+     * the live requester still matches `expectedRequesterId` (avoiding fallback to a different
+     * user), can still steer `source` and see both non-PiP sessions in the same linked family,
+     * and every current viewer of `source` can see `target`.
+     */
+    #requireReadAccess(source: ConversationId, target: number, expectedRequesterId: string): User {
+        const app = this.#app;
+        const currentRequesterId = app.attribution.requesterOf(source);
+
+        if (currentRequesterId === undefined || currentRequesterId !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const user = this.#person(source, currentRequesterId);
+
+        if (user.id !== expectedRequesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const id = target as unknown as ConversationId;
+        const targetMeta = app.sessionMeta(id);
+
+        if (
+            targetMeta === undefined ||
+            targetMeta.pip !== undefined ||
+            !app.canSee(user, id) ||
+            !this.#inFamily(source, target, user)
+        ) {
+            throw new HttpError(
+                404,
+                "That session is not linked here, or not shared with the person Pi works for.",
+            );
+        }
+
+        const audience = app.config.users.filter((each) => app.canSee(each, source));
+
+        if (!audience.every((each) => app.canSee(each, id))) {
+            throw new HttpError(
+                403,
+                "Not everyone who sees this session can see that linked session's answer.",
+            );
+        }
+
+        return user;
+    }
+
+    /**
+     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
+     * When `report` is given (`r-<entryId>` from a clipped report notice), reads that exact answer entry
+     * scoped to the target conversation and marks `superseded: true` if a newer finished answer exists.
+     * Requires the requester to see both sessions and every viewer of `source` to see the target,
+     * both before reading and again after the final await before returning any answer text,
+     * so a private peer's text is never copied into a shared transcript.
+     */
+    async read(
+        source: ConversationId,
+        request: { to: string; report?: string; from?: number; limit?: number },
+    ): Promise<{
+        report?: string;
+        text: string;
+        total: number;
+        from: number;
+        end: number;
+        more: boolean;
+        superseded?: boolean;
+    }> {
+        const app = this.#app;
+        const requesterId = app.attribution.requesterOf(source);
+
+        if (requesterId === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const initialUser = this.#person(source, requesterId);
+
+        if (initialUser.id !== requesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const peers =
+            (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
+        const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
+
+        if (target === undefined || target === Number(source)) {
+            throw new HttpError(404, "No linked session has that address here.");
+        }
+
+        this.#requireReadAccess(source, target, requesterId);
+
+        let pinnedEntryId: number | undefined;
+
+        if (request.report !== undefined) {
+            const match = /^r-(\d+)$/.exec(request.report.trim());
+            const entryId = match === null ? Number.NaN : Number(match[1]);
+
+            if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+                throw new HttpError(400, "Invalid report reference.");
+            }
+
+            pinnedEntryId = entryId;
+        }
+
+        const id = target as unknown as ConversationId;
+        const conversation = await app.conversation(id);
+        const view = await conversation.context(context);
+        let pinnedPage: Awaited<ReturnType<typeof conversation.entries>> | undefined;
+
+        if (pinnedEntryId !== undefined) {
+            this.#requireReadAccess(source, target, requesterId);
+            pinnedPage = await conversation.entries(
+                {
+                    minEntryId: pinnedEntryId as unknown as EntryId,
+                    maxEntryId: pinnedEntryId as unknown as EntryId,
+                },
+                1,
+                undefined,
+                context,
+            );
+        }
+
+        // Re-check requester, family, and every current source viewer synchronously after the final
+        // await so no mid-flight permission or audience change can return target answer text.
+        this.#requireReadAccess(source, target, requesterId);
+
+        let latestAnswer: AssistantMessage | undefined;
+        let latestEntryId: number | undefined;
+
+        for (let i = view.entries.length - 1; i >= 0; i--) {
+            const candidate = view.contributions[i]?.findLast(
+                (message) => message.role === "assistant" && message.stopReason === "stop",
+            ) as AssistantMessage | undefined;
+
+            if (candidate !== undefined) {
+                latestAnswer = candidate;
+                latestEntryId = Number(view.entries[i]!.id);
+                break;
+            }
+        }
+
+        let selected: AssistantMessage | undefined = latestAnswer;
+        let reportRef: string | undefined =
+            latestEntryId === undefined ? undefined : `r-${String(latestEntryId)}`;
+        let superseded = false;
+
+        if (pinnedEntryId !== undefined) {
+            const entry = pinnedPage?.items[0];
+            const pinned =
+                entry !== undefined && Number(entry.conversationId) === Number(id)
+                    ? (entry.model?.findLast(
+                          (message) =>
+                              message.role === "assistant" && message.stopReason === "stop",
+                      ) as AssistantMessage | undefined)
+                    : undefined;
+
+            if (pinned === undefined) {
+                throw new HttpError(
+                    404,
+                    "No finished answer matches that report reference in that linked session.",
+                );
+            }
+
+            selected = pinned;
+            reportRef = `r-${String(pinnedEntryId)}`;
+            superseded = latestEntryId !== undefined && latestEntryId !== pinnedEntryId;
+        }
+
+        const full = (selected?.content ?? [])
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("")
+            .trim();
+        const total = full.length;
+        const start =
+            typeof request.from === "number" && Number.isFinite(request.from)
+                ? Math.max(0, Math.min(total, Math.floor(request.from)))
+                : 0;
+        const size =
+            typeof request.limit === "number" && Number.isFinite(request.limit)
+                ? Math.max(1, Math.min(MAX_READ_SLICE, Math.floor(request.limit)))
+                : MAX_READ_SLICE;
+        const end = Math.min(total, start + size);
+
+        return {
+            ...(reportRef === undefined ? {} : { report: reportRef }),
+            text: full.slice(start, end),
+            total,
+            from: start,
+            end,
+            more: end < total,
+            ...(superseded ? { superseded: true } : {}),
+        };
     }
 
     /** One call makes the session and sends its first message; its record makes a repeat do neither again. */

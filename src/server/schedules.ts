@@ -359,6 +359,7 @@ export class Schedules {
                     whenBusy: "followUp",
                     requestId,
                 });
+                doc.delivered = true;
             } else if (refusal.transient && item.every !== undefined) {
                 // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.
                 item.skipped = (item.skipped ?? 0) + 1;
@@ -1011,5 +1012,16 @@ export class Schedules {
         );
 
         return items.sort((a, b) => a.next - b.next);
+    }
+
+    /**
+     * Whether `[scheduled]` guidance is relevant to `conversationId`: O(1) scoped check of `ScheduleDoc`
+     * for active schedules or a prior scheduled delivery (preserving one-shot delivery across restarts
+     * without scanning conversation history on every prompt render).
+     */
+    async relevant(conversationId: ConversationId): Promise<boolean> {
+        const doc = await this.#app.harness.snapshot(ScheduleDoc, conversationId, context);
+
+        return doc !== undefined && (doc.delivered === true || Object.keys(doc.items).length > 0);
     }
 }
