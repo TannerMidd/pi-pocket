@@ -259,7 +259,7 @@ export function SpendSheet() {
             </p>`
         }
         <p class="muted small">
-            Billed to whoever requested the work. Past a limit, runs stop and new messages wait until raised.
+            Billed to whoever requested the work. Past a limit, active runs stop, new messages are refused, and reports wait until the limit is raised.
         </p>
         ${
             data &&

@@ -724,18 +724,14 @@ export function createSystemView(env, canvas, sections, widgets) {
             <span class="dsy-blank-mark"><${Ico} name="palette" size=${30} /></span>
             <h3>No design system yet</h3>
             <p class="muted">
-                Stores project colors, type, spacing, and components so Pi can design and check
-                against them.
+                ${"Stores project colors, type, spacing, and components so Pi can design and check against them."}
             </p>
             ${
                 legacy !== null &&
                 html`<p class="dsy-legacy">
                     <${Ico} name="book" size=${15} />
                     <span>
-                        Found
-                        <code>.pi/design-system.md</code
-                        >${` (${legacy < 1024 ? `${legacy} bytes` : `${(legacy / 1024).toFixed(1)} KB`}). `}Convert
-                        it to tokens to edit here.
+                        ${"Found "}<code>.pi/design-system.md</code>${` (${legacy < 1024 ? `${legacy} bytes` : `${(legacy / 1024).toFixed(1)} KB`}). Convert it to tokens to edit here.`}
                     </span>
                 </p>`
             }
@@ -784,8 +780,7 @@ export function createSystemView(env, canvas, sections, widgets) {
                 <div class="dsy-preview-empty">
                     <${Ico} name="design" size=${28} />
                     <p class="muted">
-                        Open a design linking <code>ds/tokens.css</code> to preview token changes
-                        live.
+                        ${"Open a design linking "}<code>ds/tokens.css</code>${" to preview token changes live."}
                     </p>
                 </div>
             </div>`;

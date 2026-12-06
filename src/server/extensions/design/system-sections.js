@@ -1012,8 +1012,7 @@ export function createSystemSections(env, widgets) {
                 ${
                     !ctx.query &&
                     html`<p class="muted">
-                        Reusable token-styled UI pieces (buttons, fields, cards) and their states
-                        for Pi to use in designs.
+                        ${"Reusable token-styled UI pieces (buttons, fields, cards) and their states for Pi to use in designs."}
                     </p>`
                 }
                 ${

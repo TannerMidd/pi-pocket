@@ -119,8 +119,8 @@ function HintContent({ visualState }) {
 
     if (visualState === "ready") {
         return html`<span class="assistant-desk"
-            >Hold <${ShortcutKeys} /> or the mic to talk</span
-        >`;
+                >Hold <${ShortcutKeys} /> or the mic to talk</span
+            ><span class="assistant-phone">Hold to talk</span>`;
     }
 
     if (visualState === "error") {

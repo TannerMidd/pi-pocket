@@ -489,8 +489,7 @@ export function createCheck(env, DockHead) {
                     entry === undefined &&
                     html`<div class="dsn-empty">
                         <p class="muted small">
-                            ${name ? `Check against ${name} for` : "Check for"} off-system tokens,
-                            contrast, tap targets, overflow, alt text, and headings.
+                            ${`${name ? `Check against ${name} for` : "Check for"} off-system tokens, contrast, tap targets, overflow, alt text, and headings.`}
                         </p>
                     </div>`
                 }

@@ -489,7 +489,14 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     const sessionEmpty = project
         ? "Nothing yet. These last for the rest of this session."
         : "Nothing yet.";
-    const hasSessionScope = scopes.some(([which]) => which === "session");
+    const scopeNote =
+        chosen === "project"
+            ? "Applies to every session in this project, including worktrees."
+            : chosen === "session"
+              ? project
+                  ? "Applies to this session, its subagents, and its forks."
+                  : "Applies to PiP only."
+              : "Applies to all sessions and PiP.";
     const goesTo =
         chosen === "project"
             ? `For ${project.name}`
@@ -538,13 +545,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
-        <p class="muted small">
-            ${
-                project
-                    ? `Project lessons include worktrees${hasSessionScope ? "; session lessons include subagents and forks" : ""}.`
-                    : "Applies to all sessions and PiP."
-            }
-        </p>
+        <p class="muted small">${scopeNote}</p>
         ${
             scopes.length > 1 &&
             html`<${ScopeSwitch}

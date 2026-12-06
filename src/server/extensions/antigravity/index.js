@@ -934,8 +934,7 @@ export default function setup(pocket) {
                 </div>`
             }
             <p class="muted small">
-                Uses your Antigravity sign-in and is never exposed as a raw model. Set a custom
-                binary in Extensions → Antigravity.
+                ${"Uses your Antigravity sign-in and is never exposed as a raw model. Set a custom binary in Extensions → Antigravity."}
             </p>
         </div>`;
     }

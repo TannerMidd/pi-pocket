@@ -107,8 +107,7 @@ function SubagentModels({ names }) {
         </div>
         <${RefreshModelsStatus} />
         <p class="muted small">
-            Checked models can be picked by subagents and linked sessions (none = session's model). Stars only pin
-            favorites.
+            Checked models can be picked by subagents and linked sessions (none = session's model). Stars only pin favorites.
         </p>
         <div class="segmented model-filters" role="group" aria-label="Filter models">
             ${[

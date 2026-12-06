@@ -196,8 +196,7 @@ export default function setup(pocket) {
                       </ul>`
             }
             <p class="muted small">
-                Counts reset on restart. Shows provider verdicts only; no prompts, screenshots, or
-                transcript IDs are stored.
+                ${"Counts reset on restart. Shows provider verdicts only; no prompts, screenshots, or transcript IDs are stored."}
             </p>
         </div>`;
     }

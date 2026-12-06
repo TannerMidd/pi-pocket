@@ -316,8 +316,7 @@ export default function setup(pocket) {
                           ${
                               kept > 0 &&
                               html`<p class="muted small">
-                                  Uploads shared with forks stay on disk and are excluded from freed
-                                  space.
+                                  ${"Uploads shared with forks stay on disk and are excluded from freed space."}
                               </p>`
                           }`
             }

@@ -374,10 +374,10 @@ export function HooksSheet() {
                             checked=${anyone}
                             onChange=${(event) => setAnyone(event.currentTarget.checked)}
                         />
-                        Allow posts from outside collaborators
+                        Allow posts from anyone outside the repository
                     </label>
                     <div class="muted small">
-                        ${anyone ? "Untrusted user content will reach Pi." : "Off: only repository writers can trigger this (requires gh push access)."}
+                        ${anyone ? "Issues, PRs, and comments from strangers on GitHub can reach Pi." : "Off: only repository writers can trigger this (requires gh push access)."}
                     </div>`
                 }
                 ${

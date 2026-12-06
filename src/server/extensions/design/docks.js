@@ -554,8 +554,7 @@ export function createDocks(env) {
                     knobs.length === 0 &&
                     html`<div class="dsn-empty">
                         <p class="muted small">
-                            No tweaks on this design. Tweaks are live controls for colors, spacing,
-                            and type.
+                            ${"No tweaks on this design. Tweaks are live controls for colors, spacing, and type."}
                         </p>
                         ${
                             canEdit &&
