@@ -33,6 +33,7 @@ import {
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
     PlanDoc,
+    RunFailureDoc,
     type RunStop,
     SessionsDoc,
     TurnsDoc,
@@ -852,6 +853,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             const live = await tx.doc(LiveDoc, id);
+            const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
             const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
             const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
@@ -866,7 +868,14 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     const end = endOf(run, undefined, undefined, undefined, Number(latest), false);
 
-                    return end === undefined ? [] : [end];
+                    if (
+                        end === undefined ||
+                        (end.outcome === "aborted" && suppressed.has(end.anchor))
+                    ) {
+                        return [];
+                    }
+
+                    return [end];
                 }
 
                 // Skip only the lead-stopped newest run; earlier runs before it still report if missed.
@@ -890,13 +899,20 @@ export class LinkedSessions implements LinkedSessionsApi {
                           )
                         : endOf(run, undefined, undefined, undefined, Number(latest), false);
 
-                return end === undefined ? [] : [end];
+                if (
+                    end === undefined ||
+                    (end.outcome === "aborted" && suppressed.has(end.anchor))
+                ) {
+                    return [];
+                }
+
+                return [end];
             });
             const missing: RunEnd[] = [];
 
             for (const end of ends) {
                 if (await this.#sentIn(tx, id, lead, user.id, end)) {
-                    break;
+                    continue;
                 }
 
                 missing.unshift(end);
@@ -1148,7 +1164,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const failure = app.runFailure(id);
             const stop = failure === undefined ? app.runStop(id) : undefined;
 
-            // The runs since the newest one its lead has, oldest first: two that waited for the lead go both.
+            // Undelivered runs in the bounded sweep window, oldest first, even if a newer run already delivered.
             const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
 
             for (const end of missing) {

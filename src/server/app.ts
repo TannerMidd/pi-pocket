@@ -4061,7 +4061,31 @@ export class PocketApp {
             const run = (await tx.doc(LiveDoc, id)).run;
 
             if (run !== undefined && (task === undefined || run.taskId === task)) {
-                (await tx.doc(RunFailureDoc, id)).stop = { ...stop, at: this.now() };
+                const record = await tx.doc(RunFailureDoc, id);
+
+                record.stop = { ...stop, at: this.now() };
+
+                if (stop.by === "lead") {
+                    const inputs: number[] = [];
+
+                    for (const subId of run.inputs) {
+                        const entry = (await tx.submission(subId))?.entry;
+
+                        if (entry !== undefined) {
+                            inputs.push(Number(entry));
+                        }
+                    }
+
+                    if (inputs.length > 0) {
+                        const kept = new Set(record.suppressed ?? []);
+
+                        for (const entry of inputs) {
+                            kept.add(entry);
+                        }
+
+                        record.suppressed = [...kept].slice(-20);
+                    }
+                }
             }
         }, context);
     }
