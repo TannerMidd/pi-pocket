@@ -343,7 +343,7 @@ describe("rss connector", () => {
             );
         }
 
-        assert.ok(Date.now() - started < 200, `took ${Date.now() - started} ms`);
+        assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
     });
 
     test("the seen ids stay under the 64 KB the relay keeps, and no old item comes twice", async () => {

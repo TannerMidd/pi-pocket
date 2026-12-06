@@ -276,15 +276,14 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 name: "rankSessions",
                 label: "Rank query matches",
                 description:
-                    "With a search, one classifier-model call ranks the top matches of the sessions tool, so what the words are about comes first in what PiP reads. Off by default; any failure keeps today's order. Sends the words and up to 8 sessions' titles, folders, branches to the classifier's provider.",
+                    "Ranks top session search results by relevance. Sends the query and up to 8 session titles, folders, and branches to the classifier provider.",
                 type: "boolean",
                 default: false,
             },
             {
                 name: "classifyModel",
                 label: "Classify model",
-                description:
-                    "Optional own classifier, provider/modelId. Empty: the one chosen in Providers. With neither, matches keep today's order.",
+                description: "provider/modelId. Empty uses the Providers classifier.",
                 type: "text",
                 default: "",
             },

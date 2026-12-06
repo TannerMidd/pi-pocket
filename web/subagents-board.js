@@ -368,7 +368,7 @@ function StatusLine({ agent }) {
                       >
                           ${lineOf(agent)}
                       </span>`
-                : html`<span class="board-status-line">Hover a square to see what it is doing</span>`
+                : html`<span class="board-status-line"></span>`
         }
         <span class="board-keys">←→↑↓ move · Enter opens</span>
     </div>`;
@@ -779,9 +779,7 @@ export function SubagentsBoard() {
         boardAgents === null
             ? html`<div class="board-empty">Loading subagents…</div>`
             : agents.length === 0
-              ? html`<div class="board-empty">
-                    No subagents yet. Pi starts them when a task splits into parts that can run at once.
-                </div>`
+              ? html`<div class="board-empty">No subagents yet.</div>`
               : null;
 
     return html`<section

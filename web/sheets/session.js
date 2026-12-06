@@ -80,12 +80,11 @@ function sessionItems(session) {
                 opens: true,
                 run: () => store.set({ sheet: { type: "rename", id } }),
             },
-            starts && { label: "Fork", hint: "up to the last reply", run: () => fork(id) },
+            starts && { label: "Fork", run: () => fork(id) },
             starts && { label: "New session in this folder", run: () => newIn(session.cwd) },
             starts &&
                 collab() && {
                     label: "Share",
-                    hint: "invite someone",
                     opens: true,
                     run: () => store.set({ sheet: { type: "invite", session: id } }),
                 },
@@ -98,14 +97,12 @@ function sessionItems(session) {
             },
             pinned &&
                 pins[0] !== id && {
-                    label: "Move to top",
-                    hint: "of the pinned",
+                    label: "Move pin to top",
                     run: () => movePin(id, false),
                 },
             pinned &&
                 pins.at(-1) !== id && {
-                    label: "Move to bottom",
-                    hint: "of the pinned",
+                    label: "Move pin to bottom",
                     run: () => movePin(id, true),
                 },
             // Read for any reason (a mark, a finished run not seen, new chat) offers Mark read, which clears all of them:
@@ -131,7 +128,7 @@ function sessionItems(session) {
                       hint: `${selectedInList()} selected`,
                       run: deselectInList,
                   }
-                : { label: "Select", hint: "then add others", run: () => selectFromList(id) },
+                : { label: "Select", run: () => selectFromList(id) },
             steer && {
                 label: session.archived ? "Unarchive" : "Archive",
                 run: () => setArchived([id], !session.archived),

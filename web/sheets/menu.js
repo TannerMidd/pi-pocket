@@ -259,7 +259,7 @@ export function PlacesSheet() {
         className="places-sheet"
     >
         <${Places} />
-        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }), "rename, context, settings")}
+        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }))}
     <//>`;
 }
 
@@ -505,7 +505,7 @@ function overview(places) {
             sectionRow("settings", "sliders"),
             menuRow("Pocket Models", () => openSheet({ type: "models" }), {
                 icon: "download",
-                hint: "local models on this server",
+                hint: "local models",
                 next: true,
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
@@ -564,9 +564,7 @@ function workspaceGroups() {
                             await actions.turns(turns?.on ? "off" : "on");
                             closeSheet();
                         }),
-                    turns?.on
-                        ? "anyone here can send to Pi again"
-                        : "one person drives Pi at a time",
+                    turns?.on ? "anyone can send" : "one driver at a time",
                 ),
         ]),
         menuGroup(
@@ -655,12 +653,12 @@ function commands() {
                         closeSheet();
                         navigate(null);
                     },
-                    "this browser; opening it again clears it",
+                    "this browser",
                 ),
             conversation &&
                 html`<a class="list-item" href=${`/api/c/${conversation.id}/export`} download>
                     <span>Export as Markdown</span>
-                    <span class="muted small">the whole history</span>
+                    <span class="muted small">full history</span>
                 </a>`,
             session &&
                 steer &&
@@ -676,17 +674,13 @@ function commands() {
     ];
 }
 
-const assistantHelp = () =>
-    `Hold ${shortcutText()} anywhere, also in text fields, to talk to PiP with Hush.`;
+const assistantHelp = () => `Hold ${shortcutText()} anywhere to talk to PiP.`;
 
 /** The Set up row's words: what Pocket Models does for Assistant mode here. */
 const assistantSetupHelp = () =>
     moduleDictationAvailable()
-        ? "Dictation is ready. Pocket Models has its model, and spoken replies."
-        : "Assistant mode needs Hush, the local dictation. Pocket Models sets it up.";
-
-const SHORTCUT_HELP =
-    "Some systems take certain keys before the browser sees them: Windows opens the window menu on Alt+Space, and some desktops bind it too. Choose other keys here.";
+        ? "Local dictation ready."
+        : "Requires local dictation from Pocket Models.";
 
 /** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
 function ShortcutSetting({ disabled }) {
@@ -752,7 +746,6 @@ function ShortcutSetting({ disabled }) {
     return html`<div class="setting-row shortcut-setting">
         <div class="setting-text">
             <span>Shortcut</span>
-            <span>${SHORTCUT_HELP}</span>
             <span
                 class=${`shortcut-status${status.refused ? " refused" : ""}`}
                 role="status"
@@ -823,12 +816,7 @@ function settings() {
                     defaultLabel(server?.defaultModel, store.state.models) ||
                         "project, last picked, then Pi global",
                 ),
-            collab() &&
-                item(
-                    "Notifications",
-                    () => openSheet({ type: "notifications" }),
-                    "Pi finished, approvals, chat",
-                ),
+            collab() && item("Notifications", () => openSheet({ type: "notifications" })),
         ]),
         pipAvailable() &&
             menuGroup("Assistant mode", [
@@ -864,7 +852,7 @@ function settings() {
                             <span>
                                 ${
                                     hasSpeech
-                                        ? `Speak PiP's completed replies with ${speech.label}`
+                                        ? `Using ${speech.label}`
                                         : "Unavailable: no speech extension is active"
                                 }
                             </span>
@@ -892,18 +880,14 @@ function settings() {
                       me?.role === "viewer" ? "you can view" : "",
                   )
                 : item("Sign in another device", () => openSheet({ type: "invite" })),
-            item(
-                "Spend",
-                () => openSheet({ type: "spend" }),
-                owner ? "by person and session, limits" : "yours",
-            ),
+            item("Spend", () => openSheet({ type: "spend" }), owner ? "" : "yours"),
             owner && item("Providers", () => openSheet({ type: "providers" })),
             item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(
                     "Refresh models",
                     refreshModels,
-                    store.state.modelRefresh.loading ? "refreshing…" : "models.json and providers",
+                    store.state.modelRefresh.loading ? "refreshing…" : "",
                 ),
             sectionRow("ext"),
         ]),
@@ -934,11 +918,7 @@ function extensionGroup() {
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
         triggersOn() &&
             store.state.me?.role !== "viewer" &&
-            item(
-                "Webhooks and watches",
-                () => openSheet({ type: "hooks" }),
-                "GitHub, other services",
-            ),
+            item("Webhooks and watches", () => openSheet({ type: "hooks" })),
         extensionMenuItems().map((each) => item(each.label, each.run, each.hint)),
     ]);
 }

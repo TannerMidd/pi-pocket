@@ -97,8 +97,6 @@ export default function createGondolin(
             {
                 name: "backend",
                 label: "VM backend",
-                description:
-                    "auto prefers libkrun (KVM on Linux, Hypervisor.framework on Apple Silicon) and falls back to QEMU.",
                 type: "choice",
                 choices: [
                     { value: "auto", label: "Auto (libkrun, then QEMU)" },
@@ -110,16 +108,14 @@ export default function createGondolin(
             {
                 name: "image",
                 label: "Guest image",
-                description:
-                    "Gondolin image selector (default alpine-base:latest, or a custom image built with git/toolchains).",
+                description: "Default: alpine-base:latest.",
                 type: "text",
                 default: DEFAULT_IMAGE,
             },
             {
                 name: "networkMode",
                 label: "Default network policy",
-                description:
-                    "allowlist permits only listed hostnames (default); off disables networking; open allows outbound internet (localhost/LAN stay blocked).",
+                description: "Localhost and LAN stay blocked even in Open mode.",
                 type: "choice",
                 choices: [
                     { value: "allowlist", label: "Allow-list only" },
@@ -132,36 +128,35 @@ export default function createGondolin(
                 name: "allowedHosts",
                 label: "Allowed hosts (allowlist mode)",
                 description:
-                    "Comma- or newline-separated hostnames reachable from sandboxes. Loopback and private IPs are always ignored.",
+                    "Comma- or newline-separated hostnames. Loopback and private IPs are ignored.",
                 type: "text",
                 default: DEFAULT_ALLOWED_HOSTS.join(", "),
             },
             {
                 name: "memoryMb",
                 label: "VM memory (MiB)",
-                description: "RAM allocated to each sandbox micro-VM (256–16384).",
+                description: "256–16384 MiB.",
                 type: "number",
                 default: 1024,
             },
             {
                 name: "cpus",
                 label: "VM vCPUs",
-                description: "Virtual CPUs per sandbox micro-VM (1–16).",
+                description: "1–16.",
                 type: "number",
                 default: 2,
             },
             {
                 name: "diskMb",
                 label: "VM root disk (MiB)",
-                description: "Root filesystem size per sandbox micro-VM (512–65536).",
+                description: "512–65536 MiB.",
                 type: "number",
                 default: 4096,
             },
             {
                 name: "idleMinutes",
                 label: "Idle stop (minutes)",
-                description:
-                    "Minutes of inactivity before a VM snapshots /workspace and stops to free memory.",
+                description: "Snapshots /workspace and stops the VM after inactivity.",
                 type: "number",
                 default: 30,
             },

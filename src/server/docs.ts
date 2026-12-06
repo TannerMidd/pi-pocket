@@ -64,6 +64,11 @@ export type SessionMeta = {
     budget?: number;
     /** The git worktree the session works in, when it has one of its own. */
     worktree?: Worktree;
+    /**
+     * Where the session says it is (`team step`, since 0.33.0): one line, when it said so, and when it expects to be done
+     * with that step.
+     */
+    step?: { text: string; at: number; eta?: number };
     /** The session of Pi's in the terminal this one continues, and how many messages its file had then. */
     fromPi?: { session: string; count: number };
     /**
@@ -220,13 +225,26 @@ export const LinkedSessionCallsDoc = defineDoc<{
             by?: string;
             at: number;
             /**
-             * What a stop, an archive or a reports switch returned, so a repeat gives that and changes nothing again.
-             * `stopping`: the stop has not finished. A reports switch names its own session in `conversationId`.
+             * For an interrupting send, the run key snapshotted before aborting (`null` when idle), so a replay after
+             * a crash never cancels newer work or the replacement order itself.
+             */
+            interruptRun?: string | null;
+            /**
+             * What a stop, an archive, a reports switch, or an extension's compaction (`extension-compaction.ts`)
+             * returned, so a repeat gives that and changes nothing again. `stopping`: the stop has not finished. A
+             * reports switch names its own session in `conversationId`.
              */
             result?:
-                | { busy: boolean; stopping?: boolean }
+                | {
+                      busy: boolean;
+                      stopping?: boolean;
+                      withdrawn?: number;
+                      jobs?: { id: string; command: string }[];
+                  }
                 | { archived: boolean; repeating: number }
-                | { take: boolean };
+                | { take: boolean }
+                | { sent: { busy: boolean; queued: number } }
+                | { compaction: { status: "started" | "running"; taskId: number } };
         }
     >;
 }>({
@@ -911,10 +929,25 @@ export const ShellRequestsDoc = defineDoc<{ items: Record<string, number> }>({
 });
 
 /**
- * Why a session's last run failed, in the same short line the session list shows. A later run clears it when that run
- * starts, so a process that starts again still knows a run that gave up. A stop is not a failure and writes nothing.
+ * Why a session's run was stopped, when Pi Pocket stopped it for a known cause: a person's Stop, its lead, a spend
+ * limit, an Interrupt, lost access, or the stall watch. Recorded before the stop.
  */
-export const RunFailureDoc = defineDoc<{ text?: string }>({
+export type RunStop = {
+    by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+    /** The person who stopped or interrupted it, whom its lead worked for, or who lost access. */
+    who?: string;
+    /** The lead's reason, the limit, or how long it made no progress. */
+    note?: string;
+    at: number;
+};
+
+/**
+ * Why a session's last run failed, in the same short line the session list shows, or why it was stopped (`stop`,
+ * since 0.33.0). A later run clears both when that run starts, so a process that starts again still knows a run that
+ * gave up or was stopped. A stop is not a failure. `suppressed` keeps recent input entry ids of lead-stopped runs
+ * whose stop report was suppressed by design so startup recovery does not re-report them after later runs.
+ */
+export const RunFailureDoc = defineDoc<{ text?: string; stop?: RunStop; suppressed?: number[] }>({
     kind: "pocket.run-failure",
     version: 1,
     ...rebased,

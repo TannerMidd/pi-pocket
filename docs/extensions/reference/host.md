@@ -579,6 +579,39 @@ Makes a top-level session and, when `message` is given, sends that text as its f
 - A source past its spend limit, a person invited to one session, and a PiP source are refused, and nothing is made.
 - A blank `message` is refused, and nothing is made. A `message` is also refused when the session gets no model: no `model` and no default model.
 
+## Compaction
+
+### `compaction`
+
+```ts
+readonly compaction: Compaction;
+```
+
+Since 0.33.0 · Experimental
+
+Lets an extension compact a session's context, as a person does with Compact. [Compacting a session's context](../compaction.md) tells you who it acts for, what it checks, and how to know the result.
+
+The call acts as the person that Pi works for in `source`, and the checks of that person's own compaction apply. Give it a `key` that stays the same when the call runs again. A second call with the same `key` returns what the first call returned, and starts nothing. Check that `host.compaction` is there on an older server.
+
+#### `compaction.start`
+
+```ts
+start(
+    source: ConversationId,
+    request: { instructions?: string },
+    key: string,
+): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
+```
+
+Since 0.33.0 · Experimental
+
+Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep.
+
+- `status` is `"started"` when this call started the compaction. It is `"running"` when a compaction runs in `source` already: then `taskId` is that compaction's task, and nothing new starts.
+- The compaction is the one Compact starts: the same task, the same "Compacting…" line in the session's tabs, and the same notice when it ends. PiP writes its own summary.
+- A source where Pi works for nobody, or whose person cannot see it, is refused. So is a person who is not the driver while take turns is on, a PiP that is off, and a source past its spend limit.
+- A blank or missing `key`, and `instructions` that are not text, are refused.
+
 ## Outside data
 
 ### `inbox`
@@ -629,9 +662,21 @@ Each call acts as the person that Pi works for in `source`, and that person's ch
 ```ts
 start(
     source: ConversationId,
-    request: { title?: string; message: string; model?: string; thinking?: string; cwd?: string },
+    request: {
+        title?: string;
+        message: string;
+        model?: string;
+        thinking?: string;
+        cwd?: string;
+        worktree?: boolean;
+    },
     key: string,
-): Promise<{ session: ConversationId; address: string; answers?: boolean }>;
+): Promise<{
+    session: ConversationId;
+    address: string;
+    answers?: boolean;
+    worktree?: { path: string; branch: string };
+}>;
 ```
 
 Since 0.14.0 · Experimental
@@ -643,6 +688,7 @@ Makes a session linked to `source` and sends it `message` as its first message. 
 - `model` is `provider/modelId`. While the owner's list of models for subagents is empty, it must be the model of `source`. Once the list has models, it must be one of them. Without it, the session uses the model of `source` when the list is empty or has it. Otherwise `start` is refused with an error that names the allowed models.
 - `thinking` can be any level, also one above the level of `source`. Without it, the session uses the level of `source`. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
 - When Pi cannot use the model now, `start` makes nothing and throws an error.
+- `worktree` (since 0.33.0): the session works in a git worktree of its own, made from its folder, and the result names its `path` and `branch`. A folder outside a git repository, a remote workspace, or a sandbox is refused.
 
 #### `linkedSessions.send`
 
@@ -651,12 +697,12 @@ send(
     source: ConversationId,
     request: { to: string; message: string; steer?: boolean },
     key: string,
-): Promise<{ answers?: boolean }>;
+): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
 ```
 
 Since 0.14.0 · Experimental
 
-Sends `message` to the linked session at the address `to`. The session gets it at its next pause (since 0.28.0; before, only with `steer: true`). With `steer: false`, it waits for the session's run to end. `send` returns when the session takes the message, not when it answers, with `{ answers }` (since 0.28.0): whether the session's final answer comes back to the source by itself, which it does only when the source started it. An older Pi Pocket does not return it.
+Sends `message` to the linked session at the address `to`. The session gets it at its next pause (since 0.28.0; before, only with `steer: true`). With `steer: false`, it waits for the session's run to end. `send` returns when the session takes the message, not when it answers, with `{ answers }` (since 0.28.0): whether the session's final answer comes back to the source by itself, which it does only when the source started it. An older Pi Pocket does not return it. Since 0.33.0 it also returns `busy`, whether the session was at work, and `queued`, how many messages wait in its queue before this one.
 
 The session that gets the message reads it between tags. Words before it say that the agent of another session wrote it, and that it is a request, not a person's order. They also give the address to write to, and say that its final answer goes back by itself when its run ends ([linked-sessions.md](../linked-sessions.md#a-sessions-final-answer-comes-back-by-itself)).
 
@@ -665,14 +711,14 @@ The session that gets the message reads it between tags. Words before it say tha
 ```ts
 stop(
     source: ConversationId,
-    request: { to: string },
+    request: { to: string; reason?: string; keepJobs?: boolean },
     key: string,
-): Promise<{ busy: boolean }>;
+): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
 ```
 
 Since 0.28.0 · Experimental
 
-Stops the run of the linked session at the address `to`, and withdraws what waits in its queue. When the session is idle, it has no run to stop, and the call only withdraws what waits in its queue. `busy` is true when it was working. It needs the same access as `send`, and it reaches only a session of this team. An older Pi Pocket has no `stop`: check for it, and set `minPocket` to `0.28.0` when you need it.
+Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may (else 403), and it needs no turn, no plan mode off, and no room under a spend limit. The messages that agents queued there are withdrawn (`withdrawn` counts them); a person's own are held. Its background jobs stop too (`jobs`), unless `keepJobs`. No run-end report follows. When the session is idle, it has no run to stop. `busy` is true when it was working. An older Pi Pocket has no `stop`: check for it, and set `minPocket` to `0.28.0` when you need it.
 
 #### `linkedSessions.archive`
 
@@ -686,7 +732,7 @@ archive(
 
 Since 0.28.0 · Experimental
 
-Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`. An older Pi Pocket has no `archive`.
+Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
 
 #### `linkedSessions.reports`
 
@@ -762,6 +808,12 @@ interface AppEvents {
         session: number;
         outcome: "done" | "failed" | "aborted";
         failure?: string;
+        stop?: {
+            by: "person" | "lead" | "spend" | "interrupt" | "access" | "deadline";
+            who?: string;
+            note?: string;
+            at: number;
+        };
     };
 }
 ```
@@ -774,7 +826,7 @@ What each event's listener gets.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
-- `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts.
+- `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
 
 ### `AppEventName`
 
@@ -1029,5 +1081,8 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
 - `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
 - `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
-- `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run.
+- `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
+- `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
+- `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
+- `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

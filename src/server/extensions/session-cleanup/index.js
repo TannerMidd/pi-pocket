@@ -12,8 +12,8 @@ const AGES = [
 ];
 const stays = (count) =>
     count === 1
-        ? "Its files leave right away. To permanently erase its rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone."
-        : "Their files leave right away. To permanently erase their rows from pocket.sqlite and reclaim database space, schedule a purge on the next server restart. This cannot be undone.";
+        ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by a live fork stay until that fork is removed too). This cannot be undone."
+        : "Their files and artifact versions are deleted right away; their durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by live forks stay until those forks are removed too). This cannot be undone.";
 
 function bytes(count) {
     if (count < 1024) {
@@ -137,7 +137,7 @@ export default function setup(pocket) {
         pocket.notify(
             job.failedCount === 0 ? "info" : "warning",
             job.failedCount === 0
-                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and cleaned up ${bytes(totalBytes)}` : ""}. Schedule a database purge on restart to reclaim SQLite space.`
+                ? `Removed ${plural(job.removedCount, "session")}${totalBytes > 0 ? ` and deleted ${bytes(totalBytes)} of files` : ""}. Schedule a purge on restart to erase eligible transcript rows from pocket.sqlite (rows needed by live forks stay until those forks are removed).`
                 : `Removed ${plural(job.removedCount, "session")}. ${plural(job.failedCount, "session")} stayed: ${job.firstError ?? "see details"}`,
         );
     }
@@ -230,8 +230,7 @@ export default function setup(pocket) {
                     job.phase === "failed"
                         ? html`<div class="error-box">${job.error ?? "Cleanup failed."}</div>`
                         : html`<p class="muted small">
-                              Cleanup runs on the server. You can close this window and come back
-                              anytime.
+                              Runs in the background; you can close this sheet.
                           </p>`
                 }
             </div>
@@ -308,16 +307,16 @@ export default function setup(pocket) {
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
                               </strong>
-                              ${` the app. Pi Pocket deletes its data and files: `}
+                              ${" the app right away ("}
                               <strong>${bytes(size)}</strong>
-                              ${" (database, worktrees, uploads, and background logs). All artifact versions in the removed sessions are deleted too."}
+                              ${" total across worktrees, uploads, background logs, and database rows)."}
                           </p>
                           <p class="muted">${stays(going.length)}</p>
                           ${ends && html`<p class="muted small">${ends}</p>`}
                           ${
                               kept > 0 &&
                               html`<p class="muted small">
-                                  ${`Some uploads from ${plural(kept, "session")} may still be needed by a fork. Those files stay on disk and are not counted as space freed.`}
+                                  ${"Uploads shared with forks stay on disk and are excluded from freed space."}
                               </p>`
                           }`
             }
@@ -540,7 +539,7 @@ export default function setup(pocket) {
                             ${
                                 going.length === 0
                                     ? "No session of these can be removed now."
-                                    : `The sessions leave the app, and Pi Pocket deletes their database rows and files: ${bytes(going.reduce((total, plan) => total + freed(plan), 0))}. ${stays(going.length)}`
+                                    : `Removes ${going.length === 1 ? "this session" : "these sessions"} from the app (${bytes(going.reduce((total, plan) => total + freed(plan), 0))} total across files and database). ${stays(going.length)}`
                             }
                         </p>
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
@@ -591,7 +590,7 @@ export default function setup(pocket) {
                                       <strong>
                                           ${`Scheduled for next restart: ${plural(storage.scheduledPurge.sessions, "session")}${storage.scheduledPurge.compact ? " + database compaction" : ""}.`}
                                       </strong>
-                                      ${" Open Menu → Restart server to run it safely before Pi Durable opens."}
+                                      ${" Open Menu → Restart server to run it."}
                                   </p>
                                   <button class="button" disabled=${working} onClick=${cancelPurge}>
                                       Cancel scheduled purge
@@ -599,7 +598,7 @@ export default function setup(pocket) {
                             : html`${
                                   storage.largeDatabase &&
                                   html`<p class="muted small">
-                                      ${`Compacting rewrites pocket.sqlite on restart, temporarily needs about ${bytes(storage.estimatedCompactBytes)} of free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""}, and delays startup while it runs. Purging without compacting is fast and lets SQLite reuse the freed space automatically.`}
+                                      ${`Compacting needs ~${bytes(storage.estimatedCompactBytes)} free disk space${storage.availableBytes > 0 ? ` (${bytes(storage.availableBytes)} available)` : ""} and slows the next startup. Purging alone is fast and reuses space automatically.`}
                                   </p>`
                               }
                               ${

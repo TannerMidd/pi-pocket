@@ -30,6 +30,7 @@ import {
     inlineDirectChildren,
     NO_BRANCHES,
     recentRows,
+    shortcutsMore,
 } from "./session-tree.js";
 import {
     actions,
@@ -669,6 +670,10 @@ function groupView(group, asking, all, expand = null) {
         }));
     }
 
+    if (group.more) {
+        items = [...items, { kind: "more", ...group.more, depth: 0, branches: null }];
+    }
+
     const total = items.filter((item) => item.kind === "row").length;
     const whole = () => ({
         items,
@@ -728,7 +733,7 @@ function groupView(group, asking, all, expand = null) {
     };
 }
 
-async function dismissFailures(list) {
+export async function dismissFailures(list) {
     const runs = list.filter((session) => failedRun(session));
     const ids = runs.map((session) => session.id);
     const seen = seenSnapshot(ids);
@@ -1054,8 +1059,20 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
     </div>`;
 });
 
-/** What a lead has past the few shown in one group or inline expansion: its family's index, filtered where it can. */
-const MoreRow = memo(function MoreRow({ lead, count, filter, depth = 1, branches = null }) {
+/**
+ * What a lead has past the few shown in one group or inline expansion: its family's index, filtered where it can. Recent's
+ * linked shortcuts give their own index (`scope`), Back's target (`opener`), and `label`.
+ */
+const MoreRow = memo(function MoreRow({
+    lead,
+    count,
+    filter,
+    depth = 1,
+    branches = null,
+    scope = lead.id,
+    opener = "more-" + lead.id,
+    label = `${count} more linked sessions of ${lead.title ?? "New session"}`,
+}) {
     return html`<div
         class="session-row family-more-row"
         data-part="session-more-family"
@@ -1064,14 +1081,27 @@ const MoreRow = memo(function MoreRow({ lead, count, filter, depth = 1, branches
         <${SessionBranches} branches=${branches} />
         <button
             class="family-more"
-            data-family-open=${"more-" + lead.id}
-            aria-label=${`${count} more linked sessions of ${lead.title ?? "New session"}`}
-            onClick=${(event) => openFamily(lead.id, "", event.currentTarget, filter)}
+            data-family-open=${opener}
+            aria-label=${label}
+            onClick=${(event) => openFamily(scope, "", event.currentTarget, filter)}
         >
             +${count.toLocaleString()} more
         </button>
     </div>`;
 });
+
+/** Recent's linked shortcuts past their limit (`shortcutsMore`) as the props of a `MoreRow`, or `null`. */
+function shortcutsMoreRow(more) {
+    if (!more) {
+        return null;
+    }
+
+    const what = { working: "working", pinned: "pinned" }[more.filter] ?? "pinned or working";
+    const noun = more.count === 1 ? "linked session" : "linked sessions";
+    const of = more.lead ? ` of ${more.lead.title ?? "New session"}` : "";
+
+    return { ...more, opener: "more-shortcuts", label: `${more.count} more ${what} ${noun}${of}` };
+}
 
 /**
  * One session on one line: its folder's color in the shape of its state, its title, and on the right what goes on there (its working subagents,
@@ -1149,10 +1179,14 @@ function SessionRow({
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
+    // A card Pi waits on, when no call waits for approval there: it opens where the card is.
+    const card = need === "ask" && ask === undefined ? session.card : undefined;
     const names = (session.failedAgents ?? []).map((agent) => agent.name);
     const why =
         need === "ask"
-            ? ask && `${ask.tool} · ${ask.subject}`
+            ? ask
+                ? `${ask.tool} · ${ask.subject}`
+                : card && `Card · ${card.title}`
             : need === "failed"
               ? `Run failed${session.failure ? `: ${session.failure}` : ""}`
               : need === "agents"
@@ -1327,7 +1361,7 @@ function SessionRow({
                             title=${chip.title}
                             onClick=${chip.run}
                         >
-                            ${chip.label}
+                            <span class="session-chip-text">${chip.label}</span>
                         </button>`
                         : chip.more
                           ? html`<button
@@ -1342,7 +1376,7 @@ function SessionRow({
                                     notify("info", chip.title);
                                 }}
                             >
-                                ${chip.label}
+                                <span class="session-chip-text">${chip.label}</span>
                             </button>`
                           : html`<span
                                 key=${chip.key}
@@ -1353,7 +1387,7 @@ function SessionRow({
                                 onClick=${(event) => onPick(event, session.id)}
                                 onContextMenu=${(event) => onMenu(event, session.id)}
                             >
-                                ${chip.label}
+                                <span class="session-chip-text">${chip.label}</span>
                             </span>`,
                 )}
             </span>`
@@ -1386,10 +1420,22 @@ function SessionRow({
                     data-part="session-review"
                     data-review=${session.id}
                     aria-expanded=${expanded}
-                    title="See the call, then allow or deny it"
                     onClick=${() => onReview(session.id)}
                 >
                     Review
+                </button>
+            </span>`
+        }
+        ${
+            card &&
+            html`<span class="session-quick" data-part="session-quick">
+                <button
+                    class="quick-pill attn"
+                    data-part="session-card"
+                    title="Open the card Pi waits on"
+                    onClick=${() => navigate(card.conversationId)}
+                >
+                    Open
                 </button>
             </span>`
         }
@@ -1830,10 +1876,12 @@ function AllSessions({ compact = false, explorer = null }) {
             return !needle || ancestry.has(node) || haystackOf(s, home).includes(needle);
         });
 
-        const groupRows = (group) => {
+        // Linked shortcuts count and mark the ones past their limit (`overflow`) too.
+        const groupRows = ({ overflow = [], ...group }) => {
             const rows = group.rows.map((session) => ({ session }));
+            const hidden = [...rows, ...overflow.map((session) => ({ session }))];
 
-            return { ...group, rows, total: rows.length, hidden: rows };
+            return { ...group, rows, total: hidden.length, hidden };
         };
 
         if (explorer || needle) {
@@ -1890,14 +1938,26 @@ function AllSessions({ compact = false, explorer = null }) {
             return { shown, kept, groups };
         }
 
-        const { shortcuts, roots } = recentRows(shown, tree, pinned, openId, expandedFamilies);
+        const { shortcuts, overflow, roots } = recentRows(
+            shown,
+            tree,
+            pinned,
+            openId,
+            expandedFamilies,
+        );
         const recent = tab === "recent";
         const folders = tab === "folders";
         const topRows = recent ? roots : folders ? folderRoots(shown, tree, pinned) : shown;
         const groups = groupsOf(topRows, { tab, needle, home, pinned, today });
 
         if (recent && shortcuts.length) {
-            groups.unshift({ key: "linked-shortcuts", label: "Linked shortcuts", rows: shortcuts });
+            groups.unshift({
+                key: "linked-shortcuts",
+                label: "Linked shortcuts",
+                rows: shortcuts,
+                overflow,
+                more: shortcutsMoreRow(shortcutsMore(overflow, tree, pinned)),
+            });
         }
 
         return {
@@ -2925,12 +2985,15 @@ function AllSessions({ compact = false, explorer = null }) {
                                 ? leadOf(item.session)
                                 : item.kind === "more"
                                   ? html`<${MoreRow}
-                                        key=${"more:" + item.lead.id}
+                                        key=${"more:" + (item.opener ?? item.lead.id)}
                                         lead=${item.lead}
                                         count=${item.count}
                                         filter=${item.filter}
                                         depth=${item.depth ?? 1}
                                         branches=${item.branches ?? null}
+                                        scope=${item.scope}
+                                        opener=${item.opener}
+                                        label=${item.label}
                                     />`
                                   : rowOf(
                                         item.row,
@@ -3245,9 +3308,7 @@ function AllSessions({ compact = false, explorer = null }) {
                                     ? "No archived sessions."
                                     : needle
                                       ? "No matches."
-                                      : canStart
-                                        ? "No sessions yet. Start one with New."
-                                        : "No sessions yet."
+                                      : "No sessions yet."
                         }
                     </p>
                     ${
@@ -3571,9 +3632,7 @@ function Rail({ folded = false, mobile = false }) {
             </button>`
         }
         ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-            title: mobile
-                ? "Sessions"
-                : `Sessions (${keys} ${folded ? "unfolds" : "folds"} the list)`,
+            title: mobile ? "Sessions" : `Sessions (${keys})`,
             description: needs
                 ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} you`
                 : "Sessions",

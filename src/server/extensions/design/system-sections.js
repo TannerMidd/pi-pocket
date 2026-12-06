@@ -30,8 +30,8 @@ const EMPTY = {
 };
 
 const SCALES = {
-    spacing: { stepKind: "steps", size: "space", rolesNote: "where the system uses a step" },
-    radii: { stepKind: "scale", size: "sm", rolesNote: "by use, under the step each points at" },
+    spacing: { stepKind: "steps", size: "space" },
+    radii: { stepKind: "scale", size: "sm" },
 };
 
 const hexOf = (value) => {
@@ -439,11 +439,7 @@ export function createSystemSections(env, widgets) {
         )}
         ${
             palette.length > 0 &&
-            html`<${Group}
-                ctx=${ctx}
-                group=${together("palette", "Palette", palette, "primitive")}
-                note="the raw colors that roles point at"
-            >
+            html`<${Group} ctx=${ctx} group=${together("palette", "Palette", palette, "primitive")}>
                 ${palette.map((group) => html`<${Strip} key=${group.id} ctx=${ctx} group=${group} />`)}
             <//>`
         }
@@ -452,7 +448,6 @@ export function createSystemSections(env, widgets) {
             html`<${Group}
                 ctx=${ctx}
                 group=${together("components", "Component colors", components, "component")}
-                note="each component's own colors"
             >
                 ${components.map(
                     (group) =>
@@ -562,12 +557,6 @@ export function createSystemSections(env, widgets) {
         );
     };
 
-    const GROUP_NOTES = {
-        steps: "the scale that padding, margins, and gaps move in",
-        sizes: "heights and widths for controls, icons, and marks",
-        scale: "the corners: every role points at one of these",
-    };
-
     function ByStep({ ctx, group, steps, tile, size }) {
         const mode = ctx.modes[0];
         const px = (token) => pixelsOf(ctx.model.value(token.name, mode).value) ?? 0;
@@ -620,7 +609,7 @@ export function createSystemSections(env, widgets) {
     }
 
     function scaleGroups(ctx, groups, section, tile) {
-        const { stepKind, size, rolesNote } = SCALES[section];
+        const { stepKind, size } = SCALES[section];
 
         return groups.map(
             (group) =>
@@ -628,7 +617,6 @@ export function createSystemSections(env, widgets) {
                     key=${group.id}
                     ctx=${ctx}
                     group=${group}
-                    note=${GROUP_NOTES[group.kind] ?? (group.kind === "roles" ? rolesNote : "")}
                     bare=${groups.length === 1}
                 >
                     ${
@@ -1024,9 +1012,7 @@ export function createSystemSections(env, widgets) {
                 ${
                     !ctx.query &&
                     html`<p class="muted">
-                        A component is a button, a field, or a card, written once with the system's
-                        tokens, with each of its states (default, hover, focus, disabled, error). Pi
-                        reuses their markup in designs.
+                        ${"Reusable token-styled UI pieces (buttons, fields, cards) and their states for Pi to use in designs."}
                     </p>`
                 }
                 ${
@@ -1108,8 +1094,7 @@ export function createSystemSections(env, widgets) {
                 <${Ico} name="book" size=${28} />
                 <h3>No guidelines yet</h3>
                 <p class="muted">
-                    Guidelines are the rules in words: the voice, the layout, what to do and what
-                    not to do. Pi reads them before it designs.
+                    Voice, layout, and do/don't rules that Pi reads before designing.
                 </p>
                 ${
                     ctx.canEdit &&

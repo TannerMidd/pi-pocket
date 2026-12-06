@@ -98,10 +98,10 @@ const route: FauxResponseStep = async (request, options) => {
     }
 
     if (role === "toolResult") {
-        const waits = /toolwait:(\w+)/.exec(JSON.stringify(request));
+        const waits = /toolwait:(\w+)/.exec(JSON.stringify(messages[lastUser]?.content ?? ""));
 
         if (waits !== null) {
-            await gate(waits[1]!).promise;
+            await held(waits[1]!, options?.signal);
         }
 
         return fauxAssistantMessage([fauxText("All done.")]);

@@ -107,8 +107,7 @@ function SubagentModels({ names }) {
         </div>
         <${RefreshModelsStatus} />
         <p class="muted small">
-            <strong>Checkbox:</strong> models subagents and linked sessions may use. With none checked, they use the
-            session's model. <strong>Star:</strong> only a shortcut in your model picker; it changes no permission.
+            Checked models can be picked by subagents and linked sessions (none = session's model). Stars only pin favorites.
         </p>
         <div class="segmented model-filters" role="group" aria-label="Filter models">
             ${[
@@ -247,10 +246,7 @@ function ClassifierModel({ providers }) {
     return html`<div class="limit-wait">
         <label class="small" for="classifier-model">Classifier model</label>
         <p class="muted small">
-            Used by the features that read text with a classifier (relay triage, run outcomes, stall
-            verdicts, PiP search, screenshots, memory suggestions) unless their own setting names another.
-            Pi Pocket chooses none for you: the text those features read goes to this model's provider
-            (or stays on this machine when using Pulse Nano locally). Empty: they do nothing.
+            Default for classifier features. Text goes to this provider, or stays local with Pulse Nano. None = off.
         </p>
         ${
             error &&
@@ -280,7 +276,7 @@ function ClassifierModel({ providers }) {
         ${
             local &&
             html`<p class="muted small">
-                ${"Pulse Nano, the local classifier (text only: images and custom schemas still need a cloud classifier), is set up in "}<button
+                ${"Set up local Pulse Nano (text only) in "}<button
                     type="button"
                     class="link"
                     onClick=${() => openSheet({ type: "models" })}
@@ -324,8 +320,7 @@ function LimitWait() {
     return html`<div class="limit-wait">
         <div class="small">Wait for a limit</div>
         <p class="muted small">
-            When a provider's limit stops a run, it waits for the limit to clear, up to this long, and goes on by
-            itself. A limit that clears later makes it fail with the time.
+            Auto-resume if a rate limit clears within this window; longer waits fail.
         </p>
         <div class="segmented" role="group" aria-label="How long to wait for a limit">
             ${LIMIT_WAIT.map(
@@ -378,8 +373,7 @@ function aboutOf(provider, endpoint) {
 
     const account = provider.label || SOURCES[provider.source] || provider.source;
     const signIn = provider.needsSignIn
-        ? "the sign-in expired and could not be renewed: sign in again. Until then, sessions " +
-          "on its models fail, and PiP and subagents on other models do not use them"
+        ? "sign-in expired — sign in again (sessions on its models will fail until then)"
         : provider.configured
           ? `signed in${account ? ` · ${account}` : ""}`
           : "not configured";
@@ -498,9 +492,7 @@ export function ProvidersSheet() {
                   adds: true,
                   models: 0,
                   words: "custom endpoint local self-hosted ollama lm studio vllm llama.cpp proxy",
-                  about:
-                      "Any server with the OpenAI API (Ollama, LM Studio, vLLM, a proxy): " +
-                      "a URL, a key, and its models",
+                  about: "Ollama, LM Studio, vLLM, or any OpenAI-compatible server",
               },
           ]
         : [];

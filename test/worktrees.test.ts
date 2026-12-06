@@ -16,12 +16,28 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
+import { join, sep } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { git as runGit, GitError } from "../src/server/git.ts";
+import {
+    checkWorktreeDestination,
+    createWorktree,
+    discardWorktree,
+    setWorktreeGitForTest,
+    type WorktreeDestProbe,
+    worktreeReportFacts,
+} from "../src/server/worktrees.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -222,4 +238,575 @@ test("a worktree another session works in stays, and a session's subagents leave
     await app.commands.removeWorktree(id, owner(app), true);
     assert.equal(app.cwdOf(id), join(repo, "app"));
     assert.equal(app.cwdOf(helper), join(repo, "app"), "the helper went back with it");
+});
+
+test("parallel worktree creation serializes per repo without index.lock races, honors .worktreeinclude safely, and reports diff/merge preflight", async () => {
+    const parallelRepo = join(root, "parallel-repo");
+    const outside = join(root, "outside-secret.txt");
+    const outDir = join(root, "parallel-worktrees");
+
+    mkdirSync(join(parallelRepo, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(outside, "secret\n");
+    writeFileSync(join(parallelRepo, ".gitignore"), "node_modules/\n.env.local\nescape-link\n");
+    writeFileSync(join(parallelRepo, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(parallelRepo, ".env.local"), "LOCAL=1\n");
+    symlinkSync(outside, join(parallelRepo, "escape-link"));
+    writeFileSync(
+        join(parallelRepo, ".worktreeinclude"),
+        "# bootstrap\nnode_modules\n.env.local\n../outside-secret.txt\n.git/config\nescape-link\n",
+    );
+    writeFileSync(join(parallelRepo, "shared.txt"), "base line\n");
+    execFileSync("git", ["init", "-q"], { cwd: parallelRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: parallelRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: parallelRepo });
+    execFileSync("git", ["add", "."], { cwd: parallelRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: parallelRepo });
+
+    // Create 6 worktrees concurrently on the same repository: per-repo mutex prevents `.git/index.lock` failures.
+    const made = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+            createWorktree(parallelRepo, outDir, `worker-${String(i)}`),
+        ),
+    );
+
+    assert.equal(made.length, 6);
+
+    const first = made[0]!;
+
+    assert.ok(lstatSync(join(first.worktree.path, "node_modules")).isSymbolicLink());
+    assert.equal(readFileSync(join(first.worktree.path, ".env.local"), "utf8"), "LOCAL=1\n");
+    assert.equal(existsSync(join(first.worktree.path, "escape-link")), false);
+    assert.equal(existsSync(join(first.worktree.path, "outside-secret.txt")), false);
+
+    // Unchanged worktree returns undefined with zero diff/merge work.
+    assert.equal(await worktreeReportFacts(first.worktree), undefined);
+
+    // Worker 0 commits a clean change on a new file.
+    writeFileSync(join(first.worktree.path, "clean.txt"), "hello\n");
+    execFileSync("git", ["add", "clean.txt"], { cwd: first.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "add clean"], { cwd: first.worktree.path });
+    const cleanFacts = await worktreeReportFacts(first.worktree);
+
+    assert.deepEqual(cleanFacts?.files, ["clean.txt"]);
+    assert.equal(cleanFacts?.mergeNote, "Clean merge.");
+
+    // Source repo and worker 1 both edit `shared.txt` differently: merge-tree preflight reports the conflict.
+    writeFileSync(join(parallelRepo, "shared.txt"), "source edit\n");
+    execFileSync("git", ["add", "shared.txt"], { cwd: parallelRepo });
+    execFileSync("git", ["commit", "-q", "-m", "source change"], { cwd: parallelRepo });
+
+    const second = made[1]!;
+
+    writeFileSync(join(second.worktree.path, "shared.txt"), "worker edit\n");
+    execFileSync("git", ["add", "shared.txt"], { cwd: second.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "worker change"], { cwd: second.worktree.path });
+    const conflictFacts = await worktreeReportFacts(second.worktree);
+
+    assert.deepEqual(conflictFacts?.files, ["shared.txt"]);
+    assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
+
+    await Promise.all(made.map((entry) => discardWorktree(entry.worktree)));
+});
+
+test("worktree singleflight snapshots stay fresh across waves, interleave safely with discard, and verify multi-commit and subdir merges", async () => {
+    const waveRepo = join(root, "wave-repo");
+    const subDir = join(waveRepo, "sub");
+    const outDir = join(root, "wave-worktrees");
+
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(waveRepo, "tracked.txt"), "v1\n");
+    writeFileSync(join(subDir, "nested.txt"), "nested-v1\n");
+    execFileSync("git", ["init", "-q"], { cwd: waveRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: waveRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: waveRepo });
+    execFileSync("git", ["add", "."], { cwd: waveRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: waveRepo });
+
+    // Wave 1: dirty tracked change + untracked file are copied into all concurrent worktrees.
+    writeFileSync(join(waveRepo, "tracked.txt"), "v1-dirty\n");
+    writeFileSync(join(waveRepo, "untracked.txt"), "fresh-file\n");
+
+    const wave1 = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => createWorktree(subDir, outDir, `w1-${String(i)}`)),
+    );
+
+    assert.equal(wave1.length, 10);
+
+    for (const entry of wave1) {
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8").trim(),
+            "v1-dirty",
+        );
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
+            "fresh-file",
+        );
+        assert.equal(entry.cwd, join(entry.worktree.path, "sub"));
+    }
+
+    // Wave 2 after Wave 1 settles: modifying the source repo must NOT see a stale Wave 1 snapshot,
+    // and discarding Wave 1 concurrently with creating Wave 2 must not race.
+    writeFileSync(join(waveRepo, "tracked.txt"), "v2-dirty\n");
+    writeFileSync(join(waveRepo, "untracked.txt"), "updated-file\n");
+
+    const [wave2] = await Promise.all([
+        Promise.all(
+            Array.from({ length: 4 }, (_, i) => createWorktree(subDir, outDir, `w2-${String(i)}`)),
+        ),
+        Promise.all(wave1.slice(2).map((entry) => discardWorktree(entry.worktree))),
+    ]);
+
+    for (const entry of wave2) {
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "tracked.txt"), "utf8").trim(),
+            "v2-dirty",
+        );
+        assert.equal(
+            readFileSync(join(entry.worktree.path, "untracked.txt"), "utf8").trim(),
+            "updated-file",
+        );
+    }
+
+    // Multi-commit linear chain from a subdirectory worktree hits the clean fast-forward merge path.
+    const multi = wave1[0]!;
+
+    writeFileSync(join(multi.worktree.path, "step1.txt"), "one\n");
+    execFileSync("git", ["add", "step1.txt"], { cwd: multi.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "commit 1"], { cwd: multi.worktree.path });
+    writeFileSync(join(multi.worktree.path, "step2.txt"), "two\n");
+    execFileSync("git", ["add", "step2.txt"], { cwd: multi.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "commit 2"], { cwd: multi.worktree.path });
+
+    const multiFacts = await worktreeReportFacts(multi.worktree);
+
+    assert.deepEqual(multiFacts?.files.sort(), ["step1.txt", "step2.txt"]);
+    assert.equal(multiFacts?.mergeNote, "Clean merge.");
+
+    // Source advances on a conflicting file while worktree was created from `subDir`: conflict is still detected.
+    writeFileSync(join(waveRepo, "tracked.txt"), "source-conflict\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: waveRepo });
+    execFileSync("git", ["commit", "-q", "-m", "source move"], { cwd: waveRepo });
+
+    const conflictTree = wave1[1]!;
+
+    writeFileSync(join(conflictTree.worktree.path, "tracked.txt"), "worker-conflict\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: conflictTree.worktree.path });
+    execFileSync("git", ["commit", "-q", "-m", "worker move"], { cwd: conflictTree.worktree.path });
+
+    const conflictFacts = await worktreeReportFacts(conflictTree.worktree);
+
+    assert.deepEqual(conflictFacts?.files, ["tracked.txt"]);
+    assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: tracked\.txt/);
+
+    await Promise.all([
+        discardWorktree(multi.worktree),
+        discardWorktree(conflictTree.worktree),
+        ...wave2.map((entry) => discardWorktree(entry.worktree)),
+    ]);
+});
+
+test("worktree destination confinement policy allows confined missing leaves and fails closed on links, replacements, and errors", async () => {
+    const base = join(root, "policy-wt");
+    const realDir = (rel: string): WorktreeDestProbe => ({
+        kind: "dir",
+        realPath: join(base, rel),
+    });
+
+    // Allowed: top-level missing leaf.
+    const top = await checkWorktreeDestination(base, [".env.local"], async () => ({
+        kind: "missing",
+    }));
+
+    assert.deepEqual(top, { dest: join(base, ".env.local"), missingFrom: -1 });
+
+    // Allowed: nested path under existing confined real directories, with missing leaf.
+    const existingParents = await checkWorktreeDestination(
+        base,
+        ["packages", "web", "local.env"],
+        async (target) => {
+            if (target === join(base, "packages")) {
+                return realDir("packages");
+            }
+
+            if (target === join(base, "packages", "web")) {
+                return realDir(join("packages", "web"));
+            }
+
+            return { kind: "missing" };
+        },
+    );
+
+    assert.deepEqual(existingParents, {
+        dest: join(base, "packages", "web", "local.env"),
+        missingFrom: -1,
+    });
+
+    // Allowed: nested path where an intermediate parent does not exist yet.
+    const missingParent = await checkWorktreeDestination(
+        base,
+        ["config", "local", "dev.env"],
+        async (target) =>
+            target === join(base, "config") ? realDir("config") : { kind: "missing" },
+    );
+
+    assert.deepEqual(missingParent, {
+        dest: join(base, "config", "local", "dev.env"),
+        missingFrom: 1,
+    });
+
+    // Denied: parent is a symlink, non-directory, outside-resolving directory, or ambiguous error.
+    for (const badParent of [
+        { kind: "symlink" },
+        { kind: "other" },
+        { kind: "error" },
+        { kind: "dir", realPath: join(root, "elsewhere") },
+    ] satisfies WorktreeDestProbe[]) {
+        assert.equal(
+            await checkWorktreeDestination(base, ["parent", "file.env"], async () => badParent),
+            undefined,
+        );
+    }
+
+    // Denied: leaf exists as a symlink (valid or dangling), regular file, directory, or ambiguous error.
+    for (const badLeaf of [
+        { kind: "symlink" },
+        { kind: "other" },
+        realDir("file.env"),
+        { kind: "error" },
+    ] satisfies WorktreeDestProbe[]) {
+        assert.equal(
+            await checkWorktreeDestination(base, ["file.env"], async () => badLeaf),
+            undefined,
+        );
+    }
+
+    // Denied: invalid or reserved path segments.
+    for (const badParts of [[], [""], ["."], [".."], [".git", "config"], ["a/b"]]) {
+        assert.equal(
+            await checkWorktreeDestination(base, badParts, async () => ({ kind: "missing" })),
+            undefined,
+        );
+    }
+
+    // Backslash is a separator only on Windows; on POSIX it is an ordinary filename character.
+    const backslashResult = await checkWorktreeDestination(base, ["a\\b.txt"], async () => ({
+        kind: "missing",
+    }));
+
+    if (sep === "\\") {
+        assert.equal(backslashResult, undefined);
+    } else {
+        assert.deepEqual(backslashResult, { dest: join(base, "a\\b.txt"), missingFrom: -1 });
+    }
+});
+
+test(".worktreeinclude bootstraps nested files and directories while leaving tracked user files untouched", async () => {
+    const includeRepo = join(root, "include-benign-repo");
+    const outDir = join(root, "include-benign-worktrees");
+
+    mkdirSync(join(includeRepo, "packages", "web", "cache"), { recursive: true });
+    mkdirSync(join(includeRepo, "config", "local"), { recursive: true });
+    writeFileSync(join(includeRepo, ".gitignore"), "config/local/\npackages/web/cache/\n");
+    writeFileSync(join(includeRepo, "packages", "web", "index.ts"), "export const ok = true;\n");
+    writeFileSync(join(includeRepo, "tracked.txt"), "committed\n");
+    writeFileSync(join(includeRepo, "config", "local", "dev.env"), "MODE=dev\n");
+    writeFileSync(join(includeRepo, "config", "local", "override.json"), '{"port":3000}\n');
+    writeFileSync(join(includeRepo, "packages", "web", "cache", "item.txt"), "cached\n");
+    writeFileSync(
+        join(includeRepo, ".worktreeinclude"),
+        "config/local/dev.env\nconfig/local/override.json\npackages/web/cache\ntracked.txt\n",
+    );
+    execFileSync("git", ["init", "-q"], { cwd: includeRepo });
+    // As written: a Windows runner's `core.autocrlf` would check files out with CRLF.
+    execFileSync("git", ["config", "--local", "core.autocrlf", "false"], { cwd: includeRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: includeRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: includeRepo });
+    execFileSync("git", ["add", "."], { cwd: includeRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: includeRepo });
+    // Uncommitted tracked edit must survive untouched even though tracked.txt is listed in .worktreeinclude.
+    writeFileSync(join(includeRepo, "tracked.txt"), "edited-uncommitted\n");
+
+    const made = await createWorktree(includeRepo, outDir, "benign");
+
+    try {
+        assert.equal(
+            readFileSync(join(made.worktree.path, "config", "local", "dev.env"), "utf8"),
+            "MODE=dev\n",
+        );
+        assert.equal(
+            readFileSync(join(made.worktree.path, "config", "local", "override.json"), "utf8"),
+            '{"port":3000}\n',
+        );
+        assert.ok(lstatSync(join(made.worktree.path, "packages", "web", "cache")).isSymbolicLink());
+        assert.equal(
+            readFileSync(join(made.worktree.path, "tracked.txt"), "utf8"),
+            "edited-uncommitted\n",
+        );
+    } finally {
+        await discardWorktree(made.worktree);
+    }
+});
+
+test("worktree per-repo gate keeps setup git reads exclusive with discard mutations, allows parallel setup, and cleans up failed stash apply without deadlock or double creation", async () => {
+    const gateRepo = join(root, "gate-repo");
+    const subDir = join(gateRepo, "sub");
+    const outDir = join(root, "gate-worktrees");
+
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(gateRepo, "tracked.txt"), "base\n");
+    execFileSync("git", ["init", "-q"], { cwd: gateRepo });
+    execFileSync("git", ["config", "--local", "core.autocrlf", "false"], { cwd: gateRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: gateRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: gateRepo });
+    execFileSync("git", ["add", "."], { cwd: gateRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: gateRepo });
+    // Dirty tracked file ensures `createWorktree` runs `git stash apply`.
+    writeFileSync(join(gateRepo, "tracked.txt"), "dirty\n");
+
+    const seed1 = await createWorktree(subDir, outDir, "seed-1");
+    const seed2 = await createWorktree(subDir, outDir, "seed-2");
+    const seed3 = await createWorktree(subDir, outDir, "seed-3");
+
+    const flush = async () => {
+        for (let i = 0; i < 4; i++) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+    };
+
+    try {
+        // 1. `stash apply` stays inside the per-repo read gate so `discardWorktree` cannot start any git call.
+        let releaseStash!: () => void;
+        let stashStarted!: () => void;
+        const stashStartedPromise = new Promise<void>((resolve) => {
+            stashStarted = resolve;
+        });
+        const stashGate = new Promise<void>((resolve) => {
+            releaseStash = resolve;
+        });
+        let stashActive = false;
+        const overlappedWhileStashActive: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply") {
+                stashActive = true;
+                stashStarted();
+                await stashGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    stashActive = false;
+                }
+            }
+
+            if (stashActive) {
+                overlappedWhileStashActive.push(args.join(" "));
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const creating = createWorktree(subDir, outDir, "during-stash");
+
+        await stashStartedPromise;
+        const discarding = discardWorktree(seed1.worktree);
+
+        await flush();
+        assert.deepEqual(
+            overlappedWhileStashActive,
+            [],
+            "discard must not run git commands while stash apply holds the read gate",
+        );
+        releaseStash();
+        const [createdTree] = await Promise.all([creating, discarding]);
+
+        assert.equal(existsSync(seed1.worktree.path), false);
+        assert.equal(
+            readFileSync(join(createdTree.worktree.path, "tracked.txt"), "utf8"),
+            "dirty\n",
+        );
+
+        // 2. While `branch -D` holds the exclusive lock, concurrent create (including snapshot) and discard wait.
+        let releaseBranchDelete!: () => void;
+        let branchDeleteStarted!: () => void;
+        const branchDeleteStartedPromise = new Promise<void>((resolve) => {
+            branchDeleteStarted = resolve;
+        });
+        const branchDeleteGate = new Promise<void>((resolve) => {
+            releaseBranchDelete = resolve;
+        });
+        let branchDeleteActive = false;
+        const overlappedDuringBranchDelete: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "branch" && args[1] === "-D" && args[2] === seed2.worktree.branch) {
+                branchDeleteActive = true;
+                branchDeleteStarted();
+                await branchDeleteGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    branchDeleteActive = false;
+                }
+            }
+
+            if (branchDeleteActive) {
+                overlappedDuringBranchDelete.push(args.join(" "));
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const discarding2 = discardWorktree(seed2.worktree);
+
+        await branchDeleteStartedPromise;
+        const creatingAfter = createWorktree(subDir, outDir, "after-branch-delete");
+        const discarding3 = discardWorktree(seed3.worktree);
+
+        await flush();
+        assert.deepEqual(
+            overlappedDuringBranchDelete,
+            [],
+            "create snapshot and other discards must not read git config while branch -D holds the exclusive lock",
+        );
+        releaseBranchDelete();
+        const [, createdAfter] = await Promise.all([discarding2, creatingAfter, discarding3]);
+
+        assert.equal(existsSync(seed2.worktree.path), false);
+        assert.equal(existsSync(seed3.worktree.path), false);
+
+        // 3. Concurrent `createWorktree` calls still overlap `worktree add` + `stash apply` in parallel.
+        let releaseParallel!: () => void;
+        let bothInStashApply!: () => void;
+        const bothInStashApplyPromise = new Promise<void>((resolve) => {
+            bothInStashApply = resolve;
+        });
+        const parallelGate = new Promise<void>((resolve) => {
+            releaseParallel = resolve;
+        });
+        let activeStashApplies = 0;
+        let maxConcurrentStashApplies = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply") {
+                activeStashApplies++;
+                maxConcurrentStashApplies = Math.max(maxConcurrentStashApplies, activeStashApplies);
+
+                if (activeStashApplies === 2) {
+                    bothInStashApply();
+                }
+
+                await parallelGate;
+
+                try {
+                    return await runGit(cwd, args, options);
+                } finally {
+                    activeStashApplies--;
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const parallelCreates = Promise.all([
+            createWorktree(subDir, outDir, "par-a"),
+            createWorktree(subDir, outDir, "par-b"),
+        ]);
+
+        await bothInStashApplyPromise;
+        assert.equal(maxConcurrentStashApplies, 2, "parallel worktree setups must not serialize");
+        releaseParallel();
+        const parallelMade = await parallelCreates;
+
+        // 4. `stash apply` failure (even matching LOCK_RACE) does not double-create or deadlock during cleanup.
+        let worktreeAddCalls = 0;
+        let createdPath = "";
+        let createdBranch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                worktreeAddCalls++;
+                createdBranch = args[3]!;
+                createdPath = args[4]!;
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                throw new GitError(
+                    "fatal: Unable to create '.../.git/config.lock': File exists",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(createWorktree(subDir, outDir, "fail-stash"), {
+            status: 500,
+            message: /The worktree could not be set up:.*config\.lock/,
+        });
+        assert.equal(worktreeAddCalls, 1, "stash apply failure must not retry git worktree add");
+        assert.equal(existsSync(createdPath), false, "partial worktree folder was cleaned up");
+        assert.equal(
+            gitIn(gateRepo, "branch", "--list", createdBranch),
+            "",
+            "partial worktree branch was deleted",
+        );
+
+        // 5. Exclusive retry path: `worktree add` hits LOCK_RACE, retry under `withRepoLock` succeeds, then `stash apply` fails and cleans up without deadlock.
+        let retryAddCalls = 0;
+        let retryPath = "";
+        let retryBranch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                retryAddCalls++;
+
+                if (retryAddCalls === 1) {
+                    throw new GitError(
+                        "fatal: Unable to create '.../.git/packed-refs.lock': File exists",
+                        128,
+                    );
+                }
+
+                retryBranch = args[3]!;
+                retryPath = args[4]!;
+            }
+
+            if (args[0] === "stash" && args[1] === "apply") {
+                throw new GitError("error: could not apply stash on retry", 1);
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(createWorktree(subDir, outDir, "fail-after-retry"), {
+            status: 500,
+            message: /The worktree could not be set up:.*could not apply stash on retry/,
+        });
+        assert.equal(
+            retryAddCalls,
+            2,
+            "worktree add retries once under exclusive lock after LOCK_RACE",
+        );
+        assert.equal(
+            existsSync(retryPath),
+            false,
+            "partial worktree from exclusive retry was cleaned up",
+        );
+        assert.equal(
+            gitIn(gateRepo, "branch", "--list", retryBranch),
+            "",
+            "partial branch from exclusive retry was deleted",
+        );
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(createdTree.worktree),
+            discardWorktree(createdAfter.worktree),
+            ...parallelMade.map((entry) => discardWorktree(entry.worktree)),
+        ]);
+    } finally {
+        setWorktreeGitForTest();
+    }
 });

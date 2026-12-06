@@ -14,6 +14,7 @@ import {
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { ConversationId } from "@earendil-works/pi-durable";
 
 let app: App;
 /** Every request the model got, as JSON: what each prompt and message said. */
@@ -24,6 +25,26 @@ before(async () => {
         const { text, role } = lastText(request as never);
 
         requests.push(JSON.stringify(request));
+
+        // A team call with the arguments the message gives, for the tool's own words.
+        const call = /TEAM_CALL (\{.*\})/.exec(text);
+
+        const write = /WRITE_FILE (\S+)/.exec(text);
+
+        if (role === "user" && write !== null) {
+            return fauxAssistantMessage(
+                [fauxToolCall("write", { path: write[1]!, content: "x\n" })],
+                {
+                    stopReason: "toolUse",
+                },
+            );
+        }
+
+        if (role === "user" && call !== null) {
+            return fauxAssistantMessage([fauxToolCall("team", JSON.parse(call[1]!))], {
+                stopReason: "toolUse",
+            });
+        }
 
         if (role === "user" && text.includes("START_A_TEAM")) {
             return fauxAssistantMessage(
@@ -75,6 +96,79 @@ test("the team tool and the linked message tell Pi that the answer comes by itse
     assert.match(target, /do not send routine progress/);
     assert.match(target, /your final answer reaches it by itself when your run ends/i);
     assert.match(target, /do not send it again or acknowledge/);
+});
+
+test("team send says the worker was idle, list says how it is, and team stop says what it stopped", async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "START_A_TEAM");
+    const started = app.sessions().find((session) => session.linkedFrom?.id === Number(id))!;
+
+    await until(() => !app.isBusy(started.id as never), "its first answer");
+    const to = (await app.linkedSessions.list(id))[0]!.address;
+
+    // What came after the call, its result among them: a report may land in between.
+    const call = async (args: object) => {
+        const before = (await modelTexts(app, id)).length;
+
+        await say(app, id, `TEAM_CALL ${JSON.stringify(args)}`);
+        await until(() => !app.isBusy(id), "the call");
+
+        return (await modelTexts(app, id)).slice(before).join("\n");
+    };
+
+    assert.match(await call({ action: "list" }), new RegExp(`${to} · .* · idle · `));
+    assert.match(
+        await call({ action: "send", to, message: "More, please." }),
+        /It was idle: your message started it\./,
+    );
+    await until(() => !app.isBusy(started.id as never), "its second answer");
+    assert.match(
+        await call({ action: "step", message: "Counting the files", eta: 3 }),
+        /Step noted\. It wakes no one/,
+    );
+    assert.equal(
+        app.sessions().find((session) => session.id === Number(id))?.step?.text,
+        "Counting the files",
+    );
+    assert.match(
+        await call({ action: "stop", to, reason: "done" }),
+        new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
+    );
+    assert.match(await call({ action: "archive", to }), new RegExp(`Archived ${to}\\.`));
+    assert.equal(app.sessionMeta(started.id as never)?.archived, true);
+    assert.match(
+        await call({ action: "archive", to, archived: false }),
+        new RegExp(`Restored ${to}\\.`),
+    );
+    assert.equal(app.sessionMeta(started.id as never)?.archived, false);
+    assert.match(app.runtimeFacts(), /^Runtime: up since .+; host load (normal|high)/);
+});
+
+test("a team member that writes a file its teammate wrote gets a note in the tool's result", async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "START_A_TEAM");
+    const worker = app.sessions().find((session) => session.linkedFrom?.id === Number(id))!
+        .id as unknown as ConversationId;
+
+    await until(() => !app.isBusy(worker), "its first answer");
+    await app.commands.submit(worker, owner(app), {
+        text: "WRITE_FILE same-file.txt",
+        requestId: "write",
+    });
+    await until(
+        async () =>
+            !app.isBusy(worker) &&
+            (await modelTexts(app, worker)).some((text) => text.includes("same-file.txt")),
+        "the worker's write",
+    );
+    await say(app, id, "WRITE_FILE same-file.txt");
+    await until(() => !app.isBusy(id), "the lead's write");
+    assert.match(
+        (await modelTexts(app, id)).join("\n"),
+        /Note: linked session \S+ \(“Count the files\.”\) also changed this file 1 min ago\. Agree with it \(team send\)/,
+    );
 });
 
 test("agents write to each other in their person's language, ASD-STE100 in English: team messages, replies, and subagent tasks (#239)", async () => {

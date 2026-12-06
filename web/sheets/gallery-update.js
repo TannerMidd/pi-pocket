@@ -36,7 +36,7 @@ export function GallerySourceSheet({ name }) {
         ${
             data &&
             html`<p class="muted small">
-                ${data.from === "installed" ? "The files as they are in your extensions folder." : "Downloaded from the commit the index pins, and checked against its hashes. Nothing is installed."}
+                ${data.from === "installed" ? "Installed files." : "Verified against pinned hashes. Not installed."}
             </p>`
         }
         ${data?.files.map(
@@ -217,9 +217,7 @@ export function GalleryUpdateSheet({ name }) {
         }
         ${
             data.declares === null
-                ? html`<p class="muted small">
-                      It is checked as every theme is before it is in place. The version you have now goes to themes/.removed/ in the data folder.
-                  </p>`
+                ? html`<p class="muted small">Previous version moves to themes/.removed/.</p>`
                 : html`<div class="group">
                       <div class="group-title">What it declares</div>
                       ${

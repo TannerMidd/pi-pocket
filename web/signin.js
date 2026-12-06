@@ -43,7 +43,7 @@ export function SignIn() {
         <div class="pi big">π</div>
         <h1>Pi Pocket</h1>
         <p class="muted">
-            Open the sign-in link Pi Pocket printed when it started, or an invite from a signed-in device. You can also paste the link, the token, or an invite code here.
+            Use the startup sign-in link, a token, or an invite from a signed-in device.
         </p>
         <form class="row" onSubmit=${onSubmit}>
             <input

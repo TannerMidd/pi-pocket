@@ -19,12 +19,14 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Make a first extension, step by step                            | [Your first extension](extensions/first-extension.md)                                                           |
 | Know what the file must be, and how it loads and fails          | [Modules, loading, and errors](extensions/modules.md)                                                           |
+| Give PiP, the owner's assistant, your module's tools too        | [Extensions for PiP](extensions/modules.md#extensions-for-pip)                                                  |
 | Give Pi a tool                                                  | [Tools](extensions/tools.md)                                                                                    |
 | Add a rule to Pi's system prompt                                | [Prompt sections](extensions/prompt-sections.md)                                                                |
 | Check or change Pi's tool calls and answers                     | [Hooks](extensions/hooks.md)                                                                                    |
 | Use the app's services, and work with older servers             | [Using the host](extensions/host.md)                                                                            |
 | Start sessions, and send messages between them                  | [Starting and messaging sessions](extensions/linked-sessions.md)                                                |
 | Start an ordinary session, like New session                     | [Starting an ordinary session](extensions/sessions.md)                                                          |
+| Compact a session's context, as Compact does                    | [Compacting a session's context](extensions/compaction.md)                                                      |
 | Give a chat message or a feed's item to a session, as data      | [Delivering outside data](extensions/inbox.md)                                                                  |
 | Add a note for the model to a person's message                  | [Turn notes](extensions/turn-notes.md)                                                                          |
 | Add a kind of connection to the relay (a chat service, a feed)  | [Relay connectors](extensions/relay.md)                                                                         |

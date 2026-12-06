@@ -71,10 +71,7 @@ function ThinkingLevels({ id, thinking, onChange }) {
         </label>
         ${
             thinking !== null &&
-            html`<p class="muted small">
-                    Each level in the model menu, and the value it sends the endpoint as its
-                    reasoning effort.
-                </p>
+            html`<p class="muted small">Menu level → reasoning_effort value sent to endpoint.</p>
                 <div class="model-tiers">
                     ${thinking.map(
                         (tier, index) => html`<div class="model-tier" key=${tier.level}>
@@ -261,9 +258,7 @@ function ModelLimits({ id, limits, onChange }) {
             ${tokens("maxTokens", "Max output", "16384")}
         </div>
         <p class="muted small">
-            In tokens. Empty uses Pi's default (128k and 16k). The context meter and compaction go by
-            the context window. Each request asks for up to the max output, so keep it at or below
-            what the endpoint allows.
+            In tokens (empty = 128k / 16k default). Keep max output within what the endpoint allows.
         </p>
         <span class="label">Price in dollars per million tokens</span>
         <div class="model-limits-grid">
@@ -284,10 +279,7 @@ function ModelLimits({ id, limits, onChange }) {
                 </label>`,
             )}
         </div>
-        <p class="muted small">
-            Pi counts what each message costs, and spend limits use it. Empty: the model costs
-            nothing.
-        </p>
+        <p class="muted small">Used for message cost and spend limits. Empty = $0.</p>
         ${problem && html`<p class="warn small" role="alert">${problem}</p>`}
     </div>`;
 }

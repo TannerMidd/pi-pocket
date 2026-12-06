@@ -334,9 +334,7 @@ export default function setup(pocket) {
                                       html`<form class="gondolin-form" onSubmit=${handleApply}>
                                           <h4>Apply to a new local git branch</h4>
                                           <p class="muted">
-                                              Applies with hooks and filters disabled inside a
-                                              temporary worktree. Your active checkout is never
-                                              modified.
+                                              ${"Applies to a new branch with git hooks disabled; your active checkout is untouched."}
                                           </p>
                                           <label>
                                               Target repository
@@ -510,8 +508,7 @@ export default function setup(pocket) {
 
         return html`<div class="gondolin-sheet">
             <p class="muted">
-                Run sessions inside isolated Gondolin micro-VMs. Host files, host browser, and host
-                credentials stay unreachable; changes are exported via reviewable patches.
+                ${"Isolated micro-VMs with no access to host files, browser, or credentials. Export changes as patches."}
             </p>
             ${error && html`<p class="gondolin-error">${error}</p>`}
 
@@ -611,7 +608,7 @@ export default function setup(pocket) {
                                 </div>`
                             }
                             <label>
-                                Local folder path (copied one-way, never mounted RW)
+                                Local folder path (copied one-way)
                                 <input
                                     type="text"
                                     required

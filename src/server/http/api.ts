@@ -9,6 +9,7 @@ import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
+import { MAX_SEEN_ITEMS } from "../seen.ts";
 import {
     type Auth,
     COOKIE,
@@ -366,6 +367,34 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
             );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // When this person looked at sessions, for their other tabs and devices (`seen.ts`). A look that is not whole is
+        // left out, and the rest still count.
+        if (first === "seen" && method === "POST") {
+            const body = await readJson<{ items?: unknown }>(request);
+
+            if (!Array.isArray(body.items) || body.items.length > MAX_SEEN_ITEMS) {
+                throw new HttpError(
+                    400,
+                    `items must be a list of at most ${MAX_SEEN_ITEMS} looks, each with a session id and a time`,
+                );
+            }
+
+            const looks = body.items.flatMap((item: unknown) => {
+                const { id, at } = (item ?? {}) as { id?: unknown; at?: unknown };
+
+                return Number.isSafeInteger(id) &&
+                    (id as number) >= 0 &&
+                    Number.isSafeInteger(at) &&
+                    (at as number) >= 0
+                    ? [{ id: id as number, at: at as number }]
+                    : [];
+            });
+
+            app.seen.add(user, looks);
 
             return json(response, 200, { ok: true });
         }

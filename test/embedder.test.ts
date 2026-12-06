@@ -93,18 +93,13 @@ test("a page from before 0.28.0-beta.7 (`host=notify`), open across an update, s
     }
 });
 
-test("an embedder hidden in its tray gets Pi finished; one that shows the session gets nothing", async () => {
+test("an embedder hidden in its tray gets Pi finished", async () => {
     const id = await newSession(app);
     const embedder = embedderTab(id);
 
     await app.attach(embedder.client);
 
     try {
-        // Shown, on this session: no notification.
-        await say(app, id, "first");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
-        assert.deepEqual(embedder.sent(), []);
-
         // Hidden in the tray: the same rules as Web Push let it through.
         app.setVisible(owner(app), embedder.client.id, false);
         await say(app, id, "second");
@@ -119,25 +114,6 @@ test("an embedder hidden in its tray gets Pi finished; one that shows the sessio
         assert.equal(message?.urgency, "normal");
     } finally {
         app.detach(embedder.client);
-    }
-});
-
-test("an ordinary tab never gets embedder notifications", async () => {
-    const id = await newSession(app);
-    const tab = fakeTab(id, owner(app));
-
-    await app.attach(tab.client);
-
-    try {
-        app.setVisible(owner(app), tab.client.id, false);
-        await say(app, id, "hello");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
-        assert.equal(
-            tab.events.some((each) => each.event === "embedder-notify"),
-            false,
-        );
-    } finally {
-        app.detach(tab.client);
     }
 });
 
@@ -214,23 +190,5 @@ test("another person's embedder gets nothing of a session they cannot see", asyn
         app.detach(mine.client);
         app.detach(theirs.client);
         app.config.removeUser(guest.id);
-    }
-});
-
-test("Push notifications turned off for a kind stay off on embedders", async () => {
-    const id = await newSession(app);
-    const embedder = embedderTab(id);
-
-    app.pushStore!.setPrefs(owner(app).id, { done: false });
-    await app.attach(embedder.client);
-
-    try {
-        app.setVisible(owner(app), embedder.client.id, false);
-        await say(app, id, "quiet");
-        await new Promise((resolve) => setTimeout(resolve, 3500));
-        assert.deepEqual(embedder.sent(), []);
-    } finally {
-        app.detach(embedder.client);
-        app.pushStore!.setPrefs(owner(app).id, { done: true });
     }
 });

@@ -293,7 +293,14 @@ export function folderRoots(shown, index, pins) {
     });
 }
 
-// The first two shortcuts, plus a selected child not already shown. Keep all ordinary roots.
+/** How many pinned or working linked sessions Recent shows as shortcuts; the rest are "+N more". */
+export const SHORTCUT_LIMIT = 2;
+
+/**
+ * Recent's rows: the first `SHORTCUT_LIMIT` pinned or working linked sessions, plus a selected child not already shown
+ * (`shortcuts`), the other pinned or working ones (`overflow`), and all ordinary roots. One shown inside an expanded
+ * parent is in neither.
+ */
 export function recentRows(shown, index, pins, open, expanded = null) {
     const pinned = new Set(pins);
     const shownIds = new Set(shown.map((s) => s.id));
@@ -301,12 +308,57 @@ export function recentRows(shown, index, pins, open, expanded = null) {
     const candidates = linked.filter((s) => pinned.has(s.id) || atWork(s));
     const hiddenByExpand = (s) =>
         expanded && isExpandedInTree(index.nodes.get(s.id), expanded, { shownIds });
-    const shortcuts = candidates.filter((s) => !hiddenByExpand(s)).slice(0, 2);
+    const eligible = candidates.filter((s) => !hiddenByExpand(s));
+    const shortcuts = eligible.slice(0, SHORTCUT_LIMIT);
     const current = linked.find((s) => s.id === open);
 
     if (current && !shortcuts.includes(current) && !hiddenByExpand(current)) {
         shortcuts.push(current);
     }
 
-    return { shortcuts, candidates, roots: shown.filter((s) => !index.nodes.get(s.id)?.parent) };
+    return {
+        shortcuts,
+        overflow: eligible.filter((s) => !shortcuts.includes(s)),
+        candidates,
+        roots: shown.filter((s) => !index.nodes.get(s.id)?.parent),
+    };
+}
+
+/**
+ * Where Recent's "+N more" shortcuts go: the family index of their lead when they share one, else Pinned & working;
+ * filtered to Working or Pinned when all of them are. `null` with no overflow.
+ */
+export function shortcutsMore(overflow, index, pins) {
+    if (overflow.length === 0) {
+        return null;
+    }
+
+    const pinned = new Set(pins);
+    const leads = new Set(
+        overflow.map((s) => {
+            let node = index.nodes.get(s.id);
+
+            if (!node) {
+                return s;
+            }
+
+            while (node.parent) {
+                node = node.parent;
+            }
+
+            return node.session;
+        }),
+    );
+    const lead = leads.size === 1 ? [...leads][0] : null;
+
+    return {
+        scope: lead ? String(lead.id) : "work",
+        lead,
+        count: overflow.length,
+        filter: overflow.every((s) => atWork(s))
+            ? "working"
+            : overflow.every((s) => pinned.has(s.id))
+              ? "pinned"
+              : "all",
+    };
 }

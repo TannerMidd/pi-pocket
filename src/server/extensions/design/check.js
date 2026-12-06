@@ -192,7 +192,7 @@ export function createCheck(env, DockHead) {
                         <button
                             type="button"
                             class="dsy-accept"
-                            title="Accept: this is fine as it is. It leaves the counts, for everyone, until it is undone."
+                            title="Accept for everyone (removes from counts until undone)"
                             aria-label=${`Accept finding ${number}: ${ruleOf(finding)}`}
                             onClick=${(event) => {
                                 event.stopPropagation();
@@ -220,7 +220,6 @@ export function createCheck(env, DockHead) {
                 <${Ico} name="down" size=${15} />
                 <strong>Accepted</strong>
                 <span class="dsn-count">${list.length}</span>
-                <span class="muted small">not in the counts</span>
             </button>
             ${
                 open &&
@@ -476,7 +475,7 @@ export function createCheck(env, DockHead) {
                 ${
                     options.mode !== options.seen &&
                     html`<p class="dsn-note muted small">
-                        ${`The canvas shows this page in ${options.seen} mode. The pins are for the ${options.mode} check, so some sit on colors you cannot see here.`}
+                        ${`Canvas is in ${options.seen} mode; pins reflect the ${options.mode} check.`}
                         <button
                             type="button"
                             class="dsn-link"
@@ -490,10 +489,7 @@ export function createCheck(env, DockHead) {
                     entry === undefined &&
                     html`<div class="dsn-empty">
                         <p class="muted small">
-                            ${name ? `Check this version against ${name}: ` : "Check this version: "}colors,
-                            fonts, and sizes that are not in the system, contrast, tap targets,
-                            overflow, alt text, and headings. The page is drawn on the server, and
-                            each finding gets a pin on the canvas.
+                            ${`${name ? `Check against ${name} for` : "Check for"} off-system tokens, contrast, tap targets, overflow, alt text, and headings.`}
                         </p>
                     </div>`
                 }
@@ -541,8 +537,7 @@ export function createCheck(env, DockHead) {
                         ${
                             report.withoutSystem &&
                             html`<p class="dsn-note muted small">
-                                There is no design system, so only the page's own checks ran. With
-                                one, colors, fonts, and sizes that are not its tokens are found too.
+                                No design system; only page-level checks ran.
                             </p>`
                         }
                         ${
@@ -550,7 +545,7 @@ export function createCheck(env, DockHead) {
                             exact > 0 &&
                             html`<div class="dsy-fixbar">
                                 <span class="muted small"
-                                    >${`${exact === 1 ? "One finding is" : `${exact} findings are`} a value that is exactly a token's: it can be the token itself.`}</span
+                                    >${`${exact === 1 ? "1 exact token match" : `${exact} exact token matches`} can be replaced automatically.`}</span
                                 >
                                 <button
                                     type="button"

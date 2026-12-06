@@ -408,13 +408,26 @@ export function RunningBoard() {
             // Scheduled messages live in the Schedule column, and healthy internal watchers stay out of the way.
             const tasks = run.tasks.filter(visibleTask);
 
-            if (tasks.length > 0 || run.busy || run.approvals > 0) {
+            if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
             }
         }
 
         for (const schedule of board.schedules) {
             entry(schedule.session, schedule.sessionTitle).schedules.push(schedule);
+        }
+
+        // An idle lead has nothing on the board, but its workers show under it: a row for it, from the session list.
+        for (const each of [...byId.values()]) {
+            const lead = each.run?.lead;
+            const known =
+                lead === undefined || byId.has(lead)
+                    ? undefined
+                    : listed.find((session) => session.id === lead);
+
+            if (known !== undefined) {
+                entry(known.id, known.title ?? "New session");
+            }
         }
 
         for (const each of byId.values()) {
@@ -429,7 +442,7 @@ export function RunningBoard() {
                 (a.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) -
                     (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity),
         );
-    }, [board, cwds]);
+    }, [board, cwds, listed]);
 
     const needle = query.trim().toLowerCase();
     const matches = (each) =>
@@ -437,7 +450,9 @@ export function RunningBoard() {
         `${each.title} ${each.schedules.map((s) => s.text).join(" ")} ${(each.run?.tasks ?? []).map((t) => `${t.label} ${t.subagent ?? ""}`).join(" ")}`
             .toLowerCase()
             .includes(needle);
-    const shown = rows.filter(FILTERS.find((each) => each.key === filter).keep).filter(matches);
+    const shown = team(
+        rows.filter(FILTERS.find((each) => each.key === filter).keep).filter(matches),
+    );
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
     const colorOf = (id) =>
@@ -532,6 +547,16 @@ export function RunningBoard() {
                     ? `${each.approval.tool}: ${each.approval.subject}`
                     : `${each.approvals} waiting for approval`,
                 count: each.approvals,
+            })),
+        // A card Pi waits on needs a person too: it opens where the card is.
+        ...(board?.sessions ?? [])
+            .filter((each) => each.card !== undefined)
+            .map((each) => ({
+                key: `c${each.id}`,
+                session: each.id,
+                approvalConversationId: each.card.conversationId,
+                title: each.title,
+                what: `Card: ${each.card.title}`,
             })),
         ...schedules
             .filter((each) => each.held)
@@ -650,6 +675,8 @@ export function RunningBoard() {
                                             (each) => html`<${Row}
                                                 key=${each.id}
                                                 row=${each}
+                                                depth=${each.depth}
+                                                team=${each.team}
                                                 now=${now}
                                                 steer=${steer}
                                                 phone=${phone}
@@ -1046,8 +1073,68 @@ function Timeline({
 /** How many of a session's tasks a phone's card shows before "more". */
 const FOLDED = 5;
 
+/**
+ * A lead's workers under it, in the order the board gave, when the lead is on the board too: each a level deeper, and the
+ * lead counting those it shows. A team stands where its first member would, so an idle lead comes up with its workers.
+ */
+function team(rows) {
+    const byId = new Map(rows.map((each) => [each.id, each]));
+    const shown = new Set(byId.keys());
+    const kids = new Map();
+
+    for (const each of rows) {
+        const lead = each.run?.lead;
+
+        if (lead !== undefined && lead !== each.id && shown.has(lead)) {
+            kids.set(lead, [...(kids.get(lead) ?? []), each]);
+        }
+    }
+
+    const placed = new Set();
+    const out = [];
+
+    const place = (each, depth) => {
+        if (placed.has(each.id)) {
+            return;
+        }
+
+        placed.add(each.id);
+        out.push({ ...each, depth, team: kids.get(each.id)?.length ?? 0 });
+
+        for (const kid of kids.get(each.id) ?? []) {
+            place(kid, depth + 1);
+        }
+    };
+
+    // The lead at the top of each row's team: it is placed with all of its own.
+    const top = (each) => {
+        const seen = new Set();
+        let at = each;
+
+        while (at.run?.lead !== undefined && shown.has(at.run.lead) && !seen.has(at.id)) {
+            seen.add(at.id);
+            at = byId.get(at.run.lead);
+        }
+
+        return at;
+    };
+
+    for (const each of rows) {
+        place(top(each), 0);
+    }
+
+    // A loop of leads, which the list should never hold, still shows every row.
+    for (const each of rows) {
+        place(each, 0);
+    }
+
+    return out;
+}
+
 function Row({
     row,
+    depth = 0,
+    team = 0,
     now,
     steer,
     phone,
@@ -1071,7 +1158,12 @@ function Row({
     const cwd = run?.cwd ?? row.schedules.find((each) => each.sessionCwd)?.sessionCwd ?? row.cwd;
     const scheduled = row.schedules.length > 0;
 
-    return html`<div class=${`rb-row ${lit ? "on" : ""}`} role="row" data-row=${row.id}>
+    return html`<div
+        class=${`rb-row ${lit ? "on" : ""} ${depth > 0 ? "rb-kid" : ""}`}
+        role="row"
+        data-row=${row.id}
+        style=${depth > 0 ? `--rb-depth:${Math.min(depth, 3)}` : undefined}
+    >
         <div class="rb-who" role="cell">
             <button class="rb-who-title" onClick=${() => onOpen(row.id)} title="Open the session">
                 <span class="folder-mark" style=${`--folder:${color}`}></span>
@@ -1080,10 +1172,22 @@ function Row({
             <span class="rb-who-meta">
             ${cwd && html`<span class="rb-who-path" title=${cwd}>${shortPath(cwd)}</span>`}
             <span class="rb-badges">
-                ${run?.busy && html`<span class="rb-badge ok"><i></i>Busy</span>`}
+                ${
+                    run?.busy &&
+                    html`<span class="rb-badge ok">
+                        <i></i>Busy${run.runAt === undefined ? "" : ` ${elapsed(now - run.runAt)}`}
+                    </span>`
+                }
                 ${
                     run?.approvals > 0 &&
                     html`<span class="rb-badge warn"><i></i>${run.approvals} to approve</span>`
+                }
+                ${run?.card && html`<span class="rb-badge warn"><i></i>Card waits</span>`}
+                ${
+                    team > 0 &&
+                    html`<span class="rb-badge" title="Linked sessions started by this session">
+                        <${Icon} name="fork" size=${10} />leads ${team}
+                    </span>`
                 }
                 ${held && html`<span class="rb-badge warn">Held</span>`}
                 ${!run && html`<span class="rb-badge">Idle</span>`}
@@ -1130,8 +1234,9 @@ function Row({
                                       html`<span class="rb-agent">${task.subagent}</span> `
                                   }${task.label}
                               </span>
+                              ${task.heavy && html`<span class="rb-heavy">heavy</span>`}
                               <span
-                                  class=${`rb-status ${task.stalled ? "warn" : task.status === "running" ? "ok" : waiting ? "warn" : ""} ${task.status}`}
+                                  class=${`rb-status ${task.stalled ? "warn" : task.status === "running" ? "ok" : waiting ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
                                   title=${
                                       task.stalled
                                           ? `No progress since ${new Date(task.stalled).toLocaleTimeString()}`
@@ -1155,7 +1260,17 @@ function Row({
                                         </button>`
                                       : html`<span class="rb-x-space"></span>`
                               }
-                          </div>`;
+                          </div>
+                          ${
+                              task.status === "queued" &&
+                              html`<div class="rb-task-note" key=${`${task.id}-note`}>
+                                  ${
+                                      task.waitsFor?.title
+                                          ? `Waiting on “${task.waitsFor.title}”.`
+                                          : "Waiting on another heavy job."
+                                  }
+                              </div>`
+                          }`;
                       })}
                       ${
                           shownTasks.length < tasks.length &&
@@ -1230,13 +1345,13 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         ${
             schedule.paused !== undefined &&
             html`<div class="rb-held rb-paused">
-                ${`Paused at ${clock(schedule.paused, schedule.zone, now, { day: "always" })}. It sends nothing until someone resumes it.`}
+                ${`Paused at ${clock(schedule.paused, schedule.zone, now, { day: "always" })}.`}
             </div>`
         }
         ${
             schedule.held &&
             html`<div class="rb-held">
-                Held: ${schedule.held}. At its time it is cancelled, unless that changes first.
+                Held: ${schedule.held}. Cancels at run time unless resolved.
             </div>`
         }
         <div class="rb-detail-body">

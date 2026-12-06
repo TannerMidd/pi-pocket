@@ -90,7 +90,7 @@ function IndexAddress({ address, onChanged }) {
         }}
     >
         <label class="label" for="gallery-index">
-            Index: a GitHub repository (owner/name), or the https address of an index.json
+            Index (GitHub owner/name or https URL to index.json)
         </label>
         <input
             id="gallery-index"

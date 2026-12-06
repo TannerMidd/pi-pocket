@@ -2355,8 +2355,11 @@ export function extensionLauncherItems() {
 
 // ─── The session list ────────────────────────────────────────────────────────
 
-/** The most chips one module puts on a row, the longest a chip's text shows, and the most search words per session. */
-const CHIPS_MAX = 6;
+/**
+ * The most chips one module puts on a row (as many as Session tags allows a session; the row wraps them), the longest a
+ * chip's text shows, and the most search words per session.
+ */
+const CHIPS_MAX = 10;
 const CHIP_TEXT = 32;
 const WORDS_MAX = 32;
 const WORD_TEXT = 100;

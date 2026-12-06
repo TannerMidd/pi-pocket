@@ -29,6 +29,7 @@ const HEADED = new Map([
     ["SafeText", "text."],
     ["LinkedSessions", "linkedSessions."],
     ["Sessions", "sessions."],
+    ["Compaction", "compaction."],
     ["InboxApi", "inbox."],
     ["PendingApprovals", "pendingApprovals."],
 ]);
@@ -42,6 +43,7 @@ export const PAGES = {
         "LinkedSessions",
         "LinkedSession",
         "Sessions",
+        "Compaction",
         "InboxApi",
         "ClassifyRequest",
         "AskRequest",

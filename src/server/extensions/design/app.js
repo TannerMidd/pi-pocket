@@ -71,7 +71,7 @@ export function createApp(pocket, store, shell) {
             }
 
             pocket.insertText(text);
-            pocket.notify("info", "In your message box: read it, then send it.");
+            pocket.notify("info", "Added to your message box.");
 
             if (!env.beside()) {
                 pocket.closePanel();

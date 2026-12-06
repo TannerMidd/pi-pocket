@@ -178,3 +178,333 @@
         font-size: 12px;
     }
 }
+
+/*
+ * The Team bar (team-bar.js): the subagents bar's look (`.agents-bar`, `.agent-row`), with a lead's workers. A row holds
+ * its line, then what can be done there: answer a call, open a card, dismiss a failure, or confirm a stop.
+ */
+.team-bar .agent-name {
+    font-family: inherit;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.team-bar .agent-head {
+    flex-wrap: nowrap;
+}
+.team-bar .agent-when {
+    flex: none;
+    margin-left: auto;
+    font-family: var(--mono);
+    white-space: nowrap;
+}
+.team-time {
+    flex: none;
+    display: inline-flex;
+    color: var(--muted);
+}
+.team-time {
+    margin-left: auto;
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+.team-time + .agents-chevron {
+    margin-left: 0;
+}
+.agents-dot.in-queue {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--muted);
+}
+.team-row {
+    flex-direction: column;
+    align-items: stretch;
+}
+.team-line {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+.team-row.working .agent-mark {
+    color: var(--accent);
+}
+.team-row.in-queue .agent-mark {
+    color: var(--muted);
+}
+.team-row.failed .agent-when {
+    color: var(--err);
+}
+.team-row.waiting .agent-when {
+    color: var(--warn);
+}
+.team-step {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    color: var(--text);
+    font-size: 12.5px;
+}
+.team-step-text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.team-step-text::before {
+    content: "Step";
+    margin-right: 6px;
+    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.team-eta {
+    flex: none;
+    color: var(--muted);
+    font: 12px var(--mono);
+    white-space: nowrap;
+}
+.team-ask {
+    display: grid;
+    gap: 2px;
+    margin-top: 2px;
+    padding: 6px 8px;
+    border: 1px solid var(--warn-line);
+    border-radius: var(--r-control);
+    background: var(--warn-soft);
+    font-size: 12px;
+}
+.team-ask code {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font-family: var(--mono);
+}
+/* A command that may be allowed from the row shows whole, as on a peek tile. */
+.team-ask code.whole {
+    align-items: flex-start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.team-ask code.whole .icon {
+    margin-top: 3px;
+}
+.team-ask code .icon {
+    flex: none;
+    color: var(--warn);
+}
+.team-ask-why,
+.team-why {
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.team-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    margin-top: 2px;
+}
+.team-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+.team-tag.mono {
+    font-family: var(--mono);
+}
+.team-acts,
+.team-confirm {
+    margin: 0 0.6rem 0.5rem 2.2rem;
+}
+.team-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.team-confirm {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--err-line);
+    border-radius: var(--r-card);
+    background: var(--err-soft);
+    font-size: 12.5px;
+}
+.team-confirm p {
+    margin: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+.team-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.team-check input {
+    flex: none;
+    width: auto;
+    min-height: 0;
+    margin: 0;
+    accent-color: var(--accent);
+}
+.team-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/*
+ * Running now: a lead's workers under it (`team` in running-board.js), indented on the session column with a rule, and
+ * a heavy background job's mark and its wait for a turn.
+ */
+.rb-row.rb-kid > .rb-who {
+    padding-left: calc(14px + var(--rb-depth, 1) * 18px);
+    background-image: linear-gradient(var(--hair-2), var(--hair-2));
+    background-size: 1px 100%;
+    background-position: calc(var(--rb-depth, 1) * 18px) 0;
+    background-repeat: no-repeat;
+}
+.rb-heavy {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: var(--r-tag);
+    box-shadow: inset 0 0 0 1px var(--hair-2);
+    font: 10.5px var(--mono);
+    color: var(--muted);
+}
+.rb-status.in-queue {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--hair-2);
+    color: var(--text);
+}
+.rb-task-note {
+    margin: -6px 0 4px 22px;
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 699px) {
+    .rb-row.rb-kid {
+        margin-left: calc(var(--rb-depth, 1) * 14px);
+    }
+    .rb-row.rb-kid > .rb-who {
+        padding-left: 14px;
+        background-image: none;
+    }
+}
+
+/* The work bar's two kinds and its finished work (team-bar.js): a linked session has the fork mark; finished work is one
+ * line, with the newest few under it on request. */
+.team-kind {
+    flex: none;
+    display: inline-flex;
+    align-self: center;
+    color: var(--muted);
+}
+.team-bar .agent-name.mono {
+    font-family: var(--mono);
+}
+.team-finished {
+    border-top: 1px solid var(--hair);
+}
+.team-finished-line,
+.team-fin-more {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 2.75rem;
+    padding: 0 0.2rem 0 0.75rem;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+.team-finished-words {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.team-finished-words b {
+    color: var(--text);
+    font-weight: 500;
+}
+.team-fin-more {
+    justify-content: space-between;
+    border-top: 1px solid var(--hair);
+}
+.team-link {
+    flex: none;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: var(--r-control);
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+@media (hover: hover) {
+    .team-link:hover,
+    .team-fin-row:hover {
+        background: var(--hover);
+    }
+}
+.team-fin-list {
+    border-top: 1px solid var(--hair);
+}
+.team-fin-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0 0.75rem 0 0.6rem;
+    border-bottom: 1px solid var(--hair);
+    text-align: left;
+    font-size: 12.5px;
+}
+.team-fin-row:last-child {
+    border-bottom: 0;
+}
+.team-fin-row .agent-mark {
+    padding-top: 0;
+}
+.team-fin-row.stopped .agent-mark {
+    color: var(--muted);
+}
+.team-fin-row.failed .agent-mark {
+    color: var(--err);
+}
+.team-fin-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text);
+}
+.team-fin-name.mono {
+    font-family: var(--mono);
+}
+.team-fin-when {
+    flex: none;
+    color: var(--muted);
+    font: 12px var(--mono);
+}

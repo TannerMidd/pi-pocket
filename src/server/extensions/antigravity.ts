@@ -1521,15 +1521,14 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             name: "binary",
             label: "Path to agy",
             description:
-                "The Antigravity CLI to run, as an absolute path. Empty: the first agy on the server's PATH. It uses the Antigravity sign-in of the server's user, which is the owner's: only the owner can use this tool.",
+                "Absolute path to agy (empty uses PATH). Uses the server user's sign-in; owner only.",
             type: "text",
             default: "",
         },
         {
             name: "mode",
             label: "Permission mode",
-            description:
-                "What Antigravity may do without asking. A headless run cannot answer its permission prompts. Plan, the default, only reads and plans. Pi cannot change this.",
+            description: "Headless runs cannot prompt; Pi cannot override this.",
             type: "choice",
             default: "plan",
             choices: [
@@ -1546,7 +1545,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             name: "sandbox",
             label: "Antigravity's sandbox",
             description:
-                "Run agy with --sandbox, its terminal restrictions. Turn it off only when the sandbox does not work on this machine.",
+                "Restricts terminal access inside runs. Disable only if unsupported on this machine.",
             type: "boolean",
             default: true,
         },
@@ -1554,22 +1553,21 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             name: "approve",
             label: "Ask before each run",
             description:
-                "Show the owner a card with the task before each run starts. Lancet Guard sees only the agy command, not what Antigravity does after it starts.",
+                "Lancet Guard only inspects the launch command, not actions inside Antigravity.",
             type: "boolean",
             default: true,
         },
         {
             name: "model",
             label: "Model",
-            description: "A model name for agy's --model. Empty: Antigravity's default.",
+            description: "Empty uses Antigravity's default.",
             type: "text",
             default: "",
         },
         {
             name: "effort",
             label: "Reasoning effort",
-            description:
-                "Passed to agy's --effort when the chosen model does not already encode its thinking level (ignored for Orchestrator and level-suffixed slugs).",
+            description: "Ignored for Orchestrator and level-suffixed models.",
             type: "choice",
             default: "default",
             choices: [
@@ -1580,15 +1578,14 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         {
             name: "agent",
             label: "Custom agent",
-            description:
-                "An Antigravity custom agent name for agy's --agent (from agy agents). Empty: Antigravity's default agent.",
+            description: "Empty uses Antigravity's default agent.",
             type: "text",
             default: "",
         },
         {
             name: "timeLimitMinutes",
             label: "Time limit (minutes)",
-            description: "agy's --print-timeout for each run. 0: no limit.",
+            description: "0: no limit.",
             type: "number",
             default: 30,
             min: 0,
@@ -1598,7 +1595,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             name: "worker",
             label: "Pi's worker agent",
             description:
-                "Install Pi Pocket's pi-worker agent in ~/.gemini/config/agents and use it when Custom agent is empty: strict verification, structured reports, no detached jobs, steer hooks. Its hooks run only in its own runs.",
+                "Installs pi-worker in ~/.gemini/config/agents and uses it when Custom agent is empty (enables structured reports and steering).",
             type: "boolean",
             default: false,
         },
@@ -1606,7 +1603,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             name: "autoCompact",
             label: "Auto-compact threshold",
             description:
-                "When agy summarizes a long conversation's context (AGY_CLI_AUTO_COMPACT_OVERRIDE): a token count of at least 100K, such as 250K, or a share of at least 20%, such as 40%. Empty: agy's default.",
+                "Token count (≥100K, e.g. 250K) or percentage (≥20%, e.g. 40%). Empty uses agy's default.",
             type: "text",
             default: "",
         },
@@ -2420,21 +2417,31 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     if (CONVERSATION_ID.test(resume)) {
                         conversation = resume.toLowerCase();
                     } else if (RUN_ID.test(resume)) {
-                        if ((await find(resume.toLowerCase())) === undefined) {
-                            throw new Error(
-                                `There is no Antigravity run ${resume} in this session to resume.`,
-                            );
-                        }
+                        const runId = resume.toLowerCase();
 
-                        conversation = await conversationOfRun(
-                            conversationId,
-                            resume.toLowerCase(),
-                        );
+                        if ((await find(runId)) !== undefined) {
+                            conversation = await conversationOfRun(conversationId, runId);
 
-                        if (conversation === undefined) {
-                            throw new Error(
-                                `Antigravity run ${resume} has not printed a conversation id yet. Try again later.`,
-                            );
+                            if (conversation === undefined) {
+                                throw new Error(
+                                    `Antigravity run ${resume} has not printed a conversation id yet. Try again later.`,
+                                );
+                            }
+                        } else {
+                            // Runs evicted from the 20-task background list still keep their 30-day per-session sidecar.
+                            const kept = (
+                                await readFile(keptFileFor(conversationId, runId), "utf8").catch(
+                                    () => "",
+                                )
+                            ).trim();
+
+                            if (!CONVERSATION_ID.test(kept)) {
+                                throw new Error(
+                                    `There is no Antigravity run ${resume} in this session to resume.`,
+                                );
+                            }
+
+                            conversation = kept.toLowerCase();
                         }
                     } else {
                         throw new Error(
@@ -2514,6 +2521,11 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 const ask = judged?.decision.action === "ask" || web.setting("approve") !== false;
 
                 if (ask) {
+                    const createdAt = await api.memo(
+                        "antigravity.approval.at",
+                        Date.now(),
+                        context,
+                    );
                     const answer =
                         (await api.memo<ApprovalAnswer>("antigravity.approval", context)) ??
                         (await api.memo<ApprovalAnswer>(
@@ -2531,7 +2543,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                                         judged?.decision.action === "ask"
                                             ? `Lancet Guard asks: ${judged.decision.reason}`
                                             : `Antigravity acts on its own with the owner's sign-in (mode: ${mode})`,
-                                    createdAt: Date.now(),
+                                    createdAt,
                                 },
                                 context,
                             ),

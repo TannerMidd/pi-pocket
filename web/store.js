@@ -418,6 +418,8 @@ const handlers = {
     },
     "folder-favorites": (folderFavorites) =>
         setChanged({ folderFavorites: kept(store.state.folderFavorites, folderFavorites) }),
+    // Looks at sessions on this person's devices (`seen.js`). Not a session event: it holds while the tab switches.
+    seen: (looks) => store.set({ seenRemote: { ...store.state.seenRemote, ...looks } }),
     models: (models) => setChanged({ models: kept(store.state.models, models) }),
     // A theme folder came, went, or changed (`theme.js` loads its new version).
     themes: (themeList) => setChanged({ themeList: kept(store.state.themeList, themeList) }),

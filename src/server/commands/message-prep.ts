@@ -282,9 +282,26 @@ export class MessagePrep {
      * whose name says little: written from the command and what it `expanded` to, which says what it asks (a skill's
      * instructions without the paths of its files, which would pull the title toward a folder's name).
      */
-    async touched(id: ConversationId, text: string, expanded?: string): Promise<void> {
-        if (this.#app.sessionMeta(id) === undefined) {
+    async touched(
+        id: ConversationId,
+        text: string,
+        expanded?: string,
+        throttle = false,
+    ): Promise<void> {
+        const existing = this.#app.sessionMeta(id);
+
+        if (existing === undefined) {
             return;
+        }
+
+        // Automated bursts (linked-session starts/reports) do not need to rewrite global `SessionsDoc` every few ms
+        // once a session already has a title and a fresh timestamp.
+        if (throttle && existing.title !== undefined) {
+            const now = Date.now();
+
+            if (now >= existing.updatedAt && now - existing.updatedAt < 1_000) {
+                return;
+            }
         }
 
         let provisional: string | undefined;
@@ -331,7 +348,13 @@ export class MessagePrep {
                     app.notice("error", `No answer (${result.reason})${detail}`, id);
                 }
             },
-            (error: unknown) => app.notice("error", describe(error), id),
+            (error: unknown) => {
+                if (app.isClosingError(error)) {
+                    return;
+                }
+
+                app.notice("error", describe(error), id);
+            },
         );
     }
 }

@@ -60,6 +60,8 @@ export const PIP_NAME = "PiP";
  * The extensions PiP runs with, in order. Not the system prompt (PiP's extension has its own) nor anything that works
  * on files and commands beyond reading: PiP hands hands-on work to sessions. None has an `afterRun` hook: assistant mode's
  * `seenAt` needs a run's inputs to settle in the commit that ends the run (`assistant-turns.ts`, `app.ts` `#endedBy`).
+ * After them come the extensions of the modules that send theirs to PiP too (`export const pip = true`), which the
+ * loader refuses with such a hook (`reload.ts`).
  */
 export const PIP_EXTENSIONS = [
     "coding-tools",
@@ -370,7 +372,7 @@ export class Pip {
                 init: async (tx, id) => {
                     const agent = await tx.doc(AgentDoc, id);
 
-                    agent.extensions = [...PIP_EXTENSIONS];
+                    agent.extensions = this.extensions();
                     agent.tools = { remove: [...PIP_WITHOUT] };
                     (await tx.doc(SessionsDoc)).items[String(id)] = {
                         title: PIP_NAME,
@@ -385,6 +387,9 @@ export class Pip {
             context,
         );
 
+        // A module that came or went while it was made: `tuneAll` may not list this PiP yet.
+        await this.#tune(conversation.id);
+
         return conversation.id;
     }
 
@@ -393,36 +398,52 @@ export class Pip {
      * the panel then runs with it too (its hook that hides values, say).
      */
     async tuneAll(log: (line: string) => void): Promise<void> {
-        for (const [id, meta] of Object.entries(this.#app.sessionCatalogue())) {
-            if (meta.pip === undefined) {
-                continue;
-            }
+        const ids = Object.entries(this.#app.sessionCatalogue())
+            .filter(([, meta]) => meta.pip !== undefined)
+            .map(([id]) => id);
 
-            // One that fails is logged, and the others still get theirs.
-            try {
-                await this.#tune(Number(id) as unknown as ConversationId);
-            } catch (error) {
-                log(
-                    `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
-                );
-            }
-        }
+        await Promise.all(
+            ids.map(async (id) => {
+                // One that fails is logged, and the others still get theirs.
+                try {
+                    await this.#tune(Number(id) as unknown as ConversationId);
+                } catch (error) {
+                    log(
+                        `PiP ${id} could not be brought up to date: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+            }),
+        );
     }
 
-    /** Give PiP the extensions and tools this version runs it with, when it has others (made by an older one). */
+    /**
+     * What PiP runs with: its own extensions, then those of the modules that are on and send theirs to PiP too. A module
+     * turned off takes its extensions from the registry, so PiP has them no more, also before the next tune.
+     */
+    extensions(): string[] {
+        const added = this.#app.loader
+            .pipExtensions()
+            .filter((name) => !PIP_EXTENSIONS.includes(name));
+
+        return [...PIP_EXTENSIONS, ...new Set(added)];
+    }
+
+    /**
+     * Give PiP the extensions and tools this version runs it with, when it has others: made by an older one, or before a
+     * module that sends its extensions to PiP came or went.
+     */
     async #tune(id: ConversationId): Promise<void> {
-        const agent = await this.#app.agentState(id);
-        const want = JSON.stringify({ extensions: PIP_EXTENSIONS, tools: { remove: PIP_WITHOUT } });
-
-        if (JSON.stringify({ extensions: agent?.extensions, tools: agent?.tools }) === want) {
-            return;
-        }
-
+        // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
+        // two tunes close together then both see what is stored. One that changes nothing writes nothing.
         await this.#app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
+            const extensions = this.extensions();
+            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
 
-            state.extensions = [...PIP_EXTENSIONS];
-            state.tools = { remove: [...PIP_WITHOUT] };
+            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+                state.extensions = extensions;
+                state.tools = { remove: [...PIP_WITHOUT] };
+            }
         }, context);
     }
 

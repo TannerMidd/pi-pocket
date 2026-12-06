@@ -359,6 +359,18 @@ export class Schedules {
                     whenBusy: "followUp",
                     requestId,
                 });
+            } else if (refusal.transient && item.every !== undefined) {
+                // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.
+                item.skipped = (item.skipped ?? 0) + 1;
+                item.next = nextRepeat(item.every, runtime.now(), item.zone);
+                addActivity(
+                    await tx.doc(ChatDoc, conversationId),
+                    refusal.who,
+                    `scheduled “${snippet(item.text, 60)}”, which was skipped: ${refusal.why}.`,
+                    runtime.now(),
+                );
+
+                return { status: "running", checkpoint: { phase: "wait" } };
             } else {
                 delete doc.items[id];
                 addActivity(
@@ -618,7 +630,7 @@ export class Schedules {
     #stopped(
         conversationId: ConversationId,
         schedule: Schedule,
-    ): { who: { id: string; name: string }; why: string } | undefined {
+    ): { who: { id: string; name: string }; why: string; transient?: true } | undefined {
         const app = this.#app;
         const pi = { id: "pi", name: "Pi" };
         const userId = schedule.by ?? schedule.requestedBy;
@@ -644,7 +656,7 @@ export class Schedules {
 
         const why = app.spend.heldBack(conversationId, userId);
 
-        return why === undefined ? undefined : { who, why };
+        return why === undefined ? undefined : { who, why, transient: true };
     }
 
     /** Why a schedule would not go out now, were it its time: a spend limit, or nobody left to steer. */
