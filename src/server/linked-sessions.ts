@@ -896,7 +896,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             for (const end of ends) {
                 if (await this.#sentIn(tx, id, lead, user.id, end)) {
-                    break;
+                    continue;
                 }
 
                 missing.unshift(end);
@@ -1148,7 +1148,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const failure = app.runFailure(id);
             const stop = failure === undefined ? app.runStop(id) : undefined;
 
-            // The runs since the newest one its lead has, oldest first: two that waited for the lead go both.
+            // Undelivered runs in the bounded sweep window, oldest first, even if a newer run already delivered.
             const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
 
             for (const end of missing) {
