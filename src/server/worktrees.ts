@@ -10,8 +10,15 @@ import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git, GitError } from "./git.ts";
+import { git as runGit, GitError } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
+
+let git = runGit;
+
+/** Test-only hook to observe or pause git calls around the per-repo gate. */
+export function setWorktreeGitForTest(runner?: typeof runGit): void {
+    git = runner ?? runGit;
+}
 
 export type Worktree = {
     /** The worktree's folder. */
@@ -131,6 +138,32 @@ type SourceSnapshot = {
 /** Singleflight map coalescing strictly overlapping source-repo snapshots for the same `cwd` (deleted on settlement). */
 const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
 
+async function readSourceSnapshot(
+    root: string,
+    within: string,
+    gitDir: string,
+    head: string,
+): Promise<SourceSnapshot> {
+    try {
+        // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
+        const [changesRaw, untrackedRaw] = await Promise.all([
+            git(root, ["stash", "create"]),
+            git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+        ]);
+
+        return {
+            root,
+            within,
+            gitDir,
+            head,
+            changes: changesRaw.trim(),
+            untracked: untrackedRaw.split("\0").filter((path) => path !== ""),
+        };
+    } catch (error) {
+        throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
+    }
+}
+
 function snapshotSource(cwd: string): Promise<SourceSnapshot> {
     const existing = sourceSnapshots.get(cwd);
 
@@ -139,26 +172,39 @@ function snapshotSource(cwd: string): Promise<SourceSnapshot> {
     }
 
     const promise = (async () => {
+        const preKey = findGitCommonDirSync(cwd);
+
+        if (preKey !== undefined) {
+            const result = await withRepoRead(preKey, async () => {
+                const inspected = await inspectRepo(cwd);
+
+                if (inspected.gitDir === preKey) {
+                    return {
+                        done: true as const,
+                        snapshot: await readSourceSnapshot(
+                            inspected.root,
+                            inspected.within,
+                            inspected.gitDir,
+                            inspected.head,
+                        ),
+                    };
+                }
+
+                return { done: false as const, inspected };
+            });
+
+            if (result.done) {
+                return result.snapshot;
+            }
+
+            const { root, within, gitDir, head } = result.inspected;
+
+            return await withRepoRead(gitDir, () => readSourceSnapshot(root, within, gitDir, head));
+        }
+
         const { root, within, gitDir, head } = await inspectRepo(cwd);
 
-        try {
-            // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
-            const [changesRaw, untrackedRaw] = await Promise.all([
-                git(root, ["stash", "create"]),
-                git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
-            ]);
-
-            return {
-                root,
-                within,
-                gitDir,
-                head,
-                changes: changesRaw.trim(),
-                untracked: untrackedRaw.split("\0").filter((path) => path !== ""),
-            };
-        } catch (error) {
-            throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
-        }
+        return await withRepoRead(gitDir, () => readSourceSnapshot(root, within, gitDir, head));
     })().finally(() => {
         if (sourceSnapshots.get(cwd) === promise) {
             sourceSnapshots.delete(cwd);
@@ -171,6 +217,69 @@ function snapshotSource(cwd: string): Promise<SourceSnapshot> {
 }
 
 const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
+
+/** Find the common `.git` folder of `dir` without spawning git, so initial reads can join the repo gate. */
+function findGitCommonDirSync(dir: string): string | undefined {
+    if (
+        process.env.GIT_DIR !== undefined ||
+        process.env.GIT_COMMON_DIR !== undefined ||
+        process.env.GIT_WORK_TREE !== undefined
+    ) {
+        return undefined;
+    }
+
+    try {
+        let current = real(dir);
+
+        for (let depth = 0; depth < 32; depth++) {
+            const dotGit = join(current, ".git");
+
+            if (existsSync(dotGit)) {
+                const stats = statSync(dotGit);
+
+                if (stats.isDirectory()) {
+                    return real(dotGit);
+                }
+
+                if (stats.isFile()) {
+                    const content = readFileSync(dotGit, "utf8").trim();
+                    const match = /^gitdir:\s*(.+)$/.exec(content);
+
+                    if (match === null) {
+                        return undefined;
+                    }
+
+                    const worktreeGitDir = resolve(current, match[1]!.trim());
+                    const commonFile = join(worktreeGitDir, "commondir");
+
+                    if (existsSync(commonFile)) {
+                        const common = readFileSync(commonFile, "utf8").trim();
+
+                        if (common !== "") {
+                            return real(resolve(worktreeGitDir, common));
+                        }
+                    }
+
+                    return real(worktreeGitDir);
+                }
+
+                return undefined;
+            }
+
+            const parent = dirname(current);
+
+            if (parent === current) {
+                return undefined;
+            }
+
+            current = parent;
+        }
+
+        return undefined;
+    } catch {
+        return undefined;
+    }
+}
 
 /** The common `.git` folder of the repository `cwd` is in, or undefined when it is in none. */
 async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
@@ -680,28 +789,33 @@ export async function createWorktree(
         guard.root();
     }
 
-    // Run `worktree add` with bounded parallelism per repo; retry exclusively if git hits a transient lock race.
+    // Run `worktree add` (and any dirty `stash apply`) inside the per-repo read gate so concurrent
+    // exclusive mutations (`worktree remove`, `branch -D` rewriting `.git/config`) cannot interleave.
+    // Retry exclusively only if `worktree add` itself hits a transient lock race before creating.
     const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
+    let added = false;
+    let created = false;
 
-    try {
-        await withRepoRead(gitDir, async () => {
-            await git(root, addArgs);
-            guard?.created(worktree);
-        });
-    } catch (error) {
-        if (!(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
-            throw error;
-        }
+    const addAndApply = async (): Promise<void> => {
+        await git(root, addArgs);
+        added = true;
+        guard?.created(worktree);
+        created = true;
 
-        await withRepoLock(gitDir, async () => {
-            await git(root, addArgs);
-            guard?.created(worktree);
-        });
-    }
-
-    try {
         if (changes !== "") {
             await git(worktree.path, ["stash", "apply", changes]);
+        }
+    };
+
+    try {
+        try {
+            await withRepoRead(gitDir, addAndApply);
+        } catch (error) {
+            if (added || !(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
+                throw error;
+            }
+
+            await withRepoLock(gitDir, addAndApply);
         }
 
         const skipped = await copyNewFiles(root, worktree.path, untracked);
@@ -710,6 +824,10 @@ export async function createWorktree(
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
     } catch (error) {
+        if (!created) {
+            throw error;
+        }
+
         await discardWorktree(worktree, () => guard?.check(worktree)).catch(() => undefined);
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
@@ -756,6 +874,25 @@ export async function sourceFolders(worktree: Worktree): Promise<(cwd: string) =
     };
 }
 
+async function removeWorktreeLocked(
+    root: string,
+    worktree: Worktree,
+    force: boolean,
+): Promise<void> {
+    try {
+        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+    } catch (error) {
+        const message = describe(error);
+
+        // Git runs in English here (see git.ts), so its words can be matched.
+        if (!force && error instanceof GitError && /modified or untracked files/.test(message)) {
+            throw new HttpError(409, "The worktree has uncommitted changes.");
+        }
+
+        throw new HttpError(500, `The worktree could not be removed: ${message}`);
+    }
+}
+
 /**
  * Remove a worktree's folder; its branch stays, with whatever was committed on it. One with uncommitted changes is
  * kept, unless `force`.
@@ -771,6 +908,32 @@ export async function removeWorktree(
         return;
     }
 
+    const knownKey =
+        worktree.gitDir !== undefined
+            ? real(worktree.gitDir)
+            : findGitCommonDirSync(worktree.source);
+
+    if (knownKey !== undefined) {
+        await withRepoLock(knownKey, async () => {
+            check?.();
+
+            if (!existsSync(worktree.path)) {
+                return;
+            }
+
+            const root = await repositoryOf(worktree.source);
+
+            if (root === undefined) {
+                throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+            }
+
+            check?.();
+            await removeWorktreeLocked(root, worktree, force);
+        });
+
+        return;
+    }
+
     const root = await repositoryOf(worktree.source);
 
     if (root === undefined) {
@@ -779,35 +942,59 @@ export async function removeWorktree(
 
     check?.();
 
-    const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
+    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
 
     await withRepoLock(lockKey, async () => {
-        try {
-            await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
-        } catch (error) {
-            const message = describe(error);
+        check?.();
 
-            // Git runs in English here (see git.ts), so its words can be matched.
-            if (
-                !force &&
-                error instanceof GitError &&
-                /modified or untracked files/.test(message)
-            ) {
-                throw new HttpError(409, "The worktree has uncommitted changes.");
-            }
-
-            throw new HttpError(500, `The worktree could not be removed: ${message}`);
+        if (!existsSync(worktree.path)) {
+            return;
         }
+
+        await removeWorktreeLocked(root, worktree, force);
     });
 }
 
 /** Undo a worktree that a session never got: its folder and its branch. */
 export async function discardWorktree(worktree: Worktree, check?: () => void): Promise<void> {
+    check?.();
+
+    const knownKey =
+        worktree.gitDir !== undefined
+            ? real(worktree.gitDir)
+            : findGitCommonDirSync(worktree.source);
+
+    if (knownKey !== undefined) {
+        await withRepoLock(knownKey, async () => {
+            check?.();
+
+            const root = await repositoryOf(worktree.source);
+
+            if (existsSync(worktree.path)) {
+                if (root === undefined) {
+                    throw new HttpError(
+                        409,
+                        `${worktree.source} is not in a git repository anymore.`,
+                    );
+                }
+
+                check?.();
+                await removeWorktreeLocked(root, worktree, true);
+            }
+
+            if (root !== undefined) {
+                await git(root, ["branch", "-D", worktree.branch]);
+            }
+        });
+
+        return;
+    }
+
     await removeWorktree(worktree, true, check);
     const root = await repositoryOf(worktree.source);
 
     if (root !== undefined) {
-        const lockKey = worktree.gitDir ?? (await gitCommonDirOf(root)) ?? real(root);
+        const lockKey = (await gitCommonDirOf(root)) ?? real(root);
 
         await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
     }
