@@ -33,7 +33,14 @@ import type { User } from "./config.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
-import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import {
+    type Attachment,
+    checkedUploads,
+    MODEL_IMAGE_TYPES_ERROR,
+    requireImageCapableModel,
+    requireSshModelImagesTx,
+    uploadInput,
+} from "./upload-references.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
@@ -251,29 +258,70 @@ export class Commands {
             throw new HttpError(409, "Pick a model for this conversation first.");
         }
 
+        const cwd = attachments.length > 0 ? app.cwdOf(id) : undefined;
+        const scheme = cwd === undefined ? undefined : app.workspaceScheme(cwd);
+        const modelOnly = scheme === "ssh";
+        const submitUnsupportedModel =
+            "The current model does not accept images. Switch to an image-capable model or remove the attached images.";
+
+        if (scheme !== undefined && scheme !== "ssh") {
+            throw new HttpError(
+                400,
+                "Local file and Git operations are not available for remote workspaces.",
+            );
+        }
+
+        if (modelOnly) {
+            requireImageCapableModel(app, agent?.model, submitUnsupportedModel);
+
+            if (!attachments.every((file) => forModel(file.mime, file.size))) {
+                throw new HttpError(400, MODEL_IMAGE_TYPES_ERROR);
+            }
+        }
+
         app.spend.check(user, id);
 
         // Most were made ready as they were uploaded (`model-images.ts`); the rest are made side by
         // side, in their order.
-        const images = model.input.includes("image")
-            ? attachments.filter((file) => forModel(file.mime, file.size))
-            : [];
+        const images = modelOnly
+            ? attachments
+            : model.input.includes("image")
+              ? attachments.filter((file) => forModel(file.mime, file.size))
+              : [];
         const made = await Promise.allSettled(images.map(issuedModelImage));
+
+        if (modelOnly) {
+            const failed = made.findIndex((result) => result.status === "rejected");
+
+            if (failed !== -1) {
+                const reason = (made[failed] as PromiseRejectedResult).reason;
+
+                throw new HttpError(
+                    400,
+                    `Could not prepare ${images[failed]!.name} for the model: ${describe(reason)}`,
+                );
+            }
+        }
+
         // What differs between a file and the image the model gets goes on the file's line.
         const notes = new Map<Attachment, string>();
 
-        made.forEach((result, index) => {
-            if (result.status === "fulfilled" && result.value.note !== undefined) {
-                notes.set(images[index]!, result.value.note);
-            }
-        });
+        if (!modelOnly) {
+            made.forEach((result, index) => {
+                if (result.status === "fulfilled" && result.value.note !== undefined) {
+                    notes.set(images[index]!, result.value.note);
+                }
+            });
+        }
 
-        const lines = attachments.map((file) => {
-            const note = notes.get(file);
-            const line = attachmentLine(file);
+        const lines = modelOnly
+            ? []
+            : attachments.map((file) => {
+                  const note = notes.get(file);
+                  const line = attachmentLine(file);
 
-            return note === undefined ? line : `${line} ${note}`;
-        });
+                  return note === undefined ? line : `${line} ${note}`;
+              });
         // The heading whole, with files alone too: what reads the message splits it there.
         const written =
             lines.length === 0 ? text : `${text}${ATTACHMENTS_HEADING}${lines.join("\n")}`;
@@ -288,7 +336,7 @@ export class Commands {
                 : [];
         // A file's text that a message brings along hides what extensions hide (`host.hide`), as the message does.
         const parts: (TextContent | ImageContent)[] = [
-            { type: "text", text: body },
+            ...(body === "" && modelOnly ? [] : [{ type: "text" as const, text: body }]),
             ...mentioned.map((part) =>
                 part.type === "text" ? { ...part, text: app.hidden.replace(part.text, id) } : part,
             ),
@@ -307,7 +355,7 @@ export class Commands {
             }
         });
 
-        const content = parts.length === 1 ? body : parts;
+        const content = parts.length === 1 && parts[0]!.type === "text" ? body : parts;
         const requestId =
             via === undefined
                 ? ownRequest(user.id, clientKey(request.requestId))
@@ -342,13 +390,22 @@ export class Commands {
         const draft = {
             type: "input" as const,
             content,
-            ...uploadInput(refs),
+            ...uploadInput(refs, modelOnly ? { modelOnly: true } : undefined),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
+        const submitPolicy = modelOnly
+            ? async (tx: Tx) => {
+                  await checkPolicy?.(tx);
+                  await requireSshModelImagesTx(app, tx, id, {
+                      expectedCwd: cwd,
+                      unsupportedModelMessage: submitUnsupportedModel,
+                  });
+              }
+            : checkPolicy;
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#queue.interrupt(id, draft, submitContext)
+                ? this.#queue.interrupt(id, draft, submitContext, modelOnly ? cwd : undefined)
                 : this.#submitInput(
                       conversation,
                       draft,
@@ -358,7 +415,7 @@ export class Commands {
                       known,
                       submitContext,
                       checkCurrent,
-                      checkPolicy,
+                      submitPolicy,
                   )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;

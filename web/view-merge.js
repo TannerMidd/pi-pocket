@@ -132,6 +132,7 @@ export function mergeView(current, data) {
                 ? base.workspaceUnavailable
                 : data.workspaceUnavailable,
         steerBlocked: data.steerBlocked === undefined ? base.steerBlocked : data.steerBlocked,
+        uploads: data.uploads === undefined ? base.uploads : data.uploads,
     };
 }
 

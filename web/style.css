@@ -4376,6 +4376,10 @@ pre.diff .del {
     color: var(--muted);
 }
 
+.composer-row .attach-button[aria-disabled="true"] {
+    opacity: 0.45;
+}
+
 /* ⋯: the buttons the row has no room for, in a sheet (`composer-more.js`). The dot says that one of them is on or has a
  * count; the accent says it too. */
 .composer-row .more-button {

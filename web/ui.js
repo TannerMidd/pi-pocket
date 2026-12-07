@@ -36,7 +36,7 @@ export const entryImageUrl = (entryId, index, conversationId = currentConversati
     `/api/c/${conversationId}/image/${entryId}/${index}`;
 
 /** Attached types that go to a model that takes images, up to this size (`model-images.ts`). */
-const MODEL_IMAGE_TYPES = new Set([
+export const MODEL_IMAGE_TYPES = new Set([
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -45,7 +45,26 @@ const MODEL_IMAGE_TYPES = new Set([
     "image/heif",
     "image/heic-sequence",
 ]);
-const MAX_MODEL_IMAGE = 5 * 1024 * 1024;
+export const MAX_MODEL_IMAGE = 5 * 1024 * 1024;
+/** File picker filter for workspaces that only accept model-only images (`ssh://`). */
+export const MODEL_IMAGE_ACCEPT =
+    "image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif";
+const MODEL_IMAGE_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|heic|heif)$/i;
+
+/** Whether a browser `File` declares (or is named as) a supported model image type. */
+export function isModelImageFile(file) {
+    const type = String(file?.type ?? "")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+
+    if (type !== "" && type !== "application/octet-stream") {
+        return MODEL_IMAGE_TYPES.has(type);
+    }
+
+    return MODEL_IMAGE_EXTENSIONS.test(String(file?.name ?? ""));
+}
+
 /** Photos a browser cannot show: the server sends them to the model as JPEG. */
 const HEIC_TYPES = new Set(["image/heic", "image/heif", "image/heic-sequence"]);
 

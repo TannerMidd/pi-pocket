@@ -2,7 +2,7 @@
 // and uploaded files; and the sends on their way, each with its request id, and the queued messages taken back. The
 // message box (composer.js) reads and writes them.
 import { personStorage } from "./person-storage.js";
-import { drafts, notify, store, uid } from "./store.js";
+import { drafts, isWorkspaceUri, notify, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
 import { fileUrl } from "./ui.js";
 
@@ -77,6 +77,16 @@ addEventListener("pocket:signedOut", () => {
     attachmentsStopped = true;
 });
 
+function isRemoteConversation(id) {
+    if (store.state.view.conversation?.id === id) {
+        return isWorkspaceUri(store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd);
+    }
+
+    const session = store.state.sessions.find((each) => each.id === id);
+
+    return isWorkspaceUri(session?.cwd);
+}
+
 /**
  * Each conversation's uploaded files, kept with its draft: the browser drops a tab in the background, or reloads it after
  * an update, and the files must still be there. A file still uploading is not kept: its upload ends with the page.
@@ -86,22 +96,27 @@ export function loadAttached(id) {
         return [];
     }
 
+    const remote = isRemoteConversation(id);
+
     try {
         const list = JSON.parse(personStorage.get(attachedKey(id)) ?? "[]");
 
-        return list.map(chipOf);
+        return list.map((attachment) => chipOf(attachment, remote));
     } catch {
         return [];
     }
 }
 
-/** The box's chip of a file uploaded before. */
-export const chipOf = (attachment) => ({
+/** The box's chip of a file uploaded before. Remote workspaces have no `/file` endpoint, so previews stay local-only. */
+export const chipOf = (attachment, remote = false) => ({
     key: uid(),
     name: attachment.name,
     size: attachment.size,
     state: "done",
-    preview: /^image\/(?!heic|heif)/.test(attachment.mime ?? "") ? fileUrl(attachment.path) : null,
+    preview:
+        !remote && /^image\/(?!heic|heif)/.test(attachment.mime ?? "")
+            ? fileUrl(attachment.path)
+            : null,
     attachment,
 });
 

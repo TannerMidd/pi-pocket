@@ -299,7 +299,7 @@ test("maySteer blocks all guest steering actions with 403 while allowing view, c
         // Owner can drop the held message.
         await app.commands.dropHeld(id, owner(app), heldKey);
 
-        // Uploads to a remote workspace return the exact same 400 refusal for owner and non-steering guest.
+        // Uploads to an ssh:// workspace: non-steering guest is refused with 403, owner's non-image file with 400.
         const uploadAs = async (token: string) => {
             const response = await fetch(`http://127.0.0.1:${port}/api/c/${id}/upload?name=a.txt`, {
                 method: "POST",
@@ -314,7 +314,8 @@ test("maySteer blocks all guest steering actions with 403 while allowing view, c
         const guestUpload = await uploadAs(guest.token);
 
         assert.equal(ownerUpload.status, 400);
-        assert.deepEqual(guestUpload, ownerUpload);
+        assert.equal(guestUpload.status, 403);
+        assert.match(guestUpload.body.error ?? "", /cannot steer/i);
 
         // Owner can perform settings, goal, schedule, webhook, `!`, reset, fork.
         await app.commands.configure(id, owner(app), { thinkingLevel: "low" });

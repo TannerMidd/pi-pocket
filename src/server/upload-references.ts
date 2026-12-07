@@ -4,31 +4,119 @@ import { linkSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { IssuedUploadsDoc } from "./docs.ts";
 import { UPLOAD_INPUT } from "./entry-format.ts";
 import { HttpError } from "./errors.ts";
+import { forModel } from "./model-images.ts";
 import { openNoFollow } from "./no-follow.ts";
-import type { BoundUpload } from "./upload-content.ts";
+import { type BoundUpload, withUploadBytes } from "./upload-content.ts";
 
 export type Attachment = { path: string; name: string; mime: string; size: number };
+
+export const MODEL_IMAGE_TYPES_ERROR =
+    "SSH sessions only accept PNG, JPEG, GIF, WebP, or HEIC images for the model.";
+export const MODEL_IMAGE_SIZE_ERROR = "Images in SSH sessions can be up to 5 MB.";
+export const MODEL_IMAGE_UNSUPPORTED_MODEL_ERROR =
+    "The current model does not accept images. Switch to an image-capable model first.";
+
+/** Check that the session is on an available `ssh://` workspace (and still on `expectedCwd` when bound). */
+export function requireSshModelImageWorkspace(
+    app: PocketApp,
+    id: ConversationId,
+    expectedCwd?: string,
+): string {
+    const currentCwd = app.cwdOf(id);
+
+    if (app.workspaceScheme(currentCwd) !== "ssh") {
+        throw new HttpError(
+            400,
+            "Local file and Git operations are not available for remote workspaces.",
+        );
+    }
+
+    if (expectedCwd !== undefined && currentCwd !== expectedCwd) {
+        throw new HttpError(
+            409,
+            "This session moved to another workspace while the request was in flight.",
+        );
+    }
+
+    const unavailable =
+        typeof app.workspaceUnavailable === "function"
+            ? app.workspaceUnavailable(currentCwd)
+            : undefined;
+
+    if (unavailable !== undefined) {
+        throw new HttpError(409, unavailable);
+    }
+
+    return currentCwd;
+}
+
+/** Check that `modelRef` names a known model that accepts image inputs. */
+export function requireImageCapableModel(
+    app: PocketApp,
+    modelRef: { provider: string; modelId: string } | undefined,
+    message = MODEL_IMAGE_UNSUPPORTED_MODEL_ERROR,
+): void {
+    const model =
+        modelRef === undefined
+            ? undefined
+            : app.models.getModel(modelRef.provider, modelRef.modelId);
+
+    if (model === undefined) {
+        throw new HttpError(409, "Pick a model for this conversation first.");
+    }
+
+    if (!model.input.includes("image")) {
+        throw new HttpError(409, message);
+    }
+}
+
+/**
+ * Shared transactional eligibility check for model-only image operations in an `ssh://` session:
+ * enforces scheme, bound `expectedCwd` when captured, workspace availability, and current `AgentDoc` image capability.
+ */
+export async function requireSshModelImagesTx(
+    app: PocketApp,
+    tx: Tx,
+    id: ConversationId,
+    options?: { expectedCwd?: string; unsupportedModelMessage?: string },
+): Promise<void> {
+    requireSshModelImageWorkspace(app, id, options?.expectedCwd);
+    const agent = await tx.doc(AgentDoc, id);
+
+    requireImageCapableModel(app, agent.model, options?.unsupportedModelMessage);
+}
 
 const validRef = (ref: unknown): ref is string =>
     typeof ref === "string" && /^[1-9]\d*\/(?!\.{1,2}$)[^/\\\x00-\x1f]+$/u.test(ref);
 
-export function uploadInput(refs: readonly string[]) {
+export function uploadInput(refs: readonly string[], options?: { modelOnly?: boolean }) {
     return refs.length === 0
         ? {}
         : {
-              entry: { kind: UPLOAD_INPUT, data: { uploads: [...refs] } },
+              entry: {
+                  kind: UPLOAD_INPUT,
+                  data: {
+                      uploads: [...refs],
+                      ...(options?.modelOnly === true ? { modelOnly: true as const } : {}),
+                  },
+              },
           };
 }
 
 export function uploadData(entry: unknown) {
-    const input = entry as { kind?: unknown; data?: { uploads?: unknown } } | null | undefined;
+    const input = entry as
+        { kind?: unknown; data?: { uploads?: unknown; modelOnly?: unknown } } | null | undefined;
 
     return input?.kind === UPLOAD_INPUT ? input.data : undefined;
+}
+
+export function isModelOnlyUpload(entry: unknown): boolean {
+    return uploadData(entry)?.modelOnly === true;
 }
 
 export function uploadRefs(entry: unknown): string[] {
@@ -72,7 +160,15 @@ export function uploadDirectory(app: UploadStore, id: ConversationId): string {
 }
 
 /** Keep the bytes outside the published upload tree until the receipt admits them. */
-export async function createUpload(app: PocketApp, id: ConversationId, name: string) {
+export async function createUpload(
+    app: PocketApp,
+    id: ConversationId,
+    name: string,
+    options?: { mode?: "local" | "model-images"; expectedCwd?: string },
+) {
+    const mode = options?.mode ?? "local";
+    const expectedCwd = options?.expectedCwd;
+
     if (name !== basename(name) || !validRef(String(id) + "/" + name)) {
         throw notIssued();
     }
@@ -103,6 +199,18 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
 
         return {
             handle,
+            /** Decode only the same staged bytes that matched the incoming digest. */
+            async withVerifiedBytes<T>(
+                size: number,
+                received: string,
+                use: (bytes: Buffer) => Promise<T>,
+            ): Promise<T> {
+                if (!ours(stage)) {
+                    throw notIssued();
+                }
+
+                return withUploadBytes({ path: stage, content: { size, sha256: received } }, use);
+            },
             async accept(by: string, metadata: Omit<Attachment, "path">, received: string) {
                 const file = { ...metadata, path };
                 const sha256 = await fileDigest(stage, stage, file.size);
@@ -112,8 +220,16 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
                 }
 
                 const authorize = () => {
-                    // First: a session moved to a workspace address takes no upload from anyone, whoever may steer there.
-                    app.workspace.requireLocal(id);
+                    if (mode === "model-images") {
+                        requireSshModelImageWorkspace(app, id, expectedCwd);
+
+                        if (!forModel(file.mime, file.size)) {
+                            throw new HttpError(400, MODEL_IMAGE_TYPES_ERROR);
+                        }
+                    } else {
+                        // First: a session moved to a workspace address takes no upload from anyone, whoever may steer there.
+                        app.workspace.requireLocal(id);
+                    }
 
                     if (!app.steeringUser(id, by)) {
                         throw new HttpError(403, "You can no longer upload to this session.");
@@ -132,7 +248,13 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
                     }
                 };
 
-                await recordUpload(app, id, file, sha256, authorize);
+                await recordUpload(app, id, file, sha256, async (tx) => {
+                    authorize();
+
+                    if (mode === "model-images") {
+                        await requireSshModelImagesTx(app, tx, id, { expectedCwd });
+                    }
+                });
 
                 try {
                     authorize();
@@ -302,7 +424,7 @@ async function recordUpload(
     id: ConversationId,
     file: Attachment,
     sha256: string,
-    admit?: () => void,
+    admit?: (tx: Tx) => void | Promise<void>,
 ): Promise<void> {
     const key = basename(file.path);
     const { name, mime, size } = file;
@@ -314,7 +436,7 @@ async function recordUpload(
             throw new HttpError(409, "Upload already issued.");
         }
 
-        admit?.();
+        await admit?.(tx);
         issued.files[key] = { name, mime, size, sha256 };
     }, BACKGROUND_CONTEXT);
 }

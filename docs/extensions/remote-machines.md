@@ -79,8 +79,8 @@ Like "My SSH config" mode, jump machines are refused when the data folder's path
 
 A session on an SSH machine has a working address of `ssh://<id><path>` (for example `ssh://dev/srv/app`). Core enforces workspace isolation on it:
 
-- **What works:** `read`, `write`, `edit`, `bash`, `!` and `!!` shell commands, `subagent`, `schedule`, `goal`, `plan`, `codemode`, inline `artifact`, session-scoped `memory`, `ask`, `ui`, and `tool_search`.
-- **What does not work yet:** the Files panel, Changes and diff review, git branch switching, file uploads and attachments, background tasks, the built-in browser, host MCP tools, project and global memory writes, git worktrees, and steering by guests.
+- **What works:** `read`, `write`, `edit`, `bash`, `!` and `!!` shell commands, `subagent`, `schedule`, `goal`, `plan`, `codemode`, inline `artifact`, session-scoped `memory`, `ask`, `ui`, `tool_search`, and **model-only image attachments** (attaching, pasting, or dropping PNG, JPEG, GIF, WebP, or HEIC images up to 5 MB when using an image-capable model; images stay on the Pi Pocket server and go only to the model, never to the remote machine, with no server file path inserted into the message).
+- **What does not work yet:** the Files panel, Changes and diff review, git branch switching, general file uploads or delivering files to the remote machine, downloads, background tasks, the built-in browser, host MCP tools, project and global memory writes, git worktrees, and steering by guests.
 
 Only you (the owner) can start a session on a machine or steer one. Guests and viewers who can see a shared remote session can read, chat, and react, but cannot send messages, run `!` commands, answer approvals, or change settings; deferred schedules and linked-session actions from non-owners are refused.
 

@@ -34,6 +34,7 @@ import {
     collab,
     drafts,
     insertIntoComposer,
+    isWorkspaceUri,
     dropQuote,
     notify,
     openSheet,
@@ -95,7 +96,10 @@ import {
     formatBytes,
     html,
     Icon,
+    isModelImageFile,
     Marked,
+    MAX_MODEL_IMAGE,
+    MODEL_IMAGE_ACCEPT,
     modelLabel,
     shortModelName,
     Spinner,
@@ -240,6 +244,10 @@ export function Composer() {
     const list = useRef(null);
     const busy = view.live.busy;
     const agent = view.agent;
+    const uploadMode =
+        view.uploads ?? (isWorkspaceUri(agent?.cwd ?? view.conversation?.cwd) ? "none" : "files");
+    const modelImagesOnly = uploadMode === "model-images";
+    const modelTakesImages = agent?.images === true;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
@@ -356,9 +364,11 @@ export function Composer() {
         );
         words = fresh ? words : drafts.get(conversationId);
 
+        const remote = isWorkspaceUri(agent?.cwd ?? view.conversation?.cwd);
+
         for (const back of list) {
             words = words.trim() === "" ? back.text : `${back.text}\n${words}`;
-            chips = [...back.attachments.map(chipOf), ...chips];
+            chips = [...back.attachments.map((each) => chipOf(each, remote)), ...chips];
         }
 
         const at = list.at(-1).text.length;
@@ -1118,7 +1128,56 @@ export function Composer() {
     };
 
     const addFiles = (list) => {
+        if (list.length === 0) {
+            return;
+        }
+
+        if (uploadMode === "none") {
+            notify("error", "Attachments are not available in this remote workspace.");
+
+            return;
+        }
+
+        if (modelImagesOnly) {
+            if (!agent?.model) {
+                notify("error", "Pick a model for this conversation first.");
+
+                return;
+            }
+
+            if (!modelTakesImages) {
+                notify(
+                    "error",
+                    "The current model does not accept images. Switch to an image-capable model first.",
+                );
+
+                return;
+            }
+        }
+
+        const targetConversation = conversationId;
+
         for (const file of list) {
+            if (modelImagesOnly) {
+                if (!isModelImageFile(file)) {
+                    notify(
+                        "error",
+                        "SSH sessions only accept PNG, JPEG, GIF, WebP, or HEIC images for the model.",
+                    );
+                    continue;
+                }
+
+                if (file.size === 0) {
+                    notify("error", "That image file is empty.");
+                    continue;
+                }
+
+                if (file.size > MAX_MODEL_IMAGE) {
+                    notify("error", "Images in SSH sessions can be up to 5 MB.");
+                    continue;
+                }
+            }
+
             const key = uid();
             const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
 
@@ -1126,7 +1185,7 @@ export function Composer() {
                 ...current,
                 { key, name: file.name, size: file.size, state: "uploading", preview },
             ]);
-            actions.upload(file).then(
+            actions.upload(file, targetConversation).then(
                 (attachment) =>
                     setFiles((current) =>
                         current.map((each) =>
@@ -1754,6 +1813,14 @@ export function Composer() {
                         } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
                     </div>`
                 }
+                ${
+                    modelImagesOnly &&
+                    files.length > 0 &&
+                    !modelTakesImages &&
+                    html`<div class="command-hint muted" data-part="model-image-warning">
+                        The current model does not accept images. Switch to an image-capable model or remove the attached images.
+                    </div>`
+                }
                 <div
                     class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""}`}
                     data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
@@ -1913,11 +1980,12 @@ export function Composer() {
                     ></textarea>
                     <${ComposerRow}
                         context=${{ picker, agent, level, view, dictation, busy, filled }}
-                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
+                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}|${uploadMode}|${modelTakesImages}`}
                     >
                         <input
                             ref=${picker}
                             type="file"
+                            accept=${modelImagesOnly ? MODEL_IMAGE_ACCEPT : undefined}
                             multiple
                             hidden
                             onChange=${(event) => {
@@ -2008,27 +2076,92 @@ defineItem("composer", {
     order: 100,
     render: () => html`<${PlacesButton} />`,
 });
+
+function attachConfig(view, picker) {
+    const uploads =
+        view.uploads ??
+        (isWorkspaceUri(view.agent?.cwd ?? view.conversation?.cwd) ? "none" : "files");
+
+    if (uploads === "none") {
+        return null;
+    }
+
+    if (uploads === "model-images") {
+        const takesImages = view.agent?.images === true;
+
+        return {
+            name: "Attach images",
+            label: takesImages
+                ? "Attach images for the model"
+                : "The current model does not accept images",
+            title: takesImages
+                ? "Attach images for the model (PNG, JPEG, GIF, WebP, HEIC up to 5 MB; not uploaded to the remote machine)"
+                : "The current model does not accept images. Switch to an image-capable model first.",
+            disabled: !takesImages,
+            run: () => {
+                if (!view.agent?.model) {
+                    notify("error", "Pick a model for this conversation first.");
+
+                    return;
+                }
+
+                if (!takesImages) {
+                    notify(
+                        "error",
+                        "The current model does not accept images. Switch to an image-capable model first.",
+                    );
+
+                    return;
+                }
+
+                picker.current?.click();
+            },
+        };
+    }
+
+    return {
+        name: "Attach files",
+        label: "Attach files",
+        title: "Attach files",
+        disabled: false,
+        run: () => picker.current?.click(),
+    };
+}
+
 defineItem("composer", {
     id: "core:attach",
     label: "Attach files",
     order: 200,
     // Where the model's name would be cut short, in a box up to 480px wide, it folds into ⋯ (`composer-more.js`).
     fold: 2,
-    more: ({ picker }) => ({
-        name: "Attach files",
-        icon: "clip",
-        run: () => picker.current?.click(),
-    }),
-    render: ({ picker }) =>
-        html`<button
-            class="icon-button attach-button"
-            data-part="composer-button"
-            aria-label="Attach files"
-            title="Attach files"
-            onClick=${() => picker.current?.click()}
-        >
-            <${Icon} name="clip" size=${17} />
-        </button>`,
+    more: ({ picker, view }) => {
+        const config = attachConfig(view, picker);
+
+        return (
+            config && {
+                name: config.name,
+                icon: "clip",
+                run: config.run,
+            }
+        );
+    },
+    render: ({ picker, view }) => {
+        const config = attachConfig(view, picker);
+
+        return (
+            config &&
+            html`<button
+                class="icon-button attach-button"
+                data-part="composer-button"
+                aria-label=${config.label}
+                aria-disabled=${config.disabled ? "true" : undefined}
+                title=${config.title}
+                onClick=${config.run}
+            >
+                <${Icon} name="clip" size=${17} />
+            </button>`
+        );
+    },
 });
 defineItem("composer", {
     id: "core:model",

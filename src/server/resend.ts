@@ -62,7 +62,11 @@ export function userContent(model: unknown): { text: string; images: ImageConten
 
 /** The message to send: its text, with the images of the message it repeats. */
 export const resendContent = (text: string, images: readonly ImageContent[]) =>
-    images.length === 0 ? text : [{ type: "text" as const, text }, ...images];
+    images.length === 0
+        ? text
+        : text === ""
+          ? [...images]
+          : [{ type: "text" as const, text }, ...images];
 
 export function resendDraft(
     resend: Resend,

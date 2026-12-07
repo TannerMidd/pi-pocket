@@ -314,9 +314,14 @@ export class Workspace {
     uploadGrant(
         id: ConversationId,
     ): (ref: string, issued?: UploadContent) => Promise<UploadContent | undefined> {
-        return this.#app.sessionMeta(id) === undefined
-            ? async () => undefined
-            : this.#policy(id, false).grant;
+        if (
+            this.#app.sessionMeta(id) === undefined ||
+            this.#app.workspaceScheme(this.#app.cwdOf(id)) !== undefined
+        ) {
+            return async () => undefined;
+        }
+
+        return this.#policy(id, false).grant;
     }
 
     #requestPolicy(user: User, id: ConversationId) {
