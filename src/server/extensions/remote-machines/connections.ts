@@ -4,6 +4,7 @@
  * This is the only module under `src/` that imports `@earendil-works/pi-env`; callers use
  * `ExecutionEnv`, `MachineConnections`, and the re-exported error classes.
  */
+import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
@@ -26,6 +27,8 @@ import {
     sshArguments,
     SshError,
     type SshTarget,
+    type Transport,
+    type TransportEvents,
 } from "@earendil-works/pi-env";
 import {
     hostKeyAlias,
@@ -80,6 +83,8 @@ export interface UserConfigMachineEntry {
 
 export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
+export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
+
 export interface MachineConnectionsOptions {
     readonly machines: readonly MachineEntry[];
     /** Generated `-F` config file for managed machines. */
@@ -93,6 +98,10 @@ export interface MachineConnectionsOptions {
     /** Optional `ssh` executable override (for tests). */
     readonly ssh?: string;
     readonly onLog?: (machineId: string, text: string) => void;
+    readonly onConnect?: (machineId: string) => void;
+    readonly onDisconnect?: (machineId: string, reason: DisconnectReason) => void;
+    readonly onDaemonDeploy?: (machineId: string, remotePath: string) => void;
+    readonly onKeyChangedSeen?: (machineId: string, message: string) => void;
 }
 
 /** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s (rule 27). */
@@ -421,9 +430,17 @@ function detectPlatformBounded(target: SshTarget, timeoutMs: number): Promise<Re
     });
 }
 
+interface TransportLifecycle {
+    ready: boolean;
+    ended: boolean;
+    disconnectedEmitted: boolean;
+    closeReason?: DisconnectReason;
+}
+
 interface ConnectionSlot {
     connection: Connection;
     remote?: RemotePlatform;
+    activeTransport?: TransportLifecycle;
 }
 
 /** Normalize a stored or detected platform string to Node's platform spelling (`win32`, `darwin`, ...). */
@@ -455,9 +472,15 @@ export class MachineConnections {
     #managed: ManagedMachine[] = [];
     readonly #slots = new Map<string, ConnectionSlot>();
     readonly #hostKeyErrors = new Map<string, HostKeyUnknownError | HostKeyChangedError>();
+    readonly #reportedKeyChanged = new Set<string>();
+    readonly #deployedDaemons = new Map<string, string>();
     readonly #verifiedPlatforms = new Map<string, string>();
     readonly #ssh?: string;
     readonly #onLog?: (machineId: string, text: string) => void;
+    readonly #onConnect?: (machineId: string) => void;
+    readonly #onDisconnect?: (machineId: string, reason: DisconnectReason) => void;
+    readonly #onDaemonDeploy?: (machineId: string, remotePath: string) => void;
+    readonly #onKeyChangedSeen?: (machineId: string, message: string) => void;
 
     constructor(options: MachineConnectionsOptions) {
         this.configFile = options.configFile;
@@ -467,6 +490,10 @@ export class MachineConnections {
         this.#knownHosts = new KnownHostsCache(options.knownHostsFile);
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
+        this.#onConnect = options.onConnect;
+        this.#onDisconnect = options.onDisconnect;
+        this.#onDaemonDeploy = options.onDaemonDeploy;
+        this.#onKeyChangedSeen = options.onKeyChangedSeen;
 
         const { entries, managed, hasUserConfigMachine } = this.#validateEntries(options.machines);
 
@@ -483,62 +510,70 @@ export class MachineConnections {
     reconfigure(machines: readonly MachineEntry[], disabledIds?: ReadonlySet<string>): void {
         const { entries, managed, hasUserConfigMachine } = this.#validateEntries(machines);
         const configChanged = new Set<string>();
-        const mustClose = new Set<string>();
+        const closeReasons = new Map<string, DisconnectReason>();
 
         for (const [oldId, oldEntry] of this.#entries) {
             const nextEntry = entries.get(oldId);
 
             if (nextEntry === undefined) {
                 configChanged.add(oldId);
-                mustClose.add(oldId);
+                closeReasons.set(oldId, "removed");
                 continue;
             }
 
             if (!sameConnectionConfig(oldEntry, nextEntry)) {
                 configChanged.add(oldId);
-                mustClose.add(oldId);
+                closeReasons.set(oldId, "closed by the app");
             }
 
             if (disabledIds?.has(oldId)) {
-                mustClose.add(oldId);
+                closeReasons.set(oldId, "turned off");
             }
         }
 
         // Propagate closures to any machine whose old or new jump route contains a closed/changed hop.
         for (const slotId of [...this.#slots.keys()]) {
-            let shouldClose = mustClose.has(slotId);
+            let reason = closeReasons.get(slotId);
 
-            if (!shouldClose && this.#entries.has(slotId)) {
+            if (reason === undefined && this.#entries.has(slotId)) {
                 try {
-                    if (this.routeOf(slotId).some((hop) => mustClose.has(hop))) {
-                        shouldClose = true;
+                    const hit = this.routeOf(slotId).find((hop) => closeReasons.has(hop));
+
+                    if (hit !== undefined) {
+                        reason = closeReasons.get(hit);
                     }
                 } catch {
-                    shouldClose = true;
+                    reason = "closed by the app";
                 }
             }
 
-            if (!shouldClose && entries.has(slotId)) {
+            if (reason === undefined && entries.has(slotId)) {
                 const nextEntry = entries.get(slotId)!;
 
                 if (nextEntry.mode !== "user-config") {
                     try {
-                        if (computeRouteOf(managed, slotId).some((hop) => mustClose.has(hop))) {
-                            shouldClose = true;
+                        const hit = computeRouteOf(managed, slotId).find((hop) =>
+                            closeReasons.has(hop),
+                        );
+
+                        if (hit !== undefined) {
+                            reason = closeReasons.get(hit);
                         }
                     } catch {
-                        shouldClose = true;
+                        reason = "closed by the app";
                     }
                 }
             }
 
-            if (shouldClose) {
-                this.close(slotId);
+            if (reason !== undefined) {
+                this.close(slotId, reason);
             }
         }
 
         for (const id of configChanged) {
             this.#hostKeyErrors.delete(id);
+            this.#reportedKeyChanged.delete(id);
+            this.#deployedDaemons.delete(id);
             this.#verifiedPlatforms.delete(id);
         }
 
@@ -733,10 +768,10 @@ export class MachineConnections {
                     diagnosed instanceof HostKeyUnknownError ||
                     diagnosed instanceof HostKeyChangedError
                 ) {
-                    this.#hostKeyErrors.set(id, diagnosed);
+                    this.#recordHostKeyError(id, diagnosed);
 
                     if (diagnosed instanceof HostKeyChangedError) {
-                        this.close(id);
+                        this.close(id, "closed by the app");
                     }
                 }
 
@@ -747,7 +782,12 @@ export class MachineConnections {
         signal?.throwIfAborted();
 
         try {
-            await raceSignal(deployDaemon(target, detected, packagedDaemon(detected)), signal);
+            const deployedPath = await raceSignal(
+                deployDaemon(target, detected, packagedDaemon(detected)),
+                signal,
+            );
+
+            this.#recordDaemonDeploy(id, deployedPath);
         } catch (error) {
             if (error instanceof SshError && error.stderr !== "") {
                 this.#onLog?.(id, error.stderr);
@@ -764,10 +804,10 @@ export class MachineConnections {
                     diagnosed instanceof HostKeyUnknownError ||
                     diagnosed instanceof HostKeyChangedError
                 ) {
-                    this.#hostKeyErrors.set(id, diagnosed);
+                    this.#recordHostKeyError(id, diagnosed);
 
                     if (diagnosed instanceof HostKeyChangedError) {
-                        this.close(id);
+                        this.close(id, "closed by the app");
                     }
                 }
 
@@ -783,6 +823,7 @@ export class MachineConnections {
         const info = await slot.connection.info(signal);
 
         this.#verifyHelloPlatform(id, slot, info);
+        this.#markConnected(id, slot);
         this.#hostKeyErrors.delete(id);
 
         return detected;
@@ -808,7 +849,7 @@ export class MachineConnections {
                     diagnosed instanceof HostKeyUnknownError ||
                     diagnosed instanceof HostKeyChangedError
                 ) {
-                    this.#hostKeyErrors.set(id, diagnosed);
+                    this.#recordHostKeyError(id, diagnosed);
                 }
 
                 throw diagnosed;
@@ -817,11 +858,15 @@ export class MachineConnections {
     }
 
     /** Close one machine's connection, or every open connection when `id` is omitted. */
-    close(id?: string): void {
+    close(id?: string, reason: DisconnectReason = "closed by the app"): void {
         if (id !== undefined) {
             const slot = this.#slots.get(id);
 
             if (slot !== undefined) {
+                if (slot.activeTransport !== undefined) {
+                    slot.activeTransport.closeReason = reason;
+                }
+
                 slot.connection.close();
                 this.#slots.delete(id);
             }
@@ -830,11 +875,17 @@ export class MachineConnections {
         }
 
         for (const slot of this.#slots.values()) {
+            if (slot.activeTransport !== undefined) {
+                slot.activeTransport.closeReason = reason;
+            }
+
             slot.connection.close();
         }
 
         this.#slots.clear();
         this.#hostKeyErrors.clear();
+        this.#reportedKeyChanged.clear();
+        this.#deployedDaemons.clear();
         this.#verifiedPlatforms.clear();
     }
 
@@ -923,13 +974,49 @@ export class MachineConnections {
         return undefined;
     }
 
+    #recordHostKeyError(id: string, error: HostKeyUnknownError | HostKeyChangedError): void {
+        this.#hostKeyErrors.set(id, error);
+
+        if (error instanceof HostKeyChangedError && !this.#reportedKeyChanged.has(id)) {
+            this.#reportedKeyChanged.add(id);
+            this.#onKeyChangedSeen?.(id, error.message);
+        }
+    }
+
+    #recordDaemonDeploy(id: string, file: string): void {
+        if (this.#deployedDaemons.get(id) !== file) {
+            this.#deployedDaemons.set(id, file);
+            this.#onDaemonDeploy?.(id, file);
+        }
+    }
+
+    #markConnected(id: string, slot: ConnectionSlot): void {
+        const transport = slot.activeTransport;
+
+        if (transport !== undefined && !transport.ready && !transport.ended) {
+            transport.ready = true;
+            this.#onConnect?.(id);
+        }
+    }
+
+    #emitDisconnect(id: string, transport: TransportLifecycle, reason: DisconnectReason): void {
+        if (transport.disconnectedEmitted) {
+            return;
+        }
+
+        transport.disconnectedEmitted = true;
+        this.#onDisconnect?.(id, reason);
+    }
+
     #clearHostKeyErrorsForHop(hopId: string): void {
         this.#hostKeyErrors.delete(hopId);
+        this.#reportedKeyChanged.delete(hopId);
 
         for (const machineId of this.#entries.keys()) {
             try {
                 if (this.routeOf(machineId).includes(hopId)) {
                     this.#hostKeyErrors.delete(machineId);
+                    this.#reportedKeyChanged.delete(machineId);
                 }
             } catch {
                 // Ignore any machine whose route cannot be computed.
@@ -962,7 +1049,7 @@ export class MachineConnections {
                     await detectPlatform(this.target(hopId));
                 } catch (hopError) {
                     if (hopError instanceof HostKeyChangedError) {
-                        this.#hostKeyErrors.set(hopId, hopError);
+                        this.#recordHostKeyError(hopId, hopError);
 
                         throw new HostKeyChangedError(
                             `The host key of jump host ${hopId} changed (while connecting to ${id}); remove the old key to continue`,
@@ -990,7 +1077,7 @@ export class MachineConnections {
 
         const slot: ConnectionSlot = {
             connection: new Connection({
-                command: async () => {
+                transport: async (token: string, events: TransportEvents): Promise<Transport> => {
                     // Rule 4: never spawn another ssh process after a changed host key until the
                     // owner forgets or accepts the key for this machine or the failing hop.
                     const changed = this.#changedHostKeyErrorForRoute(id);
@@ -1010,11 +1097,13 @@ export class MachineConnections {
                             error instanceof HostKeyUnknownError ||
                             error instanceof HostKeyChangedError
                         ) {
-                            this.#hostKeyErrors.set(id, error);
+                            this.#recordHostKeyError(id, error);
                         }
 
                         throw error;
                     }
+
+                    let file: string;
 
                     try {
                         if (slot.remote === undefined) {
@@ -1036,19 +1125,9 @@ export class MachineConnections {
                             }
                         }
 
-                        const file = await deployDaemon(
-                            target,
-                            slot.remote,
-                            packagedDaemon(slot.remote),
-                        );
-
+                        file = await deployDaemon(target, slot.remote, packagedDaemon(slot.remote));
+                        this.#recordDaemonDeploy(id, file);
                         this.#hostKeyErrors.delete(id);
-
-                        return [
-                            target.ssh ?? "ssh",
-                            ...sshArguments(target),
-                            launchDaemonCommand(slot.remote, file),
-                        ];
                     } catch (error) {
                         if (error instanceof SshError && error.stderr !== "") {
                             this.#onLog?.(id, error.stderr);
@@ -1061,12 +1140,96 @@ export class MachineConnections {
                                 diagnosed instanceof HostKeyUnknownError ||
                                 diagnosed instanceof HostKeyChangedError
                             ) {
-                                this.#hostKeyErrors.set(id, diagnosed);
+                                this.#recordHostKeyError(id, diagnosed);
                             }
 
                             throw diagnosed;
                         }
                     }
+
+                    const program = target.ssh ?? "ssh";
+                    const args = [
+                        ...sshArguments(target),
+                        launchDaemonCommand(slot.remote, file),
+                        "serve",
+                        "--token",
+                        token,
+                    ];
+                    const lifecycle: TransportLifecycle = {
+                        ready: false,
+                        ended: false,
+                        disconnectedEmitted: false,
+                    };
+
+                    slot.activeTransport = lifecycle;
+
+                    const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
+
+                    child.once("error", (error) => {
+                        if (lifecycle.ended) {
+                            return;
+                        }
+
+                        lifecycle.ended = true;
+
+                        if (lifecycle.ready) {
+                            events.end("pi-env connection lost");
+                            this.#emitDisconnect(id, lifecycle, "lost");
+                        } else {
+                            events.end(
+                                new RemoteError({
+                                    code: "spawn_error",
+                                    message: error.message,
+                                    lost: true,
+                                }),
+                            );
+                        }
+                    });
+                    child.stdout.on("data", (chunk: Buffer) => events.data(chunk));
+                    child.stderr.setEncoding("utf8").on("data", (text: string) => events.log(text));
+                    child.on("exit", () => {
+                        if (lifecycle.ready && !lifecycle.ended) {
+                            lifecycle.ended = true;
+                            events.end("pi-env connection lost");
+                            this.#emitDisconnect(id, lifecycle, "lost");
+                        }
+                    });
+                    child.once("close", (code) => {
+                        if (lifecycle.ended) {
+                            return;
+                        }
+
+                        lifecycle.ended = true;
+
+                        if (lifecycle.ready) {
+                            events.end("pi-env connection lost");
+                            this.#emitDisconnect(id, lifecycle, "lost");
+                        } else {
+                            events.end(`pi-env exited with code ${code} before it was ready`);
+                        }
+                    });
+                    child.stdin.on("error", () => {});
+
+                    return {
+                        write: (data: Uint8Array) => {
+                            child.stdin.write(data);
+                        },
+                        close: () => {
+                            const wasReady = lifecycle.ready;
+
+                            lifecycle.ended = true;
+                            child.stdin.end();
+                            child.kill();
+
+                            if (wasReady) {
+                                this.#emitDisconnect(
+                                    id,
+                                    lifecycle,
+                                    lifecycle.closeReason ?? "lost",
+                                );
+                            }
+                        },
+                    };
                 },
                 ...(this.#onLog === undefined ? {} : { onLog: (text) => this.#onLog?.(id, text) }),
             }),
@@ -1140,6 +1303,7 @@ export class MachineConnections {
             const info = await slot.connection.info(signal);
 
             this.#verifyHelloPlatform(id, slot, info);
+            this.#markConnected(id, slot);
 
             return { slot, info };
         };

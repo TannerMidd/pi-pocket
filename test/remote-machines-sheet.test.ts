@@ -1,0 +1,1024 @@
+// Browser-module contract, XSS/plain-text rendering (rule 24), state-machine controls,
+// token-only host-key accept (rule 3), and calm audit fallback tests for the Machines sheet.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import htm from "htm";
+import { h, type VNode } from "preact";
+
+const html = (
+    htm as unknown as {
+        bind: (
+            fn: typeof h,
+        ) => (strings: TemplateStringsArray, ...values: unknown[]) => VNode | VNode[];
+    }
+).bind(h);
+
+interface ApiCallRecord {
+    readonly path: string;
+    readonly body: unknown;
+    readonly options: { method?: string; signal?: AbortSignal } | undefined;
+}
+
+interface HookInstance {
+    readonly states: unknown[];
+    readonly refs: { current: unknown }[];
+    readonly memos: { deps: unknown[] | undefined; value: unknown }[];
+    readonly effects: {
+        deps: unknown[] | undefined;
+        cleanup?: () => void;
+    }[];
+}
+
+interface ResolvedNode {
+    readonly type: string;
+    readonly props: Record<string, unknown>;
+    readonly children: ResolvedChild[];
+}
+
+type ResolvedChild = ResolvedNode | string;
+
+function depsChanged(prev: unknown[] | undefined, next: unknown[] | undefined): boolean {
+    if (prev === undefined || next === undefined) {
+        return true;
+    }
+
+    if (prev.length !== next.length) {
+        return true;
+    }
+
+    for (let i = 0; i < prev.length; i += 1) {
+        if (!Object.is(prev[i], next[i])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Lightweight Preact-compatible renderer for testing extension browser modules in Node without a
+ * DOM: supports `useState`, `useEffect`, `useMemo`, `useRef`, async effects, and button clicks.
+ */
+function createPocketHarness(
+    apiHandler: (
+        path: string,
+        body: unknown,
+        options?: { method?: string; signal?: AbortSignal },
+    ) => unknown | Promise<unknown>,
+) {
+    const sheets: Record<string, unknown>[] = [];
+    const menus: Record<string, unknown>[] = [];
+    const launchers: Record<string, unknown>[] = [];
+    const styles: string[] = [];
+    const disposes: (() => void)[] = [];
+    const eventHandlers = new Map<string, Set<(data?: unknown) => void>>();
+    const apiCalls: ApiCallRecord[] = [];
+    const openedConversations: (number | string)[] = [];
+    let sheetCloseCount = 0;
+
+    const instances = new Map<string, HookInstance>();
+    let activeInstance: HookInstance | null = null;
+    let stateIdx = 0;
+    let refIdx = 0;
+    let memoIdx = 0;
+    let effectIdx = 0;
+    let pendingEffects: (() => void)[] = [];
+    let dirty = false;
+
+    const pocket = {
+        html,
+        useState(initial: unknown) {
+            const inst = activeInstance!;
+            const slot = stateIdx++;
+
+            if (!(slot in inst.states)) {
+                inst.states[slot] =
+                    typeof initial === "function" ? (initial as () => unknown)() : initial;
+            }
+
+            const setState = (next: unknown) => {
+                const value =
+                    typeof next === "function"
+                        ? (next as (prev: unknown) => unknown)(inst.states[slot])
+                        : next;
+
+                if (!Object.is(inst.states[slot], value)) {
+                    inst.states[slot] = value;
+                    dirty = true;
+                }
+            };
+
+            return [inst.states[slot], setState];
+        },
+        useRef(initial: unknown) {
+            const inst = activeInstance!;
+            const slot = refIdx++;
+
+            if (!(slot in inst.refs)) {
+                inst.refs[slot] = { current: initial };
+            }
+
+            return inst.refs[slot];
+        },
+        useMemo(factory: () => unknown, deps?: unknown[]) {
+            const inst = activeInstance!;
+            const slot = memoIdx++;
+            const prev = inst.memos[slot];
+
+            if (prev === undefined || depsChanged(prev.deps, deps)) {
+                const value = factory();
+
+                inst.memos[slot] = { deps, value };
+
+                return value;
+            }
+
+            return prev.value;
+        },
+        useEffect(effect: () => unknown, deps?: unknown[]) {
+            const inst = activeInstance!;
+            const slot = effectIdx++;
+            const prev = inst.effects[slot];
+
+            if (prev === undefined || depsChanged(prev.deps, deps)) {
+                const entry = prev ?? { deps: undefined };
+
+                inst.effects[slot] = entry;
+                pendingEffects.push(() => {
+                    entry.cleanup?.();
+                    entry.deps = deps;
+                    const cleanup = effect();
+
+                    entry.cleanup =
+                        typeof cleanup === "function" ? (cleanup as () => void) : undefined;
+                });
+            }
+        },
+        Loader: ({ label }: { label?: string }) => html`<span class="loader">${label}</span>`,
+        Switch: ({
+            on,
+            label,
+            onChange,
+        }: {
+            on: boolean;
+            label: string;
+            onChange: (next: boolean) => void;
+        }) =>
+            html`<button
+                type="button"
+                role="switch"
+                aria-label=${label}
+                aria-checked=${on ? "true" : "false"}
+                onClick=${() => onChange(!on)}
+            >
+                ${on ? "On" : "Off"}
+            </button>`,
+        formatAgo: (at: number) => `ago(${at})`,
+        style: (path: string) => {
+            styles.push(path);
+        },
+        api: async (
+            path: string,
+            body?: unknown,
+            options?: { method?: string; signal?: AbortSignal },
+        ) => {
+            apiCalls.push({ path, body, options });
+
+            return await apiHandler(path, body, options);
+        },
+        notify: () => {},
+        on: (event: string, listener: (data?: unknown) => void) => {
+            let set = eventHandlers.get(event);
+
+            if (set === undefined) {
+                set = new Set();
+                eventHandlers.set(event, set);
+            }
+
+            set.add(listener);
+
+            return () => {
+                set?.delete(listener);
+            };
+        },
+        onDispose: (fn: () => void) => {
+            disposes.push(fn);
+        },
+        openConversation: (id: number | string) => {
+            openedConversations.push(id);
+        },
+        closeSheet: () => {
+            sheetCloseCount += 1;
+        },
+        menu: (spec: Record<string, unknown>) => {
+            menus.push(spec);
+        },
+        launcher: (spec: Record<string, unknown>) => {
+            launchers.push(spec);
+        },
+        sheet: (spec: Record<string, unknown>) => {
+            sheets.push(spec);
+        },
+    };
+
+    function resolveNode(node: unknown, path: string, mountedKeys: Set<string>): ResolvedChild[] {
+        if (node === null || node === undefined || typeof node === "boolean") {
+            return [];
+        }
+
+        if (typeof node === "string" || typeof node === "number") {
+            return [String(node)];
+        }
+
+        if (Array.isArray(node)) {
+            const out: ResolvedChild[] = [];
+
+            for (let i = 0; i < node.length; i += 1) {
+                out.push(...resolveNode(node[i], `${path}.${i}`, mountedKeys));
+            }
+
+            return out;
+        }
+
+        if (typeof node === "object" && "type" in node && "props" in node) {
+            const vnode = node as { type: unknown; props: Record<string, unknown>; key?: unknown };
+
+            if (typeof vnode.type === "function") {
+                const key = `${path}:${vnode.type.name || "anon"}:${String(vnode.key ?? "")}`;
+
+                mountedKeys.add(key);
+
+                let inst = instances.get(key);
+
+                if (inst === undefined) {
+                    inst = { states: [], refs: [], memos: [], effects: [] };
+                    instances.set(key, inst);
+                }
+
+                const prevInst = activeInstance;
+                const prevS = stateIdx;
+                const prevR = refIdx;
+                const prevM = memoIdx;
+                const prevE = effectIdx;
+
+                activeInstance = inst;
+                stateIdx = 0;
+                refIdx = 0;
+                memoIdx = 0;
+                effectIdx = 0;
+
+                let rendered: unknown;
+
+                try {
+                    rendered = (vnode.type as (props: Record<string, unknown>) => unknown)(
+                        vnode.props ?? {},
+                    );
+                } finally {
+                    activeInstance = prevInst;
+                    stateIdx = prevS;
+                    refIdx = prevR;
+                    memoIdx = prevM;
+                    effectIdx = prevE;
+                }
+
+                return resolveNode(rendered, `${key}>`, mountedKeys);
+            }
+
+            const type = typeof vnode.type === "string" ? vnode.type : "fragment";
+            const children = resolveNode(vnode.props?.children, `${path}.c`, mountedKeys);
+
+            return [{ type, props: vnode.props ?? {}, children }];
+        }
+
+        return [];
+    }
+
+    function render(
+        component: (props: Record<string, unknown>) => unknown,
+        props = {},
+    ): ResolvedChild[] {
+        let tree: ResolvedChild[] = [];
+
+        for (let pass = 0; pass < 10; pass += 1) {
+            dirty = false;
+            pendingEffects = [];
+            const mountedKeys = new Set<string>();
+
+            tree = resolveNode(h(component as never, props), "root", mountedKeys);
+
+            // Clean up unmounted child component instances.
+            for (const [key, inst] of [...instances.entries()]) {
+                if (!mountedKeys.has(key)) {
+                    for (const effect of inst.effects) {
+                        effect.cleanup?.();
+                    }
+
+                    instances.delete(key);
+                }
+            }
+
+            const effectsToRun = pendingEffects.splice(0);
+
+            for (const run of effectsToRun) {
+                run();
+            }
+
+            if (!dirty) {
+                break;
+            }
+        }
+
+        return tree;
+    }
+
+    async function flush(component: (props: Record<string, unknown>) => unknown, props = {}) {
+        let tree = render(component, props);
+
+        for (let i = 0; i < 6; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            tree = render(component, props);
+        }
+
+        return tree;
+    }
+
+    function unmountAll() {
+        for (const inst of instances.values()) {
+            for (const effect of inst.effects) {
+                effect.cleanup?.();
+            }
+        }
+
+        instances.clear();
+    }
+
+    function emitEvent(event: string, data?: unknown) {
+        for (const listener of [...(eventHandlers.get(event) ?? [])]) {
+            listener(data);
+        }
+    }
+
+    function disposeAll() {
+        unmountAll();
+
+        for (const fn of disposes.splice(0)) {
+            fn();
+        }
+    }
+
+    return {
+        pocket,
+        sheets,
+        menus,
+        launchers,
+        styles,
+        apiCalls,
+        openedConversations,
+        get sheetCloseCount() {
+            return sheetCloseCount;
+        },
+        render,
+        flush,
+        unmountAll,
+        emitEvent,
+        disposeAll,
+    };
+}
+
+function collectText(nodes: ResolvedChild | ResolvedChild[]): string {
+    const list = Array.isArray(nodes) ? nodes : [nodes];
+    const parts: string[] = [];
+
+    for (const item of list) {
+        if (typeof item === "string") {
+            parts.push(item);
+        } else {
+            parts.push(collectText(item.children));
+        }
+    }
+
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+function walkNodes(
+    nodes: ResolvedChild | ResolvedChild[],
+    visit: (node: ResolvedNode) => void,
+): void {
+    const list = Array.isArray(nodes) ? nodes : [nodes];
+
+    for (const item of list) {
+        if (typeof item !== "string") {
+            visit(item);
+            walkNodes(item.children, visit);
+        }
+    }
+}
+
+function findButtons(tree: ResolvedChild[], label?: string): ResolvedNode[] {
+    const matches: ResolvedNode[] = [];
+
+    walkNodes(tree, (node) => {
+        if (node.type !== "button") {
+            return;
+        }
+
+        if (label === undefined || collectText(node) === label) {
+            matches.push(node);
+        }
+    });
+
+    return matches;
+}
+
+const moduleUrl = new URL("../src/server/extensions/remote-machines/index.js", import.meta.url)
+    .href;
+
+test("contract: registers sheet, menu, launcher, style, and loads nothing until sheet opens", async () => {
+    const mod = (await import(moduleUrl)) as {
+        pocketApi: number;
+        default: (pocket: Record<string, unknown>) => void;
+    };
+
+    assert.equal(mod.pocketApi, 2);
+
+    const harness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path === "pockets") {
+            return { pockets: [] };
+        }
+
+        return {};
+    });
+
+    try {
+        mod.default(harness.pocket);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+
+        assert.deepEqual(harness.styles, ["style.css"]);
+        assert.equal(harness.sheets.length, 1);
+        assert.equal(harness.sheets[0]!.id, "machines");
+        assert.equal(harness.sheets[0]!.title, "Machines");
+        assert.equal(harness.menus.length, 1);
+        assert.equal(harness.menus[0]!.id, "machines");
+        assert.equal(harness.menus[0]!.sheet, "machines");
+        assert.equal(harness.launchers.length, 1);
+        assert.equal(harness.launchers[0]!.sheet, "machines");
+
+        // Zero API calls before the sheet opens, even when `changed` fires while closed.
+        assert.equal(harness.apiCalls.length, 0);
+        harness.emitEvent("changed");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        assert.equal(harness.apiCalls.length, 0);
+
+        // Opening the sheet fetches both `machines` and `pockets`.
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+
+        await harness.flush(Sheet, { close: () => {} });
+        assert.ok(harness.apiCalls.some((c) => c.path === "machines"));
+        assert.ok(harness.apiCalls.some((c) => c.path === "pockets"));
+
+        // `changed` while open reloads both sections.
+        const countOpen = harness.apiCalls.length;
+
+        harness.emitEvent("changed");
+        await harness.flush(Sheet, { close: () => {} });
+        assert.ok(harness.apiCalls.length >= countOpen + 2);
+
+        // Closing the sheet stops reloading on `changed`.
+        harness.unmountAll();
+        const countClosed = harness.apiCalls.length;
+
+        harness.emitEvent("changed");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        assert.equal(harness.apiCalls.length, countClosed);
+    } finally {
+        harness.disposeAll();
+    }
+});
+
+test("rule 24: XSS payloads and escape sequences render strictly as plain text across list, key review, folders, and activity", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+    const payload = "<img src=x onerror=alert(1)>\x1b[31mRED\x1b[0m";
+
+    const hostileMachine = {
+        id: "evil",
+        name: payload,
+        mode: "managed",
+        host: payload,
+        enabled: true,
+        key: "accepted",
+        fingerprints: [{ type: "ssh-ed25519", sha256: `SHA256:${payload}` }],
+        route: ["evil"],
+        unavailable: null,
+        sessions: 2,
+        platform: { platform: "linux", arch: "x64", home: "/srv/app" },
+        log: [`stderr ${payload}`],
+    };
+    const changedMachine = {
+        id: "changed-box",
+        name: `Changed ${payload}`,
+        mode: "managed",
+        host: "changed.example",
+        enabled: true,
+        key: "changed",
+        fingerprints: [{ type: "ssh-ed25519", sha256: `SHA256:${payload}` }],
+        route: ["changed-box"],
+        unavailable: `Key mismatch: ${payload}`,
+        sessions: 0,
+        log: [],
+    };
+
+    const harness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [hostileMachine, changedMachine],
+                ssh: { version: `OpenSSH_10.1p1 ${payload}`, state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path === "pockets") {
+            return { pockets: [] };
+        }
+
+        if (path.startsWith("machines/evil/folders")) {
+            return {
+                path: "/srv/app",
+                parent: "/srv",
+                folders: [{ name: payload }],
+            };
+        }
+
+        if (path.startsWith("audit?")) {
+            return {
+                records: [
+                    {
+                        at: 1700000000000,
+                        kind: "bash",
+                        machine: "evil",
+                        by: { id: "u1", name: payload },
+                        folder: "/srv/app",
+                        subject: payload,
+                        exitCode: 0,
+                        error: payload,
+                    },
+                ],
+            };
+        }
+
+        return {};
+    });
+
+    function assertSafeTree(tree: ResolvedChild[], label: string) {
+        let foundImg = false;
+        let foundDangerous = false;
+        const machineLinks: unknown[] = [];
+
+        walkNodes(tree, (node) => {
+            if (node.type === "img") {
+                foundImg = true;
+            }
+
+            if ("dangerouslySetInnerHTML" in node.props) {
+                foundDangerous = true;
+            }
+
+            if (node.type === "a") {
+                machineLinks.push(node.props.href);
+            }
+        });
+
+        assert.equal(foundImg, false, `${label}: must not render <img> element`);
+        assert.equal(foundDangerous, false, `${label}: must not use dangerouslySetInnerHTML`);
+        assert.deepEqual(
+            machineLinks,
+            [],
+            `${label}: must not render any <a> href built from machine data`,
+        );
+    }
+
+    try {
+        mod.default(harness.pocket);
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+
+        // 1. Main list view
+        const listTree = await harness.flush(Sheet, { close: () => {} });
+
+        assertSafeTree(listTree, "main list");
+        const listText = collectText(listTree);
+
+        assert.ok(listText.includes(payload), "hostile machine text must appear verbatim as text");
+        assert.ok(listText.includes("Host key changed"));
+
+        // 2. Folder picker view
+        const startBtn = findButtons(listTree, "Start a session")[0];
+
+        assert.ok(startBtn !== undefined, "expected Start a session button");
+        (startBtn.props.onClick as () => void)();
+        const folderTree = await harness.flush(Sheet, { close: () => {} });
+
+        assertSafeTree(folderTree, "folder picker");
+        assert.ok(collectText(folderTree).includes(payload));
+
+        // Return to list, open Activity view
+        (findButtons(folderTree, "Back")[0]!.props.onClick as () => void)();
+        const backList = await harness.flush(Sheet, { close: () => {} });
+        const activityBtn = findButtons(backList, "Activity")[0];
+
+        assert.ok(activityBtn !== undefined, "expected Activity button");
+        (activityBtn.props.onClick as () => void)();
+        const activityTree = await harness.flush(Sheet, { close: () => {} });
+
+        assertSafeTree(activityTree, "activity view");
+        const activityText = collectText(activityTree);
+
+        assert.ok(activityText.includes(`stderr ${payload}`), "log line must appear as text");
+        assert.ok(activityText.includes(payload), "audit record must appear as text");
+
+        // Return to list, open Changed host key view
+        (findButtons(activityTree, "Back")[0]!.props.onClick as () => void)();
+        const backList2 = await harness.flush(Sheet, { close: () => {} });
+        const forgetBtn = findButtons(backList2, "Forget the old key")[0];
+
+        assert.ok(forgetBtn !== undefined, "expected Forget the old key button");
+        (forgetBtn.props.onClick as () => void)();
+        const changedTree = await harness.flush(Sheet, { close: () => {} });
+
+        assertSafeTree(changedTree, "changed key view");
+        assert.ok(collectText(changedTree).includes(`SHA256:${payload}`));
+    } finally {
+        harness.disposeAll();
+    }
+});
+
+test("states: buttons and controls match no-key, ready, changed, off, ssh-unsupported, and jumps-disallowed", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+
+    // Case 1: four machine states side by side (no-key, ready, changed, off)
+    const stateHarness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "nokey",
+                        name: "No Key Box",
+                        mode: "managed",
+                        host: "10.0.0.1",
+                        enabled: true,
+                        key: "none",
+                        fingerprints: [],
+                        route: ["nokey"],
+                        unavailable: "The host key is not trusted yet.",
+                        sessions: 0,
+                        log: [],
+                    },
+                    {
+                        id: "ready",
+                        name: "Ready Box",
+                        mode: "managed",
+                        host: "10.0.0.2",
+                        user: "alice",
+                        port: 2222,
+                        enabled: true,
+                        key: "accepted",
+                        fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:ok" }],
+                        route: ["ready"],
+                        unavailable: null,
+                        sessions: 1,
+                        platform: { platform: "linux", arch: "x64", home: "/home/alice" },
+                        log: [],
+                    },
+                    {
+                        id: "changed",
+                        name: "Changed Box",
+                        mode: "managed",
+                        host: "10.0.0.3",
+                        enabled: true,
+                        key: "changed",
+                        fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:old" }],
+                        route: ["changed"],
+                        unavailable: "Host key changed",
+                        sessions: 0,
+                        log: [],
+                    },
+                    {
+                        id: "offbox",
+                        name: "Off Box",
+                        mode: "managed",
+                        host: "10.0.0.4",
+                        enabled: false,
+                        key: "accepted",
+                        fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:off" }],
+                        route: ["offbox"],
+                        unavailable: 'Remote machine "offbox" is turned off.',
+                        sessions: 0,
+                        log: [],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(stateHarness.pocket);
+        const Sheet = stateHarness.sheets[0]!.component as (
+            props: Record<string, unknown>,
+        ) => unknown;
+        const tree = await stateHarness.flush(Sheet, { close: () => {} });
+
+        const rows = new Map<string, ResolvedNode>();
+
+        walkNodes(tree, (node) => {
+            if (node.type === "li" && String(node.props.class ?? "").includes("rm-ssh-item")) {
+                const text = collectText(node);
+
+                for (const name of ["No Key Box", "Ready Box", "Changed Box", "Off Box"]) {
+                    if (text.includes(name)) {
+                        rows.set(name, node);
+                    }
+                }
+            }
+        });
+
+        // no key -> Check host key, NO Start a session
+        const noKeyRow = rows.get("No Key Box")!;
+
+        assert.ok(findButtons([noKeyRow], "Check host key").length === 1);
+        assert.equal(findButtons([noKeyRow], "Start a session").length, 0);
+        assert.ok(collectText(noKeyRow).includes("Not accepted yet"));
+
+        // ready -> Start a session, Ready · linux x64, endpoint alice@10.0.0.2:2222
+        const readyRow = rows.get("Ready Box")!;
+
+        assert.ok(findButtons([readyRow], "Start a session").length === 1);
+        assert.ok(collectText(readyRow).includes("Ready · linux x64"));
+        assert.ok(collectText(readyRow).includes("alice@10.0.0.2:2222"));
+
+        // changed -> Forget the old key, NO Accept, NO Start a session
+        const changedRow = rows.get("Changed Box")!;
+
+        assert.ok(findButtons([changedRow], "Forget the old key").length === 1);
+        assert.equal(findButtons([changedRow], "Accept this key").length, 0);
+        assert.equal(findButtons([changedRow], "Start a session").length, 0);
+        assert.ok(collectText(changedRow).includes("Host key changed"));
+
+        // off -> Turn on, NO Start a session
+        const offRow = rows.get("Off Box")!;
+
+        assert.ok(findButtons([offRow], "Turn on").length === 1);
+        assert.equal(findButtons([offRow], "Start a session").length, 0);
+        assert.ok(collectText(offRow).includes("Off"));
+    } finally {
+        stateHarness.disposeAll();
+    }
+
+    // Case 2: ssh unsupported -> NO Add machine button
+    const unsupportedHarness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [],
+                ssh: {
+                    version: "OpenSSH_8.2p1",
+                    state: "unsupported",
+                    advice: "Upgrade OpenSSH to 9.9p2+ or 10.1+.",
+                },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(unsupportedHarness.pocket);
+        const Sheet = unsupportedHarness.sheets[0]!.component as (
+            props: Record<string, unknown>,
+        ) => unknown;
+        const tree = await unsupportedHarness.flush(Sheet, { close: () => {} });
+
+        assert.equal(findButtons(tree, "Add machine").length, 0, "unsupported ssh must hide Add");
+        assert.ok(collectText(tree).includes("OpenSSH_8.2p1"));
+        assert.ok(collectText(tree).includes("Upgrade OpenSSH"));
+    } finally {
+        unsupportedHarness.disposeAll();
+    }
+
+    // Case 3: jumps not allowed -> no "Jump through" select and no "Use my SSH config" switch
+    const noJumpHarness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "bastion",
+                        name: "Bastion",
+                        mode: "managed",
+                        host: "bastion.example",
+                        enabled: true,
+                        key: "accepted",
+                        fingerprints: [],
+                        route: ["bastion"],
+                        unavailable: null,
+                        sessions: 0,
+                        log: [],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: {
+                    allowed: false,
+                    reason: "Data folder path contains spaces; ProxyJump and SSH config mode are disabled.",
+                },
+                problems: [],
+            };
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(noJumpHarness.pocket);
+        const Sheet = noJumpHarness.sheets[0]!.component as (
+            props: Record<string, unknown>,
+        ) => unknown;
+        const listTree = await noJumpHarness.flush(Sheet, { close: () => {} });
+
+        assert.ok(collectText(listTree).includes("Data folder path contains spaces"));
+        (findButtons(listTree, "Add machine")[0]!.props.onClick as () => void)();
+        const formTree = await noJumpHarness.flush(Sheet, { close: () => {} });
+        const formText = collectText(formTree);
+
+        assert.equal(
+            formText.includes("Jump through"),
+            false,
+            "must hide Jump through when disallowed",
+        );
+        assert.equal(
+            formText.includes("Use my SSH config"),
+            false,
+            "must hide Use my SSH config when disallowed",
+        );
+
+        let foundSelect = false;
+
+        walkNodes(formTree, (node) => {
+            if (node.type === "select") {
+                foundSelect = true;
+            }
+        });
+        assert.equal(foundSelect, false, "must not render Jump through <select>");
+    } finally {
+        noJumpHarness.disposeAll();
+    }
+});
+
+test("rule 3: accepting a host key sends only { token } and nothing else", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+
+    const harness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "dev",
+                        name: "Dev Box",
+                        mode: "managed",
+                        host: "dev.example",
+                        enabled: true,
+                        key: "none",
+                        fingerprints: [],
+                        route: ["dev"],
+                        unavailable: "Not trusted yet",
+                        sessions: 0,
+                        log: [],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path === "machines/dev/scan") {
+            return {
+                token: "scan-token-abc123",
+                fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:abc123fingerprint" }],
+                route: [{ id: "dev", name: "Dev Box", host: "dev.example" }],
+                command: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
+            };
+        }
+
+        if (path === "machines/dev/accept") {
+            return {
+                ok: true,
+                fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:abc123fingerprint" }],
+            };
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(harness.pocket);
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+        const listTree = await harness.flush(Sheet, { close: () => {} });
+
+        (findButtons(listTree, "Check host key")[0]!.props.onClick as () => void)();
+        const scanTree = await harness.flush(Sheet, { close: () => {} });
+        const scanText = collectText(scanTree);
+
+        assert.ok(scanText.includes("SHA256:abc123fingerprint"));
+        assert.ok(scanText.includes("ssh-ed25519"));
+        assert.ok(scanText.includes("not proof by itself"));
+
+        const acceptBtn = findButtons(scanTree, "Accept this key")[0];
+
+        assert.ok(acceptBtn !== undefined, "expected Accept this key button");
+        (acceptBtn.props.onClick as () => void)();
+        await harness.flush(Sheet, { close: () => {} });
+
+        const acceptCalls = harness.apiCalls.filter((c) => c.path === "machines/dev/accept");
+
+        assert.equal(acceptCalls.length, 1);
+        assert.deepEqual(acceptCalls[0]!.body, { token: "scan-token-abc123" });
+        assert.deepEqual(Object.keys(acceptCalls[0]!.body as Record<string, unknown>), ["token"]);
+        assert.equal(acceptCalls[0]!.options?.method, "POST");
+    } finally {
+        harness.disposeAll();
+    }
+});
+
+test("activity view handles missing audit route (404) calmly and still displays recent connection logs", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+
+    const harness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "box",
+                        name: "Box",
+                        mode: "managed",
+                        host: "box.example",
+                        enabled: true,
+                        key: "accepted",
+                        fingerprints: [],
+                        route: ["box"],
+                        unavailable: null,
+                        sessions: 0,
+                        log: ["connected to box.example"],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path.startsWith("audit?")) {
+            const err = new Error("Not found") as Error & { status?: number };
+
+            err.status = 404;
+
+            throw err;
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(harness.pocket);
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+        const listTree = await harness.flush(Sheet, { close: () => {} });
+
+        (findButtons(listTree, "Activity")[0]!.props.onClick as () => void)();
+        const activityTree = await harness.flush(Sheet, { close: () => {} });
+        const text = collectText(activityTree);
+
+        assert.ok(text.includes("Activity log is not available yet."));
+        assert.ok(text.includes("connected to box.example"));
+    } finally {
+        harness.disposeAll();
+    }
+});

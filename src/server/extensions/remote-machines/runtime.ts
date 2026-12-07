@@ -23,6 +23,7 @@ import {
 import { HttpError } from "../../errors.ts";
 import type { PocketHost, WorkspaceProvider } from "../../host.ts";
 import { displayPath, formatAddress, MAX_REMOTE_PATH_LENGTH, parseAddress } from "./address.ts";
+import { type AuditActor, AuditLog, ToolExecTracker, wrapAuditEnv } from "./audit.ts";
 import {
     HostKeyChangedError,
     hostKeyAlias,
@@ -65,9 +66,11 @@ export interface RemoteMachinesOptions {
     readonly envOverride?: (id: string, remotePath: string) => ExecutionEnv;
 }
 
-/** Runtime handle shared by the `ssh` workspace provider and the owner-only routes. */
+/** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
 export interface RemoteMachinesRuntime {
     readonly registry: MachineRegistry;
+    readonly audit: AuditLog;
+    readonly execTracker: ToolExecTracker;
     readonly configFile: string;
     readonly userModeConfigFile: string;
     readonly knownHostsFile: string;
@@ -81,9 +84,18 @@ export interface RemoteMachinesRuntime {
     cleanText(text: string): string;
     redact(text: string): string;
     machineLog(id: string): string[];
+    rememberUser(actor: AuditActor): void;
+    resolveActor(personId: string | undefined): AuditActor | undefined;
+    recordSessionStart(
+        conversationId: number,
+        machine: string,
+        folder: string,
+        by?: AuditActor,
+    ): Promise<void>;
+    cwdOf(conversationId: number): string | undefined;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
-    close(): void;
+    close(flushExecFallbacks?: boolean): void;
 }
 
 function makeAbortError(): Error {
@@ -290,7 +302,8 @@ function toMachineEntry(machine: StoredMachine): MachineEntry {
  * Creates nothing under `x.pocket-remote/` while zero machines are stored (security rule 32).
  */
 export function createRemoteMachinesRuntime(
-    host: Pick<PocketHost, "dataDir" | "redactHidden">,
+    host: Pick<PocketHost, "dataDir"> &
+        Partial<Pick<PocketHost, "redactHidden" | "notice" | "roleOf" | "cwdOf">>,
     options?: RemoteMachinesOptions,
 ): RemoteMachinesRuntime {
     const folder = join(host.dataDir, "x.pocket-remote");
@@ -298,6 +311,15 @@ export function createRemoteMachinesRuntime(
     const userModeConfigFile = join(folder, "ssh_config.user");
     const knownHostsFile = join(folder, "known_hosts");
     const registry = new MachineRegistry({ folder, configFile, userModeConfigFile });
+    const audit = new AuditLog({
+        folder,
+        ...(host.redactHidden === undefined ? {} : { redactHidden: host.redactHidden }),
+        ...(options?.now === undefined ? {} : { now: options.now }),
+        onWriteError: (message) => {
+            host.notice?.("warning", message);
+        },
+    });
+    const execTracker = new ToolExecTracker(audit);
     const knownHostsCache = new KnownHostsCache(knownHostsFile);
     const redact = createRedactor(host);
     const cleanText = (text: string): string => cleanRemoteText(text, redact);
@@ -306,10 +328,71 @@ export function createRemoteMachinesRuntime(
     let machinesById = new Map<string, StoredMachine>();
     let managedList: StoredMachine[] = [];
     const machineLogs = new Map<string, string[]>();
+    const userNames = new Map<string, string>();
+    const recordedSessionStarts = new Map<number, Promise<void>>();
     let lastFileStamp: string | undefined;
     let lastStampCheckAt = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
     let closed = false;
+
+    const rememberUser = (actor: AuditActor): void => {
+        if (actor.id !== "" && actor.name !== "") {
+            userNames.set(actor.id, actor.name);
+        }
+    };
+
+    const resolveActor = (personId: string | undefined): AuditActor | undefined => {
+        if (personId === undefined || personId === "") {
+            return undefined;
+        }
+
+        const known = userNames.get(personId);
+
+        if (known !== undefined) {
+            return { id: personId, name: known };
+        }
+
+        const role = host.roleOf?.(personId);
+
+        return { id: personId, name: role === "owner" ? "Owner" : personId };
+    };
+
+    const recordSessionStart = (
+        conversationId: number,
+        machine: string,
+        remoteFolder: string,
+        by?: AuditActor,
+    ): Promise<void> => {
+        const existing = recordedSessionStarts.get(conversationId);
+
+        if (existing !== undefined) {
+            return existing;
+        }
+
+        if (by !== undefined) {
+            rememberUser(by);
+        }
+
+        const pending = audit.record({
+            kind: "session-start",
+            machine,
+            conversation: conversationId,
+            folder: remoteFolder,
+            ...(by === undefined ? {} : { by }),
+        });
+
+        if (recordedSessionStarts.size >= 1_000) {
+            const oldest = recordedSessionStarts.keys().next().value;
+
+            if (oldest !== undefined) {
+                recordedSessionStarts.delete(oldest);
+            }
+        }
+
+        recordedSessionStarts.set(conversationId, pending);
+
+        return pending;
+    };
 
     const recordMachineLog = (id: string, text: string): void => {
         const incoming: string[] = [];
@@ -387,6 +470,30 @@ export function createRemoteMachinesRuntime(
                 userModeConfigFile,
                 knownHostsFile,
                 onLog: recordMachineLog,
+                onConnect: (machineId) => {
+                    void audit.record({ kind: "connect", machine: machineId });
+                },
+                onDisconnect: (machineId, reason) => {
+                    void audit.record({
+                        kind: "disconnect",
+                        machine: machineId,
+                        detail: reason,
+                    });
+                },
+                onDaemonDeploy: (machineId, remotePath) => {
+                    void audit.record({
+                        kind: "daemon-deploy",
+                        machine: machineId,
+                        detail: remotePath,
+                    });
+                },
+                onKeyChangedSeen: (machineId, message) => {
+                    void audit.record({
+                        kind: "key-changed-seen",
+                        machine: machineId,
+                        error: message,
+                    });
+                },
                 ...(options?.userConfigFile === undefined
                     ? {}
                     : { userConfigFile: options.userConfigFile }),
@@ -538,11 +645,12 @@ export function createRemoteMachinesRuntime(
     // Initial read only: creates nothing on disk when no machines exist (rule 32).
     sync();
 
-    const close = (): void => {
+    const close = (flushExecFallbacks = false): void => {
         closed = true;
         unsubscribeRegistry();
         unsubscribeFile();
-        connections?.close();
+        execTracker.close(flushExecFallbacks);
+        connections?.close(undefined, "closed by the app");
         machineLogs.clear();
     };
 
@@ -669,7 +777,11 @@ export function createRemoteMachinesRuntime(
             }
 
             try {
-                return activeConnections.env(parsed.id, parsed.path);
+                return wrapAuditEnv(
+                    activeConnections.env(parsed.id, parsed.path),
+                    parsed.id,
+                    execTracker,
+                );
             } catch (error) {
                 return new UnavailableExecutionEnv(
                     parsed.id,
@@ -718,12 +830,14 @@ export function createRemoteMachinesRuntime(
         },
 
         shutdown(): void {
-            close();
+            close(false);
         },
     };
 
     return {
         registry,
+        audit,
+        execTracker,
         configFile,
         userModeConfigFile,
         knownHostsFile,
@@ -741,6 +855,11 @@ export function createRemoteMachinesRuntime(
         cleanText,
         redact,
         machineLog,
+        rememberUser,
+        resolveActor,
+        recordSessionStart,
+        cwdOf: (conversationId: number) =>
+            host.cwdOf?.(conversationId as unknown as Parameters<PocketHost["cwdOf"]>[0]),
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);

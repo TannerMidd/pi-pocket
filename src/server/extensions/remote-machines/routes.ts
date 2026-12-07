@@ -239,6 +239,37 @@ export function registerPocketRoutes(web: ExtensionWeb, pockets: PocketList): vo
     );
 }
 
+const EDITABLE_MACHINE_FIELDS = [
+    "name",
+    "mode",
+    "host",
+    "user",
+    "port",
+    "identityFile",
+    "proxyJump",
+    "enabled",
+] as const;
+
+function changedMachineFieldsDetail(before: StoredMachine, after: StoredMachine): string {
+    const changed: string[] = [];
+
+    for (const field of EDITABLE_MACHINE_FIELDS) {
+        if (before[field] !== after[field]) {
+            if (field === "identityFile") {
+                changed.push(`identityFile (${after.identityFile ?? "cleared"})`);
+            } else {
+                changed.push(field);
+            }
+        }
+    }
+
+    return changed.length === 0 ? "fields: none" : `fields: ${changed.join(", ")}`;
+}
+
+function actorOf(request: { readonly user: { readonly id: string; readonly name: string } }) {
+    return { id: request.user.id, name: request.user.name };
+}
+
 /** Register all owner-only SSH remote-machine routes under `/api/x/remote-machines/`. */
 export function registerMachineRoutes(
     web: ExtensionWeb,
@@ -295,6 +326,7 @@ export function registerMachineRoutes(
         "GET",
         "machines",
         async (request) => {
+            runtime.rememberUser(actorOf(request));
             const [stored, ssh] = await Promise.all([
                 runtime.registry.list(),
                 runtime.sshVersion(),
@@ -369,10 +401,24 @@ export function registerMachineRoutes(
         async (request) => {
             assertSupportedSsh(web, await runtime.sshVersion());
 
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
             try {
                 const created = await runtime.registry.add(
                     request.body as unknown as AddMachineInput,
                 );
+
+                await runtime.audit.record({
+                    kind: "add",
+                    machine: created.id,
+                    by,
+                    detail:
+                        created.mode === "user-config"
+                            ? `user-config (${created.host})`
+                            : `${created.host}:${created.port ?? 22}`,
+                });
 
                 web.send("changed");
 
@@ -392,6 +438,9 @@ export function registerMachineRoutes(
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
             const before = await requireMachine(id);
 
             try {
@@ -409,7 +458,7 @@ export function registerMachineRoutes(
                 if (targetChanged) {
                     const connections = runtime.connections();
 
-                    connections?.close(id);
+                    connections?.close(id, "closed by the app");
 
                     if (connections !== undefined) {
                         await connections.forgetHostKey(id);
@@ -425,6 +474,13 @@ export function registerMachineRoutes(
 
                     updated = await runtime.registry.clearPlatform(id);
                 }
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: changedMachineFieldsDetail(before, updated),
+                });
 
                 web.send("changed");
 
@@ -442,6 +498,9 @@ export function registerMachineRoutes(
         "machines/:id/enabled",
         async (request) => {
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
 
             if (typeof request.body.on !== "boolean") {
                 throw web.error(400, '"on" must be true or false.');
@@ -449,6 +508,12 @@ export function registerMachineRoutes(
 
             try {
                 const updated = await runtime.registry.setEnabled(id, request.body.on);
+
+                await runtime.audit.record({
+                    kind: updated.enabled ? "enable" : "disable",
+                    machine: id,
+                    by,
+                });
 
                 web.send("changed");
 
@@ -616,6 +681,15 @@ export function registerMachineRoutes(
                 runtime.knownHostsFile,
                 hostKeyAlias(id),
             );
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+            await runtime.audit.record({
+                kind: "key-accept",
+                machine: id,
+                by,
+                detail: fingerprints.map((fp) => `${fp.type} ${fp.sha256}`).join(", "),
+            });
 
             web.send("changed");
 
@@ -630,12 +704,14 @@ export function registerMachineRoutes(
         "machines/:id/forget",
         async (request) => {
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
 
+            runtime.rememberUser(by);
             await requireMachine(id);
 
             const connections = runtime.connections();
 
-            connections?.close(id);
+            connections?.close(id, "closed by the app");
 
             if (connections !== undefined) {
                 await connections.forgetHostKey(id);
@@ -648,6 +724,12 @@ export function registerMachineRoutes(
                     pendingScans.delete(token);
                 }
             }
+
+            await runtime.audit.record({
+                kind: "key-forget",
+                machine: id,
+                by,
+            });
 
             web.send("changed");
 
@@ -664,7 +746,9 @@ export function registerMachineRoutes(
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
 
+            runtime.rememberUser(by);
             await requireMachine(id);
             request.signal.throwIfAborted();
 
@@ -677,10 +761,20 @@ export function registerMachineRoutes(
             const existingKeyError = connections.lastHostKeyError(id);
 
             if (existingKeyError instanceof HostKeyChangedError) {
+                const reason = runtime.cleanText(existingKeyError.message);
+
+                await runtime.audit.record({
+                    kind: "test",
+                    machine: id,
+                    by,
+                    detail: "host-key-changed",
+                    error: reason,
+                });
+
                 return {
                     ok: false,
                     kind: "host-key-changed" as const,
-                    reason: runtime.cleanText(existingKeyError.message),
+                    reason,
                 };
             }
 
@@ -691,6 +785,14 @@ export function registerMachineRoutes(
                     missingHop !== id
                         ? `The host key of jump host "${missingHop}" is not trusted yet; accept "${missingHop}" first.`
                         : `The host key of "${id}" is not trusted yet; scan and accept its fingerprint first.`;
+
+                await runtime.audit.record({
+                    kind: "test",
+                    machine: id,
+                    by,
+                    detail: "host-key-unknown",
+                    error: reason,
+                });
 
                 return {
                     ok: false,
@@ -706,6 +808,13 @@ export function registerMachineRoutes(
                     arch: detected.arch,
                     home: detected.home,
                     ...(detected.shell === undefined ? {} : { shell: detected.shell }),
+                });
+
+                await runtime.audit.record({
+                    kind: "test",
+                    machine: id,
+                    by,
+                    detail: "ok",
                 });
 
                 web.send("changed");
@@ -729,11 +838,20 @@ export function registerMachineRoutes(
                 }
 
                 const message = error instanceof Error ? error.message : String(error);
+                const reason = runtime.cleanText(message);
+
+                await runtime.audit.record({
+                    kind: "test",
+                    machine: id,
+                    by,
+                    detail: kind,
+                    error: reason,
+                });
 
                 return {
                     ok: false,
                     kind,
-                    reason: runtime.cleanText(message),
+                    reason,
                 };
             }
         },
@@ -880,7 +998,9 @@ export function registerMachineRoutes(
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
 
+            runtime.rememberUser(by);
             await requireMachine(id);
 
             const path = request.body.path;
@@ -908,6 +1028,16 @@ export function registerMachineRoutes(
                     cwd,
                     ...(title === undefined ? {} : { title }),
                 });
+                const resolvedCwd = runtime.cwdOf(created.id) ?? cwd;
+                let remoteFolder = parseAddress(cwd).path;
+
+                try {
+                    remoteFolder = parseAddress(resolvedCwd).path;
+                } catch {
+                    // Fall back to the requested normalized path.
+                }
+
+                await runtime.recordSessionStart(created.id, id, remoteFolder, by);
 
                 return { id: created.id };
             } catch (error) {
@@ -923,6 +1053,9 @@ export function registerMachineRoutes(
         "machines/:id",
         async (request) => {
             const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
             const machine = await requireMachine(id);
             const allMachines = await runtime.registry.list();
             const dependent = allMachines.find(
@@ -939,7 +1072,7 @@ export function registerMachineRoutes(
             const connections = runtime.connections();
 
             // Order per rule 29: close connections -> forget key -> remove from registry -> rebuild configs.
-            connections?.close(id);
+            connections?.close(id, "removed");
 
             if (connections !== undefined) {
                 await connections.forgetHostKey(id);
@@ -958,6 +1091,12 @@ export function registerMachineRoutes(
             } catch (error) {
                 return mapError(error);
             }
+
+            await runtime.audit.record({
+                kind: "remove",
+                machine: id,
+                by,
+            });
 
             const authorizedKey = readAuthorizedPublicKey(machine.identityFile);
 
@@ -985,6 +1124,36 @@ export function registerMachineRoutes(
             } catch (error) {
                 return mapError(error);
             }
+        },
+        { access: "owner" },
+    );
+
+    // 12. GET audit?machine=&limit=
+    web.route(
+        "GET",
+        "audit",
+        async (request) => {
+            runtime.rememberUser(actorOf(request));
+
+            const rawMachine = request.query.get("machine");
+            let machine: string | undefined;
+
+            if (rawMachine !== null && rawMachine !== "") {
+                if (!MACHINE_ID.test(rawMachine)) {
+                    throw web.error(400, "Invalid machine id.");
+                }
+
+                machine = rawMachine;
+            }
+
+            const rawLimit = request.query.get("limit");
+            const limit = rawLimit !== null && rawLimit !== "" ? Number(rawLimit) : undefined;
+            const records = await runtime.audit.read({
+                ...(machine === undefined ? {} : { machine }),
+                ...(limit === undefined ? {} : { limit }),
+            });
+
+            return { records };
         },
         { access: "owner" },
     );
