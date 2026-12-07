@@ -34,6 +34,7 @@ import type { TurnAnnotator } from "./turn-notes.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
+import type { PeerRequestOp } from "./requests.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -458,6 +459,28 @@ export interface BrowserPageHandle {
     waitFor(options: { text?: string; selector?: string; timeoutMs?: number }): Promise<boolean>;
 }
 
+/** Internal: pinned peer turn facts for local Lancet Guard asks (never widens `canSteer`). */
+export type PeerGuardContext = {
+    readonly principalId: string;
+    readonly peerId: string;
+    readonly scope: PeerRequestOp;
+    readonly turnEntry: number;
+};
+
+/** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns. */
+export interface PeerGuardHostApi {
+    readonly capture: (conversationId: ConversationId) => PeerGuardContext | undefined;
+    readonly isAuthorized: (
+        conversationId: ConversationId,
+        pinned: PeerGuardContext | undefined,
+    ) => boolean;
+    readonly request: (
+        asked: ApprovalRequest,
+        pinned: PeerGuardContext,
+        context: Context,
+    ) => Promise<ApprovalAnswer>;
+}
+
 /**
  * Tool calls waiting for a human. In memory on purpose: the guard hook runs before a call's intent is stored, so after
  * a restart the hook runs again and asks again, unless its memo already holds the answer.
@@ -465,28 +488,85 @@ export interface BrowserPageHandle {
 export class Approvals {
     readonly #pending = new Map<
         string,
-        { request: ApprovalRequest; resolve: (answer: ApprovalAnswer) => void }
+        {
+            request: ApprovalRequest;
+            peerGuard?: PeerGuardContext;
+            resolve: (answer: ApprovalAnswer) => void;
+        }
     >();
+    readonly #peerGuardRequests = new WeakMap<ApprovalRequest, PeerGuardContext>();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
+    readonly #peerGuardAuthorized?: (id: ConversationId, pinned: PeerGuardContext) => boolean;
 
     constructor(
         requesterOf: (conversationId: ConversationId) => string | undefined,
         canSteer: (id: ConversationId, by: string) => boolean,
+        peerGuardAuthorized?: (id: ConversationId, pinned: PeerGuardContext) => boolean,
     ) {
         this.#requesterOf = requesterOf;
         this.#canSteer = canSteer;
+        this.#peerGuardAuthorized = peerGuardAuthorized;
     }
 
     request(asked: ApprovalRequest, context: Context): Promise<ApprovalAnswer> {
+        return this.#register(asked, undefined, context);
+    }
+
+    /**
+     * Internal: register a local Lancet Guard ask for an active peer-requested turn.
+     * Never accepts forms or `ownerOnly` asks, never exposes peer guard state on wire DTOs,
+     * and fails closed unless the live requester still matches `pinned`.
+     */
+    requestPeerGuard(
+        asked: ApprovalRequest,
+        pinned: PeerGuardContext,
+        context: Context,
+    ): Promise<ApprovalAnswer> {
+        if (
+            asked.form !== undefined ||
+            asked.ownerOnly === true ||
+            this.#peerGuardAuthorized === undefined
+        ) {
+            return Promise.resolve({ allow: false, by: "system" });
+        }
+
+        const requestedBy = this.#requesterOf(asked.conversationId);
+
+        if (
+            requestedBy === undefined ||
+            requestedBy !== pinned.principalId ||
+            !this.#peerGuardAuthorized(asked.conversationId, pinned)
+        ) {
+            return Promise.resolve({ allow: false, by: "system" });
+        }
+
+        return this.#register(asked, Object.freeze({ ...pinned }), context);
+    }
+
+    /** Internal: pinned peer guard context associated with an active registered Guard ask, if any. */
+    peerGuardFor(request: ApprovalRequest): PeerGuardContext | undefined {
+        return this.#peerGuardRequests.get(request);
+    }
+
+    #register(
+        asked: ApprovalRequest,
+        peerGuard: PeerGuardContext | undefined,
+        context: Context,
+    ): Promise<ApprovalAnswer> {
         // Who asked is fixed now: someone writing to Pi while the call waits does not become its requester.
         const { requestedBy: _ignored, ...rest } = asked;
         const requestedBy = this.#requesterOf(asked.conversationId);
         const request: ApprovalRequest =
             requestedBy === undefined ? rest : { ...rest, requestedBy };
+
+        if (peerGuard !== undefined) {
+            this.#peerGuardRequests.set(request, peerGuard);
+        }
+
         const existing = this.#pending.get(request.id);
 
         if (existing !== undefined) {
@@ -495,7 +575,11 @@ export class Approvals {
         }
 
         const answered = new Promise<ApprovalAnswer>((resolve) => {
-            this.#pending.set(request.id, { request, resolve });
+            this.#pending.set(request.id, {
+                request,
+                ...(peerGuard === undefined ? {} : { peerGuard }),
+                resolve,
+            });
         });
 
         this.#emit(request.conversationId);
@@ -513,13 +597,31 @@ export class Approvals {
     answer(id: string, answer: ApprovalAnswer): boolean {
         const pending = this.#pending.get(id);
 
-        if (
-            pending === undefined ||
-            (answer.allow &&
-                (pending.request.requestedBy === undefined ||
-                    !this.#canSteer(pending.request.conversationId, pending.request.requestedBy)))
-        ) {
+        if (pending === undefined) {
             return false;
+        }
+
+        if (answer.allow) {
+            const by = pending.request.requestedBy;
+
+            if (by === undefined) {
+                return false;
+            }
+
+            const allowed =
+                pending.peerGuard !== undefined
+                    ? pending.request.form === undefined &&
+                      pending.request.ownerOnly !== true &&
+                      by === pending.peerGuard.principalId &&
+                      this.#peerGuardAuthorized?.(
+                          pending.request.conversationId,
+                          pending.peerGuard,
+                      ) === true
+                    : this.#canSteer(pending.request.conversationId, by);
+
+            if (!allowed) {
+                return false;
+            }
         }
 
         this.#pending.delete(id);
@@ -753,6 +855,8 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns; never widens `canSteer`. */
+    readonly peerGuard?: PeerGuardHostApi;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.
@@ -827,6 +931,10 @@ export interface PocketHost {
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
+    /** True when `conversationId` (or its root session) originated from a peer link. Internal. */
+    isPeerOriginConversation?(conversationId: ConversationId): boolean;
+    /** Enforce the originating peer link's stored model ceiling for a peer-origin session or descendant. Internal. */
+    assertPeerOriginModelAllowed?(conversationId: ConversationId, modelSpec: string): void;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**

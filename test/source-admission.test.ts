@@ -68,6 +68,8 @@ function delivery(kind: Delivery) {
         attribution: { requesterOf: () => user.id },
         steeringUser: (id: ConversationId, by: string) =>
             allowed.has(id) && by === user.id ? user : undefined,
+        canRunAsRequester: (id: ConversationId, by: string) => allowed.has(id) && by === user.id,
+        peerOriginOf: () => undefined,
         requireSee: (_user: unknown, id: ConversationId) => assert.ok(allowed.has(id)),
         requireSteer: () => {},
         requireSteerIn: () => {},

@@ -43,6 +43,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { DEFAULT_QUIET_MINUTES, DEFAULT_TASK_QUIET_MINUTES } from "./deadline.ts";
+import { isPeerRunInTx } from "./peers/queue.ts";
 import {
     BackgroundCallDoc,
     BackgroundDoc,
@@ -1446,12 +1447,17 @@ export class BackgroundTasks {
             if (sent.length > 0) {
                 await runtime.commit(async (tx) => {
                     if (sent.every((item) => this.#askable(conversationId, item))) {
+                        const peerRun = await isPeerRunInTx(
+                            tx,
+                            (await tx.doc(LiveDoc, conversationId)).run,
+                        );
+
                         await conversation.admit(tx, {
                             type: "input",
                             content: sent
                                 .map((item) => this.#message(conversationId, item))
                                 .join("\n\n"),
-                            whenBusy: "steer",
+                            whenBusy: peerRun ? "followUp" : "steer",
                             requestId,
                         });
                     } else {

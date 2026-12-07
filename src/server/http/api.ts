@@ -42,6 +42,7 @@ import {
     readBody,
     readJson,
 } from "./io.ts";
+import { peerManagementRoutes } from "./peer-management-routes.ts";
 import { pushRoutes } from "./push-routes.ts";
 
 /** This machine's non-internal IPv4 addresses, for invite links other devices on its networks can open. */
@@ -586,6 +587,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "push") {
             return pushRoutes(route, second);
+        }
+
+        if (first === "peers") {
+            return await peerManagementRoutes(route, method, parts.slice(1));
         }
 
         // The Omarchy desktop's theme, for the app's "Follow desktop" look: colors say nothing about the sessions here, so

@@ -168,26 +168,15 @@ test("past a spend limit Pi takes no more rounds toward the goal", async () => {
     };
 
     // Spend also stops runs that cross a limit (spend.test.ts); held back here, only the goal's own check is at work.
-    const conversation = app.conversation;
+    const stopOverLimitTask = app.spend.stopOverLimitTask;
 
-    app.conversation = async (cid) =>
-        new Proxy(await conversation.call(app, cid), {
-            get: (found, key) => {
-                if (key === "abort") {
-                    return async () => {};
-                }
-
-                const value: unknown = Reflect.get(found, key, found);
-
-                return typeof value === "function" ? value.bind(found) : value;
-            },
-        });
+    app.spend.stopOverLimitTask = async () => {};
 
     try {
         await sayAndSettle(id, "finish the job");
     } finally {
         app.goals.run = run;
-        app.conversation = conversation;
+        app.spend.stopOverLimitTask = stopOverLimitTask;
     }
 
     assert.deepEqual(await goalMessages(id), [], "Pi was not sent on");

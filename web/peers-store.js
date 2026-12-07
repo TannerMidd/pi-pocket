@@ -1,0 +1,617 @@
+// Owner-only single-origin client state and API helpers for P1 Peers.
+// Never persists or logs pairing strings, proofs, or secrets client-side, and never fetches any
+// remote peer origin directly from the browser (all traffic goes through A's `/api/peers/*` routes).
+import { api } from "./api-client.js";
+import { onPageVisibility, pageVisible } from "./host.js";
+import { store, uid } from "./store-state.js";
+
+/** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
+export const PEER_SHELL_WARNING =
+    "Allowing start and message on a peer gives it a shell on that machine as its user, equivalent to a steering guest. A compromised home server with this link can reach that machine's files and model sign-ins.";
+
+/** Warning shown when opting into a TLS-terminating third-party tunnel (§H, rule 37). */
+export function formatTunnelWarning(label) {
+    return `${label} terminates TLS at a third party: signatures stop forgery and replay, but the tunnel provider can read traffic.`;
+}
+
+const TLS_TUNNELS = [
+    { pattern: /^[a-z0-9-]+\.trycloudflare\.com$/, label: "Cloudflare quick tunnel" },
+    { pattern: /^[a-z0-9-]+\.ngrok(?:-free)?\.(?:app|dev|io)$/, label: "ngrok tunnel" },
+    { pattern: /^[a-z0-9-]+\.loca\.lt$/, label: "localtunnel" },
+];
+
+/** Detect whether a URL string targets a known third-party TLS-terminating tunnel host. */
+export function detectTunnelLabel(rawUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.trim() === "") {
+        return null;
+    }
+
+    try {
+        const parsed = new URL(rawUrl.trim());
+        const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+
+        for (const entry of TLS_TUNNELS) {
+            if (entry.pattern.test(host)) {
+                return entry.label;
+            }
+        }
+    } catch {
+        return null;
+    }
+
+    return null;
+}
+
+/**
+ * Extract ONLY non-secret display fields (`endpoint`, `fingerprint`, `tunnelLabel`) from a pasted
+ * one-time pairing string for owner comparison BEFORE submitting. Never retains or returns the
+ * secret (`s`) field.
+ */
+export function previewPairingString(raw) {
+    if (typeof raw !== "string") {
+        return null;
+    }
+
+    const trimmed = raw.trim();
+
+    if (!trimmed.startsWith("pocket-pair-v1:")) {
+        return null;
+    }
+
+    const encoded = trimmed.slice("pocket-pair-v1:".length);
+
+    if (encoded.length === 0 || encoded.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+        return null;
+    }
+
+    try {
+        const padded = encoded.replace(/-/g, "+").replace(/_/g, "/");
+        const pad = padded.length % 4 === 0 ? "" : "=".repeat(4 - (padded.length % 4));
+        const decoded = atob(padded + pad);
+        const parsed = JSON.parse(decoded);
+
+        if (
+            parsed === null ||
+            typeof parsed !== "object" ||
+            typeof parsed.u !== "string" ||
+            typeof parsed.fp !== "string"
+        ) {
+            return null;
+        }
+
+        const endpoint = parsed.u;
+        const fingerprint = parsed.fp;
+        const tunnelLabel = detectTunnelLabel(endpoint);
+
+        return { endpoint, fingerprint, tunnelLabel };
+    } catch {
+        return null;
+    }
+}
+
+/** Validate a safe external `http(s)` Open-on-machine URL (zero credentials, query, or fragment). */
+export function safePeerHref(url) {
+    if (typeof url !== "string") {
+        return null;
+    }
+
+    try {
+        const parsed = new URL(url);
+
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+            return null;
+        }
+
+        if (
+            parsed.username !== "" ||
+            parsed.password !== "" ||
+            parsed.search !== "" ||
+            parsed.hash !== ""
+        ) {
+            return null;
+        }
+
+        return parsed.href;
+    } catch {
+        return null;
+    }
+}
+
+/** Generate one canonical `<issuedAtMs>.<id>` operation key per user submit intent. */
+export function makeOperationKey() {
+    return `${Date.now()}.${uid()}`;
+}
+
+/** True when a mutation error means the remote outcome is uncertain and needs explicit same-key retry. */
+export function isAmbiguousPeerMutationError(error) {
+    if (!error) {
+        return false;
+    }
+
+    const code = error.code;
+    const status = error.status;
+
+    return (
+        code === "TRANSPORT_TIMEOUT" ||
+        code === "TRANSPORT_ERROR" ||
+        code === "TRANSPORT_ABORTED" ||
+        code === "OPERATION_PENDING" ||
+        status === 0 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504
+    );
+}
+
+/** Format a USD spend value cleanly without ever confusing null/unavailable with `$0.00`. */
+export function formatUsd(amount) {
+    if (typeof amount !== "number" || !Number.isFinite(amount)) {
+        return "—";
+    }
+
+    return `$${amount.toFixed(2)}`;
+}
+
+/** Human-readable badge text for a peer link relay state. */
+export function peerStateLabel(state) {
+    switch (state) {
+        case "ready":
+            return "Ready";
+        case "awaiting_peer_owner":
+            return "Confirm on peer";
+        case "probe_required":
+            return "Probe required";
+        case "offline":
+            return "Offline";
+        case "rejected":
+            return "Rejected";
+        case "degraded":
+            return "Degraded";
+        default:
+            return "Unknown";
+    }
+}
+
+/** True when the current signed-in person is the owner (can open Machines / Peers management). */
+export function isOwner(state = store.state) {
+    return state.me?.role === "owner";
+}
+
+/** True when the current owner has Peers turned on on this server. */
+export function peersRelayActive(state = store.state) {
+    return state.me?.role === "owner" && state.server?.peersEnabled === true;
+}
+
+// ─── Single-origin `/api/peers/*` management & relay calls ───────────────────────
+
+export const peersApi = {
+    overview: (options) => api("peers", undefined, options),
+    enable: () => api("peers/enable", {}),
+    disable: () => api("peers/disable", {}),
+    audit: (limit = 100, options) => api(`peers/audit?limit=${limit}`, undefined, options),
+    saveFolders: (folders) => api("peers/folders", { folders }),
+    createOffer: (payload) => api("peers/offers", payload),
+    revokeOffer: (offerId) => api(`peers/offers/${encodeURIComponent(offerId)}/revoke`, {}),
+    confirmPending: (linkId, fingerprint, folderBindings) =>
+        api(`peers/pending/${encodeURIComponent(linkId)}/confirm`, {
+            fingerprint,
+            ...(folderBindings === undefined ? {} : { folderBindings }),
+        }),
+    rejectPending: (linkId) => api(`peers/pending/${encodeURIComponent(linkId)}/reject`, {}),
+    narrowIncoming: (linkId, ceiling) =>
+        api(`peers/links/${encodeURIComponent(linkId)}/narrow`, { ceiling }),
+    revokeIncoming: (linkId, stopPeerOriginRuns) =>
+        api(`peers/links/${encodeURIComponent(linkId)}/revoke`, { stopPeerOriginRuns }),
+    pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false) =>
+        api("peers/outgoing/pair", { pairingString, allowTlsTerminatingTunnel }),
+    reviewEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint/review`, {
+            endpoint,
+            allowTlsTerminatingTunnel,
+        }),
+    updateEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint`, {
+            endpoint,
+            allowTlsTerminatingTunnel,
+        }),
+    probeOutgoing: (linkId) => api(`peers/outgoing/${encodeURIComponent(linkId)}/probe`, {}),
+    unlinkOutgoing: (linkId) => api(`peers/outgoing/${encodeURIComponent(linkId)}/unlink`, {}),
+    statuses: (options) => api("peers/outgoing/status", undefined, options),
+    allSessions: (options) => api("peers/outgoing/sessions", undefined, options),
+    linkSessions: (linkId, options) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions`, undefined, options),
+    linkSpend: (linkId, refresh = false, options) =>
+        api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/spend${refresh ? "?refresh=1" : ""}`,
+            undefined,
+            options,
+        ),
+    folders: (linkId, refresh = false, options) =>
+        api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/folders${refresh ? "?refresh=1" : ""}`,
+            undefined,
+            options,
+        ),
+    models: (linkId, refresh = false, options) =>
+        api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/models${refresh ? "?refresh=1" : ""}`,
+            undefined,
+            options,
+        ),
+    entries: (linkId, sessionId, { after, limit } = {}, options) => {
+        const params = new URLSearchParams();
+
+        if (after !== undefined) {
+            params.set("after", String(after));
+        }
+
+        if (limit !== undefined) {
+            params.set("limit", String(limit));
+        }
+
+        const qs = params.toString();
+
+        return api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/entries${qs ? `?${qs}` : ""}`,
+            undefined,
+            options,
+        );
+    },
+    events: (linkId, { cursor, limit, waitMs } = {}, options) => {
+        const params = new URLSearchParams();
+
+        if (cursor) {
+            params.set("cursor", cursor);
+        }
+
+        if (limit !== undefined) {
+            params.set("limit", String(limit));
+        }
+
+        if (waitMs !== undefined) {
+            params.set("waitMs", String(waitMs));
+        }
+
+        const qs = params.toString();
+
+        return api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/events${qs ? `?${qs}` : ""}`,
+            undefined,
+            options,
+        );
+    },
+    startSession: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions`, payload),
+    sendMessage: (linkId, sessionId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/messages`, payload),
+    stopSession: (linkId, sessionId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/stop`, payload),
+    archiveSession: (linkId, sessionId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/archive`, payload),
+};
+
+// ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
+
+const REFRESH_INTERVAL_MS = 20_000;
+
+const emptyPeersData = () => ({
+    loading: false,
+    loaded: false,
+    groups: [],
+    fetchedAt: null,
+    error: null,
+});
+
+store.note({
+    peersData: emptyPeersData(),
+    peerSession: null,
+});
+
+let pollTimer = null;
+let inFlightController = null;
+let refreshSeq = 0;
+let activeOwnerId = null;
+let activeEnabled = false;
+
+/** Clear every piece of in-memory peer state and cancel in-flight requests (on sign-out / role drop / disable). */
+export function clearPeersState({ closeSheets = true } = {}) {
+    refreshSeq += 1;
+
+    if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+
+    if (inFlightController !== null) {
+        inFlightController.abort();
+        inFlightController = null;
+    }
+
+    const state = store.state;
+    const sheetType = state.sheet?.type;
+    const isPeerSheet =
+        sheetType === "machines" ||
+        sheetType === "peer-start" ||
+        (sheetType === "ext" &&
+            state.sheet?.module === "remote-machines" &&
+            state.sheet?.sheetId === "machines");
+    const shouldCloseSheet = closeSheets && isPeerSheet;
+    const hasData =
+        state.peersData?.groups?.length > 0 ||
+        state.peersData?.loaded ||
+        state.peersData?.loading ||
+        state.peersData?.error !== null ||
+        state.peerSession !== null ||
+        shouldCloseSheet;
+
+    if (hasData) {
+        store.set({
+            peersData: emptyPeersData(),
+            peerSession: null,
+            ...(shouldCloseSheet ? { sheet: null } : {}),
+        });
+    }
+}
+
+function scheduleNextRefresh() {
+    if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+
+    if (!peersRelayActive() || !pageVisible()) {
+        return;
+    }
+
+    pollTimer = setTimeout(() => {
+        pollTimer = null;
+        void refreshPeerSessions();
+    }, REFRESH_INTERVAL_MS);
+}
+
+/**
+ * Refresh peer link statuses and relayed sessions asynchronously without blocking local sessions.
+ * First checks non-blocking `/api/peers/outgoing/status` (zero wire I/O); only fans out to
+ * `/api/peers/outgoing/sessions` when at least one outgoing link exists.
+ */
+export async function refreshPeerSessions({ force = false } = {}) {
+    if (!peersRelayActive()) {
+        clearPeersState({ closeSheets: !isOwner() });
+
+        return;
+    }
+
+    if (inFlightController !== null) {
+        if (!force) {
+            return;
+        }
+
+        inFlightController.abort();
+    }
+
+    const seq = ++refreshSeq;
+    const controller = new AbortController();
+
+    inFlightController = controller;
+
+    if (!store.state.peersData.loaded) {
+        store.set({
+            peersData: {
+                ...store.state.peersData,
+                loading: true,
+                error: null,
+            },
+        });
+    }
+
+    try {
+        const statusReply = await peersApi.statuses({ signal: controller.signal });
+
+        if (seq !== refreshSeq || !peersRelayActive()) {
+            return;
+        }
+
+        const statuses = Array.isArray(statusReply?.peers) ? statusReply.peers : [];
+
+        if (statuses.length === 0) {
+            store.set({
+                peersData: {
+                    loading: false,
+                    loaded: true,
+                    groups: [],
+                    fetchedAt: Date.now(),
+                    error: null,
+                },
+            });
+            scheduleNextRefresh();
+
+            return;
+        }
+
+        // Seed immediate status groups before remote list calls finish so local UI never stalls.
+        const existingByLink = new Map(
+            (store.state.peersData.groups ?? []).map((group) => [group.linkId, group]),
+        );
+        const seeded = statuses.map((status) => {
+            const prev = existingByLink.get(status.linkId);
+
+            return prev
+                ? { ...prev, peerName: status.peerName, status }
+                : {
+                      linkId: status.linkId,
+                      peerId: status.peerId,
+                      peerName: status.peerName,
+                      status,
+                      ok: false,
+                      sessions: [],
+                      truncated: false,
+                      error: null,
+                  };
+        });
+
+        store.set({
+            peersData: {
+                loading: true,
+                loaded: true,
+                groups: seeded,
+                fetchedAt: store.state.peersData.fetchedAt,
+                error: null,
+            },
+        });
+
+        const reply = await peersApi.allSessions({ signal: controller.signal });
+
+        if (seq !== refreshSeq || !peersRelayActive()) {
+            return;
+        }
+
+        const groups = Array.isArray(reply?.peers) ? reply.peers : [];
+
+        store.set({
+            peersData: {
+                loading: false,
+                loaded: true,
+                groups,
+                fetchedAt: reply?.fetchedAt ?? Date.now(),
+                error: null,
+            },
+        });
+    } catch (error) {
+        if (seq !== refreshSeq || error?.name === "AbortError") {
+            return;
+        }
+
+        if (error?.status === 401 || error?.status === 403 || error?.code === "PEERS_DISABLED") {
+            clearPeersState({ closeSheets: error?.status === 401 || error?.status === 403 });
+
+            return;
+        }
+
+        store.set({
+            peersData: {
+                ...store.state.peersData,
+                loading: false,
+                loaded: true,
+                error: error instanceof Error ? error.message : String(error),
+            },
+        });
+    } finally {
+        if (inFlightController === controller) {
+            inFlightController = null;
+        }
+
+        if (seq === refreshSeq) {
+            scheduleNextRefresh();
+        }
+    }
+}
+
+/** Open a relayed peer session in the dedicated plain-text read/drive view. */
+export function openPeerSession(linkId, sessionId) {
+    if (!peersRelayActive()) {
+        return;
+    }
+
+    store.set({
+        peerSession: { linkId, sessionId: Number(sessionId) },
+        board: false,
+        page: null,
+        family: null,
+        drawer: false,
+        sheet: null,
+    });
+}
+
+/** Leave the relayed peer session view back to the underlying local session or home screen. */
+export function closePeerSession() {
+    if (store.state.peerSession !== null) {
+        store.set({ peerSession: null });
+    }
+}
+
+/** Find a relayed session summary by `(linkId, sessionId)` from current in-memory peer groups. */
+export function findRelayedSession(linkId, sessionId, state = store.state) {
+    const group = (state.peersData?.groups ?? []).find((item) => item.linkId === linkId);
+
+    if (!group) {
+        return { group: null, session: null };
+    }
+
+    const session = (group.sessions ?? []).find((item) => item.id === Number(sessionId)) ?? null;
+
+    return { group, session };
+}
+
+/** Flat list of all non-archived relayed peer sessions for Priority / Peek / badges. */
+export function allRelayedSessions(state = store.state) {
+    if (!peersRelayActive(state)) {
+        return [];
+    }
+
+    const out = [];
+
+    for (const group of state.peersData?.groups ?? []) {
+        if (!Array.isArray(group.sessions)) {
+            continue;
+        }
+
+        for (const session of group.sessions) {
+            out.push(session);
+        }
+    }
+
+    return out;
+}
+
+// React immediately to sign-in, sign-out, role changes, and Peers enable/disable.
+store.subscribe((state) => {
+    const ownerId = state.me?.role === "owner" ? state.me.id : null;
+    const enabled = peersRelayActive(state);
+
+    if (ownerId === null) {
+        if (activeOwnerId !== null || activeEnabled) {
+            activeOwnerId = null;
+            activeEnabled = false;
+            clearPeersState({ closeSheets: true });
+        }
+
+        return;
+    }
+
+    if (!enabled) {
+        if (activeEnabled || activeOwnerId !== ownerId) {
+            activeOwnerId = ownerId;
+            activeEnabled = false;
+            clearPeersState({ closeSheets: false });
+        }
+
+        return;
+    }
+
+    if (!activeEnabled || activeOwnerId !== ownerId) {
+        activeOwnerId = ownerId;
+        activeEnabled = true;
+        void refreshPeerSessions({ force: true });
+    }
+});
+
+if (typeof addEventListener === "function") {
+    addEventListener("pocket:signedOut", () => {
+        activeOwnerId = null;
+        activeEnabled = false;
+        clearPeersState({ closeSheets: true });
+    });
+}
+
+onPageVisibility(() => {
+    if (!peersRelayActive()) {
+        return;
+    }
+
+    if (pageVisible()) {
+        void refreshPeerSessions();
+    } else if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+});

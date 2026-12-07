@@ -40,6 +40,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { validatePeerOrigin } from "./peers/fence.ts";
 import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
@@ -1997,6 +1998,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         // A blank field (an empty form input) is no folder, not the home folder.
         if (cwd === undefined || (typeof cwd === "string" && cwd.trim() === "")) {
             this.#app.requireWorkspaceOwner(user, inherited);
+            this.#app.assertPeerOriginNoWorkspace(source, inherited);
 
             return inherited;
         }
@@ -2006,7 +2008,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         this.#app.requireWorkspaceOwner(user, cwd);
+        this.#app.assertPeerOriginNoWorkspace(source, cwd);
         const resolved = await this.#app.resolveCwd(cwd, signal);
+
+        this.#app.assertPeerOriginNoWorkspace(source, resolved);
 
         if (sourceIsolated && resolved !== inherited) {
             throw new HttpError(
@@ -2132,6 +2137,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         actor?.checkSource(agent);
 
         const { spec, model, thinking } = this.#selection(agent, request, actor !== undefined);
+
+        app.assertPeerOriginModelChangeAllowed(source, `${model.provider}/${model.modelId}`);
         const problem = await app.providers.problem(model, true);
 
         if (problem !== undefined) {
@@ -2213,6 +2220,27 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
 
                         const sessions = await tx.doc(SessionsDoc);
+                        const sourceOrigin =
+                            sessions.items[String(source)]?.peerOrigin ?? app.peerOriginOf(source);
+                        const stampedOrigin =
+                            sourceOrigin === undefined
+                                ? undefined
+                                : validatePeerOrigin(sourceOrigin);
+
+                        if (stampedOrigin !== undefined) {
+                            if (app.workspaceScheme(cwd) !== undefined) {
+                                throw new HttpError(
+                                    403,
+                                    "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                                );
+                            }
+
+                            app.assertPeerOriginModelAllowed(
+                                stampedOrigin,
+                                `${model.provider}/${model.modelId}`,
+                            );
+                        }
+
                         const child = await tx.createConversation({
                             ownership: { kind: "ownerless" },
                         });
@@ -2228,6 +2256,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                             createdAt: now,
                             updatedAt: now,
                             createdBy: user.id,
+                            ...(stampedOrigin === undefined
+                                ? {}
+                                : { peerOrigin: { ...stampedOrigin } }),
                             linkedFrom: { id: Number(source) },
                             ...(worktree === undefined ? {} : { worktree }),
                         };

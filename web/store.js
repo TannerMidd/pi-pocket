@@ -197,6 +197,7 @@ function reloadAccount(to) {
         pip: null,
         usage: null,
         pipOpen: false,
+        peerSession: null,
     });
 
     if (to === undefined) {
@@ -1109,10 +1110,10 @@ export function navigate(
         });
     }
 
-    // The subagents board and extensions' pages show in the conversation's place: going to one, even the one under it,
-    // closes them.
-    if (store.state.board || store.state.page) {
-        store.set({ board: false, boardAgents: null, page: null });
+    // The subagents board, extensions' pages, and relayed peer sessions show in the conversation's place:
+    // going to one, even the one under it, closes them.
+    if (store.state.board || store.state.page || store.state.peerSession) {
+        store.set({ board: false, boardAgents: null, page: null, peerSession: null });
     }
 
     if (route || family) {
@@ -1161,7 +1162,7 @@ export function openFamily(scope, query = "", origin = document.activeElement, f
         open &&
         ((query === "" && filter === "all") || (query === open.query && filter === open.filter))
     ) {
-        store.set({ board: false, page: null, drawer: false, sheet: null });
+        store.set({ board: false, page: null, peerSession: null, drawer: false, sheet: null });
 
         return;
     }

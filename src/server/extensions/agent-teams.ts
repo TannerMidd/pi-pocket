@@ -22,6 +22,7 @@ import { classifyFor } from "../classifier-activity.ts";
 import { defang } from "../fence.ts";
 import type { ExtensionWeb, LinkedSession, PocketHost } from "../host.ts";
 import { modelLine } from "../model-facts.ts";
+import { isPeerPrincipalId } from "../peers/fence.ts";
 import { requestFor } from "../requests.ts";
 import {
     ACTIVE_LOOP_QUESTIONS,
@@ -626,7 +627,11 @@ function stallWatchFor(
                             {
                                 type: "input",
                                 content: `[linked sessions] ${lines.join(" ")} Their final answers still come by themselves.`,
-                                whenBusy: "steer",
+                                whenBusy: isPeerPrincipalId(
+                                    host.requesterOf(runtime.conversationId),
+                                )
+                                    ? "followUp"
+                                    : "steer",
                                 // As the lead's person's work, so a spend limit there holds it back.
                                 requestId: requestFor(
                                     by,

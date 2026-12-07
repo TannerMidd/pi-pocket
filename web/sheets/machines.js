@@ -1,0 +1,1157 @@
+// Unified owner-only Machines sheet:
+// - Paired Pi Pockets (P1 Peers, core — always accessible independently of the SSH module)
+// - SSH machines and Other Pi Pockets bookmarks (when the optional Remote machines extension is on)
+// Distinctly separates bookmarks, SSH workspaces, and paired peers; never confuses spend caps with
+// actual observed spend; never persists or logs pairing secrets client-side.
+import { useEffect, useRef, useState } from "preact/hooks";
+import { useBack } from "../back.js";
+import { ExtensionSheetBody, hasExtensionSheet } from "../extension-ui.js";
+import {
+    formatUsd,
+    isOwner,
+    peersApi,
+    peerStateLabel,
+    refreshPeerSessions,
+    safePeerHref,
+} from "../peers-store.js";
+import { closeSheet, notify, openSheet, store } from "../store.js";
+import { copyText, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import {
+    PeerAuditView,
+    PeerConnectView,
+    PeerEndpointView,
+    PeerFoldersView,
+    PeerNarrowView,
+    PeerOfferView,
+} from "./peers-forms.js";
+
+function scopeSummary(ceiling) {
+    if (!ceiling) {
+        return "none";
+    }
+
+    const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
+    const reach = ceiling.reach === "all" ? "all ordinary sessions" : "own sessions only";
+
+    return `${scopes.join(", ") || "none"} · ${reach}`;
+}
+
+function capSummary(ceiling) {
+    if (!ceiling) {
+        return "";
+    }
+
+    const cap =
+        ceiling.maxSpendUsd === null ? "no spend cap" : `cap ${formatUsd(ceiling.maxSpendUsd)}`;
+
+    return `${cap} · max ${ceiling.maxRunningSessions} running · ${ceiling.maxStartsPerHour} starts/hr · ${ceiling.maxMessagesPerHour} msgs/hr`;
+}
+
+function OutgoingPeerCard({
+    link,
+    status,
+    observedSpend,
+    spendState,
+    onRefreshSpend,
+    onProbe,
+    onUpdateAddress,
+    onUnlink,
+    onStartSession,
+    busyKey,
+}) {
+    const [confirmUnlink, setConfirmUnlink] = useState(false);
+    const [showDetails, setShowDetails] = useState(false);
+
+    const state =
+        status?.state ??
+        (link.confirmation === "confirmed" ? "probe_required" : "awaiting_peer_owner");
+    const stateText = peerStateLabel(state);
+    const openHref = safePeerHref(status?.openOnMachine?.url ?? link.endpoint);
+    const isBusy = busyKey !== null;
+    const canStart = state === "ready" && status?.actions?.canStart === true;
+    const ceiling = link.ceiling;
+    const spend = observedSpend ?? status?.observedSpend ?? null;
+
+    return html`<li class="peer-card setting" data-peer-link=${link.linkId}>
+        <div class="peer-card-head">
+            <div class="peer-card-title">
+                <span class="peer-name">${link.peerName}</span>
+                <span class="peer-pill kind-peer">Paired peer</span>
+                <span class=${`peer-pill state-${state}`}>${stateText}</span>
+                ${
+                    link.tlsTerminatingTunnel &&
+                    html`<span class="peer-pill warn" title=${status?.tunnelWarning ?? ""}>
+                        TLS tunnel: ${link.tlsTerminatingTunnel}
+                    </span>`
+                }
+            </div>
+            <div class="mono muted small peer-endpoint">${link.endpoint}</div>
+        </div>
+        <div class="peer-meta-grid small">
+            <div>
+                <span class="muted">Permissions: </span>
+                <span>${scopeSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Limits: </span>
+                <span>${capSummary(ceiling)}</span>
+            </div>
+            <div class="peer-spend-line">
+                <span class="muted">Observed spend on peer: </span>
+                ${
+                    spend !== null
+                        ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
+                              <span class="muted">
+                                  ${" "}· ${spend.runningSessions}/${spend.maxRunningSessions}
+                                  running · ${spend.startsInHour}/${spend.maxStartsPerHour}
+                                  starts/hr · ${spend.messagesInHour}/${spend.maxMessagesPerHour}
+                                  msgs/hr
+                              </span>`
+                        : spendState === "loading"
+                          ? html`<span class="muted">Checking observed spend…</span>`
+                          : spendState === "unsupported"
+                            ? html`<span class="muted">
+                                  Unavailable (peer does not report observed spend)
+                              </span>`
+                            : html`<span class="muted">
+                                  Not verified yet${
+                                      ceiling.maxSpendUsd !== null
+                                          ? ` (limit is ${formatUsd(ceiling.maxSpendUsd)}, not actual spend)`
+                                          : ""
+                                  }
+                              </span>`
+                }
+                ${
+                    state === "ready" &&
+                    html`<button
+                        type="button"
+                        class="button small ghost peer-inline-btn"
+                        disabled=${isBusy || spendState === "loading"}
+                        onClick=${() => onRefreshSpend(link.linkId)}
+                    >
+                        Refresh spend
+                    </button>`
+                }
+            </div>
+            <div>
+                <span class="muted">Last used: </span>
+                <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
+                ${
+                    status?.lastReachableAt &&
+                    html`<span class="muted"> · Last reachable: </span>
+                        <span title=${formatWhen(status.lastReachableAt)}>
+                            ${timeAgo(status.lastReachableAt)}
+                        </span>`
+                }
+            </div>
+            ${
+                status?.lastError &&
+                html`<div class="peer-error-inline small">
+                    Last error (${status.lastError.code}): ${status.lastError.message}
+                </div>`
+            }
+            ${
+                status?.tunnelWarning &&
+                html`<div class="peer-warn-inline small">${status.tunnelWarning}</div>`
+            }
+        </div>
+        ${
+            showDetails &&
+            html`<div class="peer-details-box small">
+                <div>
+                    <span class="muted">Pinned fingerprint: </span>
+                    <span class="mono peer-fp-inline">${link.fingerprint}</span>
+                </div>
+                <div>
+                    <span class="muted">Folder labels: </span>
+                    <span>
+                        ${ceiling.folders.length > 0 ? ceiling.folders.join(", ") : "none"}
+                    </span>
+                </div>
+                <div>
+                    <span class="muted">Allowed models: </span>
+                    <span class="mono">
+                        ${ceiling.models.length > 0 ? ceiling.models.join(", ") : "none"}
+                    </span>
+                </div>
+            </div>`
+        }
+        <div class="peer-actions-row">
+            ${
+                canStart &&
+                html`<button
+                    type="button"
+                    class="button primary"
+                    disabled=${isBusy}
+                    onClick=${() => onStartSession(link.linkId)}
+                >
+                    Start session
+                </button>`
+            }
+            <button
+                type="button"
+                class=${`button ${state !== "ready" ? "primary" : ""}`}
+                disabled=${isBusy}
+                onClick=${() => onProbe(link.linkId)}
+            >
+                ${busyKey === `probe:${link.linkId}` ? "Probing…" : "Probe"}
+            </button>
+            <button
+                type="button"
+                class="button"
+                disabled=${isBusy}
+                onClick=${() => onUpdateAddress(link)}
+            >
+                Update address
+            </button>
+            ${
+                openHref !== null &&
+                html`<a
+                    class="button"
+                    href=${openHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Open on ${link.peerName}
+                </a>`
+            }
+            <button
+                type="button"
+                class="button ghost"
+                onClick=${() => setShowDetails((prev) => !prev)}
+            >
+                ${showDetails ? "Hide details" : "Details"}
+            </button>
+            ${
+                confirmUnlink
+                    ? html`<button
+                              type="button"
+                              class="button danger"
+                              disabled=${isBusy}
+                              onClick=${() => onUnlink(link.linkId)}
+                          >
+                              ${busyKey === `unlink:${link.linkId}` ? "Unlinking…" : "Confirm unlink"}
+                          </button>
+                          <button
+                              type="button"
+                              class="button"
+                              disabled=${isBusy}
+                              onClick=${() => setConfirmUnlink(false)}
+                          >
+                              Cancel
+                          </button>`
+                    : html`<button
+                          type="button"
+                          class="button danger ghost"
+                          disabled=${isBusy}
+                          onClick=${() => setConfirmUnlink(true)}
+                      >
+                          Unlink
+                      </button>`
+            }
+        </div>
+    </li>`;
+}
+
+function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
+    const [confirmRevoke, setConfirmRevoke] = useState(false);
+    const [stopRuns, setStopRuns] = useState(true);
+    const [showDetails, setShowDetails] = useState(false);
+
+    const isBusy = busyKey !== null;
+    const ceiling = link.ceiling;
+    const spend = link.observedSpend ?? null;
+    const folderBindings = link.folderBindings ?? {};
+
+    return html`<li class="peer-card setting" data-incoming-link=${link.linkId}>
+        <div class="peer-card-head">
+            <div class="peer-card-title">
+                <span class="peer-name">${link.peerName}</span>
+                <span class="peer-pill kind-incoming">Incoming peer</span>
+            </div>
+            <div class="mono muted small peer-fp-inline">${link.fingerprint}</div>
+        </div>
+        <div class="peer-meta-grid small">
+            <div>
+                <span class="muted">Permissions: </span>
+                <span>${scopeSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Limits: </span>
+                <span>${capSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Observed spend here: </span>
+                ${
+                    spend !== null
+                        ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
+                              <span class="muted">
+                                  ${" "}· ${spend.runningSessions}/${spend.maxRunningSessions}
+                                  running · ${spend.startsInHour}/${spend.maxStartsPerHour}
+                                  starts/hr · ${spend.messagesInHour}/${spend.maxMessagesPerHour}
+                                  msgs/hr
+                              </span>`
+                        : html`<span class="muted">Unavailable</span>`
+                }
+            </div>
+            <div>
+                <span class="muted">Last used: </span>
+                <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
+                <span class="muted"> · Confirmed: </span>
+                <span title=${formatWhen(link.confirmedAt)}>${timeAgo(link.confirmedAt)}</span>
+            </div>
+        </div>
+        ${
+            showDetails &&
+            html`<div class="peer-details-box small">
+                <div>
+                    <span class="muted">Folder labels: </span>
+                    <span>
+                        ${
+                            ceiling.folders.length > 0
+                                ? ceiling.folders
+                                      .map((label) =>
+                                          folderBindings[label]
+                                              ? `${label} (${folderBindings[label]})`
+                                              : label,
+                                      )
+                                      .join(", ")
+                                : "none"
+                        }
+                    </span>
+                </div>
+                <div>
+                    <span class="muted">Allowed models: </span>
+                    <span class="mono">
+                        ${ceiling.models.length > 0 ? ceiling.models.join(", ") : "none"}
+                    </span>
+                </div>
+            </div>`
+        }
+        ${
+            confirmRevoke
+                ? html`<div class="peer-revoke-confirm">
+                      <label class="peer-check-row">
+                          <input
+                              type="checkbox"
+                              checked=${stopRuns}
+                              onChange=${(event) => setStopRuns(event.currentTarget.checked)}
+                          />
+                          <span class="small">
+                              Also stop active runs started by this peer (recommended)
+                          </span>
+                      </label>
+                      <div class="peer-actions-row">
+                          <button
+                              type="button"
+                              class="button danger"
+                              disabled=${isBusy}
+                              onClick=${() => onRevoke(link.linkId, stopRuns)}
+                          >
+                              ${busyKey === `revoke:${link.linkId}` ? "Revoking…" : "Confirm revoke"}
+                          </button>
+                          <button
+                              type="button"
+                              class="button"
+                              disabled=${isBusy}
+                              onClick=${() => setConfirmRevoke(false)}
+                          >
+                              Cancel
+                          </button>
+                      </div>
+                  </div>`
+                : html`<div class="peer-actions-row">
+                      <button
+                          type="button"
+                          class="button"
+                          disabled=${isBusy}
+                          onClick=${() => onNarrow(link)}
+                      >
+                          Narrow permissions
+                      </button>
+                      <button
+                          type="button"
+                          class="button ghost"
+                          onClick=${() => setShowDetails((prev) => !prev)}
+                      >
+                          ${showDetails ? "Hide details" : "Details"}
+                      </button>
+                      <button
+                          type="button"
+                          class="button danger ghost"
+                          disabled=${isBusy}
+                          onClick=${() => setConfirmRevoke(true)}
+                      >
+                          Revoke
+                      </button>
+                  </div>`
+        }
+    </li>`;
+}
+
+function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
+    const isBusy = busyKey !== null;
+
+    return html`<li class="peer-card peer-pending-card setting" data-pending-link=${item.linkId}>
+        <div class="peer-card-head">
+            <div class="peer-card-title">
+                <span class="peer-name">${item.callerName}</span>
+                <span class="peer-pill warn">Needs your confirmation</span>
+            </div>
+            <div class="small muted">
+                Compare this fingerprint with the connecting Pi Pocket before confirming. Expires
+                ${" "}${formatWhen(item.expiresAt)}.
+            </div>
+        </div>
+        <div class="peer-kv-box">
+            <div class="peer-kv-label small muted">Connecting machine's fingerprint</div>
+            <div class="peer-fp mono">${item.callerFingerprint}</div>
+        </div>
+        <div class="small muted">
+            Grants: ${scopeSummary(item.ceiling)} · ${capSummary(item.ceiling)}
+        </div>
+        <div class="peer-actions-row">
+            <button
+                type="button"
+                class="button primary"
+                disabled=${isBusy}
+                onClick=${() => onConfirm(item.linkId, item.callerFingerprint)}
+            >
+                ${busyKey === `confirm:${item.linkId}` ? "Confirming…" : "Confirm fingerprint"}
+            </button>
+            <button
+                type="button"
+                class="button danger"
+                disabled=${isBusy}
+                onClick=${() => onReject(item.linkId)}
+            >
+                Reject
+            </button>
+        </div>
+    </li>`;
+}
+
+/** Core Peers management section rendered inside the unified Machines sheet. */
+export function PeersSection({ onSubviewChange }) {
+    const [loading, setLoading] = useState(true);
+    const [overview, setOverview] = useState(null);
+    const [error, setError] = useState("");
+    const [actionError, setActionError] = useState("");
+    const [busyKey, setBusyKey] = useState(null);
+    const [confirmDisable, setConfirmDisable] = useState(false);
+    const [subview, setSubview] = useState(null);
+    const [spendByLink, setSpendByLink] = useState({});
+    const [spendStatusByLink, setSpendStatusByLink] = useState({});
+    const loadSeqRef = useRef(0);
+    const spendInFlightRef = useRef(new Set());
+
+    function openSubview(next) {
+        setActionError("");
+        setSubview(next);
+        onSubviewChange?.(next !== null);
+    }
+
+    function closeSubview() {
+        setSubview(null);
+        onSubviewChange?.(false);
+    }
+
+    useBack(subview !== null, closeSubview);
+
+    useEffect(() => {
+        if (subview === null) {
+            return undefined;
+        }
+
+        const onKey = (event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeSubview();
+            }
+        };
+
+        addEventListener("keydown", onKey, true);
+
+        return () => removeEventListener("keydown", onKey, true);
+    }, [subview]);
+
+    async function loadOverview() {
+        const seq = ++loadSeqRef.current;
+
+        setError("");
+
+        try {
+            const data = await peersApi.overview();
+
+            if (seq !== loadSeqRef.current) {
+                return;
+            }
+
+            setOverview(data);
+        } catch (err) {
+            if (seq !== loadSeqRef.current) {
+                return;
+            }
+
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            if (seq === loadSeqRef.current) {
+                setLoading(false);
+            }
+        }
+    }
+
+    useEffect(() => {
+        void loadOverview();
+    }, []);
+
+    // Refresh actual B-observed per-link spend whenever an outgoing link becomes ready.
+    const readyLinkKey = (overview?.outgoingStatuses ?? [])
+        .filter((status) => status.state === "ready")
+        .map((status) => status.linkId)
+        .join(",");
+
+    useEffect(() => {
+        if (!overview?.enabled || !Array.isArray(overview.outgoingStatuses)) {
+            return undefined;
+        }
+
+        let cancelled = false;
+        const targets = overview.outgoingStatuses
+            .filter(
+                (status) =>
+                    status.state === "ready" &&
+                    spendStatusByLink[status.linkId] === undefined &&
+                    !spendInFlightRef.current.has(status.linkId),
+            )
+            .map((status) => status.linkId);
+
+        if (targets.length === 0) {
+            return undefined;
+        }
+
+        void (async () => {
+            for (const linkId of targets) {
+                if (cancelled) {
+                    return;
+                }
+
+                await handleRefreshSpend(linkId, false);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [overview?.enabled, readyLinkKey]);
+
+    async function handleRefreshSpend(linkId, forceRefresh = true) {
+        if (spendInFlightRef.current.has(linkId)) {
+            return;
+        }
+
+        spendInFlightRef.current.add(linkId);
+        setSpendStatusByLink((prev) => ({ ...prev, [linkId]: "loading" }));
+
+        try {
+            const res = await peersApi.linkSpend(linkId, forceRefresh);
+
+            setSpendByLink((prev) => ({ ...prev, [linkId]: res.spend }));
+            setSpendStatusByLink((prev) => ({ ...prev, [linkId]: "ok" }));
+        } catch (err) {
+            setSpendStatusByLink((prev) => ({
+                ...prev,
+                [linkId]: err?.code === "CAPABILITY_REQUIRED" ? "unsupported" : "error",
+            }));
+        } finally {
+            spendInFlightRef.current.delete(linkId);
+        }
+    }
+
+    async function handleEnable() {
+        setBusyKey("enable");
+        setActionError("");
+
+        try {
+            await peersApi.enable();
+            notify("info", "Peers enabled.");
+            await loadOverview();
+            void refreshPeerSessions({ force: true });
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleDisable() {
+        setBusyKey("disable");
+        setActionError("");
+
+        try {
+            await peersApi.disable();
+            setConfirmDisable(false);
+            setSpendByLink({});
+            setSpendStatusByLink({});
+            notify("info", "Peers disabled.");
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleConfirmPending(linkId, fingerprint) {
+        setBusyKey(`confirm:${linkId}`);
+        setActionError("");
+
+        try {
+            await peersApi.confirmPending(linkId, fingerprint);
+            notify("info", "Peer confirmed and link activated.");
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleRejectPending(linkId) {
+        setBusyKey(`reject:${linkId}`);
+        setActionError("");
+
+        try {
+            await peersApi.rejectPending(linkId);
+            notify("info", "Pending peer pairing rejected.");
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleRevokeOffer(offerId) {
+        setBusyKey(`offer:${offerId}`);
+        setActionError("");
+
+        try {
+            await peersApi.revokeOffer(offerId);
+            notify("info", "Pairing offer revoked.");
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleProbe(linkId) {
+        setBusyKey(`probe:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.probeOutgoing(linkId);
+
+            if (res.ok) {
+                notify("info", `Verified ${res.link.peerName}.`);
+                await handleRefreshSpend(linkId, true);
+                await loadOverview();
+                void refreshPeerSessions({ force: true });
+            } else {
+                setActionError(res.message || "Peer probe did not succeed.");
+                await loadOverview();
+            }
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleUnlink(linkId) {
+        setBusyKey(`unlink:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.unlinkOutgoing(linkId);
+
+            if (res?.remoteUnlink?.status === "confirmed") {
+                notify("info", `Unlinked ${res.peerName} on both machines.`);
+            } else {
+                notify(
+                    "warning",
+                    res?.remoteUnlink?.message ||
+                        `Removed ${res?.peerName ?? "peer"} locally; revoke on the peer too if needed.`,
+                );
+            }
+
+            await loadOverview();
+            void refreshPeerSessions({ force: true });
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleRevokeIncoming(linkId, stopPeerOriginRuns) {
+        setBusyKey(`revoke:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.revokeIncoming(linkId, stopPeerOriginRuns);
+            const stopped = res?.stoppedRuns ?? 0;
+
+            notify(
+                res?.cleanupComplete === false ? "warning" : "info",
+                stopPeerOriginRuns
+                    ? `Link revoked (${stopped} active peer ${stopped === 1 ? "run" : "runs"} stopped).`
+                    : "Link revoked (active runs left running).",
+            );
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    if (subview?.type === "offer") {
+        return html`<section class="peers-section">
+            <${PeerOfferView}
+                overview=${overview}
+                onBack=${closeSubview}
+                onChanged=${() => void loadOverview()}
+            />
+        </section>`;
+    }
+
+    if (subview?.type === "connect") {
+        return html`<section class="peers-section">
+            <${PeerConnectView}
+                overview=${overview}
+                onBack=${closeSubview}
+                onChanged=${() => {
+                    void loadOverview();
+                    void refreshPeerSessions({ force: true });
+                }}
+            />
+        </section>`;
+    }
+
+    if (subview?.type === "folders") {
+        return html`<section class="peers-section">
+            <${PeerFoldersView}
+                overview=${overview}
+                onBack=${closeSubview}
+                onChanged=${() => void loadOverview()}
+            />
+        </section>`;
+    }
+
+    if (subview?.type === "narrow") {
+        return html`<section class="peers-section">
+            <${PeerNarrowView}
+                link=${subview.link}
+                onBack=${closeSubview}
+                onChanged=${() => void loadOverview()}
+            />
+        </section>`;
+    }
+
+    if (subview?.type === "endpoint") {
+        return html`<section class="peers-section">
+            <${PeerEndpointView}
+                link=${subview.link}
+                onBack=${closeSubview}
+                onChanged=${() => {
+                    void loadOverview();
+                    void refreshPeerSessions({ force: true });
+                }}
+            />
+        </section>`;
+    }
+
+    if (subview?.type === "audit") {
+        return html`<section class="peers-section">
+            <${PeerAuditView} onBack=${closeSubview} />
+        </section>`;
+    }
+
+    const statusByLink = new Map(
+        (overview?.outgoingStatuses ?? []).map((status) => [status.linkId, status]),
+    );
+    const outgoingLinks = overview?.outgoingLinks ?? [];
+    const incomingLinks = overview?.incomingLinks ?? [];
+    const pending = overview?.pendingConfirmations ?? [];
+    const offers = overview?.offers ?? [];
+    const folderCount = Object.keys(overview?.configuredFolders ?? {}).length;
+
+    return html`<section class="peers-section" data-part="peers-section">
+        <div class="peer-section-head">
+            <div>
+                <h3 class="peer-heading">Paired Pi Pockets (Peers)</h3>
+                <p class="muted small">
+                    Link your own Pi Pocket servers with signed Ed25519 keys. No owner token,
+                    cookie, or model sign-in crosses a link. Works independently of SSH machines.
+                </p>
+            </div>
+            ${
+                !loading &&
+                overview &&
+                html`<div class="peer-toggle-wrap">
+                    <span class=${`peer-pill ${overview.enabled ? "state-ready" : "muted"}`}>
+                        ${overview.enabled ? "Peers on" : "Peers off"}
+                    </span>
+                </div>`
+            }
+        </div>
+        ${
+            loading
+                ? html`<${Loader} label="Loading peers" />`
+                : error !== ""
+                  ? html`<div class="peer-inline-error">
+                        <div class="error-box">${error}</div>
+                        <button type="button" class="button" onClick=${() => void loadOverview()}>
+                            Retry
+                        </button>
+                    </div>`
+                  : html`${
+                        overview?.storageFaulted &&
+                        html`<div class="error-box" role="alert">
+                            Peer storage is damaged or inaccessible. Links are fail-closed until
+                            storage under <code>x.pocket-peers/</code> is repaired.
+                        </div>`
+                    }
+                    ${
+                        !overview?.enabled
+                            ? html`<div class="peer-disabled-box">
+                                  <p class="small">
+                                      Peers is off by default. Turning it on creates this server's
+                                      Ed25519 identity key (<code>x.pocket-peers/identity.json</code>)
+                                      so you can pair with your other Pi Pockets.
+                                  </p>
+                                  ${
+                                      overview?.error &&
+                                      html`<div class="error-box">${overview.error}</div>`
+                                  }
+                                  <div class="peer-actions-row">
+                                      <button
+                                          type="button"
+                                          class="button primary"
+                                          disabled=${busyKey !== null}
+                                          onClick=${() => void handleEnable()}
+                                      >
+                                          ${busyKey === "enable" ? "Enabling…" : "Turn Peers on"}
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          onClick=${() => openSubview({ type: "audit" })}
+                                      >
+                                          Activity log
+                                      </button>
+                                  </div>
+                              </div>`
+                            : html`<div class="peer-enabled-body">
+                                  ${
+                                      overview.identity &&
+                                      html`<div class="peer-identity-box">
+                                          <div class="peer-identity-head">
+                                              <span class="small muted">
+                                                  This server's peer fingerprint
+                                              </span>
+                                              <button
+                                                  type="button"
+                                                  class="button small ghost"
+                                                  onClick=${() =>
+                                                      copyText(overview.identity.fingerprint).then(
+                                                          () =>
+                                                              notify("info", "Fingerprint copied."),
+                                                          () => notify("error", "Could not copy."),
+                                                      )}
+                                              >
+                                                  Copy
+                                              </button>
+                                          </div>
+                                          <div class="peer-fp mono">
+                                              ${overview.identity.fingerprint}
+                                          </div>
+                                      </div>`
+                                  }
+                                  <div class="peer-actions-row">
+                                      <button
+                                          type="button"
+                                          class="button primary"
+                                          disabled=${busyKey !== null || overview.storageFaulted}
+                                          onClick=${() => openSubview({ type: "connect" })}
+                                      >
+                                          Connect to a Pi Pocket
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          disabled=${busyKey !== null || overview.storageFaulted}
+                                          onClick=${() => openSubview({ type: "offer" })}
+                                      >
+                                          Let another Pi Pocket connect
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          disabled=${busyKey !== null || overview.storageFaulted}
+                                          onClick=${() => openSubview({ type: "folders" })}
+                                      >
+                                          Shared folders (${folderCount})
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          onClick=${() => openSubview({ type: "audit" })}
+                                      >
+                                          Activity
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button ghost"
+                                          disabled=${busyKey !== null}
+                                          onClick=${() => void loadOverview()}
+                                      >
+                                          Refresh
+                                      </button>
+                                  </div>
+                                  ${actionError !== "" && html`<div class="error-box">${actionError}</div>`}
+                                  ${
+                                      pending.length > 0 &&
+                                      html`<div class="peer-group">
+                                          <h4 class="peer-subheading">
+                                              Pending confirmations (${pending.length})
+                                          </h4>
+                                          <ul class="peer-list">
+                                              ${pending.map(
+                                                  (item) => html`<${PendingConfirmationCard}
+                                                      key=${item.linkId}
+                                                      item=${item}
+                                                      busyKey=${busyKey}
+                                                      onConfirm=${(id, fp) =>
+                                                          void handleConfirmPending(id, fp)}
+                                                      onReject=${(id) =>
+                                                          void handleRejectPending(id)}
+                                                  />`,
+                                              )}
+                                          </ul>
+                                      </div>`
+                                  }
+                                  ${
+                                      offers.length > 0 &&
+                                      html`<div class="peer-group">
+                                          <h4 class="peer-subheading">
+                                              Open pairing offers (${offers.length})
+                                          </h4>
+                                          <ul class="peer-mini-list">
+                                              ${offers.map(
+                                                  (offer) => html`<li
+                                                      key=${offer.offerId}
+                                                      class="peer-mini-row"
+                                                  >
+                                                      <div class="small">
+                                                          <span class="mono">
+                                                              ${offer.endpoint}
+                                                          </span>
+                                                          <span class="muted">
+                                                              ${" "}· expires
+                                                              ${" "}${formatWhen(offer.expiresAt)}
+                                                          </span>
+                                                      </div>
+                                                      <button
+                                                          type="button"
+                                                          class="button small danger"
+                                                          disabled=${busyKey !== null}
+                                                          onClick=${() =>
+                                                              void handleRevokeOffer(offer.offerId)}
+                                                      >
+                                                          Revoke
+                                                      </button>
+                                                  </li>`,
+                                              )}
+                                          </ul>
+                                      </div>`
+                                  }
+                                  <div class="peer-group">
+                                      <h4 class="peer-subheading">
+                                          Connected peers (${outgoingLinks.length})
+                                      </h4>
+                                      ${
+                                          outgoingLinks.length === 0
+                                              ? html`<p class="muted small">
+                                                    No outgoing peer links yet. Use "Connect to a Pi
+                                                    Pocket" with a one-time pairing string from
+                                                    another machine.
+                                                </p>`
+                                              : html`<ul class="peer-list">
+                                                    ${outgoingLinks.map(
+                                                        (link) => html`<${OutgoingPeerCard}
+                                                            key=${link.linkId}
+                                                            link=${link}
+                                                            status=${statusByLink.get(link.linkId)}
+                                                            observedSpend=${
+                                                                spendByLink[link.linkId] ?? null
+                                                            }
+                                                            spendState=${
+                                                                spendStatusByLink[link.linkId] ??
+                                                                "idle"
+                                                            }
+                                                            busyKey=${busyKey}
+                                                            onRefreshSpend=${(id) =>
+                                                                void handleRefreshSpend(id, true)}
+                                                            onProbe=${(id) => void handleProbe(id)}
+                                                            onUpdateAddress=${(target) =>
+                                                                openSubview({
+                                                                    type: "endpoint",
+                                                                    link: target,
+                                                                })}
+                                                            onUnlink=${(id) =>
+                                                                void handleUnlink(id)}
+                                                            onStartSession=${(id) =>
+                                                                openSheet({
+                                                                    type: "peer-start",
+                                                                    linkId: id,
+                                                                })}
+                                                        />`,
+                                                    )}
+                                                </ul>`
+                                      }
+                                  </div>
+                                  <div class="peer-group">
+                                      <h4 class="peer-subheading">
+                                          Peers allowed to reach this server (${incomingLinks.length})
+                                      </h4>
+                                      ${
+                                          incomingLinks.length === 0
+                                              ? html`<p class="muted small">
+                                                    No other Pi Pocket is paired to connect to this
+                                                    server.
+                                                </p>`
+                                              : html`<ul class="peer-list">
+                                                    ${incomingLinks.map(
+                                                        (link) => html`<${IncomingPeerCard}
+                                                            key=${link.linkId}
+                                                            link=${link}
+                                                            busyKey=${busyKey}
+                                                            onNarrow=${(target) =>
+                                                                openSubview({
+                                                                    type: "narrow",
+                                                                    link: target,
+                                                                })}
+                                                            onRevoke=${(id, stopRuns) =>
+                                                                void handleRevokeIncoming(
+                                                                    id,
+                                                                    stopRuns,
+                                                                )}
+                                                        />`,
+                                                    )}
+                                                </ul>`
+                                      }
+                                  </div>
+                                  <div class="peer-disable-footer">
+                                      ${
+                                          confirmDisable
+                                              ? html`<div class="peer-revoke-confirm">
+                                                    <p class="small">
+                                                        Disabling Peers immediately stops incoming
+                                                        peer access and outgoing relays without
+                                                        deleting saved links.
+                                                    </p>
+                                                    <div class="peer-actions-row">
+                                                        <button
+                                                            type="button"
+                                                            class="button danger"
+                                                            disabled=${busyKey !== null}
+                                                            onClick=${() => void handleDisable()}
+                                                        >
+                                                            ${
+                                                                busyKey === "disable"
+                                                                    ? "Disabling…"
+                                                                    : "Confirm turn Peers off"
+                                                            }
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="button"
+                                                            disabled=${busyKey !== null}
+                                                            onClick=${() =>
+                                                                setConfirmDisable(false)}
+                                                        >
+                                                            Cancel
+                                                        </button>
+                                                    </div>
+                                                </div>`
+                                              : html`<button
+                                                    type="button"
+                                                    class="button danger ghost"
+                                                    disabled=${busyKey !== null}
+                                                    onClick=${() => setConfirmDisable(true)}
+                                                >
+                                                    Turn Peers off
+                                                </button>`
+                                      }
+                                  </div>
+                              </div>`
+                    }`
+        }
+    </section>`;
+}
+
+/**
+ * Unified owner-only Machines sheet.
+ * Always shows core P1 Peers independently of whether the Remote machines (SSH) module is on;
+ * when Remote machines is on, composes its SSH machines and Other Pi Pockets bookmarks beside Peers.
+ */
+export function MachinesSheet({ extSheet = null } = {}) {
+    const [peersSubview, setPeersSubview] = useState(false);
+
+    if (!isOwner(store.state)) {
+        return null;
+    }
+
+    const sshLoaded = hasExtensionSheet("remote-machines", "machines");
+
+    return html`<${Sheet} title="Machines" wide=${true} onClose=${closeSheet}>
+        <div class="machines-sheet">
+            ${
+                sshLoaded &&
+                !peersSubview &&
+                html`<div class="machines-ssh-host">
+                    <${ExtensionSheetBody}
+                        module="remote-machines"
+                        sheetId="machines"
+                        props=${extSheet?.props ?? {}}
+                    />
+                </div>`
+            }
+            <${PeersSection} onSubviewChange=${setPeersSubview} />
+            ${
+                !sshLoaded &&
+                !peersSubview &&
+                html`<section class="machines-ssh-note">
+                    <h4 class="peer-subheading">SSH machines & address bookmarks</h4>
+                    <p class="muted small">
+                        SSH workspaces (<code>ssh://</code>) and unlinked Other Pi Pockets bookmarks
+                        are optional and live in the <strong>Remote machines</strong> extension.
+                        Paired Peers above work independently without enabling SSH.
+                    </p>
+                    <button
+                        type="button"
+                        class="button"
+                        onClick=${() => openSheet({ type: "extensions" })}
+                    >
+                        Open Extensions
+                    </button>
+                </section>`
+            }
+        </div>
+    <//>`;
+}

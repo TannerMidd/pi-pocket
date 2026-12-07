@@ -15,6 +15,8 @@ import {
 } from "./extension-ui.js";
 import { useDragToClose } from "./gestures.js";
 import { wholeOnTile } from "./peeks.js";
+import { peerNeedsYouCount, PeerSessionSections } from "./peer-list.js";
+import { peersRelayActive } from "./peers-store.js";
 import { pipUnread } from "./pip.js";
 import { PinnedRailShortcuts, resolvedRailPins } from "./rail-pins.js";
 import {
@@ -2656,9 +2658,10 @@ function AllSessions({ compact = false, explorer = null }) {
     };
 
     // Priority's tab changes width with its count, so the marker is measured again when the count changes.
+    const peersData = store.state.peersData;
     const needCount = useMemo(
-        () => needsYouCount(sessions),
-        [sessions, unread, peekSeen, store.state.server],
+        () => needsYouCount(sessions) + peerNeedsYouCount(store.state),
+        [sessions, unread, peekSeen, store.state.server, peersData],
     );
     const count = useMemo(() => sessions.filter((session) => !session.archived).length, [sessions]);
     const filters = sessionFilters();
@@ -3297,6 +3300,11 @@ function AllSessions({ compact = false, explorer = null }) {
             ${
                 sessionsLoaded &&
                 shown.length === 0 &&
+                !(
+                    peersRelayActive(store.state) &&
+                    (peersData?.groups?.length ?? 0) > 0 &&
+                    !explorer
+                ) &&
                 html`<div class="sessions-empty">
                     <p>
                         ${
@@ -3334,6 +3342,7 @@ function AllSessions({ compact = false, explorer = null }) {
                 needle === "" &&
                 shown.length > 0 &&
                 !groups.some((group) => group.slot === "needs") &&
+                peerNeedsYouCount(store.state) === 0 &&
                 html`<div class="priority-clear" data-part="session-clear">
                     <${Icon} name="check" size=${13} />
                     <span>Nothing needs you</span>
@@ -3341,6 +3350,15 @@ function AllSessions({ compact = false, explorer = null }) {
             }
             ${searching && sectionsOf(groups, needle, fills.current.matches, "matches")}
             <${Kept} hidden=${searching}>${baseSections}<//>
+            ${
+                !explorer &&
+                peersRelayActive(store.state) &&
+                html`<${PeerSessionSections}
+                    tab=${tab}
+                    needle=${needle}
+                    archived=${archived}
+                />`
+            }
         </div>
         ${
             explorer &&
@@ -3437,6 +3455,8 @@ const LIST_KEYS = [
     "appearance",
     "extensionsRev",
     "family",
+    "peersData",
+    "peerSession",
 ];
 
 /**

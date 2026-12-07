@@ -9,9 +9,13 @@ export function stopRequests() {
 }
 
 export class ApiError extends Error {
-    constructor(status, message) {
+    constructor(status, message, code = undefined) {
         super(message);
         this.status = status;
+
+        if (typeof code === "string" && code !== "") {
+            this.code = code;
+        }
     }
 }
 
@@ -83,7 +87,7 @@ export async function api(path, body, options = {}) {
     }
 
     if (!response.ok) {
-        throw new ApiError(response.status, data.error ?? `HTTP ${response.status}`);
+        throw new ApiError(response.status, data.error ?? `HTTP ${response.status}`, data.code);
     }
 
     return data;

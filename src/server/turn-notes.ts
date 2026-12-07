@@ -16,6 +16,7 @@ import {
 import type { PocketApp } from "./app.ts";
 import { TURN_NOTE_ENTRY, type TurnNoteData } from "./entry-format.ts";
 import { describe } from "./errors.ts";
+import { isPeerRunInTx } from "./peers/queue.ts";
 
 export type Turn = {
     readonly conversationId: number;
@@ -113,13 +114,16 @@ export class TurnNotes {
             }
 
             // Read before the admission: it places the input now only when no run works and nothing waits.
-            const idle =
-                (await tx.doc(LiveDoc, id)).run === undefined &&
-                (await tx.doc(InboxDoc, id)).items.length === 0;
+            const live = await tx.doc(LiveDoc, id);
+            const idle = live.run === undefined && (await tx.doc(InboxDoc, id)).items.length === 0;
+            const effectiveDraft =
+                draft.whenBusy === "steer" && (await isPeerRunInTx(tx, live.run))
+                    ? { ...draft, whenBusy: "followUp" as const }
+                    : draft;
 
             await checkPolicy?.(tx);
             checkAdmission();
-            const submissionId = await conversation.admit(tx, draft);
+            const submissionId = await conversation.admit(tx, effectiveDraft);
 
             if (idle && (await tx.doc(LiveDoc, id)).run?.inputs.includes(submissionId) === true) {
                 // The time of this commit, as the input's own: Durable stamps it here too.

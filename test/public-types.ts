@@ -87,13 +87,16 @@ type Internal =
     | "memory"
     | "surfaces"
     | "canSteer"
+    | "peerGuard"
     | "toolNames"
     | "stopToolCall"
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
-    | "runtimeFacts";
+    | "runtimeFacts"
+    | "isPeerOriginConversation"
+    | "assertPeerOriginModelAllowed";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

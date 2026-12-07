@@ -59,6 +59,7 @@ import { defang } from "../fence.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { levelFor, sameModel } from "../models.ts";
 import { modelLine } from "../model-facts.ts";
+import { isPeerPrincipalId } from "../peers/fence.ts";
 import { requestFor, requestPerson } from "../requests.ts";
 import {
     ACTIVE_LOOP_QUESTIONS,
@@ -712,7 +713,10 @@ type CourierState =
     | { phase: "send"; batch?: number; text?: string };
 
 /** What the courier asks Pi Pocket about spend limits. */
-type Limits = Pick<PocketHost, "heldBack" | "onLimitsChanged" | "notice" | "canSteer">;
+type Limits = Pick<
+    PocketHost,
+    "heldBack" | "onLimitsChanged" | "notice" | "canSteer" | "requesterOf"
+>;
 
 type CourierTask = ReturnType<typeof courierFor>;
 
@@ -988,11 +992,14 @@ function courierFor(limits: Limits) {
                         }
 
                         // Under its own id: a batch sent before is not sent again, and its submission is what it was.
+                        // Never steer a local subagent report into an active peer-paid run.
                         const submission = await parent.submit(
                             {
                                 type: "input",
                                 content: sending.reports.map((report) => report.text).join("\n\n"),
-                                whenBusy: "steer",
+                                whenBusy: isPeerPrincipalId(limits.requesterOf?.(parentId))
+                                    ? "followUp"
+                                    : "steer",
                                 requestId: sending.request,
                             },
                             context,
@@ -2198,6 +2205,13 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     );
                 }
 
+                if (runs !== undefined && host.isPeerOriginConversation?.(api.conversationId)) {
+                    host.assertPeerOriginModelAllowed?.(
+                        api.conversationId,
+                        `${runs.provider}/${runs.modelId}`,
+                    );
+                }
+
                 if (runs !== undefined && !same(runs, parent.model)) {
                     const problem = await problemOf(host, runs, true);
 
@@ -2214,6 +2228,18 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 action === "spawn"
                     ? await chosenModel(host, (args as { model?: unknown }).model, parent.model)
                     : undefined;
+
+            if (action === "spawn" && host.isPeerOriginConversation?.(api.conversationId)) {
+                const effective = model ?? parent.model;
+
+                if (effective !== undefined) {
+                    host.assertPeerOriginModelAllowed?.(
+                        api.conversationId,
+                        `${effective.provider}/${effective.modelId}`,
+                    );
+                }
+            }
+
             // Tools that wait for a search (`tool-search.ts`) can be asked for too: the subagent is offered them. So can
             // tools that only scripts call (codemode's Only mode): the subagent gets codemode with them.
             const parentTools =
@@ -2360,6 +2386,19 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                             ? {}
                             : { modelTools: { remove: [], add: waiting } }),
                     });
+
+                    // Recheck effective child model (explicit or inherited) at the commit for peer-origin sessions.
+                    if (host.isPeerOriginConversation?.(api.conversationId)) {
+                        const childModel = (await tx.doc(AgentDoc, child.id)).model;
+
+                        if (childModel !== undefined) {
+                            host.assertPeerOriginModelAllowed?.(
+                                api.conversationId,
+                                `${childModel.provider}/${childModel.modelId}`,
+                            );
+                        }
+                    }
+
                     const plan = await tx.doc(PlanDoc, api.conversationId);
 
                     if (plan.on) {
@@ -2371,6 +2410,17 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
 
                 const record = state.agents[name]!;
                 const conversationId = record.conversationId;
+
+                if (action === "send" && host.isPeerOriginConversation?.(api.conversationId)) {
+                    const childModel = (await tx.doc(AgentDoc, conversationId)).model;
+
+                    if (childModel !== undefined) {
+                        host.assertPeerOriginModelAllowed?.(
+                            api.conversationId,
+                            `${childModel.provider}/${childModel.modelId}`,
+                        );
+                    }
+                }
 
                 // For the subagents bar: what it works on now, and since when.
                 record.asked = message.trim().slice(0, 300);

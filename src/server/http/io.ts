@@ -6,6 +6,7 @@ import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { accepted, compressed, compressible, MIN_COMPRESS_BYTES } from "./compress.ts";
+import type { PeerIngressLimits } from "./peer-routes.ts";
 
 const MAX_JSON = 1_000_000;
 
@@ -21,6 +22,8 @@ export interface HttpOptions {
     listen: { host: string; port: number } | { socket: string };
     /** Restart the process (exit code 75 under the launcher). */
     restart(): void;
+    /** Optional overrides for `/peer/v1/*` ingress rate/timeout limits (for tests). */
+    peerIngress?: Partial<PeerIngressLimits>;
 }
 
 /** A signed-in API request, as each group of routes gets it. */

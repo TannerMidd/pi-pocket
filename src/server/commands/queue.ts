@@ -20,8 +20,17 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc } from "../docs.ts";
+import {
+    HeldDoc,
+    type HeldMessage,
+    InterruptsDoc,
+    PeerQueueDoc,
+    RunFailureDoc,
+    SubagentsDoc,
+} from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
+import { isPeerPrincipalId, PEER_PRINCIPAL_PREFIX } from "../peers/fence.ts";
+import { isPeerRunInTx, pruneInvalidPeerQueues } from "../peers/queue.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
 import { canRequeue, type CanSteer, type Interrupt, type Requeue } from "../resend.ts";
 import {
@@ -136,25 +145,53 @@ export class RunQueue {
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
     async pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
         if (personId !== undefined) {
+            if (isPeerPrincipalId(personId)) {
+                const targetIds = [...ids];
+
+                await Promise.all([
+                    pruneInvalidPeerQueues(this.#app, {
+                        linkId: personId.slice(PEER_PRINCIPAL_PREFIX.length),
+                        conversationIds: targetIds,
+                    }),
+                    ...targetIds.map((id) =>
+                        this.#canSteer(id, personId)
+                            ? undefined
+                            : this.#pruneQueue(id, personId, true, true, false),
+                    ),
+                ]);
+
+                return;
+            }
+
             // Join the mutation line synchronously, before a later boundary can select the queued inputs.
             await Promise.all(
                 Array.from(ids, (id) =>
                     this.#canSteer(id, personId)
                         ? undefined
-                        : this.#pruneQueue(id, personId, true, true),
+                        : this.#pruneQueue(id, personId, true, true, false),
                 ),
             );
 
             return;
         }
 
-        // Startup runs with the harness paused. Do not create inbox or held documents for empty sessions.
+        // Startup runs with the harness paused. Do not create inbox, held, or peer queue documents for empty sessions.
         for (const id of ids) {
             const inbox = (await this.#app.harness.snapshot(InboxDoc, id, context))?.items.length;
             const held = (await this.#app.harness.snapshot(HeldDoc, id, context))?.items.length;
+            const peerQueue =
+                this.#app.hasPeerQueued?.(id) === true
+                    ? (await this.#app.harness.snapshot(PeerQueueDoc, id, context))?.items.length
+                    : 0;
 
-            if (inbox || held) {
-                await this.#pruneQueue(id, undefined, Boolean(inbox), Boolean(held));
+            if (inbox || held || peerQueue) {
+                await this.#pruneQueue(
+                    id,
+                    undefined,
+                    Boolean(inbox),
+                    Boolean(held),
+                    Boolean(peerQueue),
+                );
             }
         }
     }
@@ -164,6 +201,7 @@ export class RunQueue {
         personId: string | undefined,
         hasInbox: boolean,
         hasHeld: boolean,
+        hasPeerQueue = false,
     ): Promise<void> {
         const drop = (requestId: string | undefined) =>
             personId === undefined
@@ -199,6 +237,30 @@ export class RunQueue {
                     }
                 }
             }
+
+            if (hasPeerQueue) {
+                const peerQueue = await tx.doc(PeerQueueDoc, id);
+                const removedPeer = new Set<number>();
+
+                for (const item of peerQueue.items) {
+                    if (drop(item.requestId)) {
+                        removedPeer.add(item.submissionId);
+                    }
+                }
+
+                if (removedPeer.size > 0) {
+                    peerQueue.items = peerQueue.items.filter(
+                        (item) => !removedPeer.has(item.submissionId),
+                    );
+
+                    for (const subId of removedPeer) {
+                        tx.settleSubmission(subId as unknown as SubmissionId, {
+                            status: "unanswered",
+                            reason: "aborted",
+                        });
+                    }
+                }
+            }
         }, context);
     }
 
@@ -225,6 +287,17 @@ export class RunQueue {
             const taken = new Set<SubmissionId>();
             const adding: HeldMessage[] = [];
             let withdrawn = 0;
+            const peerQueue =
+                app.hasPeerQueued?.(id) === true ? await tx.doc(PeerQueueDoc, id) : undefined;
+
+            if (peerQueue !== undefined && peerQueue.items.length > 0) {
+                for (const queuedPeer of peerQueue.items) {
+                    taken.add(queuedPeer.submissionId as unknown as SubmissionId);
+                    withdrawn += 1;
+                }
+
+                peerQueue.items = [];
+            }
 
             for (const item of items) {
                 if (item.mode === "write" || item.id === batch?.id) {
@@ -241,7 +314,11 @@ export class RunQueue {
                     continue;
                 }
 
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                if (
+                    first === undefined ||
+                    person?.peer === true ||
+                    !canRequeue(id, first, this.#canSteer)
+                ) {
                     continue;
                 }
 
@@ -316,7 +393,11 @@ export class RunQueue {
                 }
 
                 app.spend.check(this.requireRequester(id, user.id), id);
-                const allowed = canRequeue(id, item.requestId, this.#canSteer);
+                const itemPerson = requestPerson(item.requestId);
+                const allowed =
+                    canRequeue(id, item.requestId, this.#canSteer) &&
+                    (itemPerson?.peer !== true ||
+                        app.spend.heldBack(id, itemPerson.userId) === undefined);
 
                 if (allowed) {
                     if (isModelOnlyUpload(item.entry)) {
@@ -327,10 +408,16 @@ export class RunQueue {
                         });
                     }
 
+                    const mode =
+                        item.mode === "steer" &&
+                        (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, id)).run))
+                            ? ("followUp" as const)
+                            : item.mode;
+
                     await conversation.admit(tx, {
                         type: "input",
                         content: item.content as unknown as UserInput,
-                        whenBusy: item.mode,
+                        whenBusy: mode,
                         requestId: item.requestId,
                         ...(item.entry === undefined
                             ? {}
@@ -562,6 +649,16 @@ export class RunQueue {
 
         if (mode !== "interrupt") {
             const moved = await app.harness.commit(async (tx) => {
+                if (
+                    mode === "steer" &&
+                    (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, id)).run))
+                ) {
+                    throw new HttpError(
+                        409,
+                        "Cannot steer an active peer turn; stop or interrupt it instead.",
+                    );
+                }
+
                 const item = (await tx.doc(InboxDoc, id)).items.find(
                     (entry) => Number(entry.id) === submissionId,
                 );
@@ -672,10 +769,15 @@ export class RunQueue {
                 }
 
                 const first = (await tx.submission(other.id))?.requestId;
+                const person = requestPerson(first);
 
                 stay.add(other.id);
 
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                if (
+                    first === undefined ||
+                    person?.peer === true ||
+                    !canRequeue(id, first, this.#canSteer)
+                ) {
                     continue;
                 }
 

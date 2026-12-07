@@ -1,0 +1,554 @@
+/**
+ * Minimal owner-only management routes for server B (incoming) and home server A (outbound) under
+ * `/api/peers/*` (M3 slices 2b.1 and 2b.2).
+ *
+ * Mounted inside `/api` (`http/api.ts`), inheriting signed-in user auth and `X-Pocket: 1` CSRF
+ * enforcement on every non-GET call. Strictly gated to `user.role === "owner"`; responses are
+ * `cache-control: no-store` and never leak pairing strings or peer management state to guests.
+ */
+import { HttpError } from "../errors.ts";
+import {
+    ceilingFromPreset,
+    parseFingerprint,
+    type PeerPreset,
+    PeerProtocolError,
+    type PresetCeilingOverrides,
+    snapshotDefaultPeerModels,
+} from "../peers/index.ts";
+import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
+import { peerRelayRoutes } from "./peer-relay-routes.ts";
+
+const HEX_32_RE = /^[a-f0-9]{32}$/;
+const PRESETS = new Set<string>(["watch", "orchestrate", "drive"]);
+const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel"]);
+const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel"]);
+const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
+const INCOMING_NARROW_KEYS = new Set(["ceiling"]);
+const PENDING_CONFIRM_KEYS = new Set(["fingerprint", "folderBindings"]);
+const FOLDERS_SET_KEYS = new Set(["folders"]);
+
+function requireFolderBindingsRecord(
+    raw: unknown,
+    context: string,
+): Readonly<Record<string, string>> {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new HttpError(400, `${context} must be an object mapping labels to local paths.`);
+    }
+
+    const out: Record<string, string> = {};
+
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value !== "string") {
+            throw new HttpError(400, `${context} values must be local directory path strings.`);
+        }
+
+        out[key] = value;
+    }
+
+    return out;
+}
+
+function requireOnlyKeys(
+    body: Record<string, unknown>,
+    allowed: ReadonlySet<string>,
+    context: string,
+): void {
+    for (const key of Object.keys(body)) {
+        if (!allowed.has(key)) {
+            throw new HttpError(400, `${context} contains an unexpected field.`);
+        }
+    }
+}
+
+function requireHex32(value: string | undefined, label: string): string {
+    if (value === undefined || !HEX_32_RE.test(value)) {
+        throw new HttpError(400, `Invalid ${label}.`);
+    }
+
+    return value;
+}
+
+function sendProtocolError(route: ApiRequest, error: unknown): void {
+    if (error instanceof PeerProtocolError) {
+        return json(route.response, error.status, { error: error.message, code: error.code });
+    }
+
+    throw error;
+}
+
+async function enrichIncomingLinks(
+    route: ApiRequest,
+    links: readonly import("../peers/index.ts").StoredIncomingLink[],
+    healthy: boolean,
+) {
+    if (!healthy || links.length === 0) {
+        return links.map((link) => ({ ...link, observedSpend: null }));
+    }
+
+    const admission = route.app.peerMutations.admission;
+
+    return Promise.all(
+        links.map(async (link) => {
+            try {
+                const acc = await admission.getLinkAccounting(link.linkId);
+
+                return {
+                    ...link,
+                    observedSpend: {
+                        observedSpendUsd: Math.round(acc.observedSpendUsd * 1_000_000) / 1_000_000,
+                        maxSpendUsd: link.ceiling.maxSpendUsd,
+                        runningSessions: acc.activeSessionIds.length,
+                        maxRunningSessions: link.ceiling.maxRunningSessions,
+                        startsInHour: acc.recentStartsInHour,
+                        maxStartsPerHour: link.ceiling.maxStartsPerHour,
+                        messagesInHour: acc.recentMessagesInHour,
+                        maxMessagesPerHour: link.ceiling.maxMessagesPerHour,
+                        observedAt: acc.monotoneNowMs,
+                    },
+                };
+            } catch {
+                return { ...link, observedSpend: null };
+            }
+        }),
+    );
+}
+
+/** Handle `/api/peers/*` for the server owner. */
+export async function peerManagementRoutes(
+    route: ApiRequest,
+    method: string,
+    parts: readonly string[],
+): Promise<void> {
+    if (route.user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const { app, request, response, url } = route;
+    const [section, id, action, subAction] = parts;
+
+    try {
+        // GET /api/peers — state, identity, open offer summaries (no secrets), pending, incoming & outgoing links
+        if (section === undefined && method === "GET") {
+            const state = app.peerState();
+            const service = app.peerService();
+            const healthy = service !== undefined && !service.storageFaulted;
+            const incomingLinks =
+                service !== undefined
+                    ? await enrichIncomingLinks(route, service.listIncomingLinks(), healthy)
+                    : [];
+
+            return json(response, 200, {
+                ...state,
+                offers: healthy ? service.listOpenPairingOffers() : [],
+                pendingConfirmations: healthy ? service.listPendingConfirmations() : [],
+                incomingLinks,
+                outgoingLinks: service !== undefined ? service.listOutgoingLinkViews() : [],
+                outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
+                configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
+                defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
+            });
+        }
+
+        // POST /api/peers/enable
+        if (section === "enable" && id === undefined && method === "POST") {
+            const identity = app.enablePeers();
+
+            await app.recoverPendingPeerMutations({ waitForTask: true });
+
+            return json(response, 200, { enabled: true, identity });
+        }
+
+        // POST /api/peers/disable
+        if (section === "disable" && id === undefined && method === "POST") {
+            app.disablePeers();
+            await app.flushPeerLifecycle();
+
+            return json(response, 200, { enabled: false });
+        }
+
+        // GET /api/peers/audit?limit=
+        if (section === "audit" && id === undefined && method === "GET") {
+            const rawLimit = url.searchParams.get("limit");
+            const limit = rawLimit === null ? undefined : Number(rawLimit);
+
+            if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+                throw new HttpError(400, "Audit limit must be an integer between 1 and 500.");
+            }
+
+            return json(response, 200, { records: app.readPeerAudit(limit) });
+        }
+
+        // All remaining management routes require Peers to be enabled.
+        const service = app.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        // GET /api/peers/folders — owner-only B configured opt-in canonical folder bindings
+        if (section === "folders" && id === undefined && method === "GET") {
+            return json(response, 200, { folders: app.config.peerFolderBindings ?? {} });
+        }
+
+        // POST /api/peers/folders — owner-only opt-in B canonical folder bindings for future grants
+        if (section === "folders" && id === undefined && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, FOLDERS_SET_KEYS, "Peer folders request");
+
+            const bindings = requireFolderBindingsRecord(body.folders, "folders");
+            const saved = app.setPeerFolderBindings(bindings);
+
+            return json(response, 200, { folders: saved });
+        }
+
+        // POST /api/peers/offers — owner-only one-time pairing string (cache-control: no-store)
+        if (section === "offers" && id === undefined && method === "POST") {
+            const body = (await readJson(request)) as {
+                endpoint?: unknown;
+                preset?: unknown;
+                ceiling?: unknown;
+                overrides?: unknown;
+                folderBindings?: unknown;
+                ttlMs?: unknown;
+                allowTlsTerminatingTunnel?: unknown;
+                allowLoopbackHttp?: unknown;
+            };
+            const folderBindings =
+                body.folderBindings === undefined
+                    ? undefined
+                    : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
+            let ceiling: unknown = body.ceiling;
+
+            if (body.preset !== undefined) {
+                if (typeof body.preset !== "string" || !PRESETS.has(body.preset)) {
+                    throw new HttpError(400, "Preset must be 'watch', 'orchestrate', or 'drive'.");
+                }
+
+                if (body.ceiling !== undefined) {
+                    throw new HttpError(400, "Specify either preset or ceiling, not both.");
+                }
+
+                if (
+                    body.overrides !== undefined &&
+                    (body.overrides === null ||
+                        typeof body.overrides !== "object" ||
+                        Array.isArray(body.overrides))
+                ) {
+                    throw new HttpError(400, "Ceiling overrides must be an object.");
+                }
+
+                const baseOverrides = (body.overrides ?? {}) as PresetCeilingOverrides;
+                const overrides: PresetCeilingOverrides =
+                    baseOverrides.folders === undefined && folderBindings !== undefined
+                        ? { ...baseOverrides, folders: Object.keys(folderBindings) }
+                        : baseOverrides;
+
+                ceiling = ceilingFromPreset(
+                    body.preset as PeerPreset,
+                    overrides,
+                    snapshotDefaultPeerModels(app.config.subagentModels),
+                );
+            }
+
+            if (body.ttlMs !== undefined && typeof body.ttlMs !== "number") {
+                throw new HttpError(400, "ttlMs must be a number.");
+            }
+
+            const offer = service.createPairingOffer({
+                endpoint: body.endpoint,
+                endpointOptions: {
+                    ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                        ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                        : {}),
+                    ...(typeof body.allowLoopbackHttp === "boolean"
+                        ? { allowLoopbackHttp: body.allowLoopbackHttp }
+                        : {}),
+                },
+                ceiling,
+                ...(folderBindings === undefined ? {} : { folderBindings }),
+                ttlMs: body.ttlMs,
+            });
+
+            return json(response, 201, offer);
+        }
+
+        // POST /api/peers/offers/:offerId/revoke
+        if (
+            section === "offers" &&
+            action === "revoke" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const offerId = requireHex32(id, "offer id");
+            const revoked = service.revokePairingOffer(offerId);
+
+            return json(response, 200, { ok: true, revoked });
+        }
+
+        // POST /api/peers/pending/:linkId/confirm
+        if (
+            section === "pending" &&
+            action === "confirm" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, PENDING_CONFIRM_KEYS, "Confirm request");
+
+            if (typeof body.fingerprint !== "string") {
+                throw new HttpError(400, "Confirming a peer requires its expected fingerprint.");
+            }
+
+            const fingerprint = parseFingerprint(body.fingerprint, "Expected caller fingerprint");
+            const folderBindings =
+                body.folderBindings === undefined
+                    ? undefined
+                    : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
+            const link = service.confirmPendingPairing(
+                linkId,
+                fingerprint,
+                folderBindings === undefined ? undefined : { folderBindings },
+            );
+
+            return json(response, 200, { link });
+        }
+
+        // POST /api/peers/pending/:linkId/reject
+        if (
+            section === "pending" &&
+            action === "reject" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const rejected = service.rejectPendingPairing(linkId);
+
+            return json(response, 200, { ok: true, rejected });
+        }
+
+        // GET /api/peers/links — explicitly separated incoming (B) vs outgoing (A) links
+        if (section === "links" && id === undefined && method === "GET") {
+            const incoming = await enrichIncomingLinks(
+                route,
+                service.listIncomingLinks(),
+                !service.storageFaulted,
+            );
+
+            return json(response, 200, {
+                incoming,
+                outgoing: service.listOutgoingLinkViews(),
+            });
+        }
+
+        // POST /api/peers/links/:linkId/narrow
+        if (section === "links" && action === "narrow" && parts.length === 3 && method === "POST") {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, INCOMING_NARROW_KEYS, "Narrow request");
+
+            const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling);
+
+            return json(response, 200, {
+                link: result.link,
+                cleanupComplete: result.cleanupComplete,
+                cleanupFailures: result.cleanupFailures,
+            });
+        }
+
+        // POST /api/peers/links/:linkId/revoke
+        if (section === "links" && action === "revoke" && parts.length === 3 && method === "POST") {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, INCOMING_REVOKE_KEYS, "Revoke request");
+
+            if (
+                body.stopPeerOriginRuns !== undefined &&
+                typeof body.stopPeerOriginRuns !== "boolean"
+            ) {
+                throw new HttpError(400, "stopPeerOriginRuns must be a boolean.");
+            }
+
+            const stopPeerOriginRuns = body.stopPeerOriginRuns !== false;
+            const result = await app.revokeIncomingPeerLink(linkId, { stopPeerOriginRuns });
+
+            return json(response, 200, {
+                ok: true,
+                revoked: result.revoked,
+                stopPeerOriginRuns: result.stopPeerOriginRuns,
+                stoppedRuns: result.stoppedRuns,
+                cleanupComplete: result.cleanupComplete,
+                cleanupFailures: result.cleanupFailures,
+                failedRunStops: result.failedRunStops,
+            });
+        }
+
+        // ─── Home A outbound management & human relay routes (`/api/peers/outgoing/*`) ──
+
+        // GET /api/peers/outgoing
+        if (section === "outgoing" && id === undefined && method === "GET") {
+            return json(response, 200, { outgoing: service.listOutgoingLinkViews() });
+        }
+
+        // Fixed allow-listed owner-only human relay routes under `/api/peers/outgoing/*` (Slice 3c)
+        if (section === "outgoing" && parts.length >= 2) {
+            if (await peerRelayRoutes(route, method, parts.slice(1))) {
+                return;
+            }
+        }
+
+        // POST /api/peers/outgoing/pair — owner-pasted pairing string (never echoed, logged, or persisted)
+        if (section === "outgoing" && id === "pair" && parts.length === 2 && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, OUTGOING_PAIR_KEYS, "Pair request");
+
+            if (
+                body.allowTlsTerminatingTunnel !== undefined &&
+                typeof body.allowTlsTerminatingTunnel !== "boolean"
+            ) {
+                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+            }
+
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().pair({
+                    pairingString: body.pairingString,
+                    allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel === true,
+                    signal: disconnect.signal,
+                });
+
+                return json(response, 201, result);
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        // GET /api/peers/outgoing/:linkId
+        if (section === "outgoing" && parts.length === 2 && method === "GET") {
+            const linkId = requireHex32(id, "link id");
+            const link = service.outgoingLinkView(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            return json(response, 200, { link });
+        }
+
+        // POST /api/peers/outgoing/:linkId/endpoint/review — review downgrade/tunnel consent without mutating
+        if (
+            section === "outgoing" &&
+            action === "endpoint" &&
+            subAction === "review" &&
+            parts.length === 4 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint review request");
+
+            if (
+                body.allowTlsTerminatingTunnel !== undefined &&
+                typeof body.allowTlsTerminatingTunnel !== "boolean"
+            ) {
+                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+            }
+
+            const review = service.reviewOutgoingEndpoint(linkId, body.endpoint, {
+                ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                    ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                    : {}),
+            });
+
+            return json(response, 200, { review });
+        }
+
+        // POST /api/peers/outgoing/:linkId/endpoint — change outgoing endpoint (cancels work, requires fresh probe)
+        if (
+            section === "outgoing" &&
+            action === "endpoint" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint update request");
+
+            if (
+                body.allowTlsTerminatingTunnel !== undefined &&
+                typeof body.allowTlsTerminatingTunnel !== "boolean"
+            ) {
+                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+            }
+
+            const updated = service.updateOutgoingEndpoint(linkId, body.endpoint, {
+                ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                    ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                    : {}),
+            });
+
+            return json(response, 200, {
+                link: service.outgoingLinkView(updated.linkId) ?? updated,
+                requiresProbe: true,
+            });
+        }
+
+        // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation
+        if (
+            section === "outgoing" &&
+            action === "probe" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, new Set(), "Probe request");
+
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().probe(linkId, { signal: disconnect.signal });
+
+                return json(response, 200, result);
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/unlink — delete A locally FIRST, then signed best-effort unlink on B
+        if (
+            section === "outgoing" &&
+            action === "unlink" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, new Set(), "Unlink request");
+
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().unlink(linkId, { signal: disconnect.signal });
+
+                return json(response, 200, result);
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        throw new HttpError(404, "Unknown peer management route");
+    } catch (error) {
+        sendProtocolError(route, error);
+    }
+}

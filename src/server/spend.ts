@@ -7,12 +7,24 @@
 import { copyJson } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import { type ConversationId, UsageDoc, type UsageState } from "@earendil-works/pi-durable";
+import {
+    type ConversationId,
+    InboxDoc,
+    LiveDoc,
+    type SubmissionId,
+    type TaskId,
+    type Tx,
+    UsageDoc,
+    type UsageState,
+} from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { SessionsDoc, SpendDoc } from "./docs.ts";
+import { PeerQueueDoc, RunFailureDoc, SessionsDoc, SpendDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
+import { isPeerPrincipalId, PEER_PRINCIPAL_PREFIX } from "./peers/fence.ts";
+import { peerDisplayName } from "./peers/mutations.ts";
 import { usageCost } from "./projection.ts";
+import { requestPerson } from "./requests.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -38,10 +50,20 @@ export class Spend {
     readonly #costs = new Map<ConversationId, number>();
     /** Spend added to people but not stored yet, per conversation and person. */
     readonly #owed = new Map<ConversationId, Map<string, number>>();
+    /** Spend batch currently being flushed to `SpendDoc` so effective totals have no gap or double count. */
+    #flushing:
+        | {
+              totals: Map<string, number>;
+              stage: "queued" | "committing";
+          }
+        | undefined;
+    #counting: Promise<void> | undefined;
     /** What `SpendDoc` says each person spent, as of the last count. */
     #people: Record<string, number> = {};
-    /** Runs being stopped for a limit, until they end: each is stopped, and announced, once. */
-    readonly #stopping = new Set<ConversationId>();
+    /** Active target-specific stops per conversation, keyed by captured run task id. */
+    readonly #stopping = new Map<ConversationId, { task: TaskId; done: Promise<void> }>();
+    /** Runs already announced as stopped for a spend limit, until the run ends. */
+    readonly #notified = new Set<ConversationId>();
     #timer: NodeJS.Timeout | undefined;
     /** Told when the owner changes a limit: work held back by one may go now. */
     readonly #limits = new Set<() => void>();
@@ -90,6 +112,21 @@ export class Spend {
 
         this.#people = { ...counted?.people };
         this.#stopOverLimit();
+
+        // Startup runs with the harness paused: drop queued inputs whose payer/session is already at or above cap.
+        for (const id of ids) {
+            const inbox = await harness.snapshot(InboxDoc, id, context);
+            const peerQueue = await harness.snapshot(PeerQueueDoc, id, context);
+            const hasInbox = inbox !== undefined && inbox.items.length > 0;
+            const hasPeerQueue = peerQueue !== undefined && peerQueue.items.length > 0;
+
+            if (hasInbox || hasPeerQueue) {
+                await harness.commit(
+                    (tx) => this.#pruneOverLimitInboxInTx(tx, id, hasInbox, hasPeerQueue),
+                    context,
+                );
+            }
+        }
     }
 
     /** Add spend in a conversation to a person, to be stored with the next count. */
@@ -98,6 +135,21 @@ export class Spend {
 
         owed.set(payer, (owed.get(payer) ?? 0) + added);
         this.#owed.set(id, owed);
+    }
+
+    /** Whether `id` currently has accrued usage waiting to flush to `SpendDoc`. */
+    hasOwed(id: ConversationId): boolean {
+        return this.#owed.has(id);
+    }
+
+    /** Flush accrued usage into `SpendDoc` immediately (serialized across overlapping calls). */
+    flush(): Promise<void> {
+        if (this.#timer !== undefined) {
+            clearTimeout(this.#timer);
+            this.#timer = undefined;
+        }
+
+        return this.#count();
     }
 
     /**
@@ -126,6 +178,12 @@ export class Spend {
     /** Follow stored spend, including auxiliary requests that pay their captured person atomically. */
     countedChanged(stored: { people: Record<string, number> }): void {
         this.#people = { ...stored.people };
+
+        // Pi Durable publishes `SpendDoc` commits in line order and blocks later `SpendDoc` reads/writes until
+        // publication, so once `#flushAll` marks `stage = "committing"`, this publication is that exact flush batch.
+        if (this.#flushing?.stage === "committing") {
+            this.#flushing = undefined;
+        }
     }
 
     /** Record an auxiliary model request with its captured payer, even if another run has started since. */
@@ -195,37 +253,93 @@ export class Spend {
 
     /** Store the spend added to people, then stop work that went past a limit. */
     async #count(): Promise<void> {
-        const owed = [...this.#owed];
+        if (this.#counting !== undefined) {
+            await this.#counting;
 
-        this.#owed.clear();
-
-        if (owed.length === 0) {
-            return;
+            if (this.#owed.size === 0) {
+                return;
+            }
         }
 
-        try {
-            await this.#app.harness.commit(async (tx) => {
-                const doc = await tx.doc(SpendDoc);
+        const run = this.#flushAll();
 
-                for (const [id, payers] of owed) {
-                    for (const [payer, added] of payers) {
-                        doc.counted[String(id)] = (doc.counted[String(id)] ?? 0) + added;
-                        doc.people[payer] = (doc.people[payer] ?? 0) + added;
-                    }
-                }
-            }, context);
-        } catch (error) {
-            // Still owed: the next count stores it.
-            for (const [id, payers] of owed) {
+        this.#counting = run;
+
+        try {
+            await run;
+        } finally {
+            if (this.#counting === run) {
+                this.#counting = undefined;
+            }
+        }
+    }
+
+    async #flushAll(): Promise<void> {
+        let flushedAny = false;
+
+        while (this.#owed.size > 0) {
+            const owed = [...this.#owed];
+            const totals = new Map<string, number>();
+
+            for (const [, payers] of owed) {
                 for (const [payer, added] of payers) {
-                    this.#owe(id, payer, added);
+                    totals.set(payer, (totals.get(payer) ?? 0) + added);
                 }
             }
 
-            throw error;
+            this.#owed.clear();
+            const batch: { totals: Map<string, number>; stage: "queued" | "committing" } = {
+                totals,
+                stage: "queued",
+            };
+
+            this.#flushing = batch;
+            let writtenPeople: Record<string, number> | undefined;
+
+            try {
+                await this.#app.harness.commit(async (tx) => {
+                    const doc = await tx.doc(SpendDoc);
+
+                    for (const [id, payers] of owed) {
+                        for (const [payer, added] of payers) {
+                            doc.counted[String(id)] = (doc.counted[String(id)] ?? 0) + added;
+                            doc.people[payer] = (doc.people[payer] ?? 0) + added;
+                        }
+                    }
+
+                    writtenPeople = { ...doc.people };
+                    batch.stage = "committing";
+                }, context);
+            } catch (error) {
+                if (this.#flushing === batch) {
+                    this.#flushing = undefined;
+                }
+
+                // Still owed: the next count stores it.
+                for (const [id, payers] of owed) {
+                    for (const [payer, added] of payers) {
+                        this.#owe(id, payer, added);
+                    }
+                }
+
+                throw error;
+            }
+
+            // During `load()` (before `observeCommits` attaches), `countedChanged` will not fire: settle here.
+            if (this.#flushing === batch) {
+                if (writtenPeople !== undefined) {
+                    this.#people = writtenPeople;
+                }
+
+                this.#flushing = undefined;
+            }
+
+            flushedAny = true;
         }
 
-        this.#stopOverLimit();
+        if (flushedAny) {
+            this.#stopOverLimit();
+        }
     }
 
     /** What one conversation spent, its subagents not counted: a subagent's own cost. */
@@ -291,11 +405,50 @@ export class Spend {
         return this.#people[userId] ?? 0;
     }
 
-    /** The limit work in a conversation reached when `userId` pays for it: the session's, or theirs. */
+    /** Accrued usage not yet stored in `SpendDoc`, plus any flush batch not yet reflected in the caller's base total. */
+    uncountedPersonSpent(userId: string, includeCommitting = true): number {
+        let extra = 0;
+
+        for (const payers of this.#owed.values()) {
+            extra += payers.get(userId) ?? 0;
+        }
+
+        if (
+            this.#flushing !== undefined &&
+            (includeCommitting || this.#flushing.stage === "queued")
+        ) {
+            extra += this.#flushing.totals.get(userId) ?? 0;
+        }
+
+        return extra;
+    }
+
+    /**
+     * Effective B-observed spend for `userId` (including `peer:<linkId>`): durable counted spend plus accrued
+     * unflushed and in-flight flushing usage, with no gap or double count on transition.
+     */
+    effectivePersonSpent(userId: string): number {
+        return (this.#people[userId] ?? 0) + this.uncountedPersonSpent(userId, true);
+    }
+
+    /**
+     * Effective B-observed spend for `userId` evaluated inside a Pi Durable transaction that read `spendDoc`:
+     * includes durable `spendDoc.people[userId]` plus accrued `#owed` and any queued-but-not-yet-written flush batch.
+     */
+    effectivePersonSpentInTx(
+        spendDoc: { readonly people: Readonly<Record<string, number>> },
+        userId: string,
+    ): number {
+        const durable = Object.hasOwn(spendDoc.people, userId) ? spendDoc.people[userId]! : 0;
+
+        return durable + this.uncountedPersonSpent(userId, false);
+    }
+
+    /** The limit work in a conversation reached when `userId` pays for it: the session's, team's, or theirs. */
     #reached(
         id: ConversationId,
         userId: string,
-    ): { budget: number; person?: User; team?: true } | undefined {
+    ): { budget: number; person?: User; peer?: string; team?: true } | undefined {
         const app = this.#app;
         const root = app.rootOf(id);
         const budget = app.sessionMeta(root)?.budget;
@@ -312,10 +465,32 @@ export class Spend {
             return top === root ? { budget: team } : { budget: team, team: true };
         }
 
+        if (isPeerPrincipalId(userId)) {
+            const service = app.peerService();
+
+            if (service !== undefined && !service.storageFaulted) {
+                const linkId = userId.slice(PEER_PRINCIPAL_PREFIX.length);
+                const link = service.getIncomingLink(linkId);
+
+                if (link !== undefined && link.ceiling.maxSpendUsd !== null) {
+                    const spent = this.effectivePersonSpent(userId);
+
+                    if (!Number.isFinite(spent) || spent < 0 || spent >= link.ceiling.maxSpendUsd) {
+                        return {
+                            budget: link.ceiling.maxSpendUsd,
+                            peer: peerDisplayName({ linkId: link.linkId, peerName: link.peerName }),
+                        };
+                    }
+                }
+            }
+
+            return undefined;
+        }
+
         const person = app.config.userById(userId);
         const limit = person === undefined || person.role === "owner" ? undefined : person.budget;
 
-        if (limit !== undefined && this.personSpent(userId) >= limit) {
+        if (limit !== undefined && this.effectivePersonSpent(userId) >= limit) {
             return { budget: limit, person };
         }
 
@@ -367,11 +542,13 @@ export class Spend {
             return undefined;
         }
 
-        return reached.person !== undefined
-            ? `${reached.person.name} reached their ${dollars(reached.budget)} spend limit`
-            : reached.team
-              ? `the session that started this one reached its ${dollars(reached.budget)} spend limit`
-              : `this session reached its ${dollars(reached.budget)} spend limit`;
+        return reached.peer !== undefined
+            ? `${reached.peer} reached its ${dollars(reached.budget)} spend limit`
+            : reached.person !== undefined
+              ? `${reached.person.name} reached their ${dollars(reached.budget)} spend limit`
+              : reached.team
+                ? `the session that started this one reached its ${dollars(reached.budget)} spend limit`
+                : `this session reached its ${dollars(reached.budget)} spend limit`;
     }
 
     /** Call `listener` whenever the owner changes a session's or a person's limit; returns how to stop. */
@@ -390,14 +567,136 @@ export class Spend {
     /** A conversation's run ended: a new one there is stopped again if it goes past a limit. */
     runEnded(id: ConversationId): void {
         this.#stopping.delete(id);
+        this.#notified.delete(id);
     }
 
-    /** Stop every run that goes on past its session's limit or its payer's. */
-    #stopOverLimit(): void {
+    /** Re-check every busy run against current effective spend limits without waiting for deferred flush. */
+    checkOverLimit(): void {
+        this.#stopOverLimit();
+    }
+
+    /** Remove only queued inputs whose own payer (or session/team) is currently over a spend limit. */
+    async #pruneOverLimitInboxInTx(
+        tx: Tx,
+        id: ConversationId,
+        checkInbox = true,
+        checkPeerQueue = false,
+    ): Promise<void> {
+        const inbox = checkInbox ? await tx.doc(InboxDoc, id) : undefined;
+        const peerQueue = checkPeerQueue ? await tx.doc(PeerQueueDoc, id) : undefined;
+        const removedInbox = new Set<SubmissionId>();
+        const removedPeer = new Set<number>();
+
+        if (inbox !== undefined) {
+            for (const item of inbox.items) {
+                if (item.mode === "write" || item.onAbort === "keep") {
+                    continue;
+                }
+
+                const reqId = (await tx.submission(item.id))?.requestId;
+                const itemPayer = requestPerson(reqId)?.userId ?? this.payer(id);
+
+                if (this.heldBack(id, itemPayer) !== undefined) {
+                    removedInbox.add(item.id);
+                }
+            }
+        }
+
+        if (peerQueue !== undefined) {
+            for (const item of peerQueue.items) {
+                if (this.heldBack(id, item.principalId) !== undefined) {
+                    removedPeer.add(item.submissionId);
+                }
+            }
+        }
+
+        if (removedInbox.size > 0 && inbox !== undefined) {
+            inbox.items = inbox.items.filter((item) => !removedInbox.has(item.id));
+
+            for (const item of removedInbox) {
+                tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+            }
+        }
+
+        if (removedPeer.size > 0 && peerQueue !== undefined) {
+            peerQueue.items = peerQueue.items.filter((item) => !removedPeer.has(item.submissionId));
+
+            for (const subId of removedPeer) {
+                tx.settleSubmission(subId as unknown as SubmissionId, {
+                    status: "unanswered",
+                    reason: "aborted",
+                });
+            }
+        }
+    }
+
+    /**
+     * Stop ONLY the captured run task `task` in `id` for spend limit `why`, and prune over-limit queued inputs
+     * without affecting a later run or another payer's queued inputs.
+     */
+    stopOverLimitTask(id: ConversationId, task: TaskId, why: string): Promise<void> {
+        const existing = this.#stopping.get(id);
+
+        if (existing?.task === task) {
+            return existing.done;
+        }
+
         const app = this.#app;
 
-        for (const id of app.busyConversations()) {
-            if (this.#stopping.has(id)) {
+        if (!this.#notified.has(id)) {
+            this.#notified.add(id);
+            app.notice("warning", `Pi stopped: ${why}.`, id);
+        }
+
+        const entry: { task: TaskId; done: Promise<void> } = {
+            task,
+            done: Promise.resolve(),
+        };
+
+        entry.done = app.harness
+            .commit(async (tx) => {
+                const live = await tx.doc(LiveDoc, id);
+
+                if (
+                    live.run !== undefined &&
+                    live.run.taskId === task &&
+                    app.sessionMeta(id) !== undefined
+                ) {
+                    (await tx.doc(RunFailureDoc, id)).stop = {
+                        by: "spend",
+                        note: why,
+                        at: app.now(),
+                    };
+                }
+
+                await this.#pruneOverLimitInboxInTx(tx, id, true, app.hasPeerQueued?.(id) === true);
+            }, context)
+            .then(() => app.harness.abortTask(task, context))
+            .then(() => {
+                void app.promoteSurvivingInbox?.(id, task);
+            })
+            .catch((error: unknown) => {
+                if (this.#stopping.get(id) === entry) {
+                    this.#stopping.delete(id);
+                }
+
+                this.#notified.delete(id);
+                app.log(`could not stop ${String(id)}: ${describe(error)}`);
+            });
+
+        this.#stopping.set(id, entry);
+
+        return entry.done;
+    }
+
+    /** Stop every run that goes on past its session's limit or its payer's, using its captured run task id. */
+    #stopOverLimit(): void {
+        const app = this.#app;
+        const stoppedIds = new Set<ConversationId>();
+
+        for (const [id, task] of app.busyRuns()) {
+            if (this.#stopping.get(id)?.task === task) {
+                stoppedIds.add(id);
                 continue;
             }
 
@@ -407,17 +706,21 @@ export class Spend {
                 continue;
             }
 
-            this.#stopping.add(id);
-            app.notice("warning", `Pi stopped: ${why}.`, id);
-            void app
-                .noteStop(id, { by: "spend", note: why })
-                .then(() => app.conversation(id))
-                .then((conversation) => conversation.abort(context))
-                .catch((error: unknown) => {
-                    // The next count tries again.
-                    this.#stopping.delete(id);
-                    app.log(`could not stop ${String(id)}: ${describe(error)}`);
-                });
+            stoppedIds.add(id);
+            void this.stopOverLimitTask(id, task, why);
+        }
+
+        // Also prune over-limit items sitting in PeerQueueDoc without disturbing unrelated active local runs.
+        for (const id of app.peerQueuedConversations?.() ?? []) {
+            if (stoppedIds.has(id)) {
+                continue;
+            }
+
+            void app.harness
+                .commit((tx) => this.#pruneOverLimitInboxInTx(tx, id, false, true), context)
+                .catch((error: unknown) =>
+                    app.log(`could not prune peer queue ${String(id)}: ${describe(error)}`),
+                );
         }
     }
 
