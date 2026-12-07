@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, InboxDoc, type Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
 import { HeldDoc } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
 import { interruptTask, resendTask } from "../src/server/resend.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
+import { uploadInput } from "../src/server/upload-references.ts";
 
 const id = 1 as unknown as ConversationId;
 const requester = {
@@ -125,11 +127,11 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     };
     const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
 
-    await interruptTask(() => assert.fail("no stop"), canSteer).definition.phases.send(
-        { input } as never,
-        runtime as never,
-        BACKGROUND_CONTEXT,
-    );
+    await interruptTask(
+        () => assert.fail("no stop"),
+        canSteer,
+        async () => assert.fail("unexpected image check"),
+    ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
     assert.deepEqual(sent, [ids[0], ids[2]]);
     assert.deepEqual(interrupts.pending, {});
 
@@ -141,6 +143,7 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
             stopping = false;
         },
         (target, person) => (person === "old" ? stopping : canSteer(target, person)),
+        async () => assert.fail("unexpected image check"),
     ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
     assert.deepEqual(sent.splice(0), [ids[0], ids[2], ids[0], ids[2]]);
 
@@ -154,6 +157,106 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
 
     assert.deepEqual(sent, ["u:current:resend"]);
 });
+
+for (const switchToText of [true, false]) {
+    test(`interrupt checks images after stopping with a ${switchToText ? "text-only" : "vision"} model`, async () => {
+        const cwd = "ssh://fixture/project";
+        const main = "u:current:interrupt";
+        const queued = "u:current:image";
+        const plain = "u:current:text";
+        const image = {
+            content: [{ type: "image" as const, mimeType: "image/png", data: "AA==" }],
+            ...uploadInput(["1/photo.png"], { modelOnly: true }),
+        };
+        const input = {
+            ...image,
+            requestId: main,
+            run: 10,
+            expectedCwd: cwd,
+            others: [{ ...held(queued), ...image }, held(plain)],
+        };
+        const interrupts = { pending: { [main]: input.run } };
+        const checks: { tx: Tx; cwd?: string }[] = [];
+        const admitted: { tx: Tx; requestId: string }[] = [];
+        const reports: string[] = [];
+        let lastTransition: unknown;
+        let active: Tx | undefined;
+        let stopped = false;
+        let acceptsImages = true;
+        const runtime = {
+            conversationId: id,
+            report: (error: Error) => reports.push(error.message),
+            commit: async (fn: (tx: Tx) => unknown) => {
+                active = {
+                    submissionByRequest: () => undefined,
+                    doc: () => interrupts,
+                } as unknown as Tx;
+
+                try {
+                    lastTransition = await fn(active);
+
+                    return lastTransition;
+                } finally {
+                    active = undefined;
+                }
+            },
+            conversation: () => ({
+                admit: (tx: Tx, draft: { requestId: string }) => {
+                    assert.equal(tx, active);
+                    admitted.push({ tx, requestId: draft.requestId });
+                },
+            }),
+        };
+        const task = interruptTask(
+            async () => {
+                stopped = true;
+                acceptsImages = !switchToText;
+            },
+            canSteer,
+            async (tx, target, expectedCwd) => {
+                assert.ok(stopped);
+                assert.equal(target, id);
+                assert.equal(tx, active);
+                checks.push({ tx, cwd: expectedCwd });
+
+                if (!acceptsImages) {
+                    throw new HttpError(409, "text-only model");
+                }
+            },
+        );
+
+        await task.definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
+        assert.equal(checks.length, 2);
+        assert.deepEqual(
+            checks.map((check) => check.cwd),
+            [cwd, cwd],
+        );
+        assert.deepEqual(lastTransition, {
+            status: "terminal",
+            outcome: switchToText
+                ? { status: "failed", error: { message: "text-only model" } }
+                : { status: "completed", result: null },
+        });
+        assert.notEqual(checks[0]!.tx, checks[1]!.tx);
+        assert.deepEqual(
+            admitted.map((item) => item.requestId),
+            switchToText ? [plain] : [main, queued, plain],
+        );
+        assert.deepEqual(interrupts.pending, {});
+
+        if (switchToText) {
+            assert.equal(reports.length, 2);
+
+            for (const report of reports) {
+                assert.match(report, /text-only model/);
+            }
+        } else {
+            assert.deepEqual(reports, []);
+            assert.equal(checks[0]!.tx, admitted[0]!.tx);
+            assert.equal(checks[1]!.tx, admitted[1]!.tx);
+        }
+    });
+}
 
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {
     let allowed = true;

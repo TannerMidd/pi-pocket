@@ -694,6 +694,10 @@ export class RunQueue {
                 "content" in input ? input.content : (copyJson(item!.content) as UserInput);
             const entry = "content" in input ? input.entry : item?.entry;
             const run = live.run === undefined ? undefined : Number(live.run.taskId);
+            const imageCwd =
+                isModelOnlyUpload(entry) || others.some((other) => isModelOnlyUpload(other.entry))
+                    ? (expectedCwd ?? app.cwdOf(id))
+                    : undefined;
 
             // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
             for (let at = items.length - 1; at >= 0; at--) {
@@ -741,6 +745,7 @@ export class RunQueue {
                     requestId: input.requestId,
                     ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
                     ...(run === undefined ? {} : { run }),
+                    ...(imageCwd === undefined ? {} : { expectedCwd: imageCwd }),
                     others,
                 },
                 { ownership: { kind: "conversation" }, background: true, conversationId: id },

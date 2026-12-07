@@ -10,14 +10,15 @@ import {
     defineTask,
     type EntryId,
     type InputEntry,
+    type Tx,
     type UserInput,
 } from "@earendil-works/pi-durable";
 import { InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
 import { CONTEXT_BLOCK, FILE_BLOCK } from "./entry-format.ts";
-import { describe } from "./errors.ts";
+import { describe, HttpError } from "./errors.ts";
 import { ownRequest, requestPerson } from "./requests.ts";
 import { sameContent, uploadContent, type UploadContent } from "./upload-content.ts";
-import { uploadInput } from "./upload-references.ts";
+import { isModelOnlyUpload, uploadInput } from "./upload-references.ts";
 
 /** What a fork sends: the text, by whom, and the message whose images go along, when the model takes images. */
 export type Resend = {
@@ -177,6 +178,8 @@ export type Interrupt = {
     entry?: InputEntry;
     /** The run going at admission: only that run is stopped, never one that came after. */
     run?: number;
+    /** Workspace captured for any model-only image in this handoff. Older tasks may omit it. */
+    expectedCwd?: string;
     others?: Requeue[];
 };
 
@@ -190,17 +193,22 @@ export type StopRun = (run: number, context: Context, allowed: () => boolean) =>
  * made for by its id (`stopRun`, from the app's harness), never whichever run is going: one that started after it ended
  * goes on.
  */
-export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
+export const interruptTask = (
+    stopRun: StopRun,
+    canSteer: CanSteer,
+    requireModelImages: (tx: Tx, id: ConversationId, expectedCwd?: string) => Promise<void>,
+) =>
     defineTask<Interrupt, { phase: "send" }, null>({
         name: "pocket.interrupt",
         version: 1,
         initial: () => ({ phase: "send" }),
         phases: {
             send: async (task, runtime, context) => {
-                const { content, requestId, entry, run, others } = task.input;
+                const { content, requestId, entry, run, others, expectedCwd } = task.input;
                 const id = runtime.conversationId;
                 const allowed = () => canRequeue(id, requestId, canSteer);
                 let sent = false;
+                let imageRefusal: string | undefined;
 
                 // Run again after a restart: after the send, the run it started must not be stopped.
                 await runtime.commit(async (tx) => {
@@ -221,6 +229,10 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                         await runtime.commit(async (tx) => {
                             const interrupts = await tx.doc(InterruptsDoc, id);
 
+                            if (allowed() && isModelOnlyUpload(entry)) {
+                                await requireModelImages(tx, id, expectedCwd);
+                            }
+
                             if (!allowed()) {
                                 return;
                             }
@@ -238,6 +250,10 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                             throw error;
                         }
 
+                        if (isModelOnlyUpload(entry) && error instanceof HttpError) {
+                            imageRefusal = error.message;
+                        }
+
                         runtime.report(
                             new Error(
                                 `A message moved to Interrupt was not sent: ${describe(error)}`,
@@ -250,6 +266,13 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                 for (const other of others ?? []) {
                     try {
                         await runtime.commit(async (tx) => {
+                            if (
+                                isModelOnlyUpload(other.entry) &&
+                                canRequeue(id, other.requestId, canSteer)
+                            ) {
+                                await requireModelImages(tx, id, expectedCwd);
+                            }
+
                             if (canRequeue(id, other.requestId, canSteer)) {
                                 await conversation?.admit(tx, {
                                     type: "input",
@@ -275,7 +298,12 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                 await runtime.commit(async (tx) => {
                     delete (await tx.doc(InterruptsDoc, id)).pending[requestId];
 
-                    return finished;
+                    return imageRefusal === undefined
+                        ? finished
+                        : {
+                              status: "terminal",
+                              outcome: { status: "failed", error: { message: imageRefusal } },
+                          };
                 }, context);
             },
         },

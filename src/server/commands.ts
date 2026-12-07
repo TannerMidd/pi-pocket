@@ -121,18 +121,22 @@ export class Commands {
         this.resendTask = resendTask(this.#canSteer, (id, resend) =>
             this.#forks.resendGrants(id, resend),
         );
-        this.interruptTask = interruptTask(async (run, context, allowed) => {
-            const harness = this.#app.harness;
-            const task = run as unknown as TaskId;
-            const record = await harness.getTask(task, context);
+        this.interruptTask = interruptTask(
+            async (run, context, allowed) => {
+                const harness = this.#app.harness;
+                const task = run as unknown as TaskId;
+                const record = await harness.getTask(task, context);
 
-            if (record === undefined || record.state.status === "terminal" || !allowed()) {
-                return;
-            }
+                if (record === undefined || record.state.status === "terminal" || !allowed()) {
+                    return;
+                }
 
-            await harness.abortTask(task, context);
-            await harness.waitForTask(task, context);
-        }, this.#canSteer);
+                await harness.abortTask(task, context);
+                await harness.waitForTask(task, context);
+            },
+            this.#canSteer,
+            (tx, id, expectedCwd) => requireSshModelImagesTx(app, tx, id, { expectedCwd }),
+        );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
         this.#prep = new MessagePrep(app);
@@ -425,14 +429,19 @@ export class Commands {
                 await app.collab.activity(id, user, "interrupted the run");
             }
 
-            await app.harness.waitForTask(admitted.task, context);
+            const { outcome } = (await app.harness.waitForTask(admitted.task, context)).state;
             const sent = await app.harness.commit(
                 (tx) => tx.submissionByRequest(id, requestId),
                 context,
             );
 
             if (sent === undefined) {
-                throw new HttpError(409, "The Interrupt message could not be sent. Try again.");
+                throw new HttpError(
+                    409,
+                    outcome.status === "failed"
+                        ? outcome.error.message
+                        : "The Interrupt message could not be sent. Try again.",
+                );
             }
 
             submissionId = sent.id;
