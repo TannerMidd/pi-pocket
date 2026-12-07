@@ -46,7 +46,7 @@ function Body({ body, open, renderFenced }) {
     }
 }
 
-function fidelityBadges(item) {
+export function fidelityBadges(item) {
     const badges = [];
 
     if (item.cut === true) {
@@ -143,11 +143,20 @@ export function disclosureLines(delegation) {
 export function DelegationBody({ delegation }) {
     const isHelper = delegation.kind === "helper";
     const isFollowUp = delegation.kind === "followUp";
+    const allVerbatim =
+        delegation.requests.length > 0 &&
+        delegation.requests.every((item) => fidelityBadges(item).length === 0);
     const requestHeading = isHelper
-        ? "Request (exact words — background only)"
+        ? allVerbatim
+            ? "Request (exact words — background only)"
+            : "Request (background only)"
         : isFollowUp
-          ? "Request update (exact words)"
-          : "Request (exact words)";
+          ? allVerbatim
+              ? "Request update (exact words)"
+              : "Request update"
+          : allVerbatim
+            ? "Request (exact words)"
+            : "Request";
     const notesHeading = isHelper ? "Helper task" : "Notes the agent added";
     const notesText = isHelper ? delegation.task : delegation.notes;
     const disclosures = disclosureLines(delegation);
@@ -198,7 +207,7 @@ export function DelegationBody({ delegation }) {
                                               </span>`,
                                       )}
                                   </div>
-                                  <div class="acard-request-text">${readable(item.text)}</div>
+                                  <div class="acard-request-text">${item.text}</div>
                               </div>`;
                           })
                 }

@@ -4,6 +4,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -1937,6 +1938,41 @@ export class LinkedSessions implements LinkedSessionsApi {
                 await this.#maySend(source, user, actor);
             }
 
+            let requestedConfig:
+                { folder?: string; model?: string; worktree?: boolean } | undefined;
+
+            if (request.plan !== undefined) {
+                const rawCwd = request.cwd?.trim();
+                let normalizedCwd: string | undefined;
+
+                if (rawCwd !== undefined && rawCwd !== "") {
+                    const leadCwd = app.cwdOf(source);
+                    const isRemote = (value: string): boolean =>
+                        /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+
+                    if (isRemote(rawCwd) || isRemote(leadCwd)) {
+                        normalizedCwd = rawCwd;
+                    } else {
+                        const expanded =
+                            rawCwd === "~"
+                                ? homedir()
+                                : rawCwd.startsWith("~/")
+                                  ? resolve(homedir(), rawCwd.slice(2))
+                                  : rawCwd;
+
+                        normalizedCwd = resolve(leadCwd, expanded);
+                    }
+                }
+
+                requestedConfig = {
+                    ...(normalizedCwd === undefined ? {} : { folder: normalizedCwd }),
+                    ...(request.model === undefined || request.model.trim() === ""
+                        ? {}
+                        : { model: request.model.trim() }),
+                    ...(request.worktree === undefined ? {} : { worktree: request.worktree }),
+                };
+            }
+
             rawHandoff =
                 request.plan !== undefined
                     ? await app.delegation.preparePlannedHandoff(source, {
@@ -1945,6 +1981,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                           slot: request.slot ?? "",
                           target: "team",
                           ...(request.handoff === undefined ? {} : { handoff: request.handoff }),
+                          ...(requestedConfig === undefined ? {} : { requestedConfig }),
                       })
                     : await app.delegation.prepareHandoff(source, {
                           callKey: key,
@@ -1972,9 +2009,22 @@ export class LinkedSessions implements LinkedSessionsApi {
             defaultTitleSource = rawMessage.split("\n")[0]!;
         }
 
+        // Bind planned start to the slot's approved execution settings (`folder`, `model`, `worktree`).
+        const effectiveRequest =
+            rawHandoff?.approvedSlot === undefined
+                ? request
+                : {
+                      ...request,
+                      cwd: rawHandoff.approvedSlot.folder,
+                      ...(rawHandoff.approvedSlot.model === undefined
+                          ? {}
+                          : { model: rawHandoff.approvedSlot.model }),
+                      worktree: rawHandoff.approvedSlot.worktree,
+                  };
+
         // One line, without invisible or direction characters, before it is stored and shown.
         const title =
-            (request.title ?? defaultTitleSource)
+            (effectiveRequest.title ?? defaultTitleSource)
                 .replace(/\s+/g, " ")
                 .replace(INVISIBLE, "")
                 .trim()
@@ -1987,10 +2037,10 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             actor.checkSource(agent);
 
-            const selected = this.#selection(agent, request, true);
+            const selected = this.#selection(agent, effectiveRequest, true);
 
             approved = {
-                cwd: await this.#directory(source, user, agent, request.cwd),
+                cwd: await this.#directory(source, user, agent, effectiveRequest.cwd),
                 model: selected.model,
                 thinkingLevel: selected.thinking,
             };
@@ -2013,7 +2063,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     ? await this.#create(
                           source,
                           user,
-                          { ...request, title },
+                          { ...effectiveRequest, title },
                           token,
                           actor,
                           approved,
@@ -2108,8 +2158,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                 await app.delegation.bindHandoffWorker(source, key, String(session));
             }
         } catch (error) {
-            if (rawHandoff !== undefined && !rawHandoff.replayed) {
-                await app.delegation.releaseFailedHandoff(source, key).catch(() => {});
+            if (rawHandoff !== undefined) {
+                await app.delegation
+                    .releaseFailedHandoff(
+                        source,
+                        key,
+                        rawHandoff.replayed ? { onlyProvisional: true } : undefined,
+                    )
+                    .catch(() => {});
             }
 
             throw error;
@@ -2534,7 +2590,12 @@ export class LinkedSessions implements LinkedSessionsApi {
         let deliveryDelegation: DeliveryDelegation | undefined;
         let originDelegation: DelegationCardData | undefined;
         let wakeRollback:
-            | { woke: boolean; previousHandoff: import("./docs.ts").HandoffRecord | undefined }
+            | {
+                  woke: boolean;
+                  previousHandoff: import("./docs.ts").HandoffRecord | undefined;
+                  previousSlotStatus?: import("./docs.ts").SlotStatus;
+                  previousPlanStatus?: import("./docs.ts").PlanStatus;
+              }
             | undefined;
 
         if (useProvenance && !alreadySentOnTarget) {
@@ -2547,7 +2608,16 @@ export class LinkedSessions implements LinkedSessionsApi {
             });
 
             if (rawFollowUp.wokeWorker === true) {
-                wakeRollback = { woke: true, previousHandoff: rawFollowUp.previousHandoff };
+                wakeRollback = {
+                    woke: true,
+                    previousHandoff: rawFollowUp.previousHandoff,
+                    ...(rawFollowUp.previousSlotStatus === undefined
+                        ? {}
+                        : { previousSlotStatus: rawFollowUp.previousSlotStatus }),
+                    ...(rawFollowUp.previousPlanStatus === undefined
+                        ? {}
+                        : { previousPlanStatus: rawFollowUp.previousPlanStatus }),
+                };
             }
 
             const followUp = app.delegation.finalizeFollowUpForDestination(id, rawFollowUp);
@@ -2701,7 +2771,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         } catch (error) {
             if (wakeRollback?.woke === true) {
                 await app.delegation
-                    .rollbackFollowUpWake(source, String(id), wakeRollback.previousHandoff)
+                    .rollbackFollowUpWake(
+                        source,
+                        String(id),
+                        wakeRollback.previousHandoff,
+                        wakeRollback.previousSlotStatus,
+                        wakeRollback.previousPlanStatus,
+                    )
                     .catch(() => {});
             }
 

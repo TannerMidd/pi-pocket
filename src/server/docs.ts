@@ -1073,6 +1073,8 @@ export type Hook = {
     name: string;
     /** What Pi should do with each post: the message's first part. */
     instructions: string;
+    /** User id of who authored the current `instructions` (distinct from creator `by` after an edit). */
+    instructionsBy?: string;
     /** The session (or PiP) it messages. */
     target: number;
     /**
@@ -1368,9 +1370,19 @@ export type PlanSlotInput = {
     worktree?: boolean;
 };
 
+/** Approved execution settings pinned on a plan slot and stored on planned call receipts. */
+export type ApprovedSlotConfig = {
+    target: HandoffTarget;
+    folder?: string;
+    model?: string;
+    worktree: boolean;
+};
+
+export type SlotStatus = "pending" | HandoffStatus;
+
 /** Durable state for one worker slot inside a delegation plan. */
 export type PlanSlot = PlanSlotInput & {
-    status: "pending" | HandoffStatus;
+    status: SlotStatus;
     dispatchedKey?: string;
     workerId?: string;
     startedAt?: number;
@@ -1379,6 +1391,10 @@ export type PlanSlot = PlanSlotInput & {
     retries?: number;
     /** Previous status before the latest retry reservation, so a failed spawn can roll back cleanly. */
     priorStatus?: "pending" | HandoffStatus;
+    /** Set once the slot's first real dispatch was recorded, so retry cannot alter stage handoff. */
+    firstDispatched?: true;
+    /** Exact stage handoff text pinned by the slot's first dispatch for its single retry. */
+    firstStageHandoff?: string;
 };
 
 /** Verified relay delivery receipt binding a plan to the exact outbound message that carried it. */
@@ -1396,6 +1412,8 @@ export type PlanRelayState = {
 /** Durable Step 2 delegation plan awaiting or holding explicit human confirmation. */
 export type DelegationPlan = {
     id: string;
+    /** Tool call key (`${taskId}:${callId}`) for idempotent `delegation(action: "propose")` replay. */
+    callKey?: string;
     status: PlanStatus;
     summary: string;
     requestRefs: string[];
@@ -1411,6 +1429,12 @@ export type DelegationPlan = {
     decidedByName?: string;
     decidedVia?: "web" | "relay";
     relay?: PlanRelayState;
+    /** Zero-copy own-ref entry pointers pinned at proposal time so approved slots survive >200 newer refs. */
+    pinnedOwnRefs?: RequestRef[];
+    /** Inherited message metadata pinned at proposal time so approved slots survive inherited rotation. */
+    pinnedInherited?: ResolvedMessage[];
+    /** Source conversation origin pinned at proposal time for resolving pinnedOwnRefs. */
+    sourceOrigin?: string;
 };
 
 /** Stored replay receipt for a handoff call keyed by `${taskId}:${callId}`. */
@@ -1431,6 +1455,7 @@ export type DelegationCallRecord = {
     planTitle?: string;
     approvedBy?: string;
     approvedVia?: "web" | "relay";
+    approvedSlot?: ApprovedSlotConfig;
     stageHandoff?: string;
     ownerOnly?: true;
     omittedGuestCount?: number;
@@ -1461,6 +1486,16 @@ export type DelegationState = {
     handoffs?: Record<string, HandoffRecord>;
     /** Proposed, approved, and terminal delegation plans (bounded to 32). */
     plans?: Record<string, DelegationPlan>;
+    /** Idempotency records for typed web approve/cancel decisions keyed by client `requestId` (bounded to 32). */
+    typedDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            wakeText: string;
+            at: number;
+        }
+    >;
 };
 
 /**

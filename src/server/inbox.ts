@@ -256,7 +256,7 @@ export class Inbox {
         delivery: InboxDelivery,
         checkCurrent?: () => void,
         authority?: VerifiedRelayAuthority,
-        standingChannel?: "webhook",
+        standing?: "webhook" | { channel: "webhook"; authorId?: string },
     ): Promise<{ sent: boolean }> {
         checkCurrent?.();
         check(delivery);
@@ -313,15 +313,29 @@ export class Inbox {
                 : { text: inboxText(delivery), relayAuthority: undefined };
             const rawInstructions =
                 typeof delivery.instructions === "string" ? delivery.instructions.trim() : "";
+            const standingChannel = typeof standing === "string" ? standing : standing?.channel;
+            const standingAuthorId =
+                typeof standing === "object" && standing !== null
+                    ? (standing.authorId ?? delivery.by)
+                    : delivery.by;
+            const standingWriter =
+                standingChannel === "webhook"
+                    ? app.steeringUser(target, standingAuthorId)
+                    : undefined;
             const standingAuthority =
                 !verifiedOwner &&
                 standingChannel === "webhook" &&
                 rawInstructions !== "" &&
-                prepared.text.startsWith(rawInstructions)
+                prepared.text.startsWith(rawInstructions) &&
+                standingWriter !== undefined &&
+                (standingWriter.role === "owner" || standingWriter.role === "guest")
                     ? {
                           channel: "webhook" as const,
                           body: rawInstructions,
                           afterBody: prepared.text.slice(rawInstructions.length),
+                          authorBy: standingWriter.id,
+                          authorName: standingWriter.name,
+                          authorRole: standingWriter.role,
                       }
                     : undefined;
 

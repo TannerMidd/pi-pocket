@@ -619,8 +619,10 @@ export class PocketApp {
     readonly #background = new Map<ConversationId, number>();
     /** Notify-enabled background tasks that exited but have not yet delivered `[background]` (`untold`). */
     readonly #backgroundUntold = new Map<ConversationId, number>();
-    /** Pending Step 2 delegation plans waiting for a person in each conversation. */
-    readonly #pendingPlans = new Map<ConversationId, number>();
+    /** Pending Step 2 delegation plan expiry deadlines per conversation, sorted ascending. */
+    readonly #pendingPlanDeadlines = new Map<ConversationId, number[]>();
+    /** Next timer to durably expire overdue pending delegation plans without owner action. */
+    #planExpiryTimer: ReturnType<typeof setTimeout> | undefined;
     /** Conversations whose `SubagentsDoc` currently has active reporters, courier, or queued outbox reports. */
     readonly #subagentActivity = new Set<ConversationId>();
     /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
@@ -3337,23 +3339,110 @@ export class PocketApp {
         return true;
     }
 
-    /** Count pending delegation plans awaiting human confirmation in a conversation. */
+    /** Track pending delegation plan deadlines in a conversation and schedule auto-expiry. */
     #noteDelegation(id: ConversationId, doc: DelegationState | null | undefined): boolean {
-        const pending = Object.values(doc?.plans ?? {}).filter(
-            (plan) => plan.status === "pending",
-        ).length;
+        const deadlines = Object.values(doc?.plans ?? {})
+            .filter((plan) => plan.status === "pending")
+            .map((plan) => plan.expiresAt)
+            .sort((a, b) => a - b);
+        const prev = this.#pendingPlanDeadlines.get(id);
+        const same =
+            prev !== undefined &&
+            prev.length === deadlines.length &&
+            prev.every((value, idx) => value === deadlines[idx]);
 
-        if (pending === (this.#pendingPlans.get(id) ?? 0)) {
+        if (deadlines.length === 0) {
+            this.#pendingPlanDeadlines.delete(id);
+        } else {
+            this.#pendingPlanDeadlines.set(id, deadlines);
+        }
+
+        this.#schedulePlanExpiry();
+
+        if (same) {
             return false;
         }
 
-        if (pending === 0) {
-            this.#pendingPlans.delete(id);
-        } else {
-            this.#pendingPlans.set(id, pending);
+        return true;
+    }
+
+    /** Whether `id` has at least one unexpired `pending` delegation plan right now. */
+    #hasLivePendingPlan(id: ConversationId): boolean {
+        const deadlines = this.#pendingPlanDeadlines.get(id);
+
+        if (deadlines === undefined || deadlines.length === 0) {
+            return false;
         }
 
-        return true;
+        const now = this.now();
+
+        return deadlines.some((expiresAt) => now <= expiresAt);
+    }
+
+    #schedulePlanExpiry(): void {
+        clearTimeout(this.#planExpiryTimer);
+        this.#planExpiryTimer = undefined;
+
+        if (this.#closing !== undefined || this.#pendingPlanDeadlines.size === 0) {
+            return;
+        }
+
+        let earliest: number | undefined;
+
+        for (const deadlines of this.#pendingPlanDeadlines.values()) {
+            const first = deadlines[0];
+
+            if (first !== undefined && (earliest === undefined || first < earliest)) {
+                earliest = first;
+            }
+        }
+
+        if (earliest === undefined) {
+            return;
+        }
+
+        const delay = Math.max(1, Math.min(earliest - this.now() + 1, 2_147_483_647));
+
+        this.#planExpiryTimer = setTimeout(() => {
+            this.#planExpiryTimer = undefined;
+            void this.#expireOverduePlans();
+        }, delay);
+        this.#planExpiryTimer.unref();
+    }
+
+    async #expireOverduePlans(): Promise<void> {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        const now = this.now();
+        const overdue: ConversationId[] = [];
+
+        for (const [id, deadlines] of this.#pendingPlanDeadlines) {
+            if (deadlines.some((expiresAt) => now > expiresAt)) {
+                overdue.push(id);
+            }
+        }
+
+        for (const id of overdue) {
+            if (this.#closing !== undefined) {
+                return;
+            }
+
+            try {
+                const expired = await this.delegation.expirePlans(id);
+
+                if (expired.length > 0) {
+                    this.delegation.scheduleSettledCheck(id);
+                }
+            } catch (error) {
+                if (!this.isClosingError(error)) {
+                    this.log(`delegation plan auto-expiry failed: ${describe(error)}`);
+                }
+            }
+        }
+
+        this.#schedulePlanExpiry();
     }
 
     /** Keep the oldest card Pi waits on in a conversation. True when what the list shows changed. */
@@ -3470,7 +3559,7 @@ export class PocketApp {
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval, an open waiting card, or a pending delegation plan. */
     waitingForPerson(id: ConversationId): boolean {
-        if ((this.#pendingPlans.get(id) ?? 0) > 0) {
+        if (this.#hasLivePendingPlan(id)) {
             return true;
         }
 
@@ -3557,7 +3646,7 @@ export class PocketApp {
                     this.inboxCount(child) > 0 ||
                     this.backgroundCount(child) > 0 ||
                     (this.#backgroundUntold.get(child) ?? 0) > 0 ||
-                    (this.#pendingPlans.get(child) ?? 0) > 0
+                    this.#hasLivePendingPlan(child)
                 ) {
                     return false;
                 }
@@ -5089,6 +5178,7 @@ export class PocketApp {
             clearTimeout(this.#usageTimer);
             clearTimeout(this.#pipTuneTimer);
             clearTimeout(this.#moveUpTimer);
+            clearTimeout(this.#planExpiryTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
             this.#stopWebWatch?.();

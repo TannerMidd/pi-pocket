@@ -1623,6 +1623,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         if (
             item.status === "exited" &&
             item.code === 0 &&
+            parsed.status === "SUCCESS" &&
             parsed.finishedReason === undefined &&
             parsed.error === undefined
         ) {
@@ -2465,6 +2466,16 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                             "antigravity start with plan requires slot (the confirmed slot slug).",
                         );
                     }
+
+                    if (args.resume !== undefined && args.resume.trim() !== "") {
+                        throw new Error(
+                            "antigravity start with plan cannot use resume; start a fresh run for the approved slot.",
+                        );
+                    }
+
+                    if ((args as { worktree?: unknown }).worktree === true) {
+                        throw new Error("Antigravity does not support worktree: true.");
+                    }
                 } else {
                     if (!Array.isArray(args.request)) {
                         throw new Error(
@@ -2528,7 +2539,17 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 }
 
                 const binary = await findAgy(text("binary"));
-                const folder = await folderIn(cwd, args.folder);
+                const requestedFolder =
+                    hasPlan && args.folder !== undefined && args.folder.trim() !== ""
+                        ? await folderIn(cwd, args.folder)
+                        : undefined;
+                const rawRequestedModel = (args as { model?: unknown }).model;
+                const requestedModel =
+                    hasPlan &&
+                    typeof rawRequestedModel === "string" &&
+                    rawRequestedModel.trim() !== ""
+                        ? rawRequestedModel.trim()
+                        : undefined;
                 const compact = autoCompactValue(text("autoCompact"));
                 let agent = text("agent");
 
@@ -2553,6 +2574,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                           slot: args.slot!.trim(),
                           target: "antigravity",
                           ...(args.handoff === undefined ? {} : { handoff: args.handoff }),
+                          ...(requestedFolder !== undefined || requestedModel !== undefined
+                              ? {
+                                    requestedConfig: {
+                                        ...(requestedFolder === undefined
+                                            ? {}
+                                            : { folder: requestedFolder }),
+                                        ...(requestedModel === undefined
+                                            ? {}
+                                            : { model: requestedModel }),
+                                    },
+                                }
+                              : {}),
                           beforePersist: (draft) => {
                               refuseSecrets(draft.envelope, "handoff request or notes");
                           },
@@ -2577,14 +2610,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     ].join(" — ") || task;
 
                 const releaseIfFresh = async () => {
-                    if (!handoff.replayed) {
-                        await host.delegation
-                            .releaseFailedHandoff(conversationId, callKey)
-                            .catch(() => {});
-                    }
+                    await host.delegation
+                        .releaseFailedHandoff(conversationId, callKey, { onlyProvisional: true })
+                        .catch(() => {});
                 };
 
+                let folder: string;
+
                 try {
+                    folder = await folderIn(
+                        cwd,
+                        hasPlan ? handoff.approvedSlot?.folder : args.folder,
+                    );
                     refuseSecrets(task, "handoff request or notes");
                 } catch (error) {
                     await releaseIfFresh();
@@ -2648,12 +2685,15 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 // the one the setting names now.
                 agent = await api.memo("antigravity.start.agent", agent, context);
 
+                const effectiveModel = hasPlan
+                    ? (handoff.approvedSlot?.model ?? "")
+                    : text("model");
                 const command = agyCommand({
                     binary,
                     taskFile,
                     folder,
                     mode,
-                    model: text("model"),
+                    model: effectiveModel,
                     effort: text("effort"),
                     agent,
                     sandbox: web.setting("sandbox") !== false,
@@ -2715,6 +2755,11 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
                         return reply(`${answer.by} did not allow this Antigravity run.`);
                     }
+                }
+
+                // Re-verify after rights approval that the approved plan was not cancelled or expired while waiting.
+                if (hasPlan) {
+                    await host.delegation.assertPlannedHandoffStillActive(conversationId, callKey);
                 }
 
                 const now = Date.now();
@@ -2828,7 +2873,13 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 const rollbackSteerWake = async () => {
                     if (followUp.wokeWorker === true) {
                         await host.delegation
-                            .rollbackFollowUpWake(conversationId, item.id, followUp.previousHandoff)
+                            .rollbackFollowUpWake(
+                                conversationId,
+                                item.id,
+                                followUp.previousHandoff,
+                                followUp.previousSlotStatus,
+                                followUp.previousPlanStatus,
+                            )
                             .catch(() => {});
                     }
                 };

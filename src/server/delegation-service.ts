@@ -4,6 +4,9 @@
  * fork-safe entry resolution, and `host.delegation` operations over `RequestRefsDoc` and
  * `DelegationDoc`.
  */
+import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -32,9 +35,11 @@ import {
     confirmPlanRelay,
     decidePlan,
     decidePlanFromRelay,
+    DelegationError,
     type DelegationPlan,
     type DelegationRole,
     type DelegationState,
+    expireStalePlans,
     finalizeFollowUpForDestination,
     finalizeHandoffForDestination,
     finalizeHelperForDestination,
@@ -55,6 +60,7 @@ import {
     parseAppPlanDecision,
     PENDING_WORKER_PREFIX,
     type PlanSlotInput,
+    type PlanStatus,
     prepareFollowUp,
     prepareHandoff,
     prepareHelper,
@@ -73,10 +79,12 @@ import {
     removeRequestRefByRef,
     removeUnsettledRefBySubmission,
     renderPlanFull,
+    type RequestedSlotConfig,
     type RequestRefSource,
     type ResolvedMessage,
-    resolveExplicitRefs,
+    resolvePlanMessages,
     rollbackFollowUpWake,
+    type SlotStatus,
     stampWebMessageRef,
     supersedePendingPlans,
     toCardRequests,
@@ -150,6 +158,8 @@ export type StampPlan =
       }
     | {
           readonly kind: "standing";
+          /** Person currently performing the retry (undefined for automated schedule/webhook/watch firing). */
+          readonly actorBy?: string;
           readonly channel: Extract<RequestChannel, "schedule" | "watch" | "webhook">;
           readonly by: string;
           readonly name: string;
@@ -178,6 +188,7 @@ export type RoomDelegationPlanView = {
     decidedVia?: "web" | "relay";
     canApprove: boolean;
     canCancel: boolean;
+    requestsUnavailable?: true;
     requests: DelegationCardRequest[];
     slots: {
         slot: string;
@@ -484,7 +495,8 @@ export class Delegation {
 
                 status = this.#antigravityClassifier(item, tail);
             } else {
-                status = "finished";
+                // Fail closed when no Antigravity output classifier is registered: never infer success from exit 0 alone.
+                status = "failed";
             }
 
             settled.push({ workerId: record.workerId, status });
@@ -650,6 +662,17 @@ export class Delegation {
                 ...(plan.omittedContext === true ? { omittedContext: true } : {}),
             };
         } else if (plan.kind === "standing") {
+            if (plan.actorBy !== undefined) {
+                const liveActor = this.#app.steeringUser(id, plan.actorBy);
+
+                if (
+                    liveActor === undefined ||
+                    (liveActor.role !== "owner" && liveActor.role !== "guest")
+                ) {
+                    throw new HttpError(403, "This person can no longer steer this session.");
+                }
+            }
+
             const liveAuthor = this.#app.config.userById(plan.by);
             const authorRole: DelegationRole =
                 plan.role === "owner" && liveAuthor?.role !== "owner" ? "guest" : plan.role;
@@ -1154,29 +1177,224 @@ export class Delegation {
         return result;
     }
 
-    /** Proposes a new `pending` Step 2 delegation plan (redacting hidden values from agent-authored text). */
+    /** Resolves and pins execution-affecting slot defaults (`folder`, `model`, `worktree`) before approval. */
+    async #pinSlotDefaults(
+        id: ConversationId,
+        slots: readonly PlanSlotInput[],
+    ): Promise<PlanSlotInput[]> {
+        const expandTilde = (value: string): string =>
+            value === "~"
+                ? homedir()
+                : value.startsWith("~/")
+                  ? resolve(homedir(), value.slice(2))
+                  : value;
+        const isRemote = (value: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+        const leadCwd = this.#app.cwdOf(id);
+        const leadAgent = await this.#app.agentState(id);
+        const leadModel =
+            leadAgent?.model === undefined
+                ? undefined
+                : `${leadAgent.model.provider}/${leadAgent.model.modelId}`;
+        const rawAgyModel = this.#app.config.extensionSettings("antigravity")?.model;
+        const agyDefaultModel =
+            typeof rawAgyModel === "string" && rawAgyModel.trim() !== ""
+                ? rawAgyModel.trim()
+                : undefined;
+
+        const out: PlanSlotInput[] = [];
+
+        for (const slot of slots) {
+            const rawFolder = slot.folder?.trim();
+            const rawModel = slot.model?.trim();
+            const safeTitle = this.#app.hidden.replace(slot.title, id);
+            const safeNotes =
+                slot.notes === undefined ? undefined : this.#app.hidden.replace(slot.notes, id);
+
+            if (slot.target === "antigravity") {
+                if (slot.worktree === true) {
+                    throw new DelegationError(
+                        "unsupported_slot_option",
+                        `Slot "${slot.slot}" targets "antigravity", which does not support worktree: true.`,
+                        400,
+                    );
+                }
+
+                if (isRemote(leadCwd)) {
+                    throw new DelegationError(
+                        "unsupported_slot_option",
+                        "Antigravity runs only in a session on this machine.",
+                        400,
+                    );
+                }
+
+                if (rawFolder !== undefined && rawFolder !== "" && isRemote(rawFolder)) {
+                    throw new DelegationError(
+                        "unsupported_slot_option",
+                        `Slot "${slot.slot}" targets "antigravity", which only runs in a local folder.`,
+                        400,
+                    );
+                }
+
+                let pinnedFolder: string;
+
+                try {
+                    const root = await realpath(leadCwd);
+                    const candidate =
+                        rawFolder === undefined || rawFolder === ""
+                            ? root
+                            : resolve(root, expandTilde(rawFolder));
+                    const found = await realpath(candidate);
+                    const rel = relative(root, found);
+
+                    if (rel.startsWith("..") || rel.startsWith("/") || rel === "..") {
+                        throw new DelegationError(
+                            "invalid_slot_folder",
+                            `Slot "${slot.slot}" folder "${rawFolder ?? ""}" must stay inside the session folder.`,
+                            400,
+                        );
+                    }
+
+                    if (!(await stat(found)).isDirectory()) {
+                        throw new DelegationError(
+                            "invalid_slot_folder",
+                            `Slot "${slot.slot}" folder "${rawFolder ?? ""}" is not a directory.`,
+                            400,
+                        );
+                    }
+
+                    pinnedFolder = found;
+                } catch (error) {
+                    if (error instanceof DelegationError) {
+                        throw error;
+                    }
+
+                    throw new DelegationError(
+                        "invalid_slot_folder",
+                        `Slot "${slot.slot}" folder "${rawFolder ?? leadCwd}" is not available: ${describe(error)}`,
+                        400,
+                    );
+                }
+
+                const pinnedModel =
+                    rawModel !== undefined && rawModel !== "" ? rawModel : agyDefaultModel;
+
+                out.push({
+                    ...slot,
+                    title: safeTitle,
+                    ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+                    folder: pinnedFolder,
+                    ...(pinnedModel === undefined ? {} : { model: pinnedModel }),
+                });
+                continue;
+            }
+
+            if (slot.target === "team") {
+                let pinnedFolder: string;
+
+                if (rawFolder !== undefined && rawFolder !== "") {
+                    if (isRemote(rawFolder) || isRemote(leadCwd)) {
+                        if (slot.worktree === true) {
+                            throw new DelegationError(
+                                "unsupported_slot_option",
+                                `Slot "${slot.slot}" cannot use worktree: true with a remote folder.`,
+                                400,
+                            );
+                        }
+
+                        pinnedFolder = rawFolder;
+                    } else {
+                        pinnedFolder = resolve(leadCwd, expandTilde(rawFolder));
+                    }
+                } else {
+                    if (slot.worktree === true && isRemote(leadCwd)) {
+                        throw new DelegationError(
+                            "unsupported_slot_option",
+                            `Slot "${slot.slot}" cannot use worktree: true with a remote folder.`,
+                            400,
+                        );
+                    }
+
+                    pinnedFolder = leadCwd;
+                }
+
+                const pinnedModel =
+                    rawModel !== undefined && rawModel !== "" ? rawModel : leadModel;
+
+                out.push({
+                    ...slot,
+                    title: safeTitle,
+                    ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+                    folder: pinnedFolder,
+                    ...(pinnedModel === undefined ? {} : { model: pinnedModel }),
+                });
+                continue;
+            }
+
+            // target === "session" (PiP)
+            const baseCwd = this.#app.defaultCwd;
+            let pinnedFolder: string;
+
+            if (rawFolder !== undefined && rawFolder !== "") {
+                if (isRemote(rawFolder)) {
+                    if (slot.worktree === true) {
+                        throw new DelegationError(
+                            "unsupported_slot_option",
+                            `Slot "${slot.slot}" cannot use worktree: true with a remote folder.`,
+                            400,
+                        );
+                    }
+
+                    pinnedFolder = rawFolder;
+                } else {
+                    pinnedFolder = resolve(baseCwd, expandTilde(rawFolder));
+                }
+            } else {
+                pinnedFolder = baseCwd;
+            }
+
+            out.push({
+                ...slot,
+                title: safeTitle,
+                ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+                folder: pinnedFolder,
+                ...(rawModel !== undefined && rawModel !== "" ? { model: rawModel } : {}),
+            });
+        }
+
+        return out;
+    }
+
+    /** Proposes a new `pending` Step 2 delegation plan (pinning execution defaults and redacting hidden values). */
     async proposePlan(
         id: ConversationId,
         request: {
+            callKey?: string;
             summary: string;
             slots: readonly PlanSlotInput[];
             requestedBy: string;
         },
     ): Promise<{ plan: DelegationPlan; messages: ResolvedMessage[]; fullMarkdown: string }> {
         const safeSummary = this.#app.hidden.replace(request.summary, id);
-        const safeSlots = request.slots.map((slot) => ({
-            ...slot,
-            title: this.#app.hidden.replace(slot.title, id),
-            ...(slot.notes === undefined
-                ? {}
-                : { notes: this.#app.hidden.replace(slot.notes, id) }),
-        }));
+        const safeSlots = await this.#pinSlotDefaults(id, request.slots);
 
         return this.#app.harness.commit(async (tx) => {
             const refsDoc = await tx.doc(RequestRefsDoc, id);
             const delegationDoc = await tx.doc(DelegationDoc, id);
-            const { visibleRefs, entryTexts } = await prepareStateInTx(tx, id, refsDoc);
+            const replayPinnedIds =
+                request.callKey === undefined
+                    ? []
+                    : (Object.values(delegationDoc.plans ?? {})
+                          .find((each) => each.callKey === request.callKey)
+                          ?.pinnedOwnRefs?.map((item) => item.entryId)
+                          .filter((entryId): entryId is number => entryId !== undefined) ?? []);
+            const { visibleRefs, entryTexts } = await prepareStateInTx(
+                tx,
+                id,
+                refsDoc,
+                replayPinnedIds,
+            );
             const proposed = proposePlan(refsDoc, delegationDoc, {
+                ...(request.callKey === undefined ? {} : { callKey: request.callKey }),
                 summary: safeSummary,
                 slots: safeSlots,
                 requestedBy: request.requestedBy,
@@ -1196,6 +1414,15 @@ export class Delegation {
         }, context);
     }
 
+    /** Durably expires any past-deadline `pending` or `approved` plans in a conversation. */
+    async expirePlans(id: ConversationId): Promise<string[]> {
+        return this.#app.harness.commit(async (tx) => {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+
+            return expireStalePlans(delegationDoc, this.#app.now());
+        }, context);
+    }
+
     /** Approves or cancels a delegation plan from the Web UI HTTP route, waking the session. */
     async decidePlanFromWeb(
         id: ConversationId,
@@ -1207,35 +1434,66 @@ export class Delegation {
         this.#app.requireSteer(user);
         await this.#app.requireDriver(id, user);
 
-        const role: DelegationRole = user.role === "owner" ? "owner" : "guest";
-        const decided = await this.#app.harness.commit(async (tx) => {
-            const delegationDoc = await tx.doc(DelegationDoc, id);
-            const plan = decidePlan(delegationDoc, {
-                planId,
-                decision: input.decision,
-                actorId: user.id,
-                actorName: user.name,
-                actorRole: role,
-                via: "web",
-                ...(input.decision === "approve" ? { expectedPlanHash: input.planHash ?? "" } : {}),
-                now: this.#app.now(),
-            });
+        const outcome = await this.#app.harness.commit(async (tx) => {
+            const liveUser = this.#app.config.userById(user.id);
 
-            return JSON.parse(JSON.stringify(plan)) as DelegationPlan;
+            if (liveUser === undefined) {
+                throw new HttpError(403, "This person can no longer steer this session.");
+            }
+
+            this.#app.requireSee(liveUser, id);
+            this.#app.requireSteer(liveUser);
+            await this.#app.requireDriver(id, liveUser, tx);
+
+            const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+
+            try {
+                const plan = decidePlan(delegationDoc, {
+                    planId,
+                    decision: input.decision,
+                    actorId: liveUser.id,
+                    actorName: liveUser.name,
+                    actorRole: role,
+                    via: "web",
+                    ...(input.decision === "approve"
+                        ? { expectedPlanHash: input.planHash ?? "" }
+                        : {}),
+                    now: this.#app.now(),
+                });
+
+                return {
+                    plan: JSON.parse(JSON.stringify(plan)) as DelegationPlan,
+                    actor: liveUser,
+                };
+            } catch (error) {
+                // Persist expired status before throwing `plan_expired` so rolling back does not leave a stale pending plan.
+                if (error instanceof DelegationError && error.code === "plan_expired") {
+                    return { expiredError: error };
+                }
+
+                throw error;
+            }
         }, context);
 
+        if ("expiredError" in outcome && outcome.expiredError !== undefined) {
+            throw outcome.expiredError;
+        }
+
+        const decided = outcome.plan!;
+        const actor = outcome.actor!;
         const verbPast = input.decision === "approve" ? "approved" : "cancelled";
 
-        await this.#app.collab.activity(id, user, `${verbPast} delegation plan ${decided.id}`);
+        await this.#app.collab.activity(id, actor, `${verbPast} delegation plan ${decided.id}`);
 
         const wakeText =
             input.decision === "approve"
-                ? `[delegation] Plan ${decided.id} approved by ${user.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
-                : `[delegation] Plan ${decided.id} cancelled by ${user.name}. Do not start unstarted slots from this plan.`;
+                ? `[delegation] Plan ${decided.id} approved by ${actor.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
+                : `[delegation] Plan ${decided.id} cancelled by ${actor.name}. Do not start unstarted slots from this plan.`;
 
         await this.#wakeAfterDecision(
             id,
-            user,
+            actor,
             wakeText,
             `delegation-plan:${decided.id}:${input.decision}:${String(decided.decidedAt ?? 0)}`,
         );
@@ -1267,17 +1525,25 @@ export class Delegation {
 
     /**
      * Checks exact web message-box text (`yes`/`approve`/`no`/`cancel`) when exactly one pending
-     * plan exists and `user` is authorized to decide it. Returns `{ decided: false }` for any
-     * non-matching text, multiple/zero pending plans, expired plan, or unauthorized actor so no
-     * non-approval content is ever lost.
+     * plan exists and `user` is authorized to decide it. Idempotent by `requestId` so retries
+     * cannot decide a later plan. Returns `{ decided: false }` for non-matching text, multiple/zero
+     * pending plans, expired plan (persisting expiry), or unauthorized actor.
      */
     async tryDecidePendingByTypedText(
         id: ConversationId,
         user: User,
         typed: string,
+        requestId?: string,
     ): Promise<
         | { decided: false }
-        | { decided: true; plan: DelegationPlan; decision: "approve" | "cancel"; wakeText: string }
+        | {
+              decided: true;
+              alreadyDecided: boolean;
+              planId: string;
+              plan?: DelegationPlan;
+              decision: "approve" | "cancel";
+              wakeText: string;
+          }
     > {
         const decision = parseAppPlanDecision(typed);
 
@@ -1285,10 +1551,48 @@ export class Delegation {
             return { decided: false };
         }
 
-        const role: DelegationRole = user.role === "owner" ? "owner" : "guest";
         const now = this.#app.now();
         const result = await this.#app.harness.commit(async (tx) => {
+            // Table read FIRST (before any tx.doc calls) for Pi Durable ordering.
+            const existingSub =
+                requestId === undefined ? undefined : await tx.submissionByRequest(id, requestId);
+            const liveUser = this.#app.config.userById(user.id);
+
+            if (liveUser === undefined) {
+                return undefined;
+            }
+
+            try {
+                this.#app.requireSee(liveUser, id);
+                this.#app.requireSteer(liveUser);
+                await this.#app.requireDriver(id, liveUser, tx);
+            } catch {
+                return undefined;
+            }
+
+            const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
             const delegationDoc = await tx.doc(DelegationDoc, id);
+
+            if (requestId !== undefined) {
+                const previous = delegationDoc.typedDecisions?.[requestId];
+
+                if (previous !== undefined) {
+                    return {
+                        alreadyDecided: true as const,
+                        planId: previous.planId,
+                        decision: previous.decision,
+                        wakeText: previous.wakeText,
+                    };
+                }
+
+                if (existingSub !== undefined) {
+                    // This requestId was already admitted as an ordinary message earlier; never decide a newer plan.
+                    return undefined;
+                }
+            }
+
+            expireStalePlans(delegationDoc, now);
+
             const pending = Object.values(delegationDoc.plans ?? {}).filter(
                 (each) => each.status === "pending",
             );
@@ -1299,45 +1603,73 @@ export class Delegation {
 
             const plan = pending[0]!;
 
-            if (now > plan.expiresAt) {
-                return undefined;
-            }
-
             if (decision === "approve") {
                 if (plan.ownerOnly === true && role !== "owner") {
                     return undefined;
                 }
 
-                if (role !== "owner" && user.id !== plan.requestedBy) {
+                if (role !== "owner" && liveUser.id !== plan.requestedBy) {
                     return undefined;
                 }
-            } else if (role !== "owner" && user.id !== plan.requestedBy) {
+            } else if (role !== "owner" && liveUser.id !== plan.requestedBy) {
                 return undefined;
             }
 
             const decided = decidePlan(delegationDoc, {
                 planId: plan.id,
                 decision,
-                actorId: user.id,
-                actorName: user.name,
+                actorId: liveUser.id,
+                actorName: liveUser.name,
                 actorRole: role,
                 via: "web",
                 now,
             });
+            const wakeText =
+                decision === "approve"
+                    ? `[delegation] Plan ${decided.id} approved by ${liveUser.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
+                    : `[delegation] Plan ${decided.id} cancelled by ${liveUser.name}. Do not start unstarted slots from this plan.`;
 
-            return JSON.parse(JSON.stringify(decided)) as DelegationPlan;
+            if (requestId !== undefined) {
+                if (delegationDoc.typedDecisions === undefined) {
+                    delegationDoc.typedDecisions = {};
+                }
+
+                delegationDoc.typedDecisions[requestId] = {
+                    planId: decided.id,
+                    decision,
+                    wakeText,
+                    at: now,
+                };
+
+                const keys = Object.keys(delegationDoc.typedDecisions);
+
+                if (keys.length > 32) {
+                    const oldest = keys.sort(
+                        (a, b) =>
+                            (delegationDoc.typedDecisions![a]?.at ?? 0) -
+                            (delegationDoc.typedDecisions![b]?.at ?? 0),
+                    );
+
+                    for (const key of oldest.slice(0, keys.length - 32)) {
+                        delete delegationDoc.typedDecisions[key];
+                    }
+                }
+            }
+
+            return {
+                alreadyDecided: false as const,
+                planId: decided.id,
+                plan: JSON.parse(JSON.stringify(decided)) as DelegationPlan,
+                decision,
+                wakeText,
+            };
         }, context);
 
         if (result === undefined) {
             return { decided: false };
         }
 
-        const wakeText =
-            decision === "approve"
-                ? `[delegation] Plan ${result.id} approved by ${user.name}. Dispatch its slots using plan: "${result.id}" and each slot name.`
-                : `[delegation] Plan ${result.id} cancelled by ${user.name}. Do not start unstarted slots from this plan.`;
-
-        return { decided: true, plan: result, decision, wakeText };
+        return { decided: true, ...result };
     }
 
     /** Atomically prepares and reserves one slot of an approved delegation plan. */
@@ -1349,6 +1681,7 @@ export class Delegation {
             slot: string;
             target: HandoffTarget;
             handoff?: string;
+            requestedConfig?: RequestedSlotConfig;
             workerId?: string;
             sourceOrigin?: string;
             beforePersist?: (result: HandoffResult) => void;
@@ -1360,34 +1693,101 @@ export class Delegation {
             request.handoff === undefined || request.beforePersist !== undefined
                 ? request.handoff
                 : this.#app.hidden.replace(request.handoff, id);
-        const prepared = await this.#app.harness.commit(async (tx) => {
+        const outcome = await this.#app.harness.commit(async (tx) => {
             const refsDoc = await tx.doc(RequestRefsDoc, id);
             const delegationDoc = await tx.doc(DelegationDoc, id);
             const receiptEntryIds =
                 delegationDoc.calls[request.callKey]?.ownRefs
                     ?.map((item) => item.entryId)
                     .filter((entryId): entryId is number => entryId !== undefined) ?? [];
-            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc, receiptEntryIds);
+            const planPinnedIds =
+                delegationDoc.plans?.[request.planId]?.pinnedOwnRefs
+                    ?.map((item) => item.entryId)
+                    .filter((entryId): entryId is number => entryId !== undefined) ?? [];
+            const extraEntryIds = [...new Set([...receiptEntryIds, ...planPinnedIds])];
+            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc, extraEntryIds);
 
-            return JSON.parse(
-                JSON.stringify(
-                    preparePlannedHandoff(refsDoc, delegationDoc, {
-                        ...request,
-                        ...(safeHandoff === undefined ? {} : { handoff: safeHandoff }),
-                        sourceOrigin: request.sourceOrigin ?? String(id),
-                        readEntryText: (entryId) => entryTexts.get(entryId),
-                        currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
-                        now: this.#app.now(),
-                    }),
-                ),
-            ) as HandoffResult;
+            try {
+                const prepared = JSON.parse(
+                    JSON.stringify(
+                        preparePlannedHandoff(refsDoc, delegationDoc, {
+                            ...request,
+                            ...(safeHandoff === undefined ? {} : { handoff: safeHandoff }),
+                            sourceOrigin: request.sourceOrigin ?? String(id),
+                            readEntryText: (entryId) => entryTexts.get(entryId),
+                            currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                            now: this.#app.now(),
+                        }),
+                    ),
+                ) as HandoffResult;
+
+                return { prepared };
+            } catch (error) {
+                if (error instanceof DelegationError && error.code === "plan_expired") {
+                    return { expiredError: error };
+                }
+
+                throw error;
+            }
         }, context);
+
+        if ("expiredError" in outcome && outcome.expiredError !== undefined) {
+            throw outcome.expiredError;
+        }
+
+        const prepared = outcome.prepared!;
 
         if (prepared.workerId !== undefined && request.target !== "antigravity") {
             this.trackWorker(id, prepared.workerId);
         }
 
         return prepared;
+    }
+
+    /**
+     * Re-validates right before external worker launch (e.g. after Antigravity's per-tool rights
+     * prompt) that a provisionally reserved planned handoff's plan is still `approved` and unexpired.
+     * If cancelled or expired while waiting, durably releases the provisional reservation and throws.
+     */
+    async assertPlannedHandoffStillActive(id: ConversationId, callKey: string): Promise<void> {
+        const errorToThrow = await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, id);
+            const call = doc.calls[callKey];
+
+            if (call?.planId === undefined) {
+                return undefined;
+            }
+
+            const now = this.#app.now();
+
+            expireStalePlans(doc, now);
+
+            const plan = doc.plans?.[call.planId];
+
+            if (plan === undefined || plan.status !== "approved") {
+                releaseFailedHandoff(doc, callKey, { onlyProvisional: true });
+
+                if (plan?.status === "expired") {
+                    return new DelegationError(
+                        "plan_expired",
+                        `Approved plan "${call.planId}" expired before the worker could start.`,
+                        409,
+                    );
+                }
+
+                return new DelegationError(
+                    "plan_inactive",
+                    `Plan "${call.planId}" is ${plan?.status ?? "missing"} and can no longer launch unstarted workers.`,
+                    409,
+                );
+            }
+
+            return undefined;
+        }, context);
+
+        if (errorToThrow !== undefined) {
+            throw errorToThrow;
+        }
     }
 
     /** Binds a provisional `pending:<callKey>` handoff reservation to its real `workerId`. */
@@ -1414,25 +1814,37 @@ export class Delegation {
         }
     }
 
-    /** Releases a reserved handoff and rolls back any planned slot if spawn fails. */
-    async releaseFailedHandoff(leadId: ConversationId, callKey: string): Promise<void> {
-        await this.#app.harness.commit(async (tx) => {
-            const doc = await tx.doc(DelegationDoc, leadId);
-
-            releaseFailedHandoff(doc, callKey);
-        }, context);
-    }
-
-    /** Rolls back a follow-up wake reservation when message delivery fails. */
-    async rollbackFollowUpWake(
+    /** Releases a reserved handoff and rolls back any planned slot if spawn fails or is denied. */
+    async releaseFailedHandoff(
         leadId: ConversationId,
-        workerId: string,
-        previousHandoff: HandoffRecord | undefined,
+        callKey: string,
+        options?: { onlyProvisional?: boolean },
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(DelegationDoc, leadId);
 
-            rollbackFollowUpWake(doc, workerId, previousHandoff);
+            releaseFailedHandoff(doc, callKey, options);
+        }, context);
+    }
+
+    /** Rolls back a follow-up wake reservation (and any bound slot/plan status) when delivery fails. */
+    async rollbackFollowUpWake(
+        leadId: ConversationId,
+        workerId: string,
+        previousHandoff: HandoffRecord | undefined,
+        previousSlotStatus?: SlotStatus,
+        previousPlanStatus?: PlanStatus,
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, leadId);
+
+            rollbackFollowUpWake(
+                doc,
+                workerId,
+                previousHandoff,
+                previousSlotStatus,
+                previousPlanStatus,
+            );
         }, context);
     }
 
@@ -1629,15 +2041,18 @@ export class Delegation {
                 throw new HttpError(404, `Unknown delegation plan "${planId}".`);
             }
 
-            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc);
+            const pinnedIds =
+                plan.pinnedOwnRefs
+                    ?.map((item) => item.entryId)
+                    .filter((entryId): entryId is number => entryId !== undefined) ?? [];
+            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc, pinnedIds);
             const resolved =
                 plan.requestRefs.length > 0
-                    ? resolveExplicitRefs(
+                    ? resolvePlanMessages(
+                          plan,
                           refsDoc,
                           delegationDoc,
-                          plan.requestRefs,
                           (entryId) => entryTexts.get(entryId),
-                          String(id),
                           (userId) => this.#app.config.userById(userId)?.role,
                       ).messages
                     : [];
@@ -1681,6 +2096,21 @@ export class Delegation {
         input: Omit<RelayPlanDecisionInput, "now">,
     ): Promise<RelayPlanDecisionOutcome> {
         const outcome = await this.#app.harness.commit(async (tx) => {
+            const ownerUser = this.#app.config.userById(input.ownerUserId);
+
+            if (ownerUser === undefined) {
+                return { handled: false } as RelayPlanDecisionOutcome;
+            }
+
+            try {
+                this.#app.requireSee(ownerUser, id);
+                this.#app.requireSteer(ownerUser);
+                await this.#app.requireDriver(id, ownerUser, tx);
+            } catch {
+                // Another person currently holds driver lock or access changed: do not decide plans from relay.
+                return { handled: false } as RelayPlanDecisionOutcome;
+            }
+
             const doc = await tx.doc(DelegationDoc, id);
 
             return decidePlanFromRelay(doc, { ...input, now: this.#app.now() });
@@ -1769,16 +2199,21 @@ export class Delegation {
             return result;
         }
 
-        const refsDoc = await this.#app.harness.snapshot(RequestRefsDoc, id, context);
-
-        if (refsDoc === undefined) {
-            return result;
-        }
-
         await this.#app.harness.commit(async (tx) => {
             const freshRefs = await tx.doc(RequestRefsDoc, id);
             const freshDelegation = await tx.doc(DelegationDoc, id);
-            const { entryTexts } = await prepareStateInTx(tx, id, freshRefs);
+            const extraEntryIds = [
+                ...new Set(
+                    plans.flatMap(
+                        (plan) =>
+                            plan.pinnedOwnRefs
+                                ?.map((item) => item.entryId)
+                                .filter((entryId): entryId is number => entryId !== undefined) ??
+                            [],
+                    ),
+                ),
+            ];
+            const { entryTexts } = await prepareStateInTx(tx, id, freshRefs, extraEntryIds);
 
             for (const plan of plans) {
                 if (plan.requestRefs.length === 0) {
@@ -1787,12 +2222,11 @@ export class Delegation {
                 }
 
                 try {
-                    const resolved = resolveExplicitRefs(
+                    const resolved = resolvePlanMessages(
+                        plan,
                         freshRefs,
                         freshDelegation,
-                        plan.requestRefs,
                         (entryId) => entryTexts.get(entryId),
-                        String(id),
                         (userId) => this.#app.config.userById(userId)?.role,
                     ).messages;
 
@@ -1804,7 +2238,7 @@ export class Delegation {
                         ),
                     );
                 } catch {
-                    result.set(plan.id, []);
+                    // Omit from map so projectPlansSync marks requestsUnavailable and withholds approval.
                 }
             }
         }, context);
@@ -1841,12 +2275,14 @@ export class Delegation {
                 continue;
             }
 
+            const loadedRequests = requestsByPlan.get(plan.id);
+            const requestsUnavailable = plan.requestRefs.length > 0 && loadedRequests === undefined;
             const isDecider =
                 canSteer &&
                 (plan.ownerOnly === true
                     ? role === "owner"
                     : role === "owner" || user.id === plan.requestedBy);
-            const canApprove = plan.status === "pending" && isDecider;
+            const canApprove = plan.status === "pending" && isDecider && !requestsUnavailable;
             const canCancel =
                 (plan.status === "pending" || plan.status === "approved") &&
                 canSteer &&
@@ -1868,7 +2304,8 @@ export class Delegation {
                 ...(plan.decidedVia === undefined ? {} : { decidedVia: plan.decidedVia }),
                 canApprove,
                 canCancel,
-                requests: requestsByPlan.get(plan.id) ?? [],
+                ...(requestsUnavailable ? { requestsUnavailable: true as const } : {}),
+                requests: loadedRequests ?? [],
                 slots: plan.slots.map((slot) => ({
                     slot: slot.slot,
                     target: slot.target,

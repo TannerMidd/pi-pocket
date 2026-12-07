@@ -5,7 +5,8 @@
  * conversation selects this extension; while it is off, PiP is hidden and its follows wait.
  */
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { arr, bool, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
@@ -488,12 +489,47 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             const hasPlan = typeof args.plan === "string" && args.plan.trim() !== "";
             const hasHandoff = hasPlan || args.request !== undefined || args.notes !== undefined;
 
+            let requestedConfig:
+                { folder?: string; model?: string; worktree?: boolean } | undefined;
+
             if (hasPlan) {
                 if (typeof args.slot !== "string" || args.slot.trim() === "") {
                     throw new Error(
                         "session_start with plan requires slot (the confirmed slot slug).",
                     );
                 }
+
+                if (args.repo !== undefined) {
+                    throw new Error(
+                        "session_start with plan cannot use repo; specify the folder in the approved plan slot.",
+                    );
+                }
+
+                const rawFolder = args.folder?.trim();
+                let normalizedFolder: string | undefined;
+
+                if (rawFolder !== undefined && rawFolder !== "") {
+                    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawFolder)) {
+                        normalizedFolder = rawFolder;
+                    } else {
+                        const expanded =
+                            rawFolder === "~"
+                                ? homedir()
+                                : rawFolder.startsWith("~/")
+                                  ? resolve(homedir(), rawFolder.slice(2))
+                                  : rawFolder;
+
+                        normalizedFolder = resolve(host.cwdOf(api.conversationId), expanded);
+                    }
+                }
+
+                requestedConfig = {
+                    ...(normalizedFolder === undefined ? {} : { folder: normalizedFolder }),
+                    ...(args.model === undefined || args.model.trim() === ""
+                        ? {}
+                        : { model: args.model.trim() }),
+                    ...(args.worktree === undefined ? {} : { worktree: args.worktree }),
+                };
             } else if (hasHandoff && !Array.isArray(args.request)) {
                 throw new Error(
                     'session_start requires request: ["mN", ...] citing your person\'s exact [ref: mN] tags (or plan + slot from an approved delegation plan).',
@@ -507,6 +543,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                       slot: args.slot!.trim(),
                       target: "session",
                       ...(args.handoff === undefined ? {} : { handoff: args.handoff }),
+                      ...(requestedConfig === undefined ? {} : { requestedConfig }),
                   })
                 : hasHandoff
                   ? await host.delegation.prepareHandoff(api.conversationId, {
@@ -527,15 +564,32 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
 
             try {
                 if (id === undefined) {
+                    const effectiveFolder =
+                        handoff?.approvedSlot === undefined
+                            ? args.folder
+                            : handoff.approvedSlot.folder;
+                    const effectiveModel =
+                        handoff?.approvedSlot === undefined
+                            ? args.model
+                            : handoff.approvedSlot.model;
+                    const effectiveWorktree =
+                        handoff?.approvedSlot === undefined
+                            ? args.worktree
+                            : handoff.approvedSlot.worktree;
                     const made = await host.pip.start(api.conversationId, {
-                        folder: args.folder,
-                        repo: args.repo,
+                        folder: effectiveFolder,
+                        repo: hasPlan ? undefined : args.repo,
                         ...(derivedTitle === undefined || derivedTitle === ""
                             ? {}
                             : { title: derivedTitle }),
-                        worktree: args.worktree,
-                        model: args.model,
-                        ...(args.notes === undefined ? {} : { notes: args.notes }),
+                        worktree: effectiveWorktree,
+                        model: effectiveModel,
+                        ...(hasPlan ? { approvedByPlan: true } : {}),
+                        ...(handoff?.notes === undefined
+                            ? args.notes === undefined
+                                ? {}
+                                : { notes: args.notes }
+                            : { notes: handoff.notes }),
                         ...(handoff?.inherited === undefined
                             ? {}
                             : { inherited: handoff.inherited }),
@@ -622,9 +676,13 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     { delegation: originCard as unknown as JsonValue },
                 );
             } catch (error) {
-                if (handoff !== undefined && !handoff.replayed) {
+                if (handoff !== undefined) {
                     await host.delegation
-                        .releaseFailedHandoff(api.conversationId, callKey)
+                        .releaseFailedHandoff(
+                            api.conversationId,
+                            callKey,
+                            handoff.replayed ? { onlyProvisional: true } : undefined,
+                        )
                         .catch(() => {});
                 }
 
@@ -724,6 +782,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                                 api.conversationId,
                                 String(args.session),
                                 rawFollowUp.previousHandoff,
+                                rawFollowUp.previousSlotStatus,
+                                rawFollowUp.previousPlanStatus,
                             )
                             .catch(() => {});
                     }

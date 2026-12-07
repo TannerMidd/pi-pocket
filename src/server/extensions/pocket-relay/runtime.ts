@@ -1232,7 +1232,8 @@ export class Relay {
         if (
             typeof delegation?.decidePlanFromRelay === "function" &&
             trusted &&
-            account !== undefined
+            account !== undefined &&
+            (event.files?.length ?? 0) === 0
         ) {
             try {
                 const planOutcome = await delegation.decidePlanFromRelay(

@@ -849,6 +849,19 @@ function ToolStep({
                     delegation &&
                     html`<div class="step-delegation" data-part="step-delegation">
                         <${DelegationBody} delegation=${delegation} />
+                        ${
+                            result?.clipped &&
+                            !full &&
+                            result?.id !== undefined &&
+                            html`<button
+                                type="button"
+                                class="link small"
+                                data-part="delegation-load-full"
+                                onClick=${loadFull}
+                            >
+                                Show full request
+                            </button>`
+                        }
                     </div>`
                 }
                 ${
@@ -909,6 +922,34 @@ const groupTicked = new Map();
  * drawing the group again. A group whose stored times do not say how long (a thought, then words) keeps what its clock
  * showed, or shows nothing.
  */
+function FoldedDelegation({ delegation, resultId, clipped }) {
+    const [fullCard, setFullCard] = useState(null);
+
+    return html`<div class="step-delegation" data-part="step-delegation">
+        <${DelegationBody} delegation=${fullCard ?? delegation} />
+        ${
+            clipped &&
+            !fullCard &&
+            resultId !== undefined &&
+            html`<button
+                type="button"
+                class="link small"
+                data-part="delegation-load-full"
+                onClick=${() =>
+                    attempt(async () => {
+                        const full = await actions.fullEntry(resultId);
+
+                        if (full?.details?.delegation) {
+                            setFullCard(full.details.delegation);
+                        }
+                    })}
+            >
+                Show full request
+            </button>`
+        }
+    </div>`;
+}
+
 function GroupTime({ id, start, end, live }) {
     const [, tick] = useState(0);
 
@@ -1045,7 +1086,14 @@ export function ActivityGroup({
                       typeof card === "object" &&
                       Array.isArray(card.requests) &&
                       card.kind !== "helper"
-                      ? [{ id: step.block.id, delegation: card }]
+                      ? [
+                            {
+                                id: step.block.id,
+                                delegation: card,
+                                resultId: stepResult.id,
+                                clipped: Boolean(stepResult.clipped),
+                            },
+                        ]
                       : [];
               });
     const first = all[0];
@@ -1153,10 +1201,13 @@ export function ActivityGroup({
             foldedDelegations.length > 0 &&
             html`<div class="folded-delegations" data-part="folded-delegations">
                 ${foldedDelegations.map(
-                    ({ id: callId, delegation }) =>
-                        html`<div class="step-delegation" key=${callId} data-part="step-delegation">
-                            <${DelegationBody} delegation=${delegation} />
-                        </div>`,
+                    ({ id: callId, delegation, resultId, clipped }) =>
+                        html`<${FoldedDelegation}
+                            key=${callId}
+                            delegation=${delegation}
+                            resultId=${resultId}
+                            clipped=${clipped}
+                        />`,
                 )}
             </div>`
         }

@@ -2016,7 +2016,9 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                               action,
                               name,
                               conversationId,
-                              ...(message === undefined ? {} : { message }),
+                              ...(message === undefined
+                                  ? {}
+                                  : { message: delegation?.task ?? message }),
                               ...(delegation === undefined ? {} : { delegation }),
                           },
                       }),
@@ -2323,40 +2325,33 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           ...(Array.isArray(args.request) ? { request: args.request } : {}),
                       })
                     : undefined;
-            const helper =
-                rawHelper === undefined
-                    ? undefined
-                    : typeof host.delegation?.finalizeHelperForDestination === "function"
-                      ? host.delegation.finalizeHelperForDestination(api.conversationId, rawHelper)
-                      : rawHelper;
-            const deliveredMessage = helper?.envelope ?? message;
-            const helperCard: DelegationCardData | undefined =
-                helper === undefined
-                    ? undefined
+
+            const buildHelperCard = (
+                helper: Awaited<ReturnType<typeof host.delegation.prepareHelper>>,
+            ): DelegationCardData => ({
+                kind: "helper",
+                sender: { kind: "subagent", name },
+                requests: toCardRequests(helper.contextMessages),
+                task: helper.task,
+                ...(helper.omittedGuestCount > 0
+                    ? { omittedGuestCount: helper.omittedGuestCount }
+                    : {}),
+                ...(helper.omittedInherited === undefined
+                    ? {}
                     : {
-                          kind: "helper",
-                          sender: { kind: "subagent", name },
-                          requests: toCardRequests(helper.contextMessages),
-                          task: helper.task,
-                          ...(helper.omittedGuestCount > 0
-                              ? { omittedGuestCount: helper.omittedGuestCount }
-                              : {}),
-                          ...(helper.omittedInherited === undefined
-                              ? {}
-                              : {
-                                    omittedInheritedCount: helper.omittedInherited.messages,
-                                    omittedInheritedChars: helper.omittedInherited.chars,
-                                }),
-                          ...(helper.omittedContext === undefined
-                              ? {}
-                              : {
-                                    omittedContextCount: helper.omittedContext.messages,
-                                    omittedContextChars: helper.omittedContext.chars,
-                                }),
-                          ...(helper.droppedActiveCount === undefined
-                              ? {}
-                              : { droppedActiveCount: helper.droppedActiveCount }),
-                      };
+                          omittedInheritedCount: helper.omittedInherited.messages,
+                          omittedInheritedChars: helper.omittedInherited.chars,
+                      }),
+                ...(helper.omittedContext === undefined
+                    ? {}
+                    : {
+                          omittedContextCount: helper.omittedContext.messages,
+                          omittedContextChars: helper.omittedContext.chars,
+                      }),
+                ...(helper.droppedActiveCount === undefined
+                    ? {}
+                    : { droppedActiveCount: helper.droppedActiveCount }),
+            });
 
             // A subagent at work takes a message only at its next boundary: Pi is told when, so it does not take the
             // message as read.
@@ -2364,12 +2359,31 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 action === "send" &&
                 (await api.snapshot(LiveDoc, agent!.conversationId, context))?.run !== undefined;
             const reporterKey = `${String(api.taskId)}:${api.callId}`;
+            let originCard: DelegationCardData | undefined;
             const result = await api.commit(async (tx) => {
                 const state = await tx.doc(SubagentsDoc, api.conversationId);
                 // Reads first: a commit reads the tables only before it writes one.
                 const watched = await working(tx, state.stallWatch);
 
                 if (Object.hasOwn(state.reporters, reporterKey)) {
+                    const existingChildId = state.agents[name]?.conversationId;
+
+                    if (rawHelper !== undefined && existingChildId !== undefined) {
+                        const childHelper =
+                            typeof host.delegation?.finalizeHelperForDestination === "function"
+                                ? host.delegation.finalizeHelperForDestination(
+                                      existingChildId,
+                                      rawHelper,
+                                  )
+                                : rawHelper;
+                        const childCard = buildHelperCard(childHelper);
+
+                        originCard =
+                            typeof host.delegation?.redactCard === "function"
+                                ? host.delegation.redactCard(api.conversationId, childCard)
+                                : childCard;
+                    }
+
                     return action === "send"
                         ? `Sent to ${name}.`
                         : `Started ${name}. Its report comes by itself: carry on with your own part, or finish your reply.`;
@@ -2437,9 +2451,26 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
 
                 const record = state.agents[name]!;
                 const conversationId = record.conversationId;
+                // Finalize against the actual helper child conversation so child-only hidden-value rules apply.
+                const childHelper =
+                    rawHelper === undefined
+                        ? undefined
+                        : typeof host.delegation?.finalizeHelperForDestination === "function"
+                          ? host.delegation.finalizeHelperForDestination(conversationId, rawHelper)
+                          : rawHelper;
+                const deliveredMessage = childHelper?.envelope ?? message;
+                const childCard =
+                    childHelper === undefined ? undefined : buildHelperCard(childHelper);
+
+                originCard =
+                    childCard === undefined
+                        ? undefined
+                        : typeof host.delegation?.redactCard === "function"
+                          ? host.delegation.redactCard(api.conversationId, childCard)
+                          : childCard;
 
                 // For the subagents bar: what it works on now, and since when.
-                record.asked = message.trim().slice(0, 300);
+                record.asked = (childHelper?.task ?? message).trim().slice(0, 300);
                 record.askedAt = api.now();
                 delete record.stoppedBy;
                 delete record.hiddenAt;
@@ -2454,7 +2485,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     message: deliveredMessage,
                     followUp: action === "send" && followUp === true,
                     ...(requestedBy === undefined ? {} : { requestedBy }),
-                    ...(helperCard === undefined ? {} : { card: helperCard }),
+                    ...(childCard === undefined ? {} : { card: childCard }),
                 };
 
                 state.reporters[reporterKey] = await tx.createTask(Reporter, input, BACKGROUND);
@@ -2491,7 +2522,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 name
             ];
 
-            return reply(result, current?.conversationId, helperCard);
+            return reply(result, current?.conversationId, originCard);
         },
     });
 

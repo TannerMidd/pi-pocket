@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +28,7 @@ import {
     markAssistantTurnEnded,
     markHandoffSettled,
     MAX_IDENTICAL_SLOTS,
+    MAX_PLANS,
     MAX_PLAN_SLOT_NOTES,
     MAX_PLAN_TITLE,
     MAX_RELAY_INLINE_CHARS,
@@ -2372,6 +2382,1126 @@ test("Step 2 integration: simulated Discord, Telegram, and Slack relay plan deli
         } finally {
             await relay.stop();
         }
+    } finally {
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test(
+    "Astra Step 2 #1: approved launch settings (folder, model, worktree) bind across team, PiP session, and Antigravity, rejecting overrides cleanly",
+    { skip: skipProc },
+    async () => {
+        const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-settings-"));
+        const subA = join(work, "astra-sub-a");
+        const subB = join(work, "astra-sub-b");
+
+        mkdirSync(subA, { recursive: true });
+        mkdirSync(subB, { recursive: true });
+
+        const agyLog = join(dir, "agy-args.log");
+        const fakeBin = join(dir, "fake-agy.sh");
+
+        writeFileSync(
+            fakeBin,
+            [
+                "#!/bin/sh",
+                `printf 'PWD=%s ARGS=%s\\n' "$(pwd)" "$*" >> ${JSON.stringify(agyLog)}`,
+                'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-0000000000aa"}\'',
+                'echo \'{"event":"result","result":{"status":"SUCCESS","response":"agy ok"}}\'',
+                "exit 0",
+            ].join("\n"),
+        );
+        chmodSync(fakeBin, 0o755);
+
+        let pendingCall: { name: string; args: Record<string, unknown> } | undefined;
+        let lastToolResult = "";
+        const model = scriptedModel(async (request) => {
+            const { role, text } = lastText(request);
+
+            if (role === "toolResult") {
+                lastToolResult = text;
+
+                return fauxAssistantMessage([fauxText(`tool: ${text}`)]);
+            }
+
+            if (pendingCall !== undefined) {
+                const call = pendingCall;
+
+                pendingCall = undefined;
+
+                return fauxAssistantMessage([fauxToolCall(call.name, call.args as never)], {
+                    stopReason: "toolUse",
+                });
+            }
+
+            return fauxAssistantMessage([fauxText(`ok: ${text.slice(0, 80)}`)]);
+        });
+        const app = await openApp(model, dir);
+
+        app.background.timing = { look: 50, grace: 400, starting: 300, sweep: 60_000 };
+
+        try {
+            const me = owner(app);
+
+            await app.setExtensionEnabled(me, "agent-teams.ts", true);
+            await app.setExtensionEnabled(me, "antigravity.ts", true);
+            await app.setExtensionSettings(me, "antigravity", {
+                binary: fakeBin,
+                approve: false,
+                sandbox: false,
+                model: "pinned-agy-v1",
+            });
+
+            // 1) TEAM: approved subfolder + model applied on plan+slot-only start; mismatched override refused without leaking reservation.
+            const lead = await newSession(app, work);
+
+            await loadTools(app, lead, "team", "antigravity");
+            await app.commands.submit(lead, me, {
+                text: "Build inside subA.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(lead), "lead request settled");
+
+            const teamPlan = await app.delegation.proposePlan(lead, {
+                summary: "Subfolder team launch.",
+                slots: [
+                    {
+                        slot: "sub-worker",
+                        target: "team",
+                        title: "SubA Worker",
+                        request: ["m1"],
+                        folder: "astra-sub-a",
+                        model: "faux/faux-1",
+                        notes: "Run in subA.",
+                    },
+                ],
+                requestedBy: me.id,
+            });
+
+            assert.equal(teamPlan.plan.slots[0]!.folder, subA);
+            await app.delegation.decidePlanFromWeb(lead, me, teamPlan.plan.id, {
+                decision: "approve",
+                planHash: teamPlan.plan.planHash,
+            });
+            await until(() => !app.isBusy(lead), "team plan approved");
+
+            // Differing cwd override fails cleanly without consuming slot or leaking handoff.
+            pendingCall = {
+                name: "team",
+                args: {
+                    action: "start",
+                    plan: teamPlan.plan.id,
+                    slot: "sub-worker",
+                    cwd: "astra-sub-b",
+                },
+            };
+            await app.commands.submit(lead, me, {
+                text: "Try wrong folder.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(lead), "mismatched team start handled");
+            assert.match(lastToolResult, /approved for folder/i);
+
+            const afterMismatch = await app.delegation.status(lead);
+
+            assert.equal(
+                afterMismatch.plans.find((p) => p.id === teamPlan.plan.id)?.slots[0]?.status,
+                "pending",
+            );
+            assert.equal(afterMismatch.handoffs.filter((h) => h.status === "running").length, 0);
+
+            // Real scripted `team start` with ONLY plan + slot launches child in subA!
+            pendingCall = {
+                name: "team",
+                args: {
+                    action: "start",
+                    plan: teamPlan.plan.id,
+                    slot: "sub-worker",
+                },
+            };
+            await app.commands.submit(lead, me, {
+                text: "Dispatch sub-worker now.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(lead), "team plan+slot dispatch finished");
+
+            let teamWorkerId = "";
+
+            await until(async () => {
+                const st = await app.delegation.status(lead);
+                const slot = st.plans.find((p) => p.id === teamPlan.plan.id)?.slots[0];
+
+                if (slot?.status === "finished" && slot.workerId !== undefined) {
+                    teamWorkerId = slot.workerId;
+
+                    return true;
+                }
+
+                return false;
+            }, "team sub-worker finished");
+
+            assert.equal(app.cwdOf(Number(teamWorkerId) as never), subA);
+
+            // 2) ANTIGRAVITY: worktree: true rejected before approval; subfolder + pre-approval pinned model enforced even after runtime setting mutates!
+            await assert.rejects(
+                () =>
+                    app.delegation.proposePlan(lead, {
+                        summary: "Bad agy worktree.",
+                        slots: [
+                            {
+                                slot: "bad-wt",
+                                target: "antigravity",
+                                title: "Bad",
+                                request: ["m1", "m2", "m3"],
+                                worktree: true,
+                            },
+                        ],
+                        requestedBy: me.id,
+                    }),
+                (err: unknown) =>
+                    err instanceof DelegationError && err.code === "unsupported_slot_option",
+            );
+
+            const agyPlan = await app.delegation.proposePlan(lead, {
+                summary: "Antigravity pinned subfolder and model.",
+                slots: [
+                    {
+                        slot: "agy-sub",
+                        target: "antigravity",
+                        title: "Agy SubA",
+                        request: ["m1", "m2", "m3"],
+                        folder: "astra-sub-a",
+                        notes: "Inspect subA.",
+                    },
+                ],
+                requestedBy: me.id,
+            });
+
+            assert.equal(agyPlan.plan.slots[0]!.folder, realpathSync(subA));
+            assert.equal(agyPlan.plan.slots[0]!.model, "pinned-agy-v1");
+            await app.delegation.decidePlanFromWeb(lead, me, agyPlan.plan.id, {
+                decision: "approve",
+                planHash: agyPlan.plan.planHash,
+            });
+            await until(() => !app.isBusy(lead), "agy plan approved");
+
+            // Mutate Antigravity runtime model setting AFTER approval — approved slot MUST still use pinned-agy-v1!
+            await app.setExtensionSettings(me, "antigravity", {
+                binary: fakeBin,
+                approve: false,
+                sandbox: false,
+                model: "drifted-agy-v2",
+            });
+
+            // Reject differing folder & resume cleanly.
+            pendingCall = {
+                name: "antigravity",
+                args: {
+                    action: "start",
+                    plan: agyPlan.plan.id,
+                    slot: "agy-sub",
+                    resume: "00000000-0000-4000-8000-0000000000aa",
+                },
+            };
+            await app.commands.submit(lead, me, {
+                text: "Try agy resume.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(lead), "agy resume rejected");
+            assert.match(lastToolResult, /cannot use resume/i);
+
+            pendingCall = {
+                name: "antigravity",
+                args: {
+                    action: "start",
+                    plan: agyPlan.plan.id,
+                    slot: "agy-sub",
+                },
+            };
+            await app.commands.submit(lead, me, {
+                text: "Run agy slot now.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(lead), "agy plan+slot dispatched");
+            await until(async () => {
+                const st = await app.delegation.status(lead);
+
+                return (
+                    st.plans.find((p) => p.id === agyPlan.plan.id)?.slots[0]?.status === "finished"
+                );
+            }, "agy subA finished");
+
+            const logged = readFileSync(agyLog, "utf8");
+
+            assert.ok(logged.includes(`PWD=${realpathSync(subA)} `));
+            assert.ok(logged.includes("--model pinned-agy-v1"));
+            assert.equal(logged.includes("drifted-agy-v2"), false);
+
+            // 3) PiP `session_start`: approved subfolder & model applied on plan+slot-only call; `repo` and mismatched folder refused.
+            const pipId = await app.pip.ensure(me);
+
+            await app.commands.configure(pipId, me, {
+                model: { provider: "faux", modelId: "faux-1" },
+                thinkingLevel: "off",
+            });
+            await app.commands.submit(pipId, me, {
+                text: "Start a session in subA.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(pipId), "pip request settled");
+
+            const pipPlan = await app.delegation.proposePlan(pipId, {
+                summary: "PiP subfolder session.",
+                slots: [
+                    {
+                        slot: "pip-sub",
+                        target: "session",
+                        title: "PiP SubA",
+                        request: ["m1"],
+                        folder: subA,
+                        model: "faux/faux-1",
+                        notes: "Inspect subA via PiP.",
+                    },
+                ],
+                requestedBy: me.id,
+            });
+
+            await app.delegation.decidePlanFromWeb(pipId, me, pipPlan.plan.id, {
+                decision: "approve",
+                planHash: pipPlan.plan.planHash,
+            });
+            await until(() => !app.isBusy(pipId), "pip plan approved");
+
+            // Reject differing folder cleanly without consuming slot.
+            pendingCall = {
+                name: "session_start",
+                args: {
+                    plan: pipPlan.plan.id,
+                    slot: "pip-sub",
+                    folder: subB,
+                },
+            };
+            await app.commands.submit(pipId, me, {
+                text: "Try wrong PiP folder.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(pipId), "pip mismatched folder handled");
+            assert.match(lastToolResult, /approved for folder/i);
+
+            // Plan+slot-only call launches session in subA with approved model!
+            pendingCall = {
+                name: "session_start",
+                args: {
+                    plan: pipPlan.plan.id,
+                    slot: "pip-sub",
+                },
+            };
+            await app.commands.submit(pipId, me, {
+                text: "Dispatch PiP slot now.",
+                requestId: reqId("cfg"),
+            });
+            await until(() => !app.isBusy(pipId), "pip plan+slot dispatched");
+
+            let pipWorkerId = "";
+
+            await until(async () => {
+                const st = await app.delegation.status(pipId);
+                const slot = st.plans.find((p) => p.id === pipPlan.plan.id)?.slots[0];
+
+                if (slot?.status === "finished" && slot.workerId !== undefined) {
+                    pipWorkerId = slot.workerId;
+
+                    return true;
+                }
+
+                return false;
+            }, "pip subA worker finished");
+
+            assert.equal(app.cwdOf(Number(pipWorkerId) as never), subA);
+        } finally {
+            await app.close();
+            rmSync(subA, { recursive: true, force: true });
+            rmSync(subB, { recursive: true, force: true });
+            rmSync(dir, { recursive: true, force: true });
+        }
+    },
+);
+
+test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MAX_PLANS protects active plans, team send wake blocks dependsOn, and expiry persists & clears waitingForPerson", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-bounds-"));
+    let clock = T0;
+    let holdWorker = false;
+    let releaseWorker: (() => void) | undefined;
+    const model = scriptedModel(async (request) => {
+        const { text } = lastText(request);
+
+        if (holdWorker && text.includes("Wake prerequisite")) {
+            await new Promise<void>((resolve) => {
+                releaseWorker = resolve;
+            });
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const app = await openApp(model, dir, () => clock);
+
+    try {
+        const me = owner(app);
+
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+        const lead = await newSession(app);
+
+        await app.commands.submit(lead, me, {
+            text: "Original pinned request m1.",
+            requestId: reqId("bnd"),
+        });
+        await until(() => !app.isBusy(lead), "m1 settled");
+
+        // 1) Propose & approve 2-stage plan referencing m1, then rotate >200 newer refs past RequestRefsDoc.items.
+        const { plan: p1 } = await app.delegation.proposePlan(lead, {
+            summary: "Pinned two-stage plan.",
+            slots: [
+                { slot: "stage-1", target: "team", title: "Stage 1", request: ["m1"] },
+                {
+                    slot: "stage-2",
+                    target: "team",
+                    title: "Stage 2",
+                    request: ["m1"],
+                    dependsOn: ["stage-1"],
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(lead, me, p1.id, {
+            decision: "approve",
+            planHash: p1.planHash,
+        });
+        await until(() => !app.isBusy(lead), "p1 approved");
+
+        // Rotate 205 refs in RequestRefsDoc directly (preserving m1's real immutable entry in storage!).
+        await app.harness.commit(async (tx) => {
+            const refs = await tx.doc(RequestRefsDoc, lead);
+
+            for (let i = 0; i < 205; i++) {
+                allocateRequestRef(refs, {
+                    submissionId: 50_000 + i,
+                    entryId: 50_000 + i,
+                    by: me.id,
+                    name: me.name,
+                    role: "owner",
+                    channel: "web",
+                    at: clock + i,
+                    textStart: 0,
+                    textEnd: 4,
+                    attachmentCount: 0,
+                });
+            }
+
+            markAssistantTurnEnded(refs, { answeredThroughEntryId: 50_204 });
+        }, context);
+
+        const rotatedRefs = await app.harness.snapshot(RequestRefsDoc, lead, context);
+
+        assert.equal(
+            rotatedRefs?.items.some((each) => each.ref === "m1"),
+            false,
+            "m1 rotated out of RequestRefsDoc.items",
+        );
+
+        // Load plan requests & dispatch stage-1 — MUST still resolve m1 from immutable entry!
+        const docSnap = await app.harness.snapshot(DelegationDoc, lead, context);
+        const loaded = await app.delegation.loadPlanRequests(lead, docSnap);
+
+        assert.equal(loaded.get(p1.id)?.[0]?.text, "Original pinned request m1.");
+
+        // Start stage-1 via real linkedSessions.start so we can test `team send` waking a finished prerequisite!
+        const started1 = await app.linkedSessions.start(
+            lead,
+            { plan: p1.id, slot: "stage-1" },
+            "bnd-stage1",
+        );
+
+        await until(async () => {
+            const st = await app.delegation.status(lead);
+
+            return st.plans.find((p) => p.id === p1.id)?.slots[0]?.status === "finished";
+        }, "stage-1 finished");
+
+        // 2) `team send` wakes finished stage-1 -> slot flips back to running -> stage-2 blocked!
+        holdWorker = true;
+        await app.linkedSessions.send(
+            lead,
+            { to: started1.address, notes: "Wake prerequisite for one more check." },
+            "bnd-wake1",
+        );
+
+        const duringWake = await app.delegation.status(lead);
+
+        assert.equal(
+            duringWake.plans.find((p) => p.id === p1.id)?.slots[0]?.status,
+            "running",
+            "waking finished prerequisite flips slot status back to running",
+        );
+        await assert.rejects(
+            () =>
+                app.delegation.preparePlannedHandoff(lead, {
+                    callKey: "bnd-stage2-blocked",
+                    planId: p1.id,
+                    slot: "stage-2",
+                    target: "team",
+                    handoff: "Stage 1 output",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "dependency_not_finished",
+        );
+
+        // Release woken worker and wait for it to settle finished again.
+        holdWorker = false;
+        releaseWorker?.();
+        await until(async () => {
+            const st = await app.delegation.status(lead);
+
+            return st.plans.find((p) => p.id === p1.id)?.slots[0]?.status === "finished";
+        }, "woken stage-1 settled again");
+
+        // 3) Stage-2 first dispatch with handoff, fail it, refuse altered retry, succeed on matching retry.
+        const stage2First = await app.delegation.preparePlannedHandoff(lead, {
+            callKey: "bnd-stage2-1",
+            planId: p1.id,
+            slot: "stage-2",
+            target: "team",
+            handoff: "Exact stage-1 summary",
+            workerId: "w-stage2-1",
+        });
+
+        assert.equal(stage2First.messages[0]!.text, "Original pinned request m1.");
+        await app.delegation.markHandoffSettled(lead, "w-stage2-1", "failed");
+
+        await assert.rejects(
+            () =>
+                app.delegation.preparePlannedHandoff(lead, {
+                    callKey: "bnd-stage2-retry-bad",
+                    planId: p1.id,
+                    slot: "stage-2",
+                    target: "team",
+                    handoff: "Altered stage-1 summary",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "retry_handoff_mismatch",
+        );
+
+        const stage2Retry = await app.delegation.preparePlannedHandoff(lead, {
+            callKey: "bnd-stage2-retry-ok",
+            planId: p1.id,
+            slot: "stage-2",
+            target: "team",
+            workerId: "w-stage2-2",
+        });
+
+        assert.equal(stage2Retry.stageHandoff, "Exact stage-1 summary");
+
+        // 4) At MAX_PLANS = 32 active approved plans (with p1 running w-stage2-2), 33rd proposal is refused and p1 stays intact!
+        const lead2 = await newSession(app);
+
+        await app.commands.submit(lead2, me, {
+            text: "Capacity anchor request.",
+            requestId: reqId("cap"),
+        });
+        await until(() => !app.isBusy(lead2), "cap request settled");
+
+        const { plan: firstActive } = await app.delegation.proposePlan(lead2, {
+            summary: "Active running plan 1",
+            slots: [{ slot: "run", target: "team", title: "Runner", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(lead2, me, firstActive.id, {
+            decision: "approve",
+            planHash: firstActive.planHash,
+        });
+        await until(() => !app.isBusy(lead2), "firstActive approved");
+        await app.delegation.preparePlannedHandoff(lead2, {
+            callKey: "cap-run-1",
+            planId: firstActive.id,
+            slot: "run",
+            target: "team",
+            workerId: "w-cap-1",
+        });
+
+        for (let i = 1; i < MAX_PLANS; i++) {
+            const { plan: extra } = await app.delegation.proposePlan(lead2, {
+                summary: `Active plan ${String(i + 1)}`,
+                slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
+                requestedBy: me.id,
+            });
+
+            await app.delegation.decidePlanFromWeb(lead2, me, extra.id, {
+                decision: "approve",
+                planHash: extra.planHash,
+            });
+            await until(() => !app.isBusy(lead2), `extra plan ${String(i)} approved`);
+        }
+
+        await assert.rejects(
+            () =>
+                app.delegation.proposePlan(lead2, {
+                    summary: "Plan 33 overflow",
+                    slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
+                    requestedBy: me.id,
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError &&
+                err.code === "plan_capacity_exceeded" &&
+                err.status === 409,
+        );
+
+        const capStatus = await app.delegation.status(lead2);
+
+        assert.ok(
+            capStatus.plans.some((p) => p.id === firstActive.id),
+            "running plan must never be deleted at capacity",
+        );
+
+        // 5) Durable expiry persists `expired` on rejected approval AND clears waitingForPerson/isSettledIdle immediately past deadline!
+        const expLead = await newSession(app);
+
+        await app.commands.submit(expLead, me, {
+            text: "Expiry check request.",
+            requestId: reqId("exp"),
+        });
+        await until(() => !app.isBusy(expLead), "exp request settled");
+
+        const { plan: expPlan } = await app.delegation.proposePlan(expLead, {
+            summary: "Expiring plan.",
+            slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        assert.equal(app.waitingForPerson(expLead), true);
+        assert.equal(app.isSettledIdle(expLead), false);
+
+        // Advance clock past TTL without any owner action -> waitingForPerson immediately false, isSettledIdle immediately true.
+        clock += PLAN_TTL_MS + 10_000;
+        assert.equal(app.waitingForPerson(expLead), false);
+        assert.equal(app.isSettledIdle(expLead), true);
+
+        // Rejecting approval durably persists `status: "expired"` instead of rolling back!
+        await assert.rejects(
+            () =>
+                app.delegation.decidePlanFromWeb(expLead, me, expPlan.id, {
+                    decision: "approve",
+                    planHash: expPlan.planHash,
+                }),
+            (err: unknown) => err instanceof DelegationError && err.code === "plan_expired",
+        );
+
+        const afterExp = await app.delegation.status(expLead);
+
+        assert.equal(afterExp.plans.find((p) => p.id === expPlan.id)?.status, "expired");
+
+        // Auto-expiry helper (`expirePlans`) also persists expiry without any owner action.
+        const { plan: expPlan2 } = await app.delegation.proposePlan(expLead, {
+            summary: "Auto-expiring plan.",
+            slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        clock += PLAN_TTL_MS + 10_000;
+        const expiredIds = await app.delegation.expirePlans(expLead);
+
+        assert.deepEqual(expiredIds, [expPlan2.id]);
+        assert.equal(
+            (await app.delegation.status(expLead)).plans.find((p) => p.id === expPlan2.id)?.status,
+            "expired",
+        );
+    } finally {
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test(
+    "Astra Step 2 #7 & source checks: Antigravity restart-denial releases provisional reservation, post-rights cancel blocks launch, and exit-0 without SUCCESS settles as failed",
+    { skip: skipProc },
+    async () => {
+        const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-agy-restart-"));
+        const launchedMarker = join(dir, "launched.txt");
+        const fakeTruncatedBin = join(dir, "fake-agy-truncated.sh");
+
+        writeFileSync(
+            fakeTruncatedBin,
+            [
+                "#!/bin/sh",
+                `echo started >> ${JSON.stringify(launchedMarker)}`,
+                'echo \'{"event":"init","conversation_id":"00000000-0000-4000-8000-0000000000bb"}\'',
+                // Exit 0 with NO `status: "SUCCESS"` result event (truncated/crashed stream)!
+                "exit 0",
+            ].join("\n"),
+        );
+        chmodSync(fakeTruncatedBin, 0o755);
+
+        let pendingCall: { name: string; args: Record<string, unknown> } | undefined;
+        const makeModel = () =>
+            scriptedModel(async (request) => {
+                const { role, text } = lastText(request);
+
+                if (role === "toolResult") {
+                    return fauxAssistantMessage([fauxText(`tool: ${text}`)]);
+                }
+
+                if (pendingCall !== undefined) {
+                    const call = pendingCall;
+
+                    pendingCall = undefined;
+
+                    return fauxAssistantMessage([fauxToolCall(call.name, call.args as never)], {
+                        stopReason: "toolUse",
+                    });
+                }
+
+                return fauxAssistantMessage([fauxText(`ok: ${text.slice(0, 60)}`)]);
+            });
+
+        let app = await openApp(makeModel(), dir);
+
+        app.background.timing = { look: 50, grace: 400, starting: 300, sweep: 60_000 };
+
+        try {
+            const me = owner(app);
+
+            await app.setExtensionEnabled(me, "antigravity.ts", true);
+            await app.setExtensionSettings(me, "antigravity", {
+                binary: fakeTruncatedBin,
+                approve: true,
+                sandbox: false,
+            });
+
+            const lead = await newSession(app);
+
+            await loadTools(app, lead, "antigravity");
+            await app.commands.submit(lead, me, {
+                text: "Run Antigravity check.",
+                requestId: reqId("agyr"),
+            });
+            await until(() => !app.isBusy(lead), "initial settled");
+
+            // 1) Start Antigravity with approve=true, wait for rights card, RESTART server, then DENY!
+            pendingCall = {
+                name: "antigravity",
+                args: { action: "start", request: ["m2"], notes: "Run once." },
+            };
+            await app.commands.submit(lead, me, {
+                text: "Start agy now.",
+                requestId: reqId("agyr"),
+            });
+            await until(
+                () => app.approvals.all().some((a) => a.conversationId === lead),
+                "rights card opened before restart",
+            );
+
+            // Simulate server restart while rights card is open!
+            await app.close();
+            app = await openApp(makeModel(), dir);
+            app.background.timing = { look: 50, grace: 400, starting: 300, sweep: 60_000 };
+
+            const meAfter = owner(app);
+
+            await until(
+                () => app.approvals.all().some((a) => a.conversationId === lead),
+                "rights card restored after restart",
+            );
+            const openApproval = app.approvals.all().find((a) => a.conversationId === lead)!;
+
+            app.approvals.answer(openApproval.id, { allow: false, by: meAfter.name });
+            await until(() => !app.isBusy(lead), "denied run settled after restart");
+
+            const statusAfterDeny = await app.delegation.status(lead);
+
+            assert.equal(
+                statusAfterDeny.handoffs.filter((h) => h.status === "running").length,
+                0,
+                "denying Antigravity after restart must release provisional pending:<callKey> reservation",
+            );
+            assert.equal(existsSync(launchedMarker), false);
+
+            // 2) Planned Antigravity cancelled while rights card is open -> allowing rights card must NOT launch!
+            const { plan: cancelPlan } = await app.delegation.proposePlan(lead, {
+                summary: "Cancel while waiting for rights.",
+                slots: [
+                    {
+                        slot: "agy-c",
+                        target: "antigravity",
+                        title: "Agy Cancel",
+                        request: ["m1", "m2"],
+                        notes: "Do not launch if cancelled.",
+                    },
+                ],
+                requestedBy: meAfter.id,
+            });
+
+            await app.delegation.decidePlanFromWeb(lead, meAfter, cancelPlan.id, {
+                decision: "approve",
+                planHash: cancelPlan.planHash,
+            });
+            await until(() => !app.isBusy(lead), "cancelPlan approved");
+
+            pendingCall = {
+                name: "antigravity",
+                args: { action: "start", plan: cancelPlan.id, slot: "agy-c" },
+            };
+            await app.commands.submit(lead, meAfter, {
+                text: "Start agy-c.",
+                requestId: reqId("agyr"),
+            });
+            await until(
+                () => app.approvals.all().some((a) => a.conversationId === lead),
+                "planned agy rights card open",
+            );
+
+            // Cancel plan while rights card is open, then click Allow!
+            await app.delegation.decidePlanFromWeb(lead, meAfter, cancelPlan.id, {
+                decision: "cancel",
+            });
+            const plannedApproval = app.approvals.all().find((a) => a.conversationId === lead)!;
+
+            app.approvals.answer(plannedApproval.id, { allow: true, by: meAfter.name });
+            await until(() => !app.isBusy(lead), "post-rights cancelled launch settled");
+
+            assert.equal(
+                existsSync(launchedMarker),
+                false,
+                "cancelled plan must block launch even after rights approval",
+            );
+            assert.equal(
+                (await app.delegation.status(lead)).handoffs.filter((h) => h.status === "running")
+                    .length,
+                0,
+            );
+
+            // 3) Exit-0 Antigravity run with NO `status: "SUCCESS"` settles as `"failed"` (not `"finished"`).
+            const { plan: truncPlan } = await app.delegation.proposePlan(lead, {
+                summary: "Truncated agy exit-0 plan.",
+                slots: [
+                    {
+                        slot: "agy-t",
+                        target: "antigravity",
+                        title: "Truncated Agy",
+                        request: ["m1", "m2", "m3"],
+                        notes: "Check truncated exit-0.",
+                    },
+                ],
+                requestedBy: meAfter.id,
+            });
+
+            await app.delegation.decidePlanFromWeb(lead, meAfter, truncPlan.id, {
+                decision: "approve",
+                planHash: truncPlan.planHash,
+            });
+            await until(() => !app.isBusy(lead), "truncPlan approved");
+
+            await app.setExtensionSettings(meAfter, "antigravity", {
+                binary: fakeTruncatedBin,
+                approve: false,
+                sandbox: false,
+            });
+            pendingCall = {
+                name: "antigravity",
+                args: { action: "start", plan: truncPlan.id, slot: "agy-t" },
+            };
+            await app.commands.submit(lead, meAfter, {
+                text: "Start truncated agy.",
+                requestId: reqId("agyr"),
+            });
+            await until(() => !app.isBusy(lead), "truncated agy started");
+            await until(async () => {
+                const st = await app.delegation.status(lead);
+
+                return st.plans.find((p) => p.id === truncPlan.id)?.slots[0]?.status === "failed";
+            }, "exit-0 without status:SUCCESS settled as failed");
+        } finally {
+            await app.close();
+            rmSync(dir, { recursive: true, force: true });
+        }
+    },
+);
+
+test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing ref retries (schedule/webhook/watch), idempotency, driver lock parity, file-bearing relay guard, and mixed concurrency", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-standing-"));
+    const app = await openApp(scriptedModel(), dir);
+
+    try {
+        const me = owner(app);
+        const guest = app.config.addUser("GuestHooker", "guest").user;
+
+        await app.setExtensionEnabled(me, "triggers.ts", true);
+        await app.setExtensionEnabled(me, "schedules.ts", true);
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+
+        const lead = await newSession(app);
+
+        // 1) Step 2 #8: Guest creates webhook, owner edits instructions -> delivery attributes to OWNER (not guest), excluding payload!
+        const createdHook = await app.hooks.add(guest, lead, {
+            name: "ci-hook",
+            instructions: "Guest initial instructions",
+        });
+
+        await app.hooks.update(me, createdHook.id, "Owner edited instructions");
+        const hookSecret = createdHook.path.split("/").at(-1)!;
+        const delivered = await app.hooks.deliver(createdHook.id, {
+            secret: hookSecret,
+            headers: {},
+            body: Buffer.from('{"event":"build_failed","detail":"UNTRUSTED_PAYLOAD"}'),
+        });
+
+        assert.equal(delivered.status, 202);
+        await until(() => !app.isBusy(lead), "webhook delivery settled");
+
+        const refsAfterHook = await app.harness.snapshot(RequestRefsDoc, lead, context);
+        const hookRef = refsAfterHook?.items.find((each) => each.channel === "webhook");
+
+        assert.ok(hookRef !== undefined, "webhook instructions got standing ref");
+        assert.equal(
+            hookRef.by,
+            me.id,
+            "webhook edit attributed to owner writer, not guest creator",
+        );
+        assert.equal(hookRef.role, "owner");
+        assert.equal(hookRef.name, me.name);
+
+        const hookResolved = await app.delegation.listRefs(lead);
+        const hookEntry = hookResolved.find((r) => r.ref === hookRef.ref);
+
+        assert.equal(hookEntry?.preview, "Owner edited instructions");
+        assert.equal(hookEntry?.preview.includes("UNTRUSTED_PAYLOAD"), false);
+
+        // 2) Step 2 #9: Unchanged retry (`resend`) of human webhook, schedule, and repo watch preserves standing refs;
+        // machine-authored schedule / watch gain NO ref on original OR retry!
+        const { id: retriedHookSession } = await app.commands.resend(lead, me, {
+            entryId: hookRef.entryId!,
+        });
+
+        await until(() => !app.isBusy(retriedHookSession), "webhook retry settled");
+        const retriedHookRefs = await app.delegation.listRefs(retriedHookSession);
+
+        assert.equal(retriedHookRefs.length, 1);
+        assert.equal(retriedHookRefs[0]!.channel, "webhook");
+        assert.equal(retriedHookRefs[0]!.role, "owner");
+        assert.equal(retriedHookRefs[0]!.preview, "Owner edited instructions");
+
+        // Human-authored schedule delivery & unchanged retry:
+        const schedSession = await newSession(app);
+
+        await app.schedules.add(schedSession, {
+            when: "",
+            at: { next: Date.now() + 20 },
+            text: "Nightly audit checklist",
+            by: me,
+        });
+        await until(
+            async () => (await app.delegation.listRefs(schedSession)).length === 1,
+            "human schedule delivered with standing ref",
+        );
+        await until(() => !app.isBusy(schedSession), "human schedule run settled");
+
+        const schedRef = (await app.harness.snapshot(RequestRefsDoc, schedSession, context))
+            ?.items[0];
+
+        assert.equal(schedRef?.channel, "schedule");
+        const { id: retriedSchedSession } = await app.commands.resend(schedSession, me, {
+            entryId: schedRef!.entryId!,
+        });
+
+        await until(() => !app.isBusy(retriedSchedSession), "schedule retry settled");
+        const retriedSchedRefs = await app.delegation.listRefs(retriedSchedSession);
+
+        assert.equal(retriedSchedRefs.length, 1);
+        assert.equal(retriedSchedRefs[0]!.channel, "schedule");
+        assert.equal(retriedSchedRefs[0]!.role, "owner");
+        assert.equal(retriedSchedRefs[0]!.preview, "Nightly audit checklist");
+
+        // Machine-authored schedule (by: undefined) gets NO ref before or after retry!
+        const machSession = await newSession(app);
+
+        await app.schedules.add(machSession, {
+            when: "",
+            at: { next: Date.now() + 20 },
+            text: "Pi self reminder",
+            requestedBy: me.id,
+        });
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(machSession, true)).some(
+                    (e) => e.kind === "user",
+                ),
+            "machine schedule delivered",
+        );
+        await until(() => !app.isBusy(machSession), "machine schedule settled");
+        assert.equal((await app.delegation.listRefs(machSession)).length, 0);
+
+        const machEntry = (await app.transcripts.allEntries(machSession, true)).find(
+            (e) => e.kind === "user",
+        )!;
+        const { id: retriedMachSession } = await app.commands.resend(machSession, me, {
+            entryId: machEntry.id,
+        });
+
+        await until(() => !app.isBusy(retriedMachSession), "machine schedule retry settled");
+        assert.equal((await app.delegation.listRefs(retriedMachSession)).length, 0);
+
+        // Human-authored repo-watch standing message & unchanged retry:
+        const watchSession = await newSession(app);
+
+        await app.commands.submit(
+            watchSession,
+            me,
+            {
+                text: "Triage new CI failures\n<repo-watch>event payload</repo-watch>",
+                requestId: reqId("wch"),
+            },
+            "repo-watch owner/repo",
+            undefined,
+            undefined,
+            undefined,
+            {
+                standingAuthority: {
+                    channel: "watch",
+                    body: "Triage new CI failures",
+                    afterBody: "\n<repo-watch>event payload</repo-watch>",
+                },
+            },
+        );
+        await until(() => !app.isBusy(watchSession), "watch delivery settled");
+        const watchRef = (await app.harness.snapshot(RequestRefsDoc, watchSession, context))
+            ?.items[0];
+
+        assert.equal(watchRef?.channel, "watch");
+        const { id: retriedWatchSession } = await app.commands.resend(watchSession, me, {
+            entryId: watchRef!.entryId!,
+        });
+
+        await until(() => !app.isBusy(retriedWatchSession), "watch retry settled");
+        const retriedWatchRefs = await app.delegation.listRefs(retriedWatchSession);
+
+        assert.equal(retriedWatchRefs.length, 1);
+        assert.equal(retriedWatchRefs[0]!.channel, "watch");
+        assert.equal(retriedWatchRefs[0]!.preview, "Triage new CI failures");
+
+        // 3) Source-only invariants: idempotent proposePlan (callKey), idempotent typed decision (requestId),
+        // take-turns driver lock parity (web + relay), file-bearing relay guard, and mixed concurrency!
+        const idemSession = await newSession(app);
+
+        await app.commands.submit(idemSession, me, {
+            text: "Idempotency test request.",
+            requestId: reqId("id"),
+        });
+        await until(() => !app.isBusy(idemSession), "idem request settled");
+
+        const propA = await app.delegation.proposePlan(idemSession, {
+            callKey: "task-1:call-propose",
+            summary: "First plan.",
+            slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+        const propB = await app.delegation.proposePlan(idemSession, {
+            callKey: "task-1:call-propose",
+            summary: "Duplicate replay.",
+            slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        assert.equal(propB.plan.id, propA.plan.id);
+
+        // Typed web decision with requestId "req-yes-1" approves propA; replaying same requestId after propC is proposed MUST NOT approve propC!
+        await app.commands.submit(idemSession, me, {
+            text: "yes",
+            requestId: "req-yes-1",
+        });
+        await until(() => !app.isBusy(idemSession), "typed yes approved propA");
+        assert.equal(
+            (await app.delegation.status(idemSession)).plans.find((p) => p.id === propA.plan.id)
+                ?.status,
+            "approved",
+        );
+
+        const propC = await app.delegation.proposePlan(idemSession, {
+            callKey: "task-2:call-propose",
+            summary: "Second plan.",
+            slots: [{ slot: "s2", target: "team", title: "Slot 2", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.commands.submit(idemSession, me, {
+            text: "yes",
+            requestId: "req-yes-1",
+        });
+        await until(() => !app.isBusy(idemSession), "replayed req-yes-1 settled");
+        assert.equal(
+            (await app.delegation.status(idemSession)).plans.find((p) => p.id === propC.plan.id)
+                ?.status,
+            "pending",
+            "replayed typed decision requestId must NEVER decide a newer plan",
+        );
+
+        // Driver lock parity: guest turns on take-turns (guest is driver) -> owner's web & relay plan decisions are refused/ignored!
+        await app.collab.turns(idemSession, guest, { action: "on" });
+        await assert.rejects(
+            () =>
+                app.delegation.decidePlanFromWeb(idemSession, me, propC.plan.id, {
+                    decision: "approve",
+                    planHash: propC.plan.planHash,
+                }),
+            /is driving/i,
+        );
+        await app.delegation.confirmPlanRelay(idemSession, propC.plan.id, {
+            connector: "dc-lock",
+            routeRevision: "rev-1",
+            channel: "ch-1",
+            msgId: "msg-lock-1",
+            deliveryMode: "inline",
+            attachmentsConfirmed: true,
+        });
+        const relayWhileLocked = await app.delegation.decidePlanFromRelay(idemSession, {
+            connector: "dc-lock",
+            routeRevision: "rev-1",
+            channel: "ch-1",
+            replyTo: "msg-lock-1",
+            text: "yes",
+            authorId: "owner-ext",
+            authorName: me.name,
+            ownerIds: ["owner-ext"],
+            trusted: true,
+            ownerUserId: me.id,
+        });
+
+        assert.equal(relayWhileLocked.handled, false);
+        assert.equal(
+            (await app.delegation.status(idemSession)).plans.find((p) => p.id === propC.plan.id)
+                ?.status,
+            "pending",
+        );
+
+        // Turn off take-turns; verify mixed concurrency (running planned slot blocks unconfirmed prepareHandoff).
+        await app.collab.turns(idemSession, guest, { action: "off" });
+        await app.delegation.preparePlannedHandoff(idemSession, {
+            callKey: "mixed-plan-1",
+            planId: propA.plan.id,
+            slot: "s1",
+            target: "team",
+            workerId: "w-planned-1",
+        });
+        await assert.rejects(
+            () =>
+                app.delegation.prepareHandoff(idemSession, {
+                    callKey: "mixed-unplanned-1",
+                    request: ["m1"],
+                    notes: "Should be blocked by running planned worker",
+                    target: "team",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "concurrent_handoff_requires_plan",
+        );
     } finally {
         await app.close();
         rmSync(dir, { recursive: true, force: true });

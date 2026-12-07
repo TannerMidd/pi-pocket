@@ -162,7 +162,9 @@ export default function createDelegation(host: PocketHost, web: ExtensionWeb) {
                 throw new Error("A delegation plan requires an active requester in this session.");
             }
 
+            const callKey = `${String(api.taskId)}:${api.callId}`;
             const proposed = await host.delegation.proposePlan(id, {
+                callKey,
                 summary,
                 slots: slots.map((slot) => ({
                     slot: slot.slot,

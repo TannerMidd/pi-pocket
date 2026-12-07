@@ -457,6 +457,7 @@ export class Hooks {
             instructions,
             target: Number(target),
             by: user.id,
+            instructionsBy: user.id,
             ...(request.signed === true ? { signed: true } : {}),
             ...(request.anyone === true ? { anyone: true } : {}),
             createdAt: app.now(),
@@ -500,6 +501,7 @@ export class Hooks {
             }
 
             item.instructions = text;
+            item.instructionsBy = user.id;
 
             return { ...item };
         }, context);
@@ -709,7 +711,9 @@ export class Hooks {
                 },
                 undefined,
                 undefined,
-                hook.instructions !== "" ? "webhook" : undefined,
+                hook.instructions !== ""
+                    ? { channel: "webhook", authorId: hook.instructionsBy ?? hook.by }
+                    : undefined,
             )
             .catch((error: unknown) => {
                 // A webhook's own words for its limit, as before the inbox: a sender may match them.

@@ -8,6 +8,7 @@ import {
     buildHelperEnvelope,
     decidePlan,
     DelegationError,
+    finalizeHelperForDestination,
     initialDelegationState,
     initialRequestRefsState,
     markAssistantTurnEnded,
@@ -17,6 +18,7 @@ import {
     MAX_HELPER_CONTEXT_CHARS,
     MAX_INHERITED_CHARS,
     MAX_INHERITED_MESSAGES,
+    MAX_PLANS,
     MAX_REQUEST_REFS,
     MAX_RETIRED_CALLS,
     mergeInherited,
@@ -26,9 +28,12 @@ import {
     preparePlannedHandoff,
     proposePlan,
     rebindRequestRef,
+    releaseFailedHandoff,
     removeRequestRefByRef,
     removeUnsettledRefBySubmission,
+    renderPlanFull,
     resolveExplicitRefs,
+    rollbackFollowUpWake,
     sanitizeAgentText,
     stampWebMessageRef,
     type DelegationRole,
@@ -1624,4 +1629,341 @@ test("Astra 1C #5: helper size-limit omissions and single-message inherited char
     assert.ok(
         cardSrc.includes("delegation.requests.length > 0 || disclosures.length > 0 || !isHelper"),
     );
+});
+
+test("Astra Step 1C residual #2: helper redaction rebuild preserves trailing cap omission even when retained message already had cut=true", () => {
+    const w = makeWorld();
+    const exactCap = "a".repeat(MAX_HELPER_CONTEXT_CHARS);
+
+    w.say("Tanner", "owner", exactCap, { cut: true });
+    w.say("Tanner", "owner", "noteB");
+
+    const raw = prepareHelper(w.refs, w.delegation, {
+        task: "Inspect SYNTH-HELPER-SECRET-4411",
+        readEntryText: w.readEntryText,
+    });
+
+    assert.equal(raw.retainedTruncatedByCap, undefined);
+    assert.deepEqual(raw.omittedContext, { messages: 1, chars: 5 });
+    assert.ok(raw.envelope.includes("5 characters of context left out across 1 later message."));
+
+    const finalized = finalizeHelperForDestination(raw, (value) =>
+        value.replaceAll("SYNTH-HELPER-SECRET-4411", "[secret HELPER]"),
+    );
+
+    assert.equal(finalized.task, "Inspect [secret HELPER]");
+    assert.deepEqual(finalized.omittedContext, { messages: 1, chars: 5 });
+    assert.ok(
+        finalized.envelope.includes("5 characters of context left out across 1 later message."),
+        "trailing omission notice must survive redaction-triggered rebuild when retained message already had unrelated cut=true",
+    );
+    assert.ok(finalized.envelope.includes('cut="true"'));
+    assert.ok(!finalized.envelope.includes("SYNTH-HELPER-SECRET-4411"));
+});
+
+test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed concurrency, pinned refs, retry handoff binding, capacity, and provisional release", () => {
+    // 1) Truthful relay Markdown heading & per-message fidelity notices.
+    const w = makeWorld();
+
+    w.say("Tanner", "owner", "Trimmed request", { trimmed: true, attachmentCount: 2 });
+
+    const { plan: pTrim, messages: mTrim } = proposePlan(w.refs, w.delegation, {
+        callKey: "propose:1",
+        summary: "Trimmed plan",
+        slots: [
+            {
+                slot: "s1",
+                target: "team",
+                title: "Worker 1",
+                request: ["m1"],
+                folder: "/tmp/sub",
+                model: "faux/faux-2",
+                worktree: false,
+            },
+        ],
+        requestedBy: "u-owner",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+    const mdTrim = renderPlanFull(pTrim, mTrim);
+
+    assert.ok(!mdTrim.includes("## Original request (verbatim)"));
+    assert.ok(mdTrim.includes("## Original request\n"));
+    assert.ok(mdTrim.includes("[trimmed, 2 attachments omitted]"));
+
+    // Idempotent proposePlan by callKey returns exact same plan without superseding.
+    const replayProposal = proposePlan(w.refs, w.delegation, {
+        callKey: "propose:1",
+        summary: "Different summary ignored on replay",
+        slots: [{ slot: "s1", target: "team", title: "Worker 1", request: ["m1"] }],
+        requestedBy: "u-owner",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(replayProposal.plan.id, pTrim.id);
+    assert.equal(replayProposal.plan.status, "pending");
+
+    // Unsupported option: antigravity + worktree: true refused before approval.
+    assert.throws(
+        () =>
+            proposePlan(w.refs, w.delegation, {
+                summary: "Invalid agy worktree",
+                slots: [
+                    {
+                        slot: "bad",
+                        target: "antigravity",
+                        title: "Bad",
+                        request: ["m1"],
+                        worktree: true,
+                    },
+                ],
+                requestedBy: "u-owner",
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "unsupported_slot_option" &&
+            err.status === 400,
+    );
+
+    // 2) Approved slot survives >200 newer refs rotating RequestRefsState.items, enforces live roles,
+    // enforces requestedConfig, and blocks mixed unconfirmed handoffs while running.
+    decidePlan(w.delegation, {
+        planId: pTrim.id,
+        decision: "approve",
+        actorId: "u-owner",
+        actorRole: "owner",
+        via: "web",
+        expectedPlanHash: pTrim.planHash,
+        now: w.now(),
+    });
+
+    for (let i = 0; i < 205; i++) {
+        w.say("Tanner", "owner", `Newer msg ${String(i)}`);
+        markAssistantTurnEnded(w.refs);
+    }
+
+    assert.equal(
+        w.refs.items.some((each) => each.ref === "m1"),
+        false,
+        "m1 rotated out of bounded RequestRefsState.items",
+    );
+
+    // Differing requestedConfig fails cleanly without consuming slot or leaking handoff.
+    assert.throws(
+        () =>
+            preparePlannedHandoff(w.refs, w.delegation, {
+                callKey: "dispatch:bad-cfg",
+                planId: pTrim.id,
+                slot: "s1",
+                target: "team",
+                requestedConfig: { folder: "/tmp/other" },
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "slot_config_mismatch" &&
+            err.status === 409,
+    );
+    assert.equal(w.delegation.plans![pTrim.id]!.slots[0]!.status, "pending");
+    assert.equal(Object.keys(w.delegation.handoffs ?? {}).length, 0);
+
+    // Matching launch recovers m1 via pinnedOwnRefs and exposes approvedSlot.
+    const started = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "dispatch:ok",
+        planId: pTrim.id,
+        slot: "s1",
+        target: "team",
+        workerId: "w-100",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(started.messages[0]!.ref, "m1");
+    assert.equal(started.messages[0]!.text, "Trimmed request");
+    assert.deepEqual(started.approvedSlot, {
+        target: "team",
+        folder: "/tmp/sub",
+        model: "faux/faux-2",
+        worktree: false,
+    });
+
+    // Mixed concurrency: while planned worker w-100 is running, an unconfirmed handoff is refused!
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "unconfirmed:mixed",
+                request: ["m206"],
+                notes: "Try concurrent unconfirmed start",
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "concurrent_handoff_requires_plan" &&
+            err.status === 409,
+    );
+
+    // releaseFailedHandoff with onlyProvisional refuses to drop bound worker w-100.
+    assert.equal(
+        releaseFailedHandoff(w.delegation, "dispatch:ok", { onlyProvisional: true }),
+        false,
+    );
+    assert.equal(w.delegation.handoffs?.["w-100"]?.status, "running");
+
+    // 3) Retry handoff binding + follow-up wake rollback + capacity refusal at MAX_PLANS.
+    const w2 = makeWorld();
+
+    w2.say("Tanner", "owner", "Two stage work");
+    markAssistantTurnEnded(w2.refs);
+
+    const { plan: p2 } = proposePlan(w2.refs, w2.delegation, {
+        summary: "Stage plan",
+        slots: [
+            { slot: "a", target: "team", title: "Stage A", request: ["m1"] },
+            { slot: "b", target: "team", title: "Stage B", request: ["m1"], dependsOn: ["a"] },
+        ],
+        requestedBy: "u-owner",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    decidePlan(w2.delegation, {
+        planId: p2.id,
+        decision: "approve",
+        actorId: "u-owner",
+        actorRole: "owner",
+        via: "web",
+        now: w2.now(),
+    });
+
+    const runA = preparePlannedHandoff(w2.refs, w2.delegation, {
+        callKey: "a:1",
+        planId: p2.id,
+        slot: "a",
+        target: "team",
+        workerId: "w-a",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    markHandoffSettled(w2.delegation, runA.workerId!, "finished", w2.now());
+
+    // Follow-up wake flips slot a back to running and blocks stage b; rollback restores finished.
+    const wake = prepareFollowUp(w2.refs, w2.delegation, {
+        workerId: "w-a",
+        notes: "Check one more file",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    assert.equal(w2.delegation.plans![p2.id]!.slots[0]!.status, "running");
+    assert.equal(wake.previousSlotStatus, "finished");
+    assert.throws(
+        () =>
+            preparePlannedHandoff(w2.refs, w2.delegation, {
+                callKey: "b:blocked",
+                planId: p2.id,
+                slot: "b",
+                target: "team",
+                readEntryText: w2.readEntryText,
+                now: w2.now(),
+            }),
+        (err: unknown) => err instanceof DelegationError && err.code === "dependency_not_finished",
+    );
+
+    rollbackFollowUpWake(
+        w2.delegation,
+        "w-a",
+        wake.previousHandoff,
+        wake.previousSlotStatus,
+        wake.previousPlanStatus,
+    );
+    assert.equal(w2.delegation.plans![p2.id]!.slots[0]!.status, "finished");
+
+    // Stage b initial dispatch with stageHandoff, fails, refuses altered retry, succeeds on exact retry.
+    const runB1 = preparePlannedHandoff(w2.refs, w2.delegation, {
+        callKey: "b:1",
+        planId: p2.id,
+        slot: "b",
+        target: "team",
+        handoff: "Exact stage A findings",
+        workerId: "w-b1",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    markHandoffSettled(w2.delegation, runB1.workerId!, "failed", w2.now());
+
+    assert.throws(
+        () =>
+            preparePlannedHandoff(w2.refs, w2.delegation, {
+                callKey: "b:2-bad",
+                planId: p2.id,
+                slot: "b",
+                target: "team",
+                handoff: "Tampered stage A findings",
+                readEntryText: w2.readEntryText,
+                now: w2.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "retry_handoff_mismatch" &&
+            err.status === 409,
+    );
+    assert.equal(w2.delegation.plans![p2.id]!.slots[1]!.retries, undefined);
+
+    const runB2 = preparePlannedHandoff(w2.refs, w2.delegation, {
+        callKey: "b:2-ok",
+        planId: p2.id,
+        slot: "b",
+        target: "team",
+        workerId: "w-b2",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    assert.equal(runB2.stageHandoff, "Exact stage A findings");
+    assert.ok(runB2.envelope.includes("Exact stage A findings"));
+
+    // Capacity refusal at MAX_PLANS: fill remaining active approved plans, then verify 33rd is refused
+    // and p2 (with running w-b2) is never deleted.
+    for (let i = 1; i < MAX_PLANS; i++) {
+        const { plan: extra } = proposePlan(w2.refs, w2.delegation, {
+            summary: `Extra plan ${String(i)}`,
+            slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
+            requestedBy: "u-owner",
+            readEntryText: w2.readEntryText,
+            now: w2.now(),
+        });
+
+        decidePlan(w2.delegation, {
+            planId: extra.id,
+            decision: "approve",
+            actorId: "u-owner",
+            actorRole: "owner",
+            via: "web",
+            now: w2.now(),
+        });
+    }
+
+    assert.equal(Object.keys(w2.delegation.plans!).length, MAX_PLANS);
+    assert.throws(
+        () =>
+            proposePlan(w2.refs, w2.delegation, {
+                summary: "Overflow plan 33",
+                slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
+                requestedBy: "u-owner",
+                readEntryText: w2.readEntryText,
+                now: w2.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "plan_capacity_exceeded" &&
+            err.status === 409,
+    );
+    assert.ok(w2.delegation.plans![p2.id] !== undefined, "running plan p2 must never be evicted");
 });

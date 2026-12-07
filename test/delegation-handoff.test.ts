@@ -37,6 +37,7 @@ import {
     loadTools,
     modelTexts,
     newSession,
+    offerSubagents,
     openApp,
     owner,
     root,
@@ -1489,6 +1490,198 @@ test("Astra 1C #2 & #6: destination hidden-value redaction protects cards/inheri
         } finally {
             unhideNote();
             unhideDest();
+        }
+    } finally {
+        await app.close();
+    }
+});
+
+test("Astra Step 1C residual #1: helper spawn and send apply destination hidden-value policy using real helper child conversationId", async () => {
+    const dir = join(root, "astra-1c-helper-child-redaction");
+    const spawnSentinel = "SYNTH-HELPER-CHILD-SPAWN-8812";
+    const sendSentinel = "SYNTH-HELPER-CHILD-SEND-9923";
+    let parentTurn = 0;
+    const childPrompts: string[] = [];
+    const app = await openApp(
+        scriptedModel((ctx) => {
+            const last = ctx.messages.findLast((m) => m.role !== "system")!;
+            const rawText =
+                typeof last.content === "string"
+                    ? last.content
+                    : (last.content as { type: string; text?: string }[])
+                          .flatMap((p) => (p.type === "text" ? [p.text ?? ""] : []))
+                          .join("");
+
+            if (last.role === "user" && rawText.includes("<helper-task>")) {
+                childPrompts.push(rawText);
+
+                return fauxAssistantMessage([fauxText("helper done")]);
+            }
+
+            if (last.role === "user" && rawText.includes("Spawn helper now")) {
+                parentTurn += 1;
+
+                if (parentTurn === 1) {
+                    return fauxAssistantMessage(
+                        [
+                            fauxToolCall("subagent", {
+                                action: "spawn",
+                                name: "scout",
+                                message: `Check ${spawnSentinel}`,
+                            }),
+                        ],
+                        { stopReason: "toolUse" },
+                    );
+                }
+            }
+
+            if (last.role === "user" && rawText.includes("Send helper follow-up")) {
+                parentTurn += 1;
+
+                if (parentTurn === 2) {
+                    return fauxAssistantMessage(
+                        [
+                            fauxToolCall("subagent", {
+                                action: "send",
+                                name: "scout",
+                                message: `Follow up on ${sendSentinel}`,
+                            }),
+                        ],
+                        { stopReason: "toolUse" },
+                    );
+                }
+            }
+
+            return fauxAssistantMessage([fauxText("parent done")]);
+        }),
+        dir,
+    );
+
+    try {
+        offerSubagents(app);
+        const leadId = await newSession(app);
+        const me = owner(app);
+
+        await loadTools(app, leadId, "subagent");
+
+        // Scope spawnSentinel strictly to non-parent (child helper) conversations, NEVER the parent `leadId`.
+        const origReplace = app.hidden.replace.bind(app.hidden);
+        const seenSpawnTargetIds: number[] = [];
+
+        app.hidden.replace = (value: string, targetId: number | ConversationId) => {
+            const base = origReplace(value, targetId);
+
+            if (Number(targetId) !== Number(leadId)) {
+                if (base.includes(spawnSentinel)) {
+                    seenSpawnTargetIds.push(Number(targetId));
+                }
+
+                return base.replaceAll(spawnSentinel, "[secret CHILD_SPAWN]");
+            }
+
+            return base;
+        };
+
+        let unhideSend: (() => void) | undefined;
+
+        try {
+            // Parent itself does NOT hide spawnSentinel.
+            assert.equal(app.hidden.replace(spawnSentinel, leadId), spawnSentinel);
+
+            await app.commands.submit(leadId, me, {
+                text: `Spawn helper now with ${spawnSentinel}`,
+                requestId: "r-helper-spawn-1",
+            });
+            await until(() => childPrompts.length >= 1, "helper spawn prompt delivered");
+
+            // Confirm the real helper conversationId was passed to destination finalization (NOT leadId).
+            const leadEntriesAfterSpawn = await app.transcripts.allEntries(leadId, true);
+            const spawnResult = leadEntriesAfterSpawn.find(
+                (e) => e.kind === "toolResult" && e.name === "subagent",
+            );
+
+            assert.ok(spawnResult !== undefined && spawnResult.kind === "toolResult");
+            const actualChildNum = (spawnResult.details as { conversationId?: number })
+                ?.conversationId;
+
+            assert.ok(actualChildNum !== undefined && actualChildNum !== Number(leadId));
+            assert.ok(
+                seenSpawnTargetIds.includes(actualChildNum),
+                "spawn finalized using actual helper child conversationId",
+            );
+            const childId = actualChildNum as unknown as ConversationId;
+
+            assert.equal(childPrompts[0]!.includes(spawnSentinel), false);
+            assert.ok(childPrompts[0]!.includes("[secret CHILD_SPAWN]"));
+            assert.ok(childPrompts[0]!.includes('redacted="true"'));
+
+            // Both origin toolResult card and child user card must be redacted.
+            const spawnOriginCard = (
+                spawnResult.details as {
+                    delegation?: { requests?: { text: string }[]; task?: string };
+                }
+            )?.delegation;
+
+            assert.equal(JSON.stringify(spawnOriginCard).includes(spawnSentinel), false);
+            assert.ok(JSON.stringify(spawnOriginCard).includes("[secret CHILD_SPAWN]"));
+
+            await until(
+                async () =>
+                    (await app.transcripts.allEntries(childId, true)).some(
+                        (e) => e.kind === "user",
+                    ),
+                "helper child spawn user entry persisted",
+            );
+            const childEntriesSpawn = await app.transcripts.allEntries(childId, true);
+            const childSpawnUser = childEntriesSpawn.find((e) => e.kind === "user");
+
+            assert.ok(childSpawnUser !== undefined && childSpawnUser.kind === "user");
+            assert.equal(JSON.stringify(childSpawnUser.delegation).includes(spawnSentinel), false);
+            assert.ok(JSON.stringify(childSpawnUser.delegation).includes("[secret CHILD_SPAWN]"));
+
+            await until(() => !app.isBusy(leadId) && !app.isBusy(childId), "spawn settled");
+
+            // Now register a SECOND child-only hidden rule for `subagent(action: "send")` on the known childId.
+            unhideSend = app.hidden.add({
+                value: sendSentinel,
+                label: "secret CHILD_SEND",
+                conversationId: actualChildNum,
+            });
+            assert.equal(app.hidden.replace(sendSentinel, leadId), sendSentinel);
+
+            await app.commands.submit(leadId, me, {
+                text: `Send helper follow-up with ${sendSentinel}`,
+                requestId: "r-helper-send-1",
+            });
+            await until(() => childPrompts.length >= 2, "helper send prompt delivered");
+
+            assert.equal(childPrompts[1]!.includes(sendSentinel), false);
+            assert.ok(childPrompts[1]!.includes("[secret CHILD_SEND]"));
+            assert.ok(childPrompts[1]!.includes('redacted="true"'));
+
+            await until(() => !app.isBusy(leadId) && !app.isBusy(childId), "send settled");
+
+            const leadEntriesAfterSend = await app.transcripts.allEntries(leadId, true);
+            const subagentResults = leadEntriesAfterSend.filter(
+                (e) => e.kind === "toolResult" && e.name === "subagent",
+            );
+            const sendResult = subagentResults.at(-1);
+
+            assert.ok(sendResult !== undefined && sendResult.kind === "toolResult");
+            assert.equal(JSON.stringify(sendResult.details).includes(sendSentinel), false);
+            assert.ok(JSON.stringify(sendResult.details).includes("[secret CHILD_SEND]"));
+
+            const childUsersAfterSend = (await app.transcripts.allEntries(childId, true)).filter(
+                (e) => e.kind === "user",
+            );
+            const childSendUser = childUsersAfterSend.at(-1);
+
+            assert.ok(childSendUser !== undefined && childSendUser.kind === "user");
+            assert.equal(JSON.stringify(childSendUser.delegation).includes(sendSentinel), false);
+            assert.ok(JSON.stringify(childSendUser.delegation).includes("[secret CHILD_SEND]"));
+        } finally {
+            unhideSend?.();
+            app.hidden.replace = origReplace;
         }
     } finally {
         await app.close();

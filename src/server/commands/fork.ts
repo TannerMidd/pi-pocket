@@ -333,6 +333,62 @@ export class Forks {
                 }
             } else if (
                 originalRef !== undefined &&
+                (originalRef.channel === "schedule" ||
+                    originalRef.channel === "webhook" ||
+                    originalRef.channel === "watch")
+            ) {
+                const origFromLen = originalStamp?.fromLen ?? 0;
+                const rawAfterFrom = rawFull.slice(origFromLen);
+                const relStart = originalRef.textStart - origFromLen;
+                const relEnd = originalRef.textEnd - origFromLen;
+                const origRefTag = `[ref: ${originalRef.ref}] `;
+                const prefixBeforeBody =
+                    relStart >= 0 && relStart <= rawAfterFrom.length
+                        ? rawAfterFrom.slice(0, relStart)
+                        : "";
+                const refIdx = prefixBeforeBody.indexOf(origRefTag);
+
+                if (
+                    relStart >= 0 &&
+                    relEnd >= relStart &&
+                    relEnd <= rawAfterFrom.length &&
+                    refIdx >= 0
+                ) {
+                    const origFromPrefix = origFromLen > 0 ? rawFull.slice(0, origFromLen) : "";
+                    const exactBody = rawAfterFrom.slice(relStart, relEnd);
+                    const beforeRef = `${origFromPrefix}${prefixBeforeBody.slice(0, refIdx)}`;
+                    const afterRefBeforeBody = prefixBeforeBody.slice(refIdx + origRefTag.length);
+                    const afterBody = rawAfterFrom.slice(relEnd);
+
+                    text = `${beforeRef}${afterRefBeforeBody}${exactBody}${afterBody}`;
+                    stampPlan = {
+                        kind: "standing",
+                        actorBy: user.id,
+                        channel: originalRef.channel,
+                        by: originalRef.by,
+                        name: originalRef.name,
+                        role: originalRef.role,
+                        serverFromPrefixLength: origFromPrefix.length,
+                        beforeRef,
+                        afterRefBeforeBody,
+                        body: exactBody,
+                        afterBody,
+                        authoredAt: originalRef.at,
+                        ...(originalRef.redacted === true ? { redacted: true } : {}),
+                        ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                    };
+                } else {
+                    const origFromPrefix =
+                        originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+
+                    text = `${origFromPrefix}${strippedOriginal}`;
+                    stampPlan = {
+                        kind: "unstamped",
+                        serverFromPrefixLength: origFromPrefix.length,
+                    };
+                }
+            } else if (
+                originalRef !== undefined &&
                 originalRef.channel === "web" &&
                 originalRef.textStart >= 0 &&
                 originalRef.textEnd >= originalRef.textStart &&

@@ -2,8 +2,9 @@
 // Shows the complete, uncut verbatim human request(s) and each worker slot's exact notes without truncation,
 // and submits approve (bound to `planHash`) or cancel (for pending or approved plans) to core.
 import { useState } from "preact/hooks";
+import { fidelityBadges } from "./agent-card.js";
 import { actions } from "./store.js";
-import { html, Icon, readable } from "./ui.js";
+import { html, Icon } from "./ui.js";
 
 function slotStatusLabel(status) {
     switch (status) {
@@ -25,6 +26,16 @@ export function DelegationPlanCard({ plan }) {
     const [error, setError] = useState("");
     const isPending = plan.status === "pending";
     const isApproved = plan.status === "approved";
+    const requestsUnavailable = plan.requestsUnavailable === true;
+    const allVerbatim =
+        !requestsUnavailable &&
+        plan.requests.length > 0 &&
+        plan.requests.every((item) => fidelityBadges(item).length === 0);
+    const requestHeading = requestsUnavailable
+        ? "Original request (unavailable)"
+        : allVerbatim
+          ? "Original request (exact words)"
+          : "Original request";
 
     const decide = async (decision) => {
         if (busy) {
@@ -60,32 +71,42 @@ export function DelegationPlanCard({ plan }) {
                 <span class=${`dplan-status dplan-status-${plan.status}`}>${plan.status}</span>
                 ${plan.ownerOnly === true && html`<span class="dplan-badge">owner-only</span>`}
             </div>
-            <div class="dplan-summary">${readable(plan.summary)}</div>
+            <div class="dplan-summary">${plan.summary}</div>
         </div>
         ${
             plan.duplicateWarning &&
             html`<div class="dplan-warning" role="note">${plan.duplicateWarning}</div>`
         }
         <div class="dplan-section dplan-requests">
-            <div class="dplan-section-label">Original request (exact words)</div>
+            <div class="dplan-section-label">${requestHeading}</div>
             ${
-                plan.requests.length === 0
+                requestsUnavailable
                     ? html`<p class="dplan-empty">
-                          NO verbatim human request attached. Confirming approves the agent brief below.
+                          Original request text could not be loaded; approval is disabled.
                       </p>`
-                    : plan.requests.map((item) => {
-                          const channel = item.connector ?? item.channel;
+                    : plan.requests.length === 0
+                      ? html`<p class="dplan-empty">
+                            NO verbatim human request attached. Confirming approves the agent brief
+                            below.
+                        </p>`
+                      : plan.requests.map((item) => {
+                            const channel = item.connector ?? item.channel;
+                            const badges = fidelityBadges(item);
 
-                          return html`<div class="dplan-request-item" key=${item.ref}>
-                              <div class="acard-request-meta">
-                                  <span class="acard-request-from">${item.from}</span>
-                                  <span class="acard-request-role">${item.role}</span>
-                                  <span class="acard-request-channel">${channel}</span>
-                                  <span class="acard-request-ref">${item.ref}</span>
-                              </div>
-                              <blockquote class="dplan-quote">${readable(item.text)}</blockquote>
-                          </div>`;
-                      })
+                            return html`<div class="dplan-request-item" key=${item.ref}>
+                                <div class="acard-request-meta">
+                                    <span class="acard-request-from">${item.from}</span>
+                                    <span class="acard-request-role">${item.role}</span>
+                                    <span class="acard-request-channel">${channel}</span>
+                                    <span class="acard-request-ref">${item.ref}</span>
+                                    ${badges.map(
+                                        (badge) =>
+                                            html`<span class="acard-request-badge">${badge}</span>`,
+                                    )}
+                                </div>
+                                <blockquote class="dplan-quote">${item.text}</blockquote>
+                            </div>`;
+                        })
             }
         </div>
         <div class="dplan-section dplan-slots">
@@ -122,7 +143,7 @@ export function DelegationPlanCard({ plan }) {
                     ${
                         slot.notes
                             ? html`<blockquote class="dplan-quote dplan-notes">
-                                  ${readable(slot.notes)}
+                                  ${slot.notes}
                               </blockquote>`
                             : html`<div class="dplan-empty">No extra agent notes.</div>`
                     }

@@ -44,7 +44,7 @@ import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
-import { findModel } from "./models.ts";
+import { findModel, resolveModel } from "./models.ts";
 import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
@@ -1075,6 +1075,7 @@ export class Pip {
             message?: string;
             notes?: string;
             inherited?: InheritedProvenance;
+            approvedByPlan?: boolean;
         },
     ): Promise<ConversationId> {
         const app = this.#app;
@@ -1083,13 +1084,17 @@ export class Pip {
         const model =
             request.model === undefined
                 ? undefined
-                : await this.#personsModel(pipId, user, request.model);
+                : request.approvedByPlan === true
+                  ? resolveModel(app.models, request.model, app.signInNeeded)
+                  : await this.#personsModel(pipId, user, request.model);
 
-        await this.#requireNoModelChoice(
-            pipId,
-            user,
-            `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
-        );
+        if (request.approvedByPlan !== true) {
+            await this.#requireNoModelChoice(
+                pipId,
+                user,
+                `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
+            );
+        }
 
         if (request.folder !== undefined && request.repo !== undefined) {
             throw new Error("Give a folder or a repository, not both.");

@@ -98,6 +98,9 @@ export type StandingSubmitAuthority = {
     readonly channel: "schedule" | "webhook" | "watch";
     readonly body: string;
     readonly afterBody: string;
+    readonly authorBy?: string;
+    readonly authorName?: string;
+    readonly authorRole?: DelegationRole;
 };
 
 export type SubmitOptions = {
@@ -306,16 +309,23 @@ export class Commands {
             !wasExpanded &&
             request.mode !== "interrupt"
         ) {
-            const decided = await app.delegation.tryDecidePendingByTypedText(id, user, typed);
+            const decided = await app.delegation.tryDecidePendingByTypedText(
+                id,
+                user,
+                typed,
+                request.requestId,
+            );
 
             if (decided.decided) {
-                const verbPast = decided.decision === "approve" ? "approved" : "cancelled";
+                if (!decided.alreadyDecided) {
+                    const verbPast = decided.decision === "approve" ? "approved" : "cancelled";
 
-                await app.collab.activity(
-                    id,
-                    user,
-                    `${verbPast} delegation plan ${decided.plan.id}`,
-                );
+                    await app.collab.activity(
+                        id,
+                        user,
+                        `${verbPast} delegation plan ${decided.planId}`,
+                    );
+                }
 
                 return this.submit(
                     id,
@@ -441,9 +451,9 @@ export class Commands {
             stampPlan = {
                 kind: "standing",
                 channel: standingAuthority.channel,
-                by: user.id,
-                name: user.name,
-                role: user.role as DelegationRole,
+                by: standingAuthority.authorBy ?? user.id,
+                name: standingAuthority.authorName ?? user.name,
+                role: standingAuthority.authorRole ?? (user.role as DelegationRole),
                 serverFromPrefixLength: fromPrefix.length,
                 beforeRef: fromPrefix,
                 afterRefBeforeBody: viaPrefix,

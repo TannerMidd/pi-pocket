@@ -436,31 +436,65 @@ const DELEGATION_RESULT_TOOLS = new Set([
     "subagent",
 ]);
 
-function clipDelegationCard(card: DelegationCardData, full: boolean): DelegationCardData {
+function clipDelegationCard(
+    card: DelegationCardData,
+    full: boolean,
+): { card: DelegationCardData; clipped: number } {
     if (full) {
-        return card;
+        return { card, clipped: 0 };
     }
+
+    let clippedChars = 0;
+
+    const clipField = (value: string): string => {
+        const res = clip(value, OUTPUT_LIMIT);
+
+        if (res.clipped !== undefined) {
+            clippedChars += res.clipped;
+        }
+
+        return res.text;
+    };
 
     const requests = card.requests.map((item) => ({
         ...item,
-        text: clip(item.text, OUTPUT_LIMIT).text,
+        text: clipField(item.text),
     }));
+    const plan =
+        card.plan === undefined
+            ? undefined
+            : {
+                  ...card.plan,
+                  summary: clipField(card.plan.summary),
+                  title: clipField(card.plan.title),
+              };
 
     return {
-        ...card,
-        requests,
-        ...(card.notes === undefined ? {} : { notes: clip(card.notes, OUTPUT_LIMIT).text }),
-        ...(card.task === undefined ? {} : { task: clip(card.task, OUTPUT_LIMIT).text }),
+        card: {
+            ...card,
+            requests,
+            ...(card.notes === undefined ? {} : { notes: clipField(card.notes) }),
+            ...(card.task === undefined ? {} : { task: clipField(card.task) }),
+            ...(card.stageHandoff === undefined
+                ? {}
+                : { stageHandoff: clipField(card.stageHandoff) }),
+            ...(plan === undefined ? {} : { plan }),
+        },
+        clipped: clippedChars,
     };
 }
 
-function projectDetails(details: unknown, full: boolean, toolName?: string): unknown {
+function projectDetailsWithClip(
+    details: unknown,
+    full: boolean,
+    toolName?: string,
+): { details: unknown; clipped: number } {
     if (details === undefined || details === null) {
-        return undefined;
+        return { details: undefined, clipped: 0 };
     }
 
     if (typeof details !== "object") {
-        return details;
+        return { details, clipped: 0 };
     }
 
     const record = details as Record<string, unknown>;
@@ -468,7 +502,16 @@ function projectDetails(details: unknown, full: boolean, toolName?: string): unk
     if (typeof record.diff === "string") {
         const { patch: _patch, ...rest } = record;
 
-        return full ? rest : { ...rest, diff: clip(record.diff, 20000).text };
+        if (full) {
+            return { details: rest, clipped: 0 };
+        }
+
+        const clippedDiff = clip(record.diff, 20000);
+
+        return {
+            details: { ...rest, diff: clippedDiff.text },
+            clipped: clippedDiff.clipped ?? 0,
+        };
     }
 
     if ("delegation" in record) {
@@ -479,40 +522,57 @@ function projectDetails(details: unknown, full: boolean, toolName?: string): unk
                 : undefined;
 
         if (verified !== undefined) {
+            const projected = clipDelegationCard(verified, full);
+
             return {
-                ...rest,
-                delegation: clipDelegationCard(verified, full),
+                details: {
+                    ...rest,
+                    delegation: projected.card,
+                },
+                clipped: projected.clipped,
             };
         }
 
         if (Object.keys(rest).length === 0) {
-            return undefined;
+            return { details: undefined, clipped: 0 };
         }
 
         const restJson = JSON.stringify(rest);
 
-        return full || restJson.length < 4000 ? rest : undefined;
+        return {
+            details: full || restJson.length < 4000 ? rest : undefined,
+            clipped: 0,
+        };
     }
 
     const json = JSON.stringify(details);
 
     if (full || json.length < 4000) {
-        return details;
+        return { details, clipped: 0 };
     }
 
     // A long codemode script keeps its list of calls, without their errors: the transcript shows it, and the Changes
     // sheet finds the script's writes in it.
     if (Array.isArray(record.calls)) {
         return {
-            calls: (record.calls as Record<string, unknown>[]).map(({ name, status, path }) => ({
-                name,
-                status,
-                ...(typeof path === "string" ? { path } : {}),
-            })),
+            details: {
+                calls: (record.calls as Record<string, unknown>[]).map(
+                    ({ name, status, path }) => ({
+                        name,
+                        status,
+                        ...(typeof path === "string" ? { path } : {}),
+                    }),
+                ),
+            },
+            clipped: 0,
         };
     }
 
-    return undefined;
+    return { details: undefined, clipped: 0 };
+}
+
+function projectDetails(details: unknown, full: boolean, toolName?: string): unknown {
+    return projectDetailsWithClip(details, full, toolName).details;
 }
 
 /** When a message was made, as `{ at }`, or nothing when it does not say. */
@@ -657,11 +717,17 @@ export function projectEntry(
         }
 
         case "pi.tool-result": {
-            const { text, clipped } = full
+            const { text, clipped: textClipped } = full
                 ? { text: textOfContent(message?.content), clipped: undefined }
                 : clip(textOfContent(message?.content), OUTPUT_LIMIT);
             const toolName = String(message?.toolName ?? "?");
-            const details = projectDetails(message?.details, full, toolName);
+            const { details, clipped: detailsClipped } = projectDetailsWithClip(
+                message?.details,
+                full,
+                toolName,
+            );
+            const totalClipped = (textClipped ?? 0) + detailsClipped;
+            const clipped = totalClipped > 0 ? totalClipped : undefined;
             const images = countImages(message?.content);
 
             return {

@@ -915,6 +915,8 @@ export interface PocketHost {
         Delegation,
         | "prepareHandoff"
         | "preparePlannedHandoff"
+        | "assertPlannedHandoffStillActive"
+        | "expirePlans"
         | "prepareFollowUp"
         | "prepareHelper"
         | "finalizeHandoffForDestination"

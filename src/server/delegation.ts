@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import type {
+    ApprovedSlotConfig,
     DelegationCallRecord,
     DelegationPlan,
     DelegationRole,
@@ -24,12 +25,14 @@ import type {
     RequestRef,
     RequestRefsState,
     ResolvedMessage,
+    SlotStatus,
 } from "./docs.ts";
 import type { DelegationCardData, DelegationCardRequest } from "./entry-format.ts";
 import { HttpError } from "./errors.ts";
 import { attribute, defang, INVISIBLE_CLASS } from "./fence.ts";
 
 export type {
+    ApprovedSlotConfig,
     DelegationCallRecord,
     DelegationPlan,
     DelegationRole,
@@ -47,6 +50,7 @@ export type {
     RequestRef,
     RequestRefsState,
     ResolvedMessage,
+    SlotStatus,
 };
 
 export const MAX_REQUEST_REFS = 200;
@@ -191,6 +195,7 @@ export type HandoffResult = {
     droppedActiveCount?: number;
     workerId?: string;
     approvedPlan?: ApprovedPlanEnvelopeInfo;
+    approvedSlot?: ApprovedSlotConfig;
     stageHandoff?: string;
     replayed: boolean;
 };
@@ -218,6 +223,10 @@ export type FollowUpResult = {
     droppedActiveCount?: number;
     /** Prior handoff record snapshot before a wake transition, for rollback if delivery fails. */
     previousHandoff?: HandoffRecord;
+    /** Prior plan slot status before a wake transition, for rollback if delivery fails. */
+    previousSlotStatus?: "pending" | HandoffStatus;
+    /** Prior plan status before a wake transition (e.g. reopened from completed), for rollback if delivery fails. */
+    previousPlanStatus?: PlanStatus;
     wokeWorker?: boolean;
 };
 
@@ -236,6 +245,8 @@ export type HelperResult = {
     omittedGuestCount: number;
     omittedInherited?: OmittedInherited;
     omittedContext?: OmittedInherited;
+    /** Set ONLY when `formatHelperEnvelope` itself truncated a retained message at `MAX_HELPER_CONTEXT_CHARS`. */
+    retainedTruncatedByCap?: true;
     droppedActiveCount?: number;
 };
 
@@ -474,7 +485,7 @@ export function finalizeHelperForDestination(
     if (
         result.omittedContext !== undefined &&
         result.omittedContext.messages > 0 &&
-        !contextMessages.some((msg) => msg.cut === true)
+        result.retainedTruncatedByCap !== true
     ) {
         const count = result.omittedContext.messages;
         const word = count === 1 ? "message" : "messages";
@@ -1174,6 +1185,7 @@ function formatHelperEnvelope(params: {
     deliveredRefs: string[];
     deliveredMessages: ResolvedMessage[];
     omittedContext?: OmittedInherited;
+    retainedTruncatedByCap?: true;
 } {
     const task = params.task.trim();
 
@@ -1187,6 +1199,7 @@ function formatHelperEnvelope(params: {
     let remaining = maxChars;
     let trailingOmission = "";
     let omittedContext: OmittedInherited | undefined;
+    let retainedTruncatedByCap = false;
 
     for (let i = 0; i < params.contextMessages.length; i++) {
         const msg = params.contextMessages[i]!;
@@ -1209,6 +1222,7 @@ function formatHelperEnvelope(params: {
 
             capped.push({ ...msg, text: `${msg.text.slice(0, remaining)}${suffix}`, cut: true });
             omittedContext = { messages: later.length, chars: omitted };
+            retainedTruncatedByCap = true;
         } else {
             const omitted = msg.text.length + laterChars;
             const count = later.length + 1;
@@ -1242,6 +1256,7 @@ function formatHelperEnvelope(params: {
         deliveredRefs: capped.map((msg) => msg.ref),
         deliveredMessages: capped,
         ...(omittedContext === undefined ? {} : { omittedContext }),
+        ...(retainedTruncatedByCap ? { retainedTruncatedByCap: true as const } : {}),
     };
 }
 
@@ -1765,6 +1780,9 @@ function rebuildFromReceipt(
             : { droppedActiveCount: existing.droppedActiveCount }),
         ...(existing.workerId === undefined ? {} : { workerId: existing.workerId }),
         ...(approvedPlan === undefined ? {} : { approvedPlan }),
+        ...(existing.approvedSlot === undefined
+            ? {}
+            : { approvedSlot: { ...existing.approvedSlot } }),
         ...(existing.stageHandoff === undefined ? {} : { stageHandoff: existing.stageHandoff }),
         replayed: true,
     };
@@ -2110,6 +2128,8 @@ export function prepareFollowUp(
     }
 
     let previousHandoff: HandoffRecord | undefined;
+    let previousSlotStatus: SlotStatus | undefined;
+    let previousPlanStatus: PlanStatus | undefined;
     let wokeWorker = false;
 
     if (params.workerId !== undefined) {
@@ -2172,6 +2192,24 @@ export function prepareFollowUp(
 
             if (existing.planId !== undefined) {
                 existing.activeWake = true;
+
+                if (existing.slot !== undefined) {
+                    const plan = delegationState.plans?.[existing.planId];
+                    const slot = plan?.slots.find(
+                        (each) => each.slot === existing.slot && each.workerId === params.workerId,
+                    );
+
+                    if (slot !== undefined && slot.status !== "running") {
+                        previousSlotStatus = slot.status;
+                        slot.status = "running";
+                        delete slot.endedAt;
+
+                        if (plan !== undefined && plan.status === "completed") {
+                            previousPlanStatus = plan.status;
+                            plan.status = "approved";
+                        }
+                    }
+                }
             }
 
             wokeWorker = true;
@@ -2195,6 +2233,8 @@ export function prepareFollowUp(
         inheritedAdditions,
         omittedGuestCount,
         ...(previousHandoff === undefined ? {} : { previousHandoff }),
+        ...(previousSlotStatus === undefined ? {} : { previousSlotStatus }),
+        ...(previousPlanStatus === undefined ? {} : { previousPlanStatus }),
         ...(wokeWorker ? { wokeWorker: true } : {}),
     };
 }
@@ -2288,16 +2328,17 @@ export function prepareHelper(
 
     const omittedInherited = currentOmittedInherited(delegationState);
     const droppedActiveCount = refsState.droppedActiveCount ?? 0;
-    const { envelope, deliveredRefs, deliveredMessages, omittedContext } = formatHelperEnvelope({
-        task: params.task,
-        contextMessages,
-        ...(params.maxContextChars === undefined
-            ? {}
-            : { maxContextChars: params.maxContextChars }),
-        ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
-        ...(omittedInherited === undefined ? {} : { omittedInherited }),
-        ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
-    });
+    const { envelope, deliveredRefs, deliveredMessages, omittedContext, retainedTruncatedByCap } =
+        formatHelperEnvelope({
+            task: params.task,
+            contextMessages,
+            ...(params.maxContextChars === undefined
+                ? {}
+                : { maxContextChars: params.maxContextChars }),
+            ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
+            ...(omittedInherited === undefined ? {} : { omittedInherited }),
+            ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
+        });
 
     return {
         envelope,
@@ -2307,6 +2348,7 @@ export function prepareHelper(
         omittedGuestCount,
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
         ...(omittedContext === undefined ? {} : { omittedContext }),
+        ...(retainedTruncatedByCap === true ? { retainedTruncatedByCap: true as const } : {}),
         ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
     };
 }
@@ -2315,7 +2357,7 @@ export function prepareHelper(
 // Step 2: Concurrency lock, plan lifecycle, settlement, and relay confirmation
 // ---------------------------------------------------------------------------
 
-/** Returns all currently running unconfirmed handoffs (including ad-hoc wakes of settled workers). */
+/** Returns all currently running handoffs (planned or unplanned) blocking an unconfirmed handoff or wake. */
 export function activeUnconfirmedHandoffs(
     delegationState: DelegationState,
     excludeCallKey?: string,
@@ -2330,7 +2372,6 @@ export function activeUnconfirmedHandoffs(
     return Object.values(handoffs).filter(
         (record) =>
             record.status === "running" &&
-            (record.planId === undefined || record.activeWake === true) &&
             (excludeCallKey === undefined || record.callKey !== excludeCallKey) &&
             (excludeWorkerId === undefined || record.workerId !== excludeWorkerId),
     );
@@ -2373,14 +2414,67 @@ function isTerminalPlanStatus(status: PlanStatus): boolean {
     );
 }
 
-/** Strips slot notes on terminal plans so stored `DelegationDoc` size stays bounded. */
+function hasRunningWorkerForPlan(delegationState: DelegationState, plan: DelegationPlan): boolean {
+    if (plan.slots.some((slot) => slot.status === "running")) {
+        return true;
+    }
+
+    const handoffs = delegationState.handoffs;
+
+    if (handoffs === undefined) {
+        return false;
+    }
+
+    return Object.values(handoffs).some(
+        (record) => record.planId === plan.id && record.status === "running",
+    );
+}
+
+function isPlanReclaimable(delegationState: DelegationState, plan: DelegationPlan): boolean {
+    return isTerminalPlanStatus(plan.status) && !hasRunningWorkerForPlan(delegationState, plan);
+}
+
+/** Transitions any past-deadline `pending` or `approved` plans to `expired` and prunes their notes. */
+export function expireStalePlans(delegationState: DelegationState, now: number): string[] {
+    const plans = delegationState.plans;
+
+    if (plans === undefined) {
+        return [];
+    }
+
+    const expired: string[] = [];
+
+    for (const plan of Object.values(plans)) {
+        if (plan.status === "pending" && now > plan.expiresAt) {
+            plan.status = "expired";
+            plan.decidedAt = now;
+            pruneTerminalPlanNotes(plan);
+            expired.push(plan.id);
+        } else if (plan.status === "approved") {
+            const approvedAt = plan.decidedAt ?? plan.proposedAt;
+
+            if (now > approvedAt + PLAN_TTL_MS) {
+                plan.status = "expired";
+                pruneTerminalPlanNotes(plan);
+                expired.push(plan.id);
+            }
+        }
+    }
+
+    return expired;
+}
+
+/** Strips slot notes and large transient payloads on terminal plans so stored `DelegationDoc` stays bounded. */
 export function pruneTerminalPlanNotes(plan: DelegationPlan): void {
     if (!isTerminalPlanStatus(plan.status)) {
         return;
     }
 
+    delete plan.pinnedInherited;
+
     for (const slot of plan.slots) {
         delete slot.notes;
+        delete slot.firstStageHandoff;
     }
 }
 
@@ -2398,17 +2492,8 @@ function prunePlans(delegationState: DelegationState): void {
     }
 
     const removable = Object.values(plans)
-        .filter((plan) => plan.status !== "pending")
-        .sort((a, b) => {
-            const aTerm = isTerminalPlanStatus(a.status) ? 0 : 1;
-            const bTerm = isTerminalPlanStatus(b.status) ? 0 : 1;
-
-            if (aTerm !== bTerm) {
-                return aTerm - bTerm;
-            }
-
-            return a.proposedAt - b.proposedAt;
-        });
+        .filter((plan) => isPlanReclaimable(delegationState, plan))
+        .sort((a, b) => a.proposedAt - b.proposedAt);
     let excess = keys.length - MAX_PLANS;
 
     for (const plan of removable) {
@@ -2419,6 +2504,73 @@ function prunePlans(delegationState: DelegationState): void {
         delete plans[plan.id];
         excess -= 1;
     }
+}
+
+/**
+ * Resolves a plan's (or slot's) referenced messages using both live `refsState`/`delegationState`
+ * and the plan's pinned zero-copy entry pointers (`pinnedOwnRefs`/`pinnedInherited`), always
+ * reading the live immutable entry via `readEntryText` and evaluating live roles via `currentRoleOf`.
+ */
+export function resolvePlanMessages(
+    plan: DelegationPlan,
+    refsState: RequestRefsState,
+    delegationState: DelegationState,
+    readEntryText: EntryReader,
+    currentRoleOf?: RoleResolver,
+    subsetRefs?: readonly string[],
+): {
+    messages: ResolvedMessage[];
+    resolvedRefs: string[];
+    ownRefs: RequestRef[];
+    inheritedMessages: ResolvedMessage[];
+} {
+    const targetRefs = subsetRefs ?? plan.requestRefs;
+
+    if (targetRefs.length === 0) {
+        return { messages: [], resolvedRefs: [], ownRefs: [], inheritedMessages: [] };
+    }
+
+    const effectiveRefs: RequestRefsState =
+        plan.pinnedOwnRefs !== undefined && plan.pinnedOwnRefs.length > 0
+            ? (() => {
+                  const existing = new Set(refsState.items.map((each) => each.ref));
+                  const missing = plan.pinnedOwnRefs.filter((each) => !existing.has(each.ref));
+
+                  return missing.length > 0
+                      ? { ...refsState, items: [...refsState.items, ...missing] }
+                      : refsState;
+              })()
+            : refsState;
+    const effectiveDelegation: DelegationState =
+        plan.pinnedInherited !== undefined && plan.pinnedInherited.length > 0
+            ? (() => {
+                  const current = delegationState.inherited?.messages ?? [];
+                  const existing = new Set(current.map((each) => each.ref));
+                  const missing = plan.pinnedInherited.filter((each) => !existing.has(each.ref));
+
+                  return missing.length > 0
+                      ? {
+                            ...delegationState,
+                            inherited: {
+                                messages: [...current, ...missing],
+                                at: delegationState.inherited?.at ?? plan.proposedAt,
+                                ...(delegationState.inherited?.omitted === undefined
+                                    ? {}
+                                    : { omitted: delegationState.inherited.omitted }),
+                            },
+                        }
+                      : delegationState;
+              })()
+            : delegationState;
+
+    return resolveRefsInternal(
+        effectiveRefs,
+        effectiveDelegation,
+        targetRefs,
+        readEntryText,
+        plan.sourceOrigin,
+        currentRoleOf,
+    );
 }
 
 /** Computes the canonical SHA-256 hash binding a plan confirmation to exact resolved bytes and slot briefs. */
@@ -2505,6 +2657,7 @@ function checkAcyclic(slots: readonly PlanSlot[]): void {
 }
 
 export type ProposePlanParams = {
+    callKey?: string;
     summary: string;
     slots: readonly PlanSlotInput[];
     requestedBy: string;
@@ -2517,13 +2670,32 @@ export type ProposePlanParams = {
 
 /**
  * Validates and creates a new `pending` delegation plan, superseding any earlier `pending` plan.
- * Stores only zero-copy `requestRefs` and canonical `planHash`, never duplicating message bodies.
+ * Stores zero-copy entry pointers (`pinnedOwnRefs`) and canonical `planHash`, is idempotent by `callKey`,
+ * and refuses at `MAX_PLANS` rather than evicting any active or running plan.
  */
 export function proposePlan(
     refsState: RequestRefsState,
     delegationState: DelegationState,
     params: ProposePlanParams,
 ): { plan: DelegationPlan; messages: ResolvedMessage[] } {
+    if (params.callKey !== undefined && delegationState.plans !== undefined) {
+        const existing = Object.values(delegationState.plans).find(
+            (each) => each.callKey === params.callKey,
+        );
+
+        if (existing !== undefined) {
+            const resolvedExisting = resolvePlanMessages(
+                existing,
+                refsState,
+                delegationState,
+                params.readEntryText,
+                params.currentRoleOf,
+            );
+
+            return { plan: existing, messages: resolvedExisting.messages };
+        }
+    }
+
     const summary = params.summary.trim();
 
     if (summary === "" || summary.length > MAX_PLAN_SUMMARY) {
@@ -2597,6 +2769,40 @@ export function proposePlan(
             throw new DelegationError(
                 "invalid_target",
                 `Slot "${slug}" has invalid target "${String(raw.target)}". Use "team", "antigravity", or "session".`,
+                400,
+            );
+        }
+
+        if (raw.target === "antigravity" && raw.worktree === true) {
+            throw new DelegationError(
+                "unsupported_slot_option",
+                `Slot "${slug}" targets "antigravity", which does not support worktree: true.`,
+                400,
+            );
+        }
+
+        const folder = raw.folder?.trim();
+
+        if (
+            raw.worktree === true &&
+            folder !== undefined &&
+            /^[a-z][a-z0-9+.-]*:\/\//i.test(folder)
+        ) {
+            throw new DelegationError(
+                "unsupported_slot_option",
+                `Slot "${slug}" cannot use worktree: true with a remote folder.`,
+                400,
+            );
+        }
+
+        if (
+            raw.target === "antigravity" &&
+            folder !== undefined &&
+            /^[a-z][a-z0-9+.-]*:\/\//i.test(folder)
+        ) {
+            throw new DelegationError(
+                "unsupported_slot_option",
+                `Slot "${slug}" targets "antigravity", which only runs in a local folder.`,
                 400,
             );
         }
@@ -2784,7 +2990,7 @@ export function proposePlan(
 
     const resolvedAll =
         allRefs.size > 0
-            ? resolveExplicitRefs(
+            ? resolveRefsInternal(
                   refsState,
                   delegationState,
                   [...allRefs],
@@ -2792,8 +2998,42 @@ export function proposePlan(
                   params.sourceOrigin,
                   params.currentRoleOf,
               )
-            : { messages: [], resolvedRefs: [] };
+            : { messages: [], resolvedRefs: [], ownRefs: [], inheritedMessages: [] };
 
+    // Refuse at MAX_PLANS rather than evicting any active or running plan.
+    if (delegationState.plans !== undefined) {
+        const wouldBeReclaimable = (plan: DelegationPlan): boolean => {
+            if (hasRunningWorkerForPlan(delegationState, plan)) {
+                return false;
+            }
+
+            if (isTerminalPlanStatus(plan.status) || plan.status === "pending") {
+                return true;
+            }
+
+            if (plan.status === "approved") {
+                const approvedAt = plan.decidedAt ?? plan.proposedAt;
+
+                return params.now > approvedAt + PLAN_TTL_MS;
+            }
+
+            return false;
+        };
+
+        const activeCount = Object.values(delegationState.plans).filter(
+            (plan) => !wouldBeReclaimable(plan),
+        ).length;
+
+        if (activeCount >= MAX_PLANS) {
+            throw new DelegationError(
+                "plan_capacity_exceeded",
+                `Cannot propose a new plan: ${String(MAX_PLANS)} active delegation plans are already in use. Cancel or wait for an existing plan to complete first.`,
+                409,
+            );
+        }
+    }
+
+    expireStalePlans(delegationState, params.now);
     supersedePendingPlans(delegationState, params.now);
 
     const nextNum = delegationState.nextPlan ?? 1;
@@ -2804,9 +3044,15 @@ export function proposePlan(
     const planHash = hashPlan(summary, resolvedAll.messages, builtSlots);
     const plan: DelegationPlan = {
         id: planId,
+        ...(params.callKey === undefined ? {} : { callKey: params.callKey }),
         status: "pending",
         summary,
         requestRefs: resolvedAll.resolvedRefs,
+        ...(resolvedAll.ownRefs.length > 0 ? { pinnedOwnRefs: resolvedAll.ownRefs } : {}),
+        ...(resolvedAll.inheritedMessages.length > 0
+            ? { pinnedInherited: resolvedAll.inheritedMessages }
+            : {}),
+        ...(params.sourceOrigin === undefined ? {} : { sourceOrigin: params.sourceOrigin }),
         planHash,
         slots: builtSlots,
         requestedBy: params.requestedBy,
@@ -2971,12 +3217,19 @@ export function decidePlan(
     return plan;
 }
 
+export type RequestedSlotConfig = {
+    folder?: string;
+    model?: string;
+    worktree?: boolean;
+};
+
 export type PlannedHandoffRequest = {
     callKey: string;
     planId: string;
     slot: string;
     target: HandoffTarget;
     handoff?: string;
+    requestedConfig?: RequestedSlotConfig;
     workerId?: string;
     sourceOrigin?: string;
     beforePersist?: (result: HandoffResult) => void;
@@ -2987,8 +3240,9 @@ export type PlannedHandoffRequest = {
 
 /**
  * Prepares and atomically reserves a single slot from an `approved` delegation plan.
- * Enforces post-approval 24h expiry, strict `dependsOn` finished state, target match,
- * 1 retry after `failed`/`stopped` with identical approved content, and idempotent replay.
+ * Enforces post-approval 24h expiry, strict `dependsOn` finished state (including follow-up wakes),
+ * approved execution settings (`target`, `folder`, `model`, `worktree`), 1 retry after
+ * `failed`/`stopped` with identical approved content and first-dispatch stage handoff, and idempotent replay.
  */
 export function preparePlannedHandoff(
     refsState: RequestRefsState,
@@ -3068,9 +3322,41 @@ export function preparePlannedHandoff(
         );
     }
 
-    const stageHandoff = params.handoff?.trim() ?? "";
+    const reqCfg = params.requestedConfig;
 
-    if (stageHandoff !== "") {
+    if (reqCfg !== undefined) {
+        const reqFolder = reqCfg.folder?.trim();
+
+        if (reqFolder !== undefined && reqFolder !== "" && reqFolder !== (slot.folder ?? "")) {
+            throw new DelegationError(
+                "slot_config_mismatch",
+                `Slot "${slot.slot}" is approved for folder "${slot.folder ?? "(default)"}", not "${reqFolder}".`,
+                409,
+            );
+        }
+
+        const reqModel = reqCfg.model?.trim();
+
+        if (reqModel !== undefined && reqModel !== "" && reqModel !== (slot.model ?? "")) {
+            throw new DelegationError(
+                "slot_config_mismatch",
+                `Slot "${slot.slot}" is approved for model "${slot.model ?? "(default)"}", not "${reqModel}".`,
+                409,
+            );
+        }
+
+        if (reqCfg.worktree !== undefined && reqCfg.worktree !== (slot.worktree === true)) {
+            throw new DelegationError(
+                "slot_config_mismatch",
+                `Slot "${slot.slot}" is approved with worktree=${String(slot.worktree === true)}, not ${String(reqCfg.worktree)}.`,
+                409,
+            );
+        }
+    }
+
+    const rawStageHandoff = params.handoff?.trim() ?? "";
+
+    if (rawStageHandoff !== "") {
         if ((slot.dependsOn?.length ?? 0) === 0) {
             throw new DelegationError(
                 "unexpected_handoff",
@@ -3079,7 +3365,7 @@ export function preparePlannedHandoff(
             );
         }
 
-        if (stageHandoff.length > MAX_STAGE_HANDOFF) {
+        if (rawStageHandoff.length > MAX_STAGE_HANDOFF) {
             throw new DelegationError(
                 "handoff_too_long",
                 `Stage handoff text exceeds ${String(MAX_STAGE_HANDOFF)} characters.`,
@@ -3088,14 +3374,25 @@ export function preparePlannedHandoff(
         }
     }
 
-    // Check dependencies strictly: every prerequisite slot MUST be `"finished"`.
+    // Check dependencies strictly: every prerequisite slot MUST be settled `"finished"` and not woken back to `"running"`.
     for (const depSlug of slot.dependsOn ?? []) {
         const depSlot = plan.slots.find((each) => each.slot === depSlug);
+        const depHandoff =
+            depSlot?.workerId === undefined
+                ? undefined
+                : delegationState.handoffs?.[depSlot.workerId];
 
-        if (depSlot === undefined || depSlot.status !== "finished") {
+        if (
+            depSlot === undefined ||
+            depSlot.status !== "finished" ||
+            depHandoff?.status === "running"
+        ) {
+            const currentState =
+                depHandoff?.status === "running" ? "running" : (depSlot?.status ?? "missing");
+
             throw new DelegationError(
                 "dependency_not_finished",
-                `Slot "${slot.slot}" cannot start until prerequisite slot "${depSlug}" is finished (currently ${depSlot?.status ?? "missing"}).`,
+                `Slot "${slot.slot}" cannot start until prerequisite slot "${depSlug}" is finished (currently ${currentState}).`,
                 409,
             );
         }
@@ -3120,16 +3417,32 @@ export function preparePlannedHandoff(
         );
     }
 
+    let stageHandoff = rawStageHandoff;
+
+    if (isRetry && slot.firstDispatched === true) {
+        const firstHandoff = slot.firstStageHandoff ?? "";
+
+        if (params.handoff !== undefined && rawStageHandoff !== firstHandoff) {
+            throw new DelegationError(
+                "retry_handoff_mismatch",
+                `Retry of slot "${slot.slot}" must use the exact stage handoff text from its first dispatch.`,
+                409,
+            );
+        }
+
+        stageHandoff = firstHandoff;
+    }
+
     const slotRefs = slot.request ?? [];
     const resolved =
         slotRefs.length > 0
-            ? resolveRefsInternal(
+            ? resolvePlanMessages(
+                  plan,
                   refsState,
                   delegationState,
-                  slotRefs,
                   params.readEntryText,
-                  params.sourceOrigin,
                   params.currentRoleOf,
+                  slotRefs,
               )
             : { messages: [], resolvedRefs: [], ownRefs: [], inheritedMessages: [] };
 
@@ -3145,6 +3458,12 @@ export function preparePlannedHandoff(
         }
     }
 
+    const approvedSlot: ApprovedSlotConfig = {
+        target: slot.target,
+        ...(slot.folder === undefined ? {} : { folder: slot.folder }),
+        ...(slot.model === undefined ? {} : { model: slot.model }),
+        worktree: slot.worktree === true,
+    };
     const approvedBy = plan.decidedByName ?? plan.decidedBy ?? "owner";
     const planIndex = `${String(slotIndex + 1)}/${String(plan.slots.length)}`;
     const approvedPlan: ApprovedPlanEnvelopeInfo = {
@@ -3177,6 +3496,7 @@ export function preparePlannedHandoff(
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
         workerId,
         approvedPlan,
+        approvedSlot,
         ...(stageHandoff === "" ? {} : { stageHandoff }),
         replayed: false,
     };
@@ -3192,6 +3512,14 @@ export function preparePlannedHandoff(
 
     if (isRetry) {
         slot.retries = (slot.retries ?? 0) + 1;
+    } else {
+        slot.firstDispatched = true;
+
+        if (stageHandoff !== "") {
+            slot.firstStageHandoff = stageHandoff;
+        } else {
+            delete slot.firstStageHandoff;
+        }
     }
 
     if (delegationState.handoffs === undefined) {
@@ -3228,6 +3556,7 @@ export function preparePlannedHandoff(
         planTitle: slot.title,
         approvedBy,
         ...(plan.decidedVia === undefined ? {} : { approvedVia: plan.decidedVia }),
+        approvedSlot,
         ...(stageHandoff === "" ? {} : { stageHandoff }),
         ...(slot.target === "antigravity" ? { ownerOnly: true } : {}),
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
@@ -3289,52 +3618,76 @@ export function bindHandoffWorker(
     return moved;
 }
 
-/** Releases a reserved handoff and rolls back a planned slot when underlying worker spawn fails. */
-export function releaseFailedHandoff(delegationState: DelegationState, callKey: string): boolean {
+/**
+ * Releases a reserved handoff and rolls back a planned slot when underlying worker spawn fails or is denied.
+ * When `onlyProvisional` is true, releases only unbound `pending:<callKey>` reservations so an already-started
+ * worker is never dropped on replay.
+ */
+export function releaseFailedHandoff(
+    delegationState: DelegationState,
+    callKey: string,
+    options?: { onlyProvisional?: boolean },
+): boolean {
+    const onlyProvisional = options?.onlyProvisional === true;
     let released = false;
     const handoffs = delegationState.handoffs;
 
     if (handoffs !== undefined) {
         for (const [key, record] of Object.entries(handoffs)) {
-            if (record.callKey === callKey) {
-                if (record.planId !== undefined && record.slot !== undefined) {
-                    const plan = delegationState.plans?.[record.planId];
-                    const slot = plan?.slots.find((each) => each.slot === record.slot);
-
-                    if (slot !== undefined && slot.dispatchedKey === callKey) {
-                        const prev = slot.priorStatus ?? "pending";
-
-                        if (prev === "failed" || prev === "stopped") {
-                            slot.retries = Math.max(0, (slot.retries ?? 1) - 1);
-                        }
-
-                        slot.status = prev;
-                        delete slot.priorStatus;
-                        delete slot.dispatchedKey;
-                        delete slot.workerId;
-                        delete slot.startedAt;
-                    }
-                }
-
-                delete handoffs[key];
-                released = true;
+            if (record.callKey !== callKey) {
+                continue;
             }
+
+            if (onlyProvisional && !record.workerId.startsWith(PENDING_WORKER_PREFIX)) {
+                return false;
+            }
+
+            if (record.planId !== undefined && record.slot !== undefined) {
+                const plan = delegationState.plans?.[record.planId];
+                const slot = plan?.slots.find((each) => each.slot === record.slot);
+
+                if (slot !== undefined && slot.dispatchedKey === callKey) {
+                    const prev = slot.priorStatus ?? "pending";
+
+                    if (prev === "failed" || prev === "stopped") {
+                        slot.retries = Math.max(0, (slot.retries ?? 1) - 1);
+                    } else if (prev === "pending") {
+                        delete slot.firstDispatched;
+                        delete slot.firstStageHandoff;
+                    }
+
+                    slot.status = prev;
+                    delete slot.priorStatus;
+                    delete slot.dispatchedKey;
+                    delete slot.workerId;
+                    delete slot.startedAt;
+                }
+            }
+
+            delete handoffs[key];
+            released = true;
         }
     }
 
     if (Object.hasOwn(delegationState.calls, callKey)) {
-        delete delegationState.calls[callKey];
-        released = true;
+        const call = delegationState.calls[callKey];
+
+        if (!onlyProvisional || call?.workerId?.startsWith(PENDING_WORKER_PREFIX) === true) {
+            delete delegationState.calls[callKey];
+            released = true;
+        }
     }
 
     return released;
 }
 
-/** Rolls back a follow-up wake reservation if message delivery fails. */
+/** Rolls back a follow-up wake reservation (and any bound plan slot / plan status) if message delivery fails. */
 export function rollbackFollowUpWake(
     delegationState: DelegationState,
     workerId: string,
     previousHandoff: HandoffRecord | undefined,
+    previousSlotStatus?: SlotStatus,
+    previousPlanStatus?: PlanStatus,
 ): void {
     const handoffs = delegationState.handoffs;
 
@@ -3349,6 +3702,29 @@ export function rollbackFollowUpWake(
             ...previousHandoff,
             requestRefs: [...previousHandoff.requestRefs],
         };
+
+        if (
+            previousHandoff.planId !== undefined &&
+            previousHandoff.slot !== undefined &&
+            previousSlotStatus !== undefined
+        ) {
+            const plan = delegationState.plans?.[previousHandoff.planId];
+            const slot = plan?.slots.find(
+                (each) => each.slot === previousHandoff.slot && each.workerId === workerId,
+            );
+
+            if (slot !== undefined) {
+                slot.status = previousSlotStatus;
+
+                if (previousHandoff.endedAt !== undefined) {
+                    slot.endedAt = previousHandoff.endedAt;
+                }
+            }
+
+            if (plan !== undefined && previousPlanStatus !== undefined) {
+                plan.status = previousPlanStatus;
+            }
+        }
     }
 }
 
@@ -3439,6 +3815,54 @@ function quoteLines(text: string): string {
         .join("\n");
 }
 
+function isMessageVerbatim(msg: ResolvedMessage): boolean {
+    return (
+        msg.cut !== true &&
+        msg.expanded !== true &&
+        msg.redacted !== true &&
+        msg.trimmed !== true &&
+        msg.normalized !== true &&
+        msg.omittedContext !== true &&
+        msg.attachmentCount === 0
+    );
+}
+
+function messageFidelityNotices(msg: ResolvedMessage): string[] {
+    const tags: string[] = [];
+
+    if (msg.cut === true) {
+        tags.push("cut");
+    }
+
+    if (msg.trimmed === true) {
+        tags.push("trimmed");
+    }
+
+    if (msg.redacted === true) {
+        tags.push("redacted");
+    }
+
+    if (msg.expanded === true) {
+        tags.push("expanded");
+    }
+
+    if (msg.normalized === true) {
+        tags.push("normalized");
+    }
+
+    if (msg.omittedContext === true) {
+        tags.push("context omitted");
+    }
+
+    if (msg.attachmentCount > 0) {
+        const noun = msg.attachmentCount === 1 ? "attachment" : "attachments";
+
+        tags.push(`${String(msg.attachmentCount)} ${noun} omitted`);
+    }
+
+    return tags;
+}
+
 /** Renders the complete, uncut Markdown plan with every request body and slot note quote-blocked (`> `). */
 export function renderPlanFull(plan: DelegationPlan, messages: readonly ResolvedMessage[]): string {
     const lines: string[] = [
@@ -3452,7 +3876,9 @@ export function renderPlanFull(plan: DelegationPlan, messages: readonly Resolved
         lines.push("", `**Warning:** ${plan.duplicateWarning}`);
     }
 
-    lines.push("", "## Original request (verbatim)");
+    const allVerbatim = messages.length > 0 && messages.every(isMessageVerbatim);
+
+    lines.push("", allVerbatim ? "## Original request (verbatim)" : "## Original request");
 
     if (messages.length === 0) {
         lines.push("", "_NO verbatim human request attached._");
@@ -3460,10 +3886,12 @@ export function renderPlanFull(plan: DelegationPlan, messages: readonly Resolved
         for (const msg of messages) {
             const channel = msg.connector ?? msg.channel;
             const iso = new Date(msg.at).toISOString();
+            const notices = messageFidelityNotices(msg);
+            const noticeSuffix = notices.length > 0 ? ` — [${notices.join(", ")}]` : "";
 
             lines.push(
                 "",
-                `### ${msg.ref} — ${msg.from} (${msg.role}, ${channel}, ${iso})`,
+                `### ${msg.ref} — ${msg.from} (${msg.role}, ${channel}, ${iso})${noticeSuffix}`,
                 quoteLines(msg.text),
             );
         }

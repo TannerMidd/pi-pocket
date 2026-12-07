@@ -2483,6 +2483,11 @@ kbd {
     font-weight: 600;
 }
 
+.dplan-summary {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .dplan-quote {
     margin: 0;
     padding: 6px 10px;

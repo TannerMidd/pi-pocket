@@ -284,3 +284,119 @@ test(
         assert.ok(bannerText.includes("server-check"));
     },
 );
+
+test(
+    "Astra Step 1C #3 & Step 2 #10/#11: clipped originating team start reveals full 8450-char request on click, and DelegationPlanCard keeps literal JSON/whitespace and truthful fidelity labels",
+    real,
+    async () => {
+        const me = owner(app);
+        const lead = await newSession(app);
+
+        await loadTools(app, lead, "team");
+
+        // 1) Step 1C #3: 8,450-char request clipped at 8,000 in initial projection exposes "Show full request"
+        // button on the originating team start card; clicking reveals the clipped middle marker in real Chromium DOM.
+        const middleMarker = "MIDDLE-MARKER-8450-COMPLETE";
+        const longReq = `${"A".repeat(4200)}${middleMarker}${"B".repeat(4250 - middleMarker.length)}`;
+
+        pendingToolCall = {
+            name: "team",
+            args: {
+                action: "start",
+                title: "LongReqWorker",
+                request: ["m1"],
+                notes: "Check the full request text.",
+            },
+        };
+        await say(app, lead, longReq);
+        await until(() => !app.isBusy(lead), "long team start settled");
+
+        await page.navigate(`${base}/s/${String(lead)}`);
+        await see(
+            `return JSON.stringify(document.querySelector('[data-part="delegation-load-full"]') !== null)`,
+            "clipped originating delegation card shows Show full request button",
+        );
+
+        const beforeClick = await inPage<string>(
+            `return JSON.stringify(document.querySelector('[data-part="step-delegation"]')?.innerText ?? "")`,
+        );
+
+        assert.equal(
+            beforeClick.includes(middleMarker),
+            false,
+            "initial clipped card omits the clipped middle portion",
+        );
+
+        await inPage<null>(
+            `document.querySelector('[data-part="delegation-load-full"]').click(); return "null"`,
+        );
+        await see(
+            `return JSON.stringify((document.querySelector('[data-part="step-delegation"]')?.innerText ?? "").includes(${JSON.stringify(middleMarker)}))`,
+            "clicking Show full request loads and renders full 8,450-char request",
+        );
+
+        // 2) Step 2 #10 & #11: DelegationPlanCard must NOT pretty-print compact JSON or alter literal whitespace,
+        // and must omit "(exact words)" and show fidelity badges when a ref is marked trimmed.
+        const jsonLead = await newSession(app);
+        const compactJson = '{"a":1,"b":2}';
+        const paddedJson = `  ${compactJson}  `;
+
+        // Sending padded text triggers trimmed: true on the RequestRef; body is compactJson.
+        await say(app, jsonLead, paddedJson);
+        await until(() => !app.isBusy(jsonLead), "json message settled");
+
+        const spacedNotes = '  {"k":1,"v":"x"}\n    keep-indent  ';
+        const jsonSummary = '{"plan":true,"count":2}';
+
+        await app.delegation.proposePlan(jsonLead, {
+            summary: jsonSummary,
+            slots: [
+                {
+                    slot: "json-slot",
+                    target: "team",
+                    title: "JSON Slot",
+                    request: ["m1"],
+                    notes: spacedNotes,
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        await page.navigate(`${base}/s/${String(jsonLead)}`);
+        await see(
+            `return JSON.stringify(document.querySelector(".delegation-plan-card") !== null)`,
+            "JSON DelegationPlanCard rendered",
+        );
+
+        const cardDom = await inPage<{
+            summary: string;
+            reqHeading: string;
+            reqText: string;
+            badges: string[];
+            notesText: string;
+        }>(`return JSON.stringify({
+            summary: document.querySelector(".delegation-plan-card .dplan-summary")?.textContent ?? "",
+            reqHeading: document.querySelector(".delegation-plan-card .dplan-requests .dplan-section-label")?.textContent ?? "",
+            reqText: document.querySelector(".delegation-plan-card .dplan-requests .dplan-quote")?.textContent ?? "",
+            badges: [...document.querySelectorAll(".delegation-plan-card .acard-request-badge")].map((el) => el.textContent ?? ""),
+            notesText: document.querySelector(".delegation-plan-card .dplan-notes")?.textContent ?? "",
+        })`);
+
+        // Compact JSON must remain exact single-line compact JSON (never pretty-printed by readable()).
+        assert.equal(cardDom.summary, jsonSummary);
+        assert.equal(cardDom.reqText, compactJson);
+        assert.equal(cardDom.notesText, spacedNotes.trim());
+        assert.ok(
+            !cardDom.reqText.includes("\n"),
+            "compact JSON request must not be pretty-printed",
+        );
+        assert.ok(
+            !cardDom.summary.includes("\n"),
+            "compact JSON summary must not be pretty-printed",
+        );
+
+        // Truthful fidelity label: trimmed ref must NOT show "(exact words)" and must show "trimmed" badge.
+        assert.equal(cardDom.reqHeading, "Original request");
+        assert.ok(cardDom.badges.includes("trimmed"));
+    },
+);
