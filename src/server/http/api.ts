@@ -791,7 +791,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
             method === "POST"
         ) {
             const id = conversationId(second);
-            const body = await readJson<{ decision?: unknown; planHash?: unknown }>(request);
+            const body = await readJson<{
+                decision?: unknown;
+                planHash?: unknown;
+                requestId?: unknown;
+            }>(request);
 
             if (body.decision !== "approve" && body.decision !== "cancel") {
                 throw new HttpError(400, 'decision must be "approve" or "cancel".');
@@ -801,9 +805,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "planHash must be a string.");
             }
 
+            if (body.requestId !== undefined && typeof body.requestId !== "string") {
+                throw new HttpError(400, "requestId must be a string.");
+            }
+
             const plan = await app.delegation.decidePlanFromWeb(id, user, fourth, {
                 decision: body.decision,
                 ...(body.planHash === undefined ? {} : { planHash: body.planHash }),
+                ...(body.requestId === undefined ? {} : { requestId: body.requestId }),
             });
 
             return json(response, 200, { ok: true, plan });

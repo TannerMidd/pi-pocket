@@ -149,10 +149,11 @@ export const actions = {
             ...(values ? { values } : {}),
         }),
     /** Approve (bound to `planHash`) or cancel a Step 2 delegation plan. */
-    decideDelegationPlan: (planId, decision, planHash) =>
+    decideDelegationPlan: (planId, decision, planHash, requestId = uid()) =>
         api(`c/${current()}/delegation-plans/${encodeURIComponent(planId)}/decide`, {
             decision,
             ...(planHash === undefined ? {} : { planHash }),
+            ...(requestId === undefined ? {} : { requestId }),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
     createSession: (cwd, { worktree = false } = {}) =>

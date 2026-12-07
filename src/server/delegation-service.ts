@@ -224,6 +224,27 @@ export type RecoveredRefChanges = {
     answeredThrough?: number;
 };
 
+/** Internal sentinel thrown inside an atomic typed-decision tx when the candidate plan changed concurrently. */
+export class TypedDecisionFallbackError extends Error {
+    readonly expired: boolean;
+
+    constructor(expired: boolean) {
+        super("Typed delegation plan decision fell back to normal message admission.");
+        this.name = "TypedDecisionFallbackError";
+        this.expired = expired;
+    }
+}
+
+class RelayDecisionFallbackError extends Error {
+    readonly outcome: RelayPlanDecisionOutcome;
+
+    constructor(outcome: RelayPlanDecisionOutcome) {
+        super("Relay delegation plan decision fell back.");
+        this.name = "RelayDecisionFallbackError";
+        this.outcome = outcome;
+    }
+}
+
 function replacePrimaryText(content: UserInput, nextText: string): UserInput {
     if (typeof content === "string") {
         return nextText;
@@ -567,6 +588,7 @@ export class Delegation {
         plan: StampPlan,
         hooks?: {
             beforeAdmit?: (tx: Tx) => Promise<void> | void;
+            onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
             afterAdmit?: () => void;
             delegationCard?: DelegationCardData;
             inheritedAdditions?: readonly ResolvedMessage[];
@@ -576,6 +598,8 @@ export class Delegation {
         const existing = await tx.submissionByRequest(id, draft.requestId);
 
         if (existing !== undefined) {
+            await hooks?.onExisting?.(tx, existing);
+
             const submissionId = await conversation.admit(tx, draft);
 
             return {
@@ -1423,18 +1447,41 @@ export class Delegation {
         }, context);
     }
 
-    /** Approves or cancels a delegation plan from the Web UI HTTP route, waking the session. */
+    /**
+     * Approves or cancels a delegation plan from the Web UI HTTP route, atomically committing the
+     * plan decision and its durable wake submission in one transaction.
+     */
     async decidePlanFromWeb(
         id: ConversationId,
         user: User,
         planId: string,
-        input: { decision: "approve" | "cancel"; planHash?: string },
+        input: { decision: "approve" | "cancel"; planHash?: string; requestId?: string },
     ): Promise<DelegationPlan> {
         this.#app.requireSee(user, id);
         this.#app.requireSteer(user);
         await this.#app.requireDriver(id, user);
 
-        const outcome = await this.#app.harness.commit(async (tx) => {
+        const initialUser = this.#app.config.userById(user.id);
+
+        if (initialUser === undefined) {
+            throw new HttpError(403, "This person can no longer steer this session.");
+        }
+
+        const wakeText =
+            input.decision === "approve"
+                ? `[delegation] Plan ${planId} approved by ${initialUser.name}. Dispatch its slots using plan: "${planId}" and each slot name.`
+                : `[delegation] Plan ${planId} cancelled by ${initialUser.name}. Do not start unstarted slots from this plan.`;
+        const wakeRequestId = `delegation-plan-${planId}-${input.decision}`;
+        const clientReqId =
+            typeof input.requestId === "string" && input.requestId.trim() !== ""
+                ? input.requestId.trim()
+                : undefined;
+
+        let decided: DelegationPlan | undefined;
+        let actor: User | undefined;
+        let alreadyDecided = false;
+
+        const verifyLiveActor = async (tx: Tx): Promise<User> => {
             const liveUser = this.#app.config.userById(user.id);
 
             if (liveUser === undefined) {
@@ -1445,58 +1492,105 @@ export class Delegation {
             this.#app.requireSteer(liveUser);
             await this.#app.requireDriver(id, liveUser, tx);
 
+            return liveUser;
+        };
+
+        const applyDecision = async (tx: Tx): Promise<void> => {
+            const liveUser = await verifyLiveActor(tx);
             const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
             const delegationDoc = await tx.doc(DelegationDoc, id);
+            const plan = decidePlan(delegationDoc, {
+                planId,
+                decision: input.decision,
+                actorId: liveUser.id,
+                actorName: liveUser.name,
+                actorRole: role,
+                via: "web",
+                ...(input.decision === "approve" ? { expectedPlanHash: input.planHash ?? "" } : {}),
+                now: this.#app.now(),
+            });
 
-            try {
-                const plan = decidePlan(delegationDoc, {
-                    planId,
-                    decision: input.decision,
-                    actorId: liveUser.id,
-                    actorName: liveUser.name,
-                    actorRole: role,
-                    via: "web",
-                    ...(input.decision === "approve"
-                        ? { expectedPlanHash: input.planHash ?? "" }
-                        : {}),
-                    now: this.#app.now(),
-                });
-
-                return {
-                    plan: JSON.parse(JSON.stringify(plan)) as DelegationPlan,
-                    actor: liveUser,
-                };
-            } catch (error) {
-                // Persist expired status before throwing `plan_expired` so rolling back does not leave a stale pending plan.
-                if (error instanceof DelegationError && error.code === "plan_expired") {
-                    return { expiredError: error };
+            if (clientReqId !== undefined) {
+                if (input.decision === "approve") {
+                    plan.approveRequestId = clientReqId;
+                } else {
+                    plan.cancelRequestId = clientReqId;
                 }
-
-                throw error;
             }
-        }, context);
 
-        if ("expiredError" in outcome && outcome.expiredError !== undefined) {
-            throw outcome.expiredError;
+            decided = JSON.parse(JSON.stringify(plan)) as DelegationPlan;
+            actor = liveUser;
+            alreadyDecided = false;
+        };
+
+        const checkExistingDecision = async (tx: Tx): Promise<void> => {
+            const liveUser = await verifyLiveActor(tx);
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const plan = delegationDoc.plans?.[planId];
+            const recordedReqId =
+                input.decision === "approve" ? plan?.approveRequestId : plan?.cancelRequestId;
+            const hashMatches =
+                input.decision !== "approve" || (input.planHash ?? "") === plan?.planHash;
+
+            if (
+                plan !== undefined &&
+                clientReqId !== undefined &&
+                recordedReqId === clientReqId &&
+                hashMatches
+            ) {
+                decided = JSON.parse(JSON.stringify(plan)) as DelegationPlan;
+                actor = liveUser;
+                alreadyDecided = true;
+
+                return;
+            }
+
+            const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
+
+            decidePlan(delegationDoc, {
+                planId,
+                decision: input.decision,
+                actorId: liveUser.id,
+                actorName: liveUser.name,
+                actorRole: role,
+                via: "web",
+                ...(input.decision === "approve" ? { expectedPlanHash: input.planHash ?? "" } : {}),
+                now: this.#app.now(),
+            });
+        };
+
+        try {
+            await this.#app.commands.submit(
+                id,
+                initialUser,
+                { text: wakeText, requestId: wakeRequestId, mode: "followUp" },
+                undefined,
+                undefined,
+                undefined,
+                applyDecision,
+                {
+                    authoritative: false,
+                    serverRequest: true,
+                    onExisting: checkExistingDecision,
+                },
+            );
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await this.expirePlans(id);
+            }
+
+            throw error;
         }
 
-        const decided = outcome.plan!;
-        const actor = outcome.actor!;
-        const verbPast = input.decision === "approve" ? "approved" : "cancelled";
+        if (decided === undefined || actor === undefined) {
+            throw new HttpError(500, `Delegation plan "${planId}" decision did not commit.`);
+        }
 
-        await this.#app.collab.activity(id, actor, `${verbPast} delegation plan ${decided.id}`);
+        if (!alreadyDecided) {
+            const verbPast = input.decision === "approve" ? "approved" : "cancelled";
 
-        const wakeText =
-            input.decision === "approve"
-                ? `[delegation] Plan ${decided.id} approved by ${actor.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
-                : `[delegation] Plan ${decided.id} cancelled by ${actor.name}. Do not start unstarted slots from this plan.`;
-
-        await this.#wakeAfterDecision(
-            id,
-            actor,
-            wakeText,
-            `delegation-plan:${decided.id}:${input.decision}:${String(decided.decidedAt ?? 0)}`,
-        );
+            await this.#app.collab.activity(id, actor, `${verbPast} delegation plan ${decided.id}`);
+        }
 
         return decided;
     }
@@ -1524,23 +1618,27 @@ export class Delegation {
     }
 
     /**
-     * Checks exact web message-box text (`yes`/`approve`/`no`/`cancel`) when exactly one pending
-     * plan exists and `user` is authorized to decide it. Idempotent by `requestId` so retries
-     * cannot decide a later plan. Returns `{ decided: false }` for non-matching text, multiple/zero
-     * pending plans, expired plan (persisting expiry), or unauthorized actor.
+     * Read-only pre-check for exact web message-box text (`yes`/`approve`/`no`/`cancel`).
+     * Recognizes already-recorded `requestId` replays without mutating state, persists overdue
+     * pending-plan expiry if needed, and identifies a single authorized pending plan to decide
+     * atomically inside `commands.submit`'s admission transaction.
      */
-    async tryDecidePendingByTypedText(
+    async prepareTypedPlanDecision(
         id: ConversationId,
         user: User,
         typed: string,
         requestId?: string,
     ): Promise<
-        | { decided: false }
+        | { kind: "none" }
         | {
-              decided: true;
-              alreadyDecided: boolean;
+              kind: "replayed";
               planId: string;
-              plan?: DelegationPlan;
+              decision: "approve" | "cancel";
+              wakeText: string;
+          }
+        | {
+              kind: "decide";
+              planId: string;
               decision: "approve" | "cancel";
               wakeText: string;
           }
@@ -1548,128 +1646,187 @@ export class Delegation {
         const decision = parseAppPlanDecision(typed);
 
         if (decision === undefined) {
-            return { decided: false };
+            return { kind: "none" };
+        }
+
+        const liveUser = this.#app.config.userById(user.id);
+
+        if (liveUser === undefined) {
+            return { kind: "none" };
+        }
+
+        try {
+            this.#app.requireSee(liveUser, id);
+            this.#app.requireSteer(liveUser);
+            await this.#app.requireDriver(id, liveUser);
+        } catch {
+            return { kind: "none" };
+        }
+
+        const snap = await this.#app.harness.snapshot(DelegationDoc, id, context);
+
+        if (snap === undefined) {
+            return { kind: "none" };
+        }
+
+        if (requestId !== undefined) {
+            const previous = snap.typedDecisions?.[requestId];
+
+            if (previous !== undefined) {
+                return {
+                    kind: "replayed",
+                    planId: previous.planId,
+                    decision: previous.decision,
+                    wakeText: previous.wakeText,
+                };
+            }
         }
 
         const now = this.#app.now();
-        const result = await this.#app.harness.commit(async (tx) => {
-            // Table read FIRST (before any tx.doc calls) for Pi Durable ordering.
-            const existingSub =
-                requestId === undefined ? undefined : await tx.submissionByRequest(id, requestId);
-            const liveUser = this.#app.config.userById(user.id);
+        const allPending = Object.values(snap.plans ?? {}).filter(
+            (each) => each.status === "pending",
+        );
 
-            if (liveUser === undefined) {
-                return undefined;
-            }
-
-            try {
-                this.#app.requireSee(liveUser, id);
-                this.#app.requireSteer(liveUser);
-                await this.#app.requireDriver(id, liveUser, tx);
-            } catch {
-                return undefined;
-            }
-
-            const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
-            const delegationDoc = await tx.doc(DelegationDoc, id);
-
-            if (requestId !== undefined) {
-                const previous = delegationDoc.typedDecisions?.[requestId];
-
-                if (previous !== undefined) {
-                    return {
-                        alreadyDecided: true as const,
-                        planId: previous.planId,
-                        decision: previous.decision,
-                        wakeText: previous.wakeText,
-                    };
-                }
-
-                if (existingSub !== undefined) {
-                    // This requestId was already admitted as an ordinary message earlier; never decide a newer plan.
-                    return undefined;
-                }
-            }
-
-            expireStalePlans(delegationDoc, now);
-
-            const pending = Object.values(delegationDoc.plans ?? {}).filter(
-                (each) => each.status === "pending",
-            );
-
-            if (pending.length !== 1) {
-                return undefined;
-            }
-
-            const plan = pending[0]!;
-
-            if (decision === "approve") {
-                if (plan.ownerOnly === true && role !== "owner") {
-                    return undefined;
-                }
-
-                if (role !== "owner" && liveUser.id !== plan.requestedBy) {
-                    return undefined;
-                }
-            } else if (role !== "owner" && liveUser.id !== plan.requestedBy) {
-                return undefined;
-            }
-
-            const decided = decidePlan(delegationDoc, {
-                planId: plan.id,
-                decision,
-                actorId: liveUser.id,
-                actorName: liveUser.name,
-                actorRole: role,
-                via: "web",
-                now,
-            });
-            const wakeText =
-                decision === "approve"
-                    ? `[delegation] Plan ${decided.id} approved by ${liveUser.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
-                    : `[delegation] Plan ${decided.id} cancelled by ${liveUser.name}. Do not start unstarted slots from this plan.`;
-
-            if (requestId !== undefined) {
-                if (delegationDoc.typedDecisions === undefined) {
-                    delegationDoc.typedDecisions = {};
-                }
-
-                delegationDoc.typedDecisions[requestId] = {
-                    planId: decided.id,
-                    decision,
-                    wakeText,
-                    at: now,
-                };
-
-                const keys = Object.keys(delegationDoc.typedDecisions);
-
-                if (keys.length > 32) {
-                    const oldest = keys.sort(
-                        (a, b) =>
-                            (delegationDoc.typedDecisions![a]?.at ?? 0) -
-                            (delegationDoc.typedDecisions![b]?.at ?? 0),
-                    );
-
-                    for (const key of oldest.slice(0, keys.length - 32)) {
-                        delete delegationDoc.typedDecisions[key];
-                    }
-                }
-            }
-
-            return {
-                alreadyDecided: false as const,
-                planId: decided.id,
-                plan: JSON.parse(JSON.stringify(decided)) as DelegationPlan,
-                decision,
-                wakeText,
-            };
-        }, context);
-
-        if (result === undefined) {
-            return { decided: false };
+        if (allPending.some((each) => now > each.expiresAt)) {
+            await this.expirePlans(id);
         }
 
-        return { decided: true, ...result };
+        const livePending = allPending.filter((each) => now <= each.expiresAt);
+
+        if (livePending.length !== 1) {
+            return { kind: "none" };
+        }
+
+        const plan = livePending[0]!;
+        const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
+
+        if (decision === "approve") {
+            if (plan.ownerOnly === true && role !== "owner") {
+                return { kind: "none" };
+            }
+
+            if (role !== "owner" && liveUser.id !== plan.requestedBy) {
+                return { kind: "none" };
+            }
+        } else if (role !== "owner" && liveUser.id !== plan.requestedBy) {
+            return { kind: "none" };
+        }
+
+        const wakeText =
+            decision === "approve"
+                ? `[delegation] Plan ${plan.id} approved by ${liveUser.name}. Dispatch its slots using plan: "${plan.id}" and each slot name.`
+                : `[delegation] Plan ${plan.id} cancelled by ${liveUser.name}. Do not start unstarted slots from this plan.`;
+
+        return {
+            kind: "decide",
+            planId: plan.id,
+            decision,
+            wakeText,
+        };
+    }
+
+    /**
+     * Atomically applies a typed plan decision and records its `typedDecisions[requestId]`
+     * idempotency marker inside `commands.submit`'s admitting transaction (only called when
+     * `tx.submissionByRequest` found no prior submission for `requestId`).
+     */
+    async applyTypedPlanDecisionInTx(
+        tx: Tx,
+        id: ConversationId,
+        user: User,
+        target: {
+            planId: string;
+            decision: "approve" | "cancel";
+            wakeText: string;
+            requestId?: string;
+        },
+    ): Promise<{ decidedNow: boolean }> {
+        const liveUser = this.#app.config.userById(user.id);
+
+        if (liveUser === undefined) {
+            throw new TypedDecisionFallbackError(false);
+        }
+
+        try {
+            this.#app.requireSee(liveUser, id);
+            this.#app.requireSteer(liveUser);
+            await this.#app.requireDriver(id, liveUser, tx);
+        } catch {
+            throw new TypedDecisionFallbackError(false);
+        }
+
+        const now = this.#app.now();
+        const delegationDoc = await tx.doc(DelegationDoc, id);
+
+        if (
+            target.requestId !== undefined &&
+            delegationDoc.typedDecisions?.[target.requestId] !== undefined
+        ) {
+            return { decidedNow: false };
+        }
+
+        const expiredIds = expireStalePlans(delegationDoc, now);
+        const pending = Object.values(delegationDoc.plans ?? {}).filter(
+            (each) => each.status === "pending",
+        );
+
+        if (pending.length !== 1 || pending[0]!.id !== target.planId) {
+            throw new TypedDecisionFallbackError(expiredIds.length > 0);
+        }
+
+        const plan = pending[0]!;
+        const role: DelegationRole = liveUser.role === "owner" ? "owner" : "guest";
+
+        if (target.decision === "approve") {
+            if (plan.ownerOnly === true && role !== "owner") {
+                throw new TypedDecisionFallbackError(expiredIds.length > 0);
+            }
+
+            if (role !== "owner" && liveUser.id !== plan.requestedBy) {
+                throw new TypedDecisionFallbackError(expiredIds.length > 0);
+            }
+        } else if (role !== "owner" && liveUser.id !== plan.requestedBy) {
+            throw new TypedDecisionFallbackError(expiredIds.length > 0);
+        }
+
+        const decided = decidePlan(delegationDoc, {
+            planId: plan.id,
+            decision: target.decision,
+            actorId: liveUser.id,
+            actorName: liveUser.name,
+            actorRole: role,
+            via: "web",
+            now,
+        });
+
+        if (target.requestId !== undefined) {
+            if (delegationDoc.typedDecisions === undefined) {
+                delegationDoc.typedDecisions = {};
+            }
+
+            delegationDoc.typedDecisions[target.requestId] = {
+                planId: decided.id,
+                decision: target.decision,
+                wakeText: target.wakeText,
+                at: now,
+            };
+
+            const keys = Object.keys(delegationDoc.typedDecisions);
+
+            if (keys.length > 32) {
+                const oldest = keys.sort(
+                    (a, b) =>
+                        (delegationDoc.typedDecisions![a]?.at ?? 0) -
+                        (delegationDoc.typedDecisions![b]?.at ?? 0),
+                );
+
+                for (const key of oldest.slice(0, keys.length - 32)) {
+                    delete delegationDoc.typedDecisions[key];
+                }
+            }
+        }
+
+        return { decidedNow: true };
     }
 
     /** Atomically prepares and reserves one slot of an approved delegation plan. */
@@ -2090,77 +2247,212 @@ export class Delegation {
         }, context);
     }
 
-    /** Evaluates an inbound relay message as a plan approve/cancel decision; wakes session if handled. */
+    /**
+     * Evaluates an inbound relay message as a plan approve/cancel decision and atomically commits
+     * both the plan state transition and its durable wake submission in one transaction.
+     */
     async decidePlanFromRelay(
         id: ConversationId,
-        input: Omit<RelayPlanDecisionInput, "now">,
+        input: Omit<RelayPlanDecisionInput, "now"> & { eventId?: string },
     ): Promise<RelayPlanDecisionOutcome> {
-        const outcome = await this.#app.harness.commit(async (tx) => {
-            const ownerUser = this.#app.config.userById(input.ownerUserId);
+        const ownerUser = this.#app.config.userById(input.ownerUserId);
 
-            if (ownerUser === undefined) {
-                return { handled: false } as RelayPlanDecisionOutcome;
+        if (ownerUser === undefined) {
+            return { handled: false };
+        }
+
+        try {
+            this.#app.requireSee(ownerUser, id);
+            this.#app.requireSteer(ownerUser);
+            await this.#app.requireDriver(id, ownerUser);
+        } catch {
+            // Another person currently holds driver lock or access changed: do not decide plans from relay.
+            return { handled: false };
+        }
+
+        const snap = await this.#app.harness.snapshot(DelegationDoc, id, context);
+
+        if (snap === undefined) {
+            return { handled: false };
+        }
+
+        const eventId =
+            typeof input.eventId === "string" && input.eventId.trim() !== ""
+                ? input.eventId.trim()
+                : undefined;
+
+        if (eventId !== undefined) {
+            const previous = snap.relayDecisions?.[eventId];
+
+            if (previous !== undefined) {
+                return {
+                    handled: true,
+                    planId: previous.planId,
+                    decision: previous.decision,
+                    reply: previous.reply,
+                    wakeMessage: previous.wakeMessage,
+                };
+            }
+        }
+
+        const preview = decidePlanFromRelay(JSON.parse(JSON.stringify(snap)) as DelegationState, {
+            ...input,
+            now: this.#app.now(),
+        });
+
+        if (!preview.handled || preview.refused === true) {
+            return preview;
+        }
+
+        const wakeRequestId = `delegation-plan-${preview.planId}-${preview.decision}`;
+        let committed:
+            Extract<RelayPlanDecisionOutcome, { handled: true; refused?: false }> | undefined;
+        let committedOwner: User | undefined;
+        let alreadyDecided = false;
+
+        const verifyLiveOwner = async (tx: Tx): Promise<User> => {
+            const liveOwner = this.#app.config.userById(input.ownerUserId);
+
+            if (liveOwner === undefined) {
+                throw new RelayDecisionFallbackError({ handled: false });
             }
 
             try {
-                this.#app.requireSee(ownerUser, id);
-                this.#app.requireSteer(ownerUser);
-                await this.#app.requireDriver(id, ownerUser, tx);
+                this.#app.requireSee(liveOwner, id);
+                this.#app.requireSteer(liveOwner);
+                await this.#app.requireDriver(id, liveOwner, tx);
             } catch {
-                // Another person currently holds driver lock or access changed: do not decide plans from relay.
-                return { handled: false } as RelayPlanDecisionOutcome;
+                throw new RelayDecisionFallbackError({ handled: false });
             }
 
+            return liveOwner;
+        };
+
+        const applyRelayDecision = async (tx: Tx): Promise<void> => {
+            const liveOwner = await verifyLiveOwner(tx);
             const doc = await tx.doc(DelegationDoc, id);
 
-            return decidePlanFromRelay(doc, { ...input, now: this.#app.now() });
-        }, context);
+            if (eventId !== undefined) {
+                const previous = doc.relayDecisions?.[eventId];
 
-        if (outcome.handled && outcome.refused !== true) {
-            const ownerUser = this.#app.config.userById(input.ownerUserId);
-
-            if (ownerUser !== undefined) {
-                const verbPast = outcome.decision === "approve" ? "approved" : "cancelled";
-
-                await this.#app.collab.activity(
-                    id,
-                    ownerUser,
-                    `${verbPast} delegation plan ${outcome.planId} via relay`,
-                );
-                await this.#wakeAfterDecision(
-                    id,
-                    ownerUser,
-                    outcome.wakeMessage,
-                    `delegation-relay:${outcome.planId}:${outcome.decision}:${String(this.#app.now())}`,
-                );
+                if (previous !== undefined) {
+                    throw new RelayDecisionFallbackError({
+                        handled: true,
+                        planId: previous.planId,
+                        decision: previous.decision,
+                        reply: previous.reply,
+                        wakeMessage: previous.wakeMessage,
+                    });
+                }
             }
-        }
 
-        return outcome;
-    }
+            const now = this.#app.now();
+            const actual = decidePlanFromRelay(doc, { ...input, now });
 
-    async #wakeAfterDecision(
-        id: ConversationId,
-        user: User,
-        wakeText: string,
-        requestId: string,
-    ): Promise<void> {
+            if (
+                !actual.handled ||
+                actual.refused === true ||
+                actual.planId !== preview.planId ||
+                actual.decision !== preview.decision
+            ) {
+                throw new RelayDecisionFallbackError(actual);
+            }
+
+            if (eventId !== undefined) {
+                if (doc.relayDecisions === undefined) {
+                    doc.relayDecisions = {};
+                }
+
+                doc.relayDecisions[eventId] = {
+                    planId: actual.planId,
+                    decision: actual.decision,
+                    reply: actual.reply,
+                    wakeMessage: actual.wakeMessage,
+                    at: now,
+                };
+
+                const keys = Object.keys(doc.relayDecisions);
+
+                if (keys.length > 32) {
+                    const oldest = keys.sort(
+                        (a, b) =>
+                            (doc.relayDecisions![a]?.at ?? 0) - (doc.relayDecisions![b]?.at ?? 0),
+                    );
+
+                    for (const key of oldest.slice(0, keys.length - 32)) {
+                        delete doc.relayDecisions[key];
+                    }
+                }
+            }
+
+            committed = actual;
+            committedOwner = liveOwner;
+            alreadyDecided = false;
+        };
+
+        const checkExistingRelayDecision = async (tx: Tx): Promise<void> => {
+            const liveOwner = await verifyLiveOwner(tx);
+            const doc = await tx.doc(DelegationDoc, id);
+
+            if (eventId !== undefined) {
+                const previous = doc.relayDecisions?.[eventId];
+
+                if (previous !== undefined) {
+                    committed = {
+                        handled: true,
+                        planId: previous.planId,
+                        decision: previous.decision,
+                        reply: previous.reply,
+                        wakeMessage: previous.wakeMessage,
+                    };
+                    committedOwner = liveOwner;
+                    alreadyDecided = true;
+
+                    return;
+                }
+            }
+
+            throw new RelayDecisionFallbackError({ handled: false });
+        };
+
         try {
             await this.#app.commands.submit(
                 id,
-                user,
-                { text: wakeText, requestId, mode: "followUp" },
+                ownerUser,
+                { text: preview.wakeMessage, requestId: wakeRequestId, mode: "followUp" },
                 undefined,
                 undefined,
                 undefined,
-                undefined,
-                { authoritative: false },
+                applyRelayDecision,
+                {
+                    authoritative: false,
+                    serverRequest: true,
+                    onExisting: checkExistingRelayDecision,
+                },
             );
         } catch (error) {
-            if (!this.#app.isClosingError(error)) {
-                this.#app.log(`delegation plan wake skipped: ${describe(error)}`);
+            if (error instanceof RelayDecisionFallbackError) {
+                return error.outcome;
             }
+
+            throw error;
         }
+
+        if (committed === undefined || committedOwner === undefined) {
+            return { handled: false };
+        }
+
+        if (!alreadyDecided) {
+            const verbPast = committed.decision === "approve" ? "approved" : "cancelled";
+
+            await this.#app.collab.activity(
+                id,
+                committedOwner,
+                `${verbPast} delegation plan ${committed.planId} via relay`,
+            );
+        }
+
+        return committed;
     }
 
     /** Returns current active handoffs and recent delegation plans for `delegation(action: "status")`. */

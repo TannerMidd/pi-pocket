@@ -11,6 +11,7 @@ import {
     LiveDoc,
     type InputSubmissionDraft,
     type SubmissionId,
+    type SubmissionRecord,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -96,6 +97,7 @@ export class TurnNotes {
         delegationHooks?: {
             delegationCard?: DelegationCardData;
             inheritedAdditions?: readonly ResolvedMessage[];
+            onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
         },
     ): Promise<SubmissionId | undefined> {
         if (this.#annotators.length === 0) {
@@ -135,6 +137,9 @@ export class TurnNotes {
                         ...(delegationHooks?.inheritedAdditions === undefined
                             ? {}
                             : { inheritedAdditions: delegationHooks.inheritedAdditions }),
+                        ...(delegationHooks?.onExisting === undefined
+                            ? {}
+                            : { onExisting: delegationHooks.onExisting }),
                     },
                 );
 

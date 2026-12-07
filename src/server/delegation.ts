@@ -64,6 +64,7 @@ export const INHERITED_REF_PREFIX = "lead:";
 
 export const MAX_HANDOFFS = 128;
 export const MAX_PLANS = 32;
+export const MAX_RETIRED_PLAN_CALLS = 1_024;
 export const MAX_PLAN_SLOTS = 12;
 export const MAX_IDENTICAL_SLOTS = 4;
 export const MAX_PLAN_TITLE = 80;
@@ -2493,8 +2494,16 @@ function prunePlans(delegationState: DelegationState): void {
 
     const removable = Object.values(plans)
         .filter((plan) => isPlanReclaimable(delegationState, plan))
-        .sort((a, b) => a.proposedAt - b.proposedAt);
+        .sort((a, b) => {
+            if (a.proposedAt !== b.proposedAt) {
+                return a.proposedAt - b.proposedAt;
+            }
+
+            return a.id.localeCompare(b.id, undefined, { numeric: true });
+        });
     let excess = keys.length - MAX_PLANS;
+    const retired = delegationState.retiredPlanCalls ?? [];
+    const retiredSet = new Set(retired);
 
     for (const plan of removable) {
         if (excess <= 0) {
@@ -2503,6 +2512,63 @@ function prunePlans(delegationState: DelegationState): void {
 
         delete plans[plan.id];
         excess -= 1;
+
+        if (plan.callKey !== undefined && !retiredSet.has(plan.callKey)) {
+            retiredSet.add(plan.callKey);
+            retired.push(plan.callKey);
+        }
+    }
+
+    if (retired.length > MAX_RETIRED_PLAN_CALLS) {
+        const overflowed = retired.splice(0, retired.length - MAX_RETIRED_PLAN_CALLS);
+
+        for (const evictedKey of overflowed) {
+            const taskId = parseCallTaskId(evictedKey);
+
+            if (taskId !== undefined) {
+                delegationState.retiredPlanTaskFloor = Math.max(
+                    delegationState.retiredPlanTaskFloor ?? -1,
+                    taskId,
+                );
+            } else {
+                delegationState.retiredPlanOpaqueOverflow = true;
+            }
+        }
+    }
+
+    if (retired.length > 0) {
+        delegationState.retiredPlanCalls = retired;
+    }
+}
+
+function assertPlanCallKeyNotRetired(delegationState: DelegationState, callKey: string): void {
+    if (delegationState.retiredPlanCalls?.includes(callKey) === true) {
+        throw new DelegationError(
+            "plan_proposal_expired",
+            `Plan proposal call key "${callKey}" was already processed and its plan record was reclaimed; start a new proposal call instead of replaying an expired key.`,
+            409,
+        );
+    }
+
+    const taskId = parseCallTaskId(callKey);
+
+    if (taskId !== undefined) {
+        if (
+            delegationState.retiredPlanTaskFloor !== undefined &&
+            taskId <= delegationState.retiredPlanTaskFloor
+        ) {
+            throw new DelegationError(
+                "plan_proposal_expired",
+                `Plan proposal call key "${callKey}" belongs to a retired task (${String(taskId)} <= ${String(delegationState.retiredPlanTaskFloor)}); start a new task instead of replaying an expired key.`,
+                409,
+            );
+        }
+    } else if (delegationState.retiredPlanOpaqueOverflow === true) {
+        throw new DelegationError(
+            "plan_proposal_expired",
+            `Plan proposal call key "${callKey}" cannot be verified after retired plan-key buffer overflow; pass a monotonic "<taskId>:<callId>" key.`,
+            409,
+        );
     }
 }
 
@@ -2678,22 +2744,26 @@ export function proposePlan(
     delegationState: DelegationState,
     params: ProposePlanParams,
 ): { plan: DelegationPlan; messages: ResolvedMessage[] } {
-    if (params.callKey !== undefined && delegationState.plans !== undefined) {
-        const existing = Object.values(delegationState.plans).find(
-            (each) => each.callKey === params.callKey,
-        );
-
-        if (existing !== undefined) {
-            const resolvedExisting = resolvePlanMessages(
-                existing,
-                refsState,
-                delegationState,
-                params.readEntryText,
-                params.currentRoleOf,
+    if (params.callKey !== undefined) {
+        if (delegationState.plans !== undefined) {
+            const existing = Object.values(delegationState.plans).find(
+                (each) => each.callKey === params.callKey,
             );
 
-            return { plan: existing, messages: resolvedExisting.messages };
+            if (existing !== undefined) {
+                const resolvedExisting = resolvePlanMessages(
+                    existing,
+                    refsState,
+                    delegationState,
+                    params.readEntryText,
+                    params.currentRoleOf,
+                );
+
+                return { plan: existing, messages: resolvedExisting.messages };
+            }
         }
+
+        assertPlanCallKeyNotRetired(delegationState, params.callKey);
     }
 
     const summary = params.summary.trim();

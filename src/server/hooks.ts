@@ -711,8 +711,11 @@ export class Hooks {
                 },
                 undefined,
                 undefined,
-                hook.instructions !== ""
-                    ? { channel: "webhook", authorId: hook.instructionsBy ?? hook.by }
+                // Legacy hooks saved before `instructionsBy` existed cannot prove who wrote the current
+                // instructions (an owner could edit a guest's hook), so withhold standing ref attribution
+                // until a verified resave records `instructionsBy`.
+                hook.instructions !== "" && hook.instructionsBy !== undefined
+                    ? { channel: "webhook", authorId: hook.instructionsBy }
                     : undefined,
             )
             .catch((error: unknown) => {

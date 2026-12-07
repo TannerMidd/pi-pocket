@@ -32,6 +32,7 @@ import {
     MAX_PLAN_SLOT_NOTES,
     MAX_PLAN_TITLE,
     MAX_RELAY_INLINE_CHARS,
+    MAX_RETIRED_PLAN_CALLS,
     MAX_TELEGRAM_COVER_CHARS,
     parseAppPlanDecision,
     PLAN_TTL_MS,
@@ -48,7 +49,8 @@ import {
     type DelegationRole,
     type EntryReader,
 } from "../src/server/delegation.ts";
-import { BackgroundDoc, DelegationDoc, RequestRefsDoc } from "../src/server/docs.ts";
+import { BackgroundDoc, DelegationDoc, HooksDoc, RequestRefsDoc } from "../src/server/docs.ts";
+import { ownRequest, requestFor } from "../src/server/requests.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { RelayConnector, RelayEvent } from "../src/server/extensions/pocket-relay/types.ts";
 import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
@@ -3502,6 +3504,748 @@ test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing re
             (err: unknown) =>
                 err instanceof DelegationError && err.code === "concurrent_handoff_requires_plan",
         );
+    } finally {
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without superseding pending p33", () => {
+    const w = makeWorld();
+    const m1 = w.say("Tanner", "owner", "Propose bounded history test.").ref.ref;
+    const visibleRefs = new Set([m1]);
+
+    // Exact p1..p33 history-limit scenario: p1..p32 are cancelled and p33 stays pending,
+    // causing prunePlans to reclaim cancelled p1.
+    const { plan: p1 } = proposePlan(w.refs, w.delegation, {
+        callKey: "10:propose-1",
+        summary: "Original plan p1.",
+        slots: [{ slot: "s1", target: "team", title: "Slot 1", request: [m1] }],
+        requestedBy: "user-tanner",
+        visibleRefs,
+        readEntryText: w.readEntryText,
+        now: T0 + 1_000,
+    });
+
+    assert.equal(p1.id, "p1");
+    decidePlan(w.delegation, {
+        planId: p1.id,
+        decision: "cancel",
+        actorId: "user-tanner",
+        actorName: "Tanner",
+        actorRole: "owner",
+        via: "web",
+        now: T0 + 2_000,
+    });
+
+    for (let i = 2; i <= MAX_PLANS; i += 1) {
+        const { plan } = proposePlan(w.refs, w.delegation, {
+            callKey: `${String(10 + i)}:propose-${String(i)}`,
+            summary: `Cancelled plan p${String(i)}.`,
+            slots: [{ slot: "s1", target: "team", title: `Slot ${String(i)}`, request: [m1] }],
+            requestedBy: "user-tanner",
+            visibleRefs,
+            readEntryText: w.readEntryText,
+            now: T0 + i * 10_000,
+        });
+
+        decidePlan(w.delegation, {
+            planId: plan.id,
+            decision: "cancel",
+            actorId: "user-tanner",
+            actorName: "Tanner",
+            actorRole: "owner",
+            via: "web",
+            now: T0 + i * 10_000 + 1_000,
+        });
+    }
+
+    const { plan: p33 } = proposePlan(w.refs, w.delegation, {
+        callKey: "43:propose-33",
+        summary: "Current pending plan p33.",
+        slots: [{ slot: "s33", target: "team", title: "Slot 33", request: [m1] }],
+        requestedBy: "user-tanner",
+        visibleRefs,
+        readEntryText: w.readEntryText,
+        now: T0 + 400_000,
+    });
+
+    assert.equal(p33.id, "p33");
+    assert.equal(p33.status, "pending");
+    assert.equal(w.delegation.plans?.["p1"], undefined, "p1 was reclaimed at MAX_PLANS");
+    assert.ok(w.delegation.retiredPlanCalls?.includes("10:propose-1"));
+
+    // Replaying p1's evicted callKey must fail closed, keep p33 pending, allocate no p34, and start no worker.
+    assert.throws(
+        () =>
+            proposePlan(w.refs, w.delegation, {
+                callKey: "10:propose-1",
+                summary: "Delayed replay of p1.",
+                slots: [{ slot: "s1", target: "team", title: "Slot 1", request: [m1] }],
+                requestedBy: "user-tanner",
+                visibleRefs,
+                readEntryText: w.readEntryText,
+                now: T0 + 410_000,
+            }),
+        (err: unknown) => err instanceof DelegationError && err.code === "plan_proposal_expired",
+    );
+
+    assert.equal(w.delegation.plans?.["p33"]?.status, "pending");
+    assert.equal(w.delegation.plans?.["p34"], undefined);
+    assert.equal(w.delegation.nextPlan, 34);
+    assert.equal(Object.keys(w.delegation.handoffs ?? {}).length, 0);
+
+    // Legitimate new proposal key still works normally.
+    const { plan: p34 } = proposePlan(w.refs, w.delegation, {
+        callKey: "44:propose-34",
+        summary: "Fresh legitimate plan p34.",
+        slots: [{ slot: "s34", target: "team", title: "Slot 34", request: [m1] }],
+        requestedBy: "user-tanner",
+        visibleRefs,
+        readEntryText: w.readEntryText,
+        now: T0 + 420_000,
+    });
+
+    assert.equal(p34.id, "p34");
+    assert.equal(p34.status, "pending");
+    assert.equal(w.delegation.plans?.["p33"]?.status, "superseded");
+
+    // Overflowing MAX_RETIRED_PLAN_CALLS stays bounded via retiredPlanTaskFloor (O(1)) and still allows newer tasks.
+    w.delegation.retiredPlanCalls = Array.from(
+        { length: MAX_RETIRED_PLAN_CALLS },
+        (_, idx) => `${String(idx + 1)}:evicted`,
+    );
+    const { plan: p35 } = proposePlan(w.refs, w.delegation, {
+        callKey: "2000:propose-35",
+        summary: "Trigger retired-key floor overflow.",
+        slots: [{ slot: "s35", target: "team", title: "Slot 35", request: [m1] }],
+        requestedBy: "user-tanner",
+        visibleRefs,
+        readEntryText: w.readEntryText,
+        now: T0 + 430_000,
+    });
+
+    assert.equal(p35.status, "pending");
+    assert.ok((w.delegation.retiredPlanCalls?.length ?? 0) <= MAX_RETIRED_PLAN_CALLS);
+    assert.ok((w.delegation.retiredPlanTaskFloor ?? 0) >= 1);
+    assert.throws(
+        () =>
+            proposePlan(w.refs, w.delegation, {
+                callKey: "1:evicted",
+                summary: "Floor-evicted replay.",
+                slots: [{ slot: "s", target: "team", title: "S", request: [m1] }],
+                requestedBy: "user-tanner",
+                visibleRefs,
+                readEntryText: w.readEntryText,
+                now: T0 + 440_000,
+            }),
+        (err: unknown) => err instanceof DelegationError && err.code === "plan_proposal_expired",
+    );
+    assert.equal(w.delegation.plans?.[p35.id]?.status, "pending");
+
+    // Opaque key overflow fails closed for uncached opaque keys while monotonic keys above floor still work.
+    w.delegation.retiredPlanCalls = [
+        "opaque-old-1",
+        ...Array.from({ length: MAX_RETIRED_PLAN_CALLS - 1 }, (_, idx) => `${String(idx + 2)}:ev`),
+    ];
+    const { plan: p36 } = proposePlan(w.refs, w.delegation, {
+        callKey: "2001:propose-36",
+        summary: "Trigger opaque retired-key overflow.",
+        slots: [{ slot: "s36", target: "team", title: "Slot 36", request: [m1] }],
+        requestedBy: "user-tanner",
+        visibleRefs,
+        readEntryText: w.readEntryText,
+        now: T0 + 450_000,
+    });
+
+    assert.equal(w.delegation.retiredPlanOpaqueOverflow, true);
+    assert.throws(
+        () =>
+            proposePlan(w.refs, w.delegation, {
+                callKey: "opaque-old-1",
+                summary: "Evicted opaque replay.",
+                slots: [{ slot: "s", target: "team", title: "S", request: [m1] }],
+                requestedBy: "user-tanner",
+                visibleRefs,
+                readEntryText: w.readEntryText,
+                now: T0 + 460_000,
+            }),
+        (err: unknown) => err instanceof DelegationError && err.code === "plan_proposal_expired",
+    );
+    assert.equal(w.delegation.plans?.[p36.id]?.status, "pending");
+});
+
+test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomically with wake admission across transient failure and restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-atomic-wake-"));
+    const wakesSeen: string[] = [];
+    const makeModel = () =>
+        scriptedModel((request) => {
+            const { text } = lastText(request);
+
+            if (text.includes("[delegation] Plan ")) {
+                wakesSeen.push(text);
+            }
+
+            return fauxAssistantMessage([fauxText(`ok: ${text.slice(0, 60)}`)]);
+        });
+
+    let app: App = await openApp(makeModel(), dir);
+    let http: { server: Server; baseUrl: string } | undefined = await startHttp(app);
+
+    const restart = async () => {
+        if (http !== undefined) {
+            await new Promise<void>((resolve) => http!.server.close(() => resolve()));
+            http = undefined;
+        }
+
+        await app.close();
+        app = await openApp(makeModel(), dir);
+        http = await startHttp(app);
+    };
+
+    try {
+        let me = owner(app);
+        const lead = await newSession(app);
+
+        await app.commands.submit(lead, me, {
+            text: "Verify atomic plan decision and wake recovery.",
+            requestId: reqId("aw"),
+        });
+        await until(() => !app.isBusy(lead), "initial request settled");
+
+        // 1) Web card HTTP route + synthetic 1-time commands.submit failure -> must NOT commit approved,
+        //    must stay pending across restart, and retry must commit approved + exactly 1 wake!
+        const { plan: p1 } = await app.delegation.proposePlan(lead, {
+            callKey: "100:p1",
+            summary: "Card submit-failure recovery plan.",
+            slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        let injectedSubmitFailures = 0;
+        const origSubmit = app.commands.submit.bind(app.commands);
+
+        app.commands.submit = (async (...args: Parameters<typeof origSubmit>) => {
+            const req = args[2];
+
+            if (injectedSubmitFailures === 0 && req.text.includes(`[delegation] Plan ${p1.id}`)) {
+                injectedSubmitFailures += 1;
+
+                throw new Error("Synthetic transient wake admission failure");
+            }
+
+            return origSubmit(...args);
+        }) as typeof app.commands.submit;
+
+        let cookie = await signInCookie(http.baseUrl, app.config.ownerToken);
+        const failedCardRes = await fetch(
+            `${http.baseUrl}/api/c/${String(lead)}/delegation-plans/${p1.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p1.planHash,
+                    requestId: "card-req-p1",
+                }),
+            },
+        );
+
+        assert.equal(injectedSubmitFailures, 1);
+        assert.equal(failedCardRes.status, 500, "transient wake failure must not report approved");
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p1.id)?.status,
+            "pending",
+            "plan must remain pending when wake admission fails",
+        );
+
+        const wakeBeforeRestart = await app.harness.commit(
+            (tx) =>
+                tx.submissionByRequest(lead, requestFor(me.id, `delegation-plan-${p1.id}-approve`)),
+            context,
+        );
+
+        assert.equal(wakeBeforeRestart, undefined);
+
+        // Restart server and retry the exact same card!
+        await restart();
+        me = owner(app);
+        cookie = await signInCookie(http!.baseUrl, app.config.ownerToken);
+
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p1.id)?.status,
+            "pending",
+            "plan still pending after restart",
+        );
+
+        const retryCardRes = await fetch(
+            `${http!.baseUrl}/api/c/${String(lead)}/delegation-plans/${p1.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p1.planHash,
+                    requestId: "card-req-p1",
+                }),
+            },
+        );
+
+        assert.equal(retryCardRes.status, 200);
+        const retryCardBody = (await retryCardRes.json()) as { plan: { status: string } };
+
+        assert.equal(retryCardBody.plan.status, "approved");
+        await until(() => !app.isBusy(lead), "p1 approval wake turn finished");
+
+        const p1WakeSub = await app.harness.commit(
+            (tx) =>
+                tx.submissionByRequest(lead, requestFor(me.id, `delegation-plan-${p1.id}-approve`)),
+            context,
+        );
+
+        assert.ok(p1WakeSub !== undefined, "durable wake submission exists for p1");
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p1.id} approved`)).length,
+            1,
+            "exactly one wake turn ran for p1",
+        );
+
+        // Propose p2, then replay p1 with the same requestId -> idempotent 200, no duplicate wake, p2 untouched!
+        const { plan: p2 } = await app.delegation.proposePlan(lead, {
+            callKey: "101:p2",
+            summary: "Card tx-admit failure recovery plan.",
+            slots: [{ slot: "s2", target: "team", title: "Slot 2", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        const replayCardRes = await fetch(
+            `${http!.baseUrl}/api/c/${String(lead)}/delegation-plans/${p1.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p1.planHash,
+                    requestId: "card-req-p1",
+                }),
+            },
+        );
+
+        assert.equal(replayCardRes.status, 200);
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p2.id)?.status,
+            "pending",
+            "replaying p1 decision must never touch newer pending p2",
+        );
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p1.id} approved`)).length,
+            1,
+            "replaying p1 decision must never enqueue a second wake",
+        );
+
+        // Fresh click without matching requestId on already-approved p1 still returns 409 plan_not_pending.
+        const freshDupRes = await fetch(
+            `${http!.baseUrl}/api/c/${String(lead)}/delegation-plans/${p1.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p1.planHash,
+                }),
+            },
+        );
+
+        assert.equal(freshDupRes.status, 409);
+
+        // 2) Web card + injected 1-time conversation.admit failure INSIDE tx (after decidePlan mutated tx overlay)
+        //    -> Pi Durable rolls back the entire commit; restart + retry (without requestId) commits both atomically!
+        let injectedAdmitFailures = 0;
+        const origConversation = app.conversation.bind(app);
+
+        app.conversation = (async (cid: Parameters<typeof origConversation>[0]) => {
+            const conv = await origConversation(cid);
+
+            return new Proxy(conv, {
+                get(target, prop, receiver) {
+                    if (prop === "admit") {
+                        return async (
+                            tx: Parameters<typeof conv.admit>[0],
+                            draft: Parameters<typeof conv.admit>[1],
+                        ) => {
+                            const text = typeof draft.content === "string" ? draft.content : "";
+
+                            if (
+                                injectedAdmitFailures === 0 &&
+                                text.includes(`[delegation] Plan ${p2.id} approved`)
+                            ) {
+                                injectedAdmitFailures += 1;
+
+                                throw new Error("Synthetic in-tx conversation.admit failure");
+                            }
+
+                            return target.admit(tx, draft);
+                        };
+                    }
+
+                    const value = Reflect.get(target, prop, receiver);
+
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+        }) as typeof app.conversation;
+
+        const failedP2Res = await fetch(
+            `${http!.baseUrl}/api/c/${String(lead)}/delegation-plans/${p2.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p2.planHash,
+                }),
+            },
+        );
+
+        assert.equal(injectedAdmitFailures, 1);
+        assert.equal(failedP2Res.status, 500);
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p2.id)?.status,
+            "pending",
+            "in-tx admit failure must roll back plan decision",
+        );
+
+        await restart();
+        me = owner(app);
+        cookie = await signInCookie(http!.baseUrl, app.config.ownerToken);
+
+        const retryP2Res = await fetch(
+            `${http!.baseUrl}/api/c/${String(lead)}/delegation-plans/${p2.id}/decide`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Pocket": "1",
+                    cookie,
+                },
+                body: JSON.stringify({
+                    decision: "approve",
+                    planHash: p2.planHash,
+                }),
+            },
+        );
+
+        assert.equal(retryP2Res.status, 200);
+        await until(() => !app.isBusy(lead), "p2 approval wake turn finished");
+
+        const p2WakeSub = await app.harness.commit(
+            (tx) =>
+                tx.submissionByRequest(lead, requestFor(me.id, `delegation-plan-${p2.id}-approve`)),
+            context,
+        );
+
+        assert.ok(p2WakeSub !== undefined);
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p2.id} approved`)).length,
+            1,
+        );
+
+        // 3) Relay decision + injected 1-time admission failure + restart + retry + post-commit eventId replay!
+        const { plan: p3 } = await app.delegation.proposePlan(lead, {
+            callKey: "102:p3",
+            summary: "Relay atomic recovery plan.",
+            slots: [{ slot: "s3", target: "team", title: "Slot 3", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.confirmPlanRelay(lead, p3.id, {
+            connector: "dc-atomic",
+            routeRevision: "rev-1",
+            channel: "ch-1",
+            msgId: "msg-p3",
+            deliveryMode: "inline",
+            attachmentsConfirmed: true,
+        });
+
+        let relayFailures = 0;
+        const origSubmit2 = app.commands.submit.bind(app.commands);
+
+        app.commands.submit = (async (...args: Parameters<typeof origSubmit2>) => {
+            const req = args[2];
+
+            if (relayFailures === 0 && req.text.includes(`[delegation] Plan ${p3.id} approved`)) {
+                relayFailures += 1;
+
+                throw new Error("Synthetic transient relay wake failure");
+            }
+
+            return origSubmit2(...args);
+        }) as typeof app.commands.submit;
+
+        await assert.rejects(
+            () =>
+                app.delegation.decidePlanFromRelay(lead, {
+                    connector: "dc-atomic",
+                    routeRevision: "rev-1",
+                    channel: "ch-1",
+                    replyTo: "msg-p3",
+                    eventId: "rev-1/ev-p3",
+                    text: "1",
+                    authorId: "owner-ext",
+                    authorName: me.name,
+                    ownerIds: ["owner-ext"],
+                    trusted: true,
+                    ownerUserId: me.id,
+                }),
+            /Synthetic transient relay wake failure/,
+        );
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p3.id)?.status,
+            "pending",
+        );
+
+        await restart();
+        me = owner(app);
+
+        const relayRetry = await app.delegation.decidePlanFromRelay(lead, {
+            connector: "dc-atomic",
+            routeRevision: "rev-1",
+            channel: "ch-1",
+            replyTo: "msg-p3",
+            eventId: "rev-1/ev-p3",
+            text: "1",
+            authorId: "owner-ext",
+            authorName: me.name,
+            ownerIds: ["owner-ext"],
+            trusted: true,
+            ownerUserId: me.id,
+        });
+
+        assert.equal(relayRetry.handled, true);
+        await until(() => !app.isBusy(lead), "p3 relay wake finished");
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p3.id)?.status,
+            "approved",
+        );
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p3.id} approved`)).length,
+            1,
+        );
+
+        // Propose p4 and replay the exact same relay eventId -> idempotent return, no duplicate wake, p4 stays pending!
+        const { plan: p4 } = await app.delegation.proposePlan(lead, {
+            callKey: "103:p4",
+            summary: "Typed atomic recovery plan.",
+            slots: [{ slot: "s4", target: "team", title: "Slot 4", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+        const relayReplay = await app.delegation.decidePlanFromRelay(lead, {
+            connector: "dc-atomic",
+            routeRevision: "rev-1",
+            channel: "ch-1",
+            replyTo: "msg-p3",
+            eventId: "rev-1/ev-p3",
+            text: "1",
+            authorId: "owner-ext",
+            authorName: me.name,
+            ownerIds: ["owner-ext"],
+            trusted: true,
+            ownerUserId: me.id,
+        });
+
+        assert.equal(relayReplay.handled, true);
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p4.id)?.status,
+            "pending",
+        );
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p3.id} approved`)).length,
+            1,
+        );
+
+        // 4) Typed text decision + injected 1-time in-tx conversation.admit failure + restart + retry + post-commit replay!
+        let typedAdmitFailures = 0;
+        const origConversation2 = app.conversation.bind(app);
+
+        app.conversation = (async (cid: Parameters<typeof origConversation2>[0]) => {
+            const conv = await origConversation2(cid);
+
+            return new Proxy(conv, {
+                get(target, prop, receiver) {
+                    if (prop === "admit") {
+                        return async (
+                            tx: Parameters<typeof conv.admit>[0],
+                            draft: Parameters<typeof conv.admit>[1],
+                        ) => {
+                            const text = typeof draft.content === "string" ? draft.content : "";
+
+                            if (
+                                typedAdmitFailures === 0 &&
+                                text.includes(`[delegation] Plan ${p4.id} approved`)
+                            ) {
+                                typedAdmitFailures += 1;
+
+                                throw new Error("Synthetic typed in-tx admit failure");
+                            }
+
+                            return target.admit(tx, draft);
+                        };
+                    }
+
+                    const value = Reflect.get(target, prop, receiver);
+
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+        }) as typeof app.conversation;
+
+        await assert.rejects(
+            () => app.commands.submit(lead, me, { text: "yes", requestId: "typed-atomic-p4" }),
+            /Synthetic typed in-tx admit failure/,
+        );
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p4.id)?.status,
+            "pending",
+        );
+
+        await restart();
+        me = owner(app);
+
+        const typedRetry = await app.commands.submit(lead, me, {
+            text: "yes",
+            requestId: "typed-atomic-p4",
+        });
+
+        await until(() => !app.isBusy(lead), "p4 typed wake finished");
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p4.id)?.status,
+            "approved",
+        );
+
+        const p4Sub = await app.harness.commit(
+            (tx) => tx.submissionByRequest(lead, ownRequest(me.id, "typed-atomic-p4")),
+            context,
+        );
+
+        assert.equal(p4Sub?.id, typedRetry.submissionId);
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p4.id} approved`)).length,
+            1,
+        );
+
+        // Propose p5 and replay typed-atomic-p4 -> returns same submissionId, leaves p5 pending, zero extra wakes!
+        const { plan: p5 } = await app.delegation.proposePlan(lead, {
+            callKey: "104:p5",
+            summary: "Later pending plan p5.",
+            slots: [{ slot: "s5", target: "team", title: "Slot 5", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+        const typedReplay = await app.commands.submit(lead, me, {
+            text: "yes",
+            requestId: "typed-atomic-p4",
+        });
+
+        assert.equal(typedReplay.submissionId, typedRetry.submissionId);
+        assert.equal(
+            (await app.delegation.status(lead)).plans.find((p) => p.id === p5.id)?.status,
+            "pending",
+        );
+        assert.equal(
+            wakesSeen.filter((t) => t.includes(`[delegation] Plan ${p4.id} approved`)).length,
+            1,
+        );
+    } finally {
+        if (http !== undefined) {
+            await new Promise<void>((resolve) => http!.server.close(() => resolve()));
+        }
+
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Astra Step 2 upgrade note: legacy webhook without instructionsBy delivers unattributed until resaved", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-step2-legacy-hook-"));
+    const app = await openApp(scriptedModel(), dir);
+
+    try {
+        const me = owner(app);
+        const guest = app.config.addUser("LegacyGuest", "guest").user;
+
+        await app.setExtensionEnabled(me, "triggers.ts", true);
+
+        const session = await newSession(app);
+        const created = await app.hooks.add(guest, session, {
+            name: "legacy-hook",
+            instructions: "Legacy instructions from before instructionsBy existed.",
+        });
+        const secret = created.path.split("/").at(-1)!;
+
+        // Simulate a pre-upgrade stored Hook record lacking `instructionsBy`.
+        await app.harness.commit(async (tx) => {
+            const doc = await tx.doc(HooksDoc);
+            const stored = doc.items[created.id];
+
+            if (stored !== undefined) {
+                delete stored.instructionsBy;
+            }
+        }, context);
+
+        const legacyDelivery = await app.hooks.deliver(created.id, {
+            secret,
+            headers: {},
+            body: Buffer.from('{"event":"legacy_check"}'),
+        });
+
+        assert.equal(legacyDelivery.status, 202);
+        await until(() => !app.isBusy(session), "legacy webhook delivery settled");
+
+        const refsBeforeResave = await app.harness.snapshot(RequestRefsDoc, session, context);
+
+        assert.equal(
+            refsBeforeResave?.items.some((item) => item.channel === "webhook"),
+            false,
+            "legacy webhook without instructionsBy must not attribute creator authority by assumption",
+        );
+
+        // Once a person explicitly resaves the webhook instructions, verified attribution is recorded and granted.
+        await app.hooks.update(me, created.id, "Owner-verified resaved instructions.");
+
+        const verifiedDelivery = await app.hooks.deliver(created.id, {
+            secret,
+            headers: {},
+            body: Buffer.from('{"event":"verified_check"}'),
+        });
+
+        assert.equal(verifiedDelivery.status, 202);
+        await until(() => !app.isBusy(session), "resaved webhook delivery settled");
+
+        const refsAfterResave = await app.harness.snapshot(RequestRefsDoc, session, context);
+        const hookRef = refsAfterResave?.items.find((item) => item.channel === "webhook");
+
+        assert.ok(hookRef !== undefined, "resaved webhook receives standing ref");
+        assert.equal(hookRef.by, me.id);
+        assert.equal(hookRef.role, "owner");
     } finally {
         await app.close();
         rmSync(dir, { recursive: true, force: true });

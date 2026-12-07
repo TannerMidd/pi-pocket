@@ -1428,6 +1428,10 @@ export type DelegationPlan = {
     decidedBy?: string;
     decidedByName?: string;
     decidedVia?: "web" | "relay";
+    /** Optional client operation id recorded on web approval for idempotent retries after commit. */
+    approveRequestId?: string;
+    /** Optional client operation id recorded on web cancellation for idempotent retries after commit. */
+    cancelRequestId?: string;
     relay?: PlanRelayState;
     /** Zero-copy own-ref entry pointers pinned at proposal time so approved slots survive >200 newer refs. */
     pinnedOwnRefs?: RequestRef[];
@@ -1486,6 +1490,18 @@ export type DelegationState = {
     handoffs?: Record<string, HandoffRecord>;
     /** Proposed, approved, and terminal delegation plans (bounded to 32). */
     plans?: Record<string, DelegationPlan>;
+    /** Evicted plan proposal call keys that must fail closed rather than create a duplicate plan or supersede a pending one. */
+    retiredPlanCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredPlanCalls`: any uncached `<taskId>:<callId>`
+     * proposal key at or below this floor fails closed in O(1) storage.
+     */
+    retiredPlanTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) plan proposal call key overflowed `retiredPlanCalls`:
+     * uncached opaque proposal keys fail closed because prior proposal can no longer be ruled out.
+     */
+    retiredPlanOpaqueOverflow?: true;
     /** Idempotency records for typed web approve/cancel decisions keyed by client `requestId` (bounded to 32). */
     typedDecisions?: Record<
         string,
@@ -1493,6 +1509,17 @@ export type DelegationState = {
             planId: string;
             decision: "approve" | "cancel";
             wakeText: string;
+            at: number;
+        }
+    >;
+    /** Idempotency records for relay approve/cancel decisions keyed by relay `eventId` (bounded to 32). */
+    relayDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            reply: string;
+            wakeMessage: string;
             at: number;
         }
     >;

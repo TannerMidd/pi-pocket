@@ -1,9 +1,10 @@
 // Step 2 Delegation Plan confirmation card (`DelegationDoc.plans` projected via `view.delegationPlans`).
 // Shows the complete, uncut verbatim human request(s) and each worker slot's exact notes without truncation,
 // and submits approve (bound to `planHash`) or cancel (for pending or approved plans) to core.
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { fidelityBadges } from "./agent-card.js";
 import { actions } from "./store.js";
+import { uid } from "./store-state.js";
 import { html, Icon } from "./ui.js";
 
 function slotStatusLabel(status) {
@@ -22,6 +23,7 @@ function slotStatusLabel(status) {
 }
 
 export function DelegationPlanCard({ plan }) {
+    const attemptIds = useRef({});
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const isPending = plan.status === "pending";
@@ -42,6 +44,9 @@ export function DelegationPlanCard({ plan }) {
             return;
         }
 
+        const opKey = `${plan.id}:${plan.planHash}:${decision}`;
+        const requestId = attemptIds.current[opKey] ?? (attemptIds.current[opKey] = uid());
+
         setBusy(true);
         setError("");
 
@@ -50,7 +55,9 @@ export function DelegationPlanCard({ plan }) {
                 plan.id,
                 decision,
                 decision === "approve" ? plan.planHash : undefined,
+                requestId,
             );
+            delete attemptIds.current[opKey];
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {

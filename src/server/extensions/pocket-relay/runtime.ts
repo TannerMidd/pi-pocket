@@ -1244,6 +1244,7 @@ export class Relay {
                         channel: event.channel ?? "",
                         ...(event.thread === undefined ? {} : { thread: event.thread }),
                         ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }),
+                        eventId: `${config.revision}/${event.id}`,
                         text: event.text,
                         authorId: account,
                         authorName: String(event.author.name ?? account),
@@ -1266,6 +1267,8 @@ export class Relay {
                 this.log(
                     `${config.name}: delegation plan decision failed: ${this.scrub(config, message(error))}`,
                 );
+
+                return "retry";
             }
         }
 

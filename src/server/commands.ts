@@ -24,6 +24,7 @@ import {
     LiveDoc,
     type ModelRef,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type Tx,
@@ -31,7 +32,7 @@ import {
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import type { DelegationRole, ResolvedMessage } from "./delegation.ts";
-import type { StampPlan } from "./delegation-service.ts";
+import { type StampPlan, TypedDecisionFallbackError } from "./delegation-service.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
@@ -114,6 +115,14 @@ export type SubmitOptions = {
     readonly delegationCard?: DelegationCardData;
     /** Follow-up provenance additions merged atomically into the target conversation's `DelegationDoc`. */
     readonly inheritedAdditions?: readonly ResolvedMessage[];
+    /** When true, allocates the submission key under the server-reserved `p:` namespace (`requestFor`). */
+    readonly serverRequest?: true;
+    /**
+     * Internal hook invoked inside the admitting `tx` when `draft.requestId` already exists in storage,
+     * allowing atomic plan-decision callers to verify live authorization and distinguish idempotent
+     * retries from fresh duplicate clicks without admitting a second submission.
+     */
+    readonly onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
 };
 
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
@@ -298,8 +307,8 @@ export class Commands {
         }
 
         // Step 2: intercept exact typed `yes`/`approve`/`no`/`cancel` in the app when exactly one
-        // pending delegation plan waits and this person is authorized to decide it. Never matches
-        // bare `1`/`2`, attachments, Ask-PiP context, expanded commands, or extra instructions.
+        // pending delegation plan waits and this person is authorized to decide it. The plan state
+        // transition, idempotency marker, and wake submission commit atomically in one transaction.
         if (
             app.delegation !== undefined &&
             via === undefined &&
@@ -309,29 +318,19 @@ export class Commands {
             !wasExpanded &&
             request.mode !== "interrupt"
         ) {
-            const decided = await app.delegation.tryDecidePendingByTypedText(
+            const candidate = await app.delegation.prepareTypedPlanDecision(
                 id,
                 user,
                 typed,
                 request.requestId,
             );
 
-            if (decided.decided) {
-                if (!decided.alreadyDecided) {
-                    const verbPast = decided.decision === "approve" ? "approved" : "cancelled";
-
-                    await app.collab.activity(
-                        id,
-                        user,
-                        `${verbPast} delegation plan ${decided.planId}`,
-                    );
-                }
-
+            if (candidate.kind === "replayed") {
                 return this.submit(
                     id,
                     user,
                     {
-                        text: decided.wakeText,
+                        text: candidate.wakeText,
                         requestId: request.requestId,
                         mode: request.mode ?? "followUp",
                     },
@@ -341,6 +340,63 @@ export class Commands {
                     checkPolicy,
                     { authoritative: false },
                 );
+            }
+
+            if (candidate.kind === "decide") {
+                let decidedNow = false;
+
+                try {
+                    const submitted = await this.submit(
+                        id,
+                        user,
+                        {
+                            text: candidate.wakeText,
+                            requestId: request.requestId,
+                            mode: request.mode ?? "followUp",
+                        },
+                        undefined,
+                        admission,
+                        checkCurrent,
+                        async (tx) => {
+                            await checkPolicy?.(tx);
+                            const applied = await app.delegation.applyTypedPlanDecisionInTx(
+                                tx,
+                                id,
+                                user,
+                                {
+                                    planId: candidate.planId,
+                                    decision: candidate.decision,
+                                    wakeText: candidate.wakeText,
+                                    requestId: request.requestId,
+                                },
+                            );
+
+                            decidedNow = applied.decidedNow;
+                        },
+                        { authoritative: false },
+                    );
+
+                    if (decidedNow) {
+                        const verbPast =
+                            candidate.decision === "approve" ? "approved" : "cancelled";
+
+                        await app.collab.activity(
+                            id,
+                            user,
+                            `${verbPast} delegation plan ${candidate.planId}`,
+                        );
+                    }
+
+                    return submitted;
+                } catch (error) {
+                    if (error instanceof TypedDecisionFallbackError) {
+                        if (error.expired) {
+                            await app.delegation.expirePlans(id);
+                        }
+                    } else {
+                        throw error;
+                    }
+                }
             }
         }
 
@@ -488,7 +544,7 @@ export class Commands {
 
         const content = parts.length === 1 ? body : parts;
         const requestId =
-            via === undefined
+            via === undefined && options?.serverRequest !== true
                 ? ownRequest(user.id, clientKey(request.requestId))
                 : requestFor(user.id, clientKey(request.requestId));
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
@@ -541,6 +597,7 @@ export class Commands {
                       checkPolicy,
                       options?.delegationCard,
                       options?.inheritedAdditions,
+                      options?.onExisting,
                   )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;
@@ -611,6 +668,7 @@ export class Commands {
         checkPolicy?: (tx: Tx) => Promise<void>,
         delegationCard?: DelegationCardData,
         inheritedAdditions?: readonly ResolvedMessage[],
+        onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void,
     ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
@@ -625,11 +683,14 @@ export class Commands {
 
         check();
         const delegationHooks =
-            delegationCard === undefined && inheritedAdditions === undefined
+            delegationCard === undefined &&
+            inheritedAdditions === undefined &&
+            onExisting === undefined
                 ? undefined
                 : {
                       ...(delegationCard === undefined ? {} : { delegationCard }),
                       ...(inheritedAdditions === undefined ? {} : { inheritedAdditions }),
+                      ...(onExisting === undefined ? {} : { onExisting }),
                   };
         const noted =
             !known && app.pip.ownerOf(conversation.id) === undefined
