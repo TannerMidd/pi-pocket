@@ -1041,7 +1041,7 @@ test("rule 23: daemon stopping mid-request honors caller AbortSignal and core qu
 });
 
 test("rule 20: onLog keeps last 20 cleaned lines (no hidden values, no ANSI, length-capped) for owner only", async () => {
-    const secret = "HIDDEN_SSH_LOG_SECRET_XYZ_998877";
+    const secret = `redaction-test-${crypto.randomUUID()}`;
     const noiseLines = [
         ...Array.from({ length: 10 }, (_, idx) => `old-line-${idx}`),
         `leak-attempt ${secret} end`,
