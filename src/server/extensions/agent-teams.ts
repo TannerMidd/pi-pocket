@@ -1207,6 +1207,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                             worktree: args.worktree,
                         },
                         key,
+                        context.abortSignal,
                     ));
                 } catch (error) {
                     // Core says what went wrong; what Pi should do about it is this tool's to say. A first message too

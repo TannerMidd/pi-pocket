@@ -47,10 +47,14 @@ export class ExtensionRequest implements RequestActor {
             throw new HttpError(400, "A workspace URI or folder path is required.");
         }
 
-        return this.#app.commands.createSession(this.current(), {
-            cwd: request.cwd,
-            ...(request.title === undefined ? {} : { title: request.title }),
-        });
+        return this.#app.commands.createSession(
+            this.current(),
+            {
+                cwd: request.cwd,
+                ...(request.title === undefined ? {} : { title: request.title }),
+            },
+            { signal: this.signal },
+        );
     }
 
     async archiveSession(id: number, archived = true): Promise<void> {

@@ -233,6 +233,11 @@ export type AccessInfo = {
 
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
+/** How long the server waits, after the harness closes, for each workspace provider's `shutdown()`. */
+const PROVIDER_SHUTDOWN_LIMIT_MS = 5000;
+const MAX_DESCRIBE_PATH = 1024;
+const MAX_DESCRIBE_PLATFORM = 64;
+const DESCRIBE_DISALLOWED = /[\u0000-\u001f\u007f\u2028\u2029]/;
 const BROWSER_EXTENSION = "pocket-browser";
 
 /**
@@ -660,6 +665,7 @@ export class PocketApp {
     #dbPath: string | undefined;
     #openingStorage: Storage | undefined;
     #restoredThrough = 0;
+    #closingStarted = false;
     #closing: Promise<void> | undefined;
     readonly #log: (line: string) => void;
     readonly #configureModels: ((models: ModelRuntime) => void) | undefined;
@@ -2098,7 +2104,10 @@ export class PocketApp {
             (provider.isolated !== undefined && typeof provider.isolated !== "boolean") ||
             (provider.disposeWorkspace !== undefined &&
                 typeof provider.disposeWorkspace !== "function") ||
-            (provider.unavailable !== undefined && typeof provider.unavailable !== "function")
+            (provider.unavailable !== undefined && typeof provider.unavailable !== "function") ||
+            (provider.describe !== undefined && typeof provider.describe !== "function") ||
+            (provider.maySteer !== undefined && typeof provider.maySteer !== "function") ||
+            (provider.shutdown !== undefined && typeof provider.shutdown !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
         }
@@ -2147,15 +2156,16 @@ export class PocketApp {
         if (provider === undefined) {
             return scheme === "gondolin"
                 ? "Gondolin sandboxes are turned off in Extensions."
-                : undefined;
+                : `The extension for ${scheme}:// workspaces is off or not installed. The owner can turn it on in Menu → Extensions.`;
         }
 
         return typeof provider.unavailable === "function" ? provider.unavailable(cwd) : undefined;
     }
 
     /**
-     * Whether `cwd` belongs to an isolated sandbox workspace. Unregistered URI schemes fail closed as isolated so
-     * disabling or reloading a sandbox provider never exposes host tools.
+     * Whether `cwd` belongs to an isolated sandbox workspace. Workspace providers are isolated by default unless they
+     * set `isolated: false`; unregistered URI schemes also fail closed as isolated so disabling or reloading a provider
+     * never exposes host tools.
      */
     isIsolatedWorkspace(cwd: string): boolean {
         const scheme = this.workspaceScheme(cwd);
@@ -2166,7 +2176,95 @@ export class PocketApp {
 
         const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
 
-        return provider === undefined || provider.isolated === true;
+        return provider === undefined || provider.isolated !== false;
+    }
+
+    /**
+     * Synchronous validated description of a workspace address from its active provider, or undefined for local
+     * folders, missing providers, missing hooks, throws, or invalid return values.
+     */
+    describeWorkspace(cwd: string): { platform?: string; displayPath: string } | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.describe === undefined) {
+            return undefined;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = provider.describe(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const record = raw as Record<string, unknown>;
+        const displayPath = record.displayPath;
+
+        if (
+            typeof displayPath !== "string" ||
+            displayPath.trim().length === 0 ||
+            displayPath.length > MAX_DESCRIBE_PATH ||
+            DESCRIBE_DISALLOWED.test(displayPath)
+        ) {
+            return undefined;
+        }
+
+        const platform = record.platform;
+
+        if (platform !== undefined) {
+            if (
+                typeof platform !== "string" ||
+                platform.trim().length === 0 ||
+                platform.length > MAX_DESCRIBE_PLATFORM ||
+                DESCRIBE_DISALLOWED.test(platform)
+            ) {
+                return undefined;
+            }
+
+            return { displayPath, platform };
+        }
+
+        return { displayPath };
+    }
+
+    /**
+     * Whether `user` may steer a session working in `cwd`. Local folders always allow steering here; workspace
+     * addresses fail closed when no provider is registered or when `provider.maySteer` throws; a registered provider
+     * without `maySteer` allows steering.
+     */
+    maySteerWorkspace(cwd: string, user: { id: string; role: string }): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return true;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider === undefined) {
+            return false;
+        }
+
+        if (provider.maySteer === undefined) {
+            return true;
+        }
+
+        try {
+            return provider.maySteer(cwd, { id: user.id, role: user.role }) === true;
+        } catch {
+            return false;
+        }
     }
 
     /** Whether a conversation (or its root session, for subagents) runs in an isolated sandbox workspace. */
@@ -2187,6 +2285,7 @@ export class PocketApp {
     }
 
     async resolveCwd(cwd: string, signal?: AbortSignal): Promise<string> {
+        signal?.throwIfAborted();
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme === undefined) {
@@ -3313,7 +3412,7 @@ export class PocketApp {
     }
 
     get closing(): boolean {
-        return this.#closing !== undefined;
+        return this.#closingStarted || this.#closing !== undefined;
     }
 
     isClosingError(error: unknown): boolean {
@@ -4848,10 +4947,52 @@ export class PocketApp {
         return { conversationId: Number(conversationId), ...state };
     }
 
+    async #shutdownWorkspaceProviders(providers: ReadonlySet<WorkspaceProvider>): Promise<void> {
+        if (providers.size === 0) {
+            return;
+        }
+
+        await Promise.all(
+            [...providers].map(async (provider) => {
+                let timer: NodeJS.Timeout | undefined;
+                const run = Promise.resolve()
+                    .then(() => provider.shutdown?.())
+                    .catch((error: unknown) => {
+                        this.#log(
+                            `[warning] Workspace provider shutdown failed: ${describe(error)}`,
+                        );
+                    });
+                const timeout = new Promise<void>((resolve) => {
+                    timer = setTimeout(() => {
+                        this.#log(
+                            `[warning] Workspace provider shutdown timed out after ${PROVIDER_SHUTDOWN_LIMIT_MS} ms`,
+                        );
+                        resolve();
+                    }, PROVIDER_SHUTDOWN_LIMIT_MS);
+                });
+
+                await Promise.race([run, timeout]);
+                clearTimeout(timer);
+            }),
+        );
+    }
+
     // ─── Shutdown ───────────────────────────────────────────────────────────
 
     close(): Promise<void> {
+        this.#closingStarted = true;
         this.#closing ??= (async () => {
+            // Snapshot registered providers before `loader.close()`, which may unregister them during module dispose.
+            const providersToShutdown = new Set<WorkspaceProvider>();
+
+            for (const registrations of this.#workspaceProviders.values()) {
+                for (const { provider } of registrations) {
+                    if (typeof provider.shutdown === "function") {
+                        providersToShutdown.add(provider);
+                    }
+                }
+            }
+
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
             clearTimeout(this.#pipTuneTimer);
@@ -4922,7 +5063,9 @@ export class PocketApp {
                     await env.cleanup(context);
                 }
             } finally {
-                // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
+                // After the harness: a workspace tool call or browser call cut off by the stop resumes as interrupted,
+                // not as failed.
+                await this.#shutdownWorkspaceProviders(providersToShutdown);
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 
                 if (storageClosed) {

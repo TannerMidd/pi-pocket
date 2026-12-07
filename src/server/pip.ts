@@ -1064,6 +1064,7 @@ export class Pip {
             model?: string;
             message?: string;
         },
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1093,7 +1094,7 @@ export class Pip {
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
             },
-            { projectDefaults: model === undefined },
+            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
         );
 
         if (model !== undefined) {

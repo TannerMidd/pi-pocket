@@ -617,6 +617,7 @@ export class Commands {
             cwd?: string;
             pipPanel?: boolean;
         },
+        options: { signal?: AbortSignal } = {},
     ): Promise<void> {
         const app = this.#app;
 
@@ -696,7 +697,10 @@ export class Commands {
             );
         }
 
-        const cwd = request.cwd === undefined ? undefined : await app.resolveCwd(request.cwd);
+        const cwd =
+            request.cwd === undefined
+                ? undefined
+                : await app.resolveCwd(request.cwd, options.signal);
 
         if (
             cwd !== undefined &&

@@ -459,7 +459,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             let id = await api.memo<number>("pip.session", context);
 
             if (id === undefined) {
-                const made = await host.pip.start(api.conversationId, args);
+                const made = await host.pip.start(api.conversationId, args, context.abortSignal);
 
                 id = await api.memo("pip.session", Number(made), context);
             }

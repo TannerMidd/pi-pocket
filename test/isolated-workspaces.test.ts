@@ -248,6 +248,59 @@ test("isolated sessions cannot be moved across the boundary or escape via linked
     }
 });
 
+test("workspace providers are isolated by default unless isolated is explicitly false", async () => {
+    const app = await openApp(
+        callToolOnce("browser", { action: "navigate", url: "http://127.0.0.1" }),
+    );
+    const sshUri = "ssh://dev/srv/app";
+
+    try {
+        // No provider -> isolated (fail closed).
+        assert.equal(app.isIsolatedWorkspace(sshUri), true);
+
+        // Provider with no `isolated` field -> isolated by default, blocking host tools.
+        const removeDefault = app.registerWorkspaceProvider("ssh", {
+            env: (): ExecutionEnv => new NodeExecutionEnv({ cwd: isolatedDir }),
+            resolveCwd: async (cwd: string) => cwd,
+        });
+
+        try {
+            assert.equal(app.isIsolatedWorkspace(sshUri), true);
+            await app.setExtensionEnabled(owner(app), "tool-search.ts", false);
+            const id = await newSession(app, sshUri);
+
+            assert.equal(app.isIsolatedConversation(id), true);
+            await say(app, id, "open localhost");
+            const texts = await modelTexts(app, id);
+
+            assert.ok(
+                texts.some((t) => /blocked in an isolated sandbox/i.test(t)),
+                `expected browser block in ${JSON.stringify(texts)}`,
+            );
+        } finally {
+            removeDefault();
+        }
+
+        // Provider with explicit `isolated: false` -> not isolated.
+        const removeOptOut = app.registerWorkspaceProvider("ssh", {
+            isolated: false,
+            env: (): ExecutionEnv => new NodeExecutionEnv({ cwd: isolatedDir }),
+            resolveCwd: async (cwd: string) => cwd,
+        });
+
+        try {
+            assert.equal(app.isIsolatedWorkspace(sshUri), false);
+        } finally {
+            removeOptOut();
+        }
+
+        // Removed again -> isolated (fail closed).
+        assert.equal(app.isIsolatedWorkspace(sshUri), true);
+    } finally {
+        await app.close();
+    }
+});
+
 test("isolated workspace restricts memory tool to session scope only", async () => {
     const app = await openApp(
         callToolOnce("memory", {

@@ -1850,13 +1850,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         source: ConversationId,
         request: StartRequest,
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
         answers: boolean;
         worktree?: { path: string; branch: string };
     }> {
-        return this.#start(source, request, key);
+        return this.#start(source, request, key, undefined, signal);
     }
 
     async #start(
@@ -1864,6 +1865,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         request: StartRequest,
         key: string,
         actor?: RequestActor,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
@@ -1871,6 +1873,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         worktree?: { path: string; branch: string };
     }> {
         const app = this.#app;
+        const effectiveSignal = signal ?? actor?.context.abortSignal;
 
         actor?.current();
 
@@ -1909,7 +1912,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const selected = this.#selection(agent, request, true);
 
             approved = {
-                cwd: await this.#directory(source, user, agent, request.cwd),
+                cwd: await this.#directory(source, user, agent, request.cwd, effectiveSignal),
                 model: selected.model,
                 thinkingLevel: selected.thinking,
             };
@@ -1917,7 +1920,15 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const created =
             previous?.conversationId === undefined
-                ? await this.#create(source, user, { ...request, title }, token, actor, approved)
+                ? await this.#create(
+                      source,
+                      user,
+                      { ...request, title },
+                      token,
+                      actor,
+                      approved,
+                      effectiveSignal,
+                  )
                 : {
                       session: previous.conversationId as unknown as ConversationId,
                       address: undefined,
@@ -1963,6 +1974,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         user: User,
         agent: AgentState,
         cwd?: string,
+        signal?: AbortSignal,
     ): Promise<string> {
         const inherited = agent.cwd ?? this.#app.cwdOf(source);
         const sourceIsolated =
@@ -1980,7 +1992,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         this.#app.requireWorkspaceOwner(user, cwd);
-        const resolved = await this.#app.resolveCwd(cwd);
+        const resolved = await this.#app.resolveCwd(cwd, signal);
 
         if (sourceIsolated && resolved !== inherited) {
             throw new HttpError(
@@ -2075,6 +2087,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         token: string,
         actor?: RequestActor,
         approved?: StartSettings,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address?: string;
@@ -2120,7 +2133,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(400, "Remote workspaces and sandboxes do not support worktrees.");
         }
 
-        const folder = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));
+        const folder =
+            approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd, signal));
         const now = Date.now();
 
         try {

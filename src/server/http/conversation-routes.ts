@@ -232,9 +232,34 @@ export async function conversationRoutes(
     }
 
     if (third === "configure" && method === "POST") {
-        await app.commands.configure(id, user, await readJson(request));
+        const body = await readJson<Parameters<typeof app.commands.configure>[2]>(request);
+        const gone = new AbortController();
 
-        return json(response, 200, { ok: true });
+        const onClose = () => {
+            if (!response.writableFinished) {
+                gone.abort();
+            }
+        };
+
+        response.once("close", onClose);
+
+        if (response.destroyed || request.aborted) {
+            gone.abort();
+        }
+
+        try {
+            await app.commands.configure(id, user, body, { signal: gone.signal });
+
+            return json(response, 200, { ok: true });
+        } catch (error) {
+            if (gone.signal.aborted) {
+                return;
+            }
+
+            throw error;
+        } finally {
+            response.off("close", onClose);
+        }
     }
 
     if (third === "reset" && method === "POST") {

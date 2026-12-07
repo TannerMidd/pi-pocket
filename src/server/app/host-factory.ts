@@ -74,6 +74,8 @@ export function createPocketHost(
             internal.registerModelProvider(provider, config),
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
+        describeWorkspace: (cwd) => app.describeWorkspace(cwd),
+        closing: () => app.closing,
         shapeModelRequests: (shape) => {
             internal.shapers.push(shape);
 

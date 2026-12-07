@@ -956,6 +956,7 @@ export default function createGondolin(
                         cwd: targetCwd,
                     },
                     key,
+                    context.abortSignal,
                 );
                 const effectiveNet = record.networkMode ?? settings.networkMode;
                 const answerNote =

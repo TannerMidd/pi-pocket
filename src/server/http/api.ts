@@ -777,8 +777,35 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
                 request,
             );
+            const gone = new AbortController();
 
-            return json(response, 200, await app.commands.createSession(user, body));
+            const onClose = () => {
+                if (!response.writableFinished) {
+                    gone.abort();
+                }
+            };
+
+            response.once("close", onClose);
+
+            if (response.destroyed || request.aborted) {
+                gone.abort();
+            }
+
+            try {
+                return json(
+                    response,
+                    200,
+                    await app.commands.createSession(user, body, { signal: gone.signal }),
+                );
+            } catch (error) {
+                if (gone.signal.aborted) {
+                    return;
+                }
+
+                throw error;
+            } finally {
+                response.off("close", onClose);
+            }
         }
 
         if (first === "sessions" && second !== undefined && method === "POST") {

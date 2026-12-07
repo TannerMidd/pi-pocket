@@ -1,6 +1,7 @@
 /**
- * Core security policy for isolated sandbox workspaces (`WorkspaceProvider.isolated === true`, or any workspace URI
- * whose provider is currently unregistered). Kept in core so it cannot be turned off or bypassed by an extension.
+ * Core security policy for isolated sandbox workspaces (all workspace providers unless
+ * `WorkspaceProvider.isolated === false`, or any workspace URI whose provider is currently unregistered). Kept in core
+ * so it cannot be turned off or bypassed by an extension.
  */
 
 /** Tools that execute exclusively inside the workspace's `ExecutionEnv`, never on the host. */
