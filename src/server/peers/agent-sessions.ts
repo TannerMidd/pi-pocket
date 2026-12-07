@@ -1,0 +1,2068 @@
+/**
+ * Canonical A-side durable source-bound worker proxy registry and bounded agent session lifecycle
+ * service for M4/P2 Slice 2b (§D, §E, §F, rules 39–45, 47, 48).
+ *
+ * Security invariants:
+ * - Stores durable source-family worker proxies (`peerw:<16-hex>`) and namespaced per-tool
+ *   invocation receipts in conversation-scoped Pi Durable documents (`fork: "initial"`): forks
+ *   never inherit remote workers or receipts, and raw B session IDs never leak into A transcripts.
+ * - Strictly refuses `worktree: true`, raw numeric IDs, read-only `peer:` handles on mutations,
+ *   cross-source addresses, cross-link `on:` mismatches, and conflicting key reuse BEFORE any
+ *   network call (zero local fallback).
+ * - Persists the canonical B `operationKey` and pre-allocated `proxyAddress` BEFORE sending any
+ *   mutating HTTP call so crashes, timeouts, and server restarts reuse the exact same key and
+ *   intent without duplicating remote sessions, messages, stops, or archives.
+ * - Re-evaluates canonical A-side authority before sending and after the final network await,
+ *   and cross-checks live remote status before granting the controlled-run Stop exception in
+ *   plan mode (handling status drift fail-closed).
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import type { PocketApp } from "../app.ts";
+import {
+    type PeerMutationOp,
+    PeerWorkerCallsDoc,
+    PeerWorkerProxiesDoc,
+    type PeerWorkerCallRecord,
+    type PeerWorkerCallResult,
+    type PeerWorkerProxy,
+} from "../docs.ts";
+import { quoted } from "../fence.ts";
+import { isThinkingLevel } from "../models.ts";
+import { formatPeerOperationKey } from "./admission-codec.ts";
+import {
+    evaluateAgentPeerSourceAuthority,
+    type PeerAgentSourceAuthorityGrant,
+} from "./agent-authority.ts";
+import {
+    assertAgentSourceEligibleBeforeLookup,
+    clampInt,
+    DEFAULT_ENTRIES_LIMIT,
+    ENTRIES_PAGE_SIZE,
+    formatPeerAgentReadForTool,
+    isPeerWorkerAddress,
+    MAX_ENTRIES_LIMIT,
+    MAX_ENTRIES_PAGES,
+    MAX_FORMATTED_READ_BYTES,
+    MAX_MACHINE_NAME_LENGTH,
+    PEER_WORKER_ADDRESS_PREFIX,
+    type PeerAgentReadSessionResult,
+    type PeerAgentReadSurface,
+    renderProjectedEntries,
+    resolveOutgoingPeerMachine,
+    sliceSafely,
+} from "./agent-read.ts";
+import { encodeCanonicalFrame } from "./canonical.ts";
+import { type PeerId, peerIdsEqual } from "./identity.ts";
+import {
+    FORBIDDEN_PEER_TEXT,
+    MAX_PEER_MUTATION_MESSAGE_BYTES,
+    MAX_PEER_START_TITLE_LENGTH,
+    PeerProtocolError,
+    type PeerProtocolErrorCode,
+    validatePeerDisplayName,
+    validatePeerModelId,
+} from "./limits.ts";
+import {
+    GENERIC_PEER_RUN_FAILURE,
+    type PeerTranscriptEntry,
+    sanitizePeerOneLine,
+    sanitizePeerPlainText,
+} from "./projection.ts";
+import type { OutgoingLinkView } from "./service.ts";
+
+const context = BACKGROUND_CONTEXT;
+
+const DOMAIN_AGENT_CALL_KEY = "pocket-peer-agent-call:v1";
+const DOMAIN_AGENT_OP_KEY_ID = "pocket-peer-agent-opkey:v1";
+const DOMAIN_AGENT_CALL_INTENT = "pocket-peer-agent-intent:v1";
+
+const MAX_CALL_RECEIPTS_PER_SOURCE = 1_000;
+const CALL_RECEIPT_TTL_MS = 30 * 24 * 3_600_000;
+const STATUS_REFRESH_TIMEOUT_MS = 2_500;
+
+/** Verified pre-effect rejection codes where clearing a freshly-created pending call record is safe. */
+const DEFINITE_PRE_EFFECT_ERROR_CODES: ReadonlySet<PeerProtocolErrorCode> = new Set([
+    "INVALID_INPUT",
+    "SIZE_LIMIT",
+    "ROLE_FORBIDDEN",
+    "SCOPE_FORBIDDEN",
+    "FOLDER_FORBIDDEN",
+    "MODEL_FORBIDDEN",
+    "SESSION_NOT_FOUND",
+    "SESSION_FORBIDDEN",
+    "WORKSPACE_FORBIDDEN",
+    "SPEND_LIMIT_EXCEEDED",
+    "RATE_LIMITED",
+    "RUNNING_SESSION_LIMIT",
+    "QUEUE_CAPACITY",
+    "CAPABILITY_REQUIRED",
+    "AWAITING_PEER_CONFIRMATION",
+    "PROBE_REQUIRED",
+    "LINK_NOT_FOUND",
+    "LINK_EXPIRED",
+    "PEERS_DISABLED",
+]);
+
+export interface PeerAgentStartRequest {
+    readonly on: string;
+    readonly folder?: string;
+    readonly title?: string;
+    readonly message: string;
+    readonly model?: string;
+    readonly thinking?: string;
+    readonly worktree?: boolean;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+    /** Optional hook invoked ONLY for a genuinely fresh non-replay call (e.g. PiP hourly cap). */
+    readonly onBeforeFreshCall?: () => void;
+}
+
+export interface PeerAgentStartResult {
+    readonly address: string;
+    readonly machine: string;
+    readonly folder: string;
+    readonly model: string;
+    readonly title: string;
+    readonly submissionId?: string;
+    readonly replayed: boolean;
+    /** Remote run-end automatic reports are deferred to Slice 3. */
+    readonly answers: false;
+}
+
+export interface PeerAgentSendRequest {
+    readonly on?: string;
+    readonly to: string;
+    readonly message: string;
+    readonly steer?: boolean;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+    readonly onBeforeFreshCall?: () => void;
+}
+
+export interface PeerAgentSendResult {
+    readonly address: string;
+    readonly machine: string;
+    readonly submissionId: string;
+    readonly replayed: boolean;
+    readonly answers: false;
+}
+
+export interface PeerAgentStopRequest {
+    readonly on?: string;
+    readonly to: string;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+}
+
+export interface PeerAgentStopResult {
+    readonly address: string;
+    readonly machine: string;
+    readonly stopped: boolean;
+    readonly withdrawn: number;
+    readonly replayed: boolean;
+}
+
+export interface PeerAgentArchiveRequest {
+    readonly on?: string;
+    readonly to: string;
+    readonly archived?: boolean;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+    readonly onBeforeFreshCall?: () => void;
+}
+
+export interface PeerAgentArchiveResult {
+    readonly address: string;
+    readonly machine: string;
+    readonly archived: boolean;
+    readonly repeating: number;
+    readonly replayed: boolean;
+}
+
+export interface PeerAgentReadOwnWorkerRequest {
+    readonly on?: string;
+    readonly to: string;
+    readonly entries?: number;
+    readonly from?: number;
+    readonly limit?: number;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+}
+
+export interface PeerOwnedWorkerListItem {
+    readonly address: string;
+    readonly machine: string;
+    readonly title: string;
+    readonly folder: string;
+    readonly model: string;
+    readonly status:
+        "working" | "waiting" | "failed" | "stopped" | "idle" | "missing" | "unavailable";
+    readonly archived: boolean;
+    readonly failure: string | null;
+    readonly step: string | null;
+    readonly updatedAt: number;
+}
+
+function sha256Hex(bytes: Buffer): string {
+    return createHash("sha256").update(bytes).digest("hex");
+}
+
+function validateCallKey(raw: string): string {
+    if (typeof raw !== "string" || raw.trim().length === 0 || raw.length > 256) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Tool invocation key is invalid.");
+    }
+
+    return raw;
+}
+
+function deriveCallToken(
+    sourceConversationId: ConversationId,
+    surface: PeerAgentReadSurface,
+    callKey: string,
+): string {
+    return sha256Hex(
+        encodeCanonicalFrame(DOMAIN_AGENT_CALL_KEY, [
+            String(sourceConversationId),
+            surface,
+            validateCallKey(callKey),
+        ]),
+    );
+}
+
+function derivePeerOpKeyId(
+    localPeerId: PeerId,
+    sourceConversationId: ConversationId,
+    surface: PeerAgentReadSurface,
+    op: PeerMutationOp,
+    callKey: string,
+): string {
+    return sha256Hex(
+        encodeCanonicalFrame(DOMAIN_AGENT_OP_KEY_ID, [
+            localPeerId,
+            String(sourceConversationId),
+            surface,
+            op,
+            callKey,
+        ]),
+    ).slice(0, 48);
+}
+
+function hashAgentCallIntent(fields: readonly (string | number | boolean | null)[]): string {
+    return sha256Hex(encodeCanonicalFrame(DOMAIN_AGENT_CALL_INTENT, ["agent", ...fields]));
+}
+
+function validateAgentMessageText(raw: unknown, label: string): string {
+    if (typeof raw !== "string") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, `${label} must be text.`);
+    }
+
+    if (!raw.isWellFormed() || raw.includes("\u0000")) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `${label} must be valid UTF-8 text without NUL bytes.`,
+        );
+    }
+
+    if (Buffer.byteLength(raw, "utf8") > MAX_PEER_MUTATION_MESSAGE_BYTES) {
+        throw new PeerProtocolError(
+            "SIZE_LIMIT",
+            413,
+            `${label} exceeds the ${MAX_PEER_MUTATION_MESSAGE_BYTES}-byte limit.`,
+        );
+    }
+
+    if (raw.trim().length === 0) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, `${label} must not be empty.`);
+    }
+
+    return raw;
+}
+
+function validateOptionalStartTitle(raw: unknown): string | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+
+    if (typeof raw !== "string") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Start title must be text.");
+    }
+
+    const trimmed = raw.trim();
+
+    if (trimmed.length === 0) {
+        return undefined;
+    }
+
+    if (FORBIDDEN_PEER_TEXT.test(trimmed)) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Start title must be on one line without control, invisible, or direction characters.",
+        );
+    }
+
+    if ([...trimmed].length > MAX_PEER_START_TITLE_LENGTH) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `Start title must be at most ${MAX_PEER_START_TITLE_LENGTH} characters.`,
+        );
+    }
+
+    return trimmed;
+}
+
+function validateOptionalThinking(raw: unknown): ModelThinkingLevel | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+
+    if (!isThinkingLevel(raw)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Start thinking level is invalid.");
+    }
+
+    return raw;
+}
+
+function resolveStartFolderLabel(rawFolder: unknown, link: OutgoingLinkView): string {
+    const allowed = link.ceiling.folders;
+
+    if (allowed.length === 0) {
+        throw new PeerProtocolError(
+            "FOLDER_FORBIDDEN",
+            403,
+            "Peer link grants no allowed folders for starting sessions.",
+        );
+    }
+
+    if (rawFolder === undefined || (typeof rawFolder === "string" && rawFolder.trim() === "")) {
+        if (allowed.length === 1) {
+            return allowed[0]!;
+        }
+
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `Specify an allowed folder label on ${quoted(link.peerName, 80)}: ${allowed.join(", ")}.`,
+        );
+    }
+
+    if (typeof rawFolder !== "string") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Remote start folder must be a B-approved folder label.",
+        );
+    }
+
+    const trimmed = rawFolder.trim();
+
+    if (
+        trimmed.includes("://") ||
+        trimmed.includes("/") ||
+        trimmed.includes("\\") ||
+        trimmed.startsWith("~")
+    ) {
+        throw new PeerProtocolError(
+            "FOLDER_FORBIDDEN",
+            403,
+            `Remote start requires an allowed folder label (not a path). Allowed labels on ${quoted(link.peerName, 80)}: ${allowed.join(", ")}.`,
+        );
+    }
+
+    const label = validatePeerDisplayName(trimmed, "Folder label");
+
+    if (!allowed.includes(label)) {
+        throw new PeerProtocolError(
+            "FOLDER_FORBIDDEN",
+            403,
+            `Folder label ${quoted(label, 80)} is not allowed on ${quoted(link.peerName, 80)}. Allowed labels: ${allowed.join(", ")}.`,
+        );
+    }
+
+    return label;
+}
+
+async function resolveStartModelSpec(
+    app: PocketApp,
+    sourceConversationId: ConversationId,
+    rawModel: unknown,
+    link: OutgoingLinkView,
+): Promise<string> {
+    const allowed = link.ceiling.models;
+
+    if (allowed.length === 0) {
+        throw new PeerProtocolError(
+            "MODEL_FORBIDDEN",
+            403,
+            "Peer link grants no allowed models for starting sessions.",
+        );
+    }
+
+    if (rawModel !== undefined && (typeof rawModel !== "string" || rawModel.trim() !== "")) {
+        const model = validatePeerModelId(rawModel);
+
+        if (!allowed.includes(model)) {
+            throw new PeerProtocolError(
+                "MODEL_FORBIDDEN",
+                403,
+                `Model ${quoted(model, 80)} is not allowed on ${quoted(link.peerName, 80)}. Allowed models: ${allowed.join(", ")}.`,
+            );
+        }
+
+        return model;
+    }
+
+    const sourceAgent = await app.agentState(sourceConversationId);
+    const sourceSpec =
+        sourceAgent?.model === undefined
+            ? undefined
+            : `${sourceAgent.model.provider}/${sourceAgent.model.modelId}`;
+
+    if (sourceSpec !== undefined && allowed.includes(sourceSpec)) {
+        return sourceSpec;
+    }
+
+    if (allowed.length === 1) {
+        return allowed[0]!;
+    }
+
+    throw new PeerProtocolError(
+        "INVALID_INPUT",
+        400,
+        `Specify an allowed model on ${quoted(link.peerName, 80)}: ${allowed.join(", ")}.`,
+    );
+}
+
+function pruneSettledCallReceipts(items: Record<string, PeerWorkerCallRecord>, now: number): void {
+    const cutoff = now - CALL_RECEIPT_TTL_MS;
+
+    for (const [token, record] of Object.entries(items)) {
+        if (record.status === "completed" && record.updatedAt < cutoff) {
+            delete items[token];
+        }
+    }
+
+    const completed = Object.entries(items)
+        .filter(([, record]) => record.status === "completed")
+        .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+
+    while (completed.length > MAX_CALL_RECEIPTS_PER_SOURCE) {
+        const oldest = completed.shift();
+
+        if (oldest !== undefined) {
+            delete items[oldest[0]];
+        }
+    }
+}
+
+function allocateProxyAddress(existing: Readonly<Record<string, PeerWorkerProxy>>): string {
+    let address = `${PEER_WORKER_ADDRESS_PREFIX}${randomBytes(8).toString("hex")}`;
+
+    while (Object.hasOwn(existing, address)) {
+        address = `${PEER_WORKER_ADDRESS_PREFIX}${randomBytes(8).toString("hex")}`;
+    }
+
+    return address;
+}
+
+function grantsStillPinnedForOwnWorker(
+    pre: PeerAgentSourceAuthorityGrant,
+    post: PeerAgentSourceAuthorityGrant,
+): boolean {
+    return (
+        post.requesterId === pre.requesterId &&
+        post.sourceClass === pre.sourceClass &&
+        post.targetScope === "own_worker" &&
+        post.linkId === pre.linkId &&
+        peerIdsEqual(post.peerId, pre.peerId) &&
+        post.serviceGeneration === pre.serviceGeneration &&
+        post.policyGeneration === pre.policyGeneration &&
+        post.linkPolicyGeneration === pre.linkPolicyGeneration &&
+        post.endpointGeneration === pre.endpointGeneration
+    );
+}
+
+function grantsStillPinnedForMutation(
+    pre: PeerAgentSourceAuthorityGrant,
+    post: PeerAgentSourceAuthorityGrant,
+): boolean {
+    return (
+        post.requesterId === pre.requesterId &&
+        post.sourceClass === pre.sourceClass &&
+        post.linkId === pre.linkId &&
+        peerIdsEqual(post.peerId, pre.peerId) &&
+        post.serviceGeneration === pre.serviceGeneration &&
+        post.policyGeneration === pre.policyGeneration &&
+        post.linkPolicyGeneration === pre.linkPolicyGeneration &&
+        post.endpointGeneration === pre.endpointGeneration
+    );
+}
+
+function formatOwnedWorkerStatus(item: PeerOwnedWorkerListItem): string {
+    if (item.status === "unavailable") {
+        return "peer unavailable";
+    }
+
+    if (item.status === "missing") {
+        return "removed or unavailable on peer";
+    }
+
+    if (item.status === "waiting") {
+        return "needs approval on peer";
+    }
+
+    if (item.status === "working") {
+        return item.step === null ? "working" : `working, step ${quoted(item.step, 80)}`;
+    }
+
+    if (item.status === "failed") {
+        return `failed: ${quoted(item.failure ?? GENERIC_PEER_RUN_FAILURE, 80)}`;
+    }
+
+    if (item.status === "stopped") {
+        return "stopped";
+    }
+
+    return "idle";
+}
+
+/** Format one owned remote proxy worker line for `team list` / PiP `sessions`. */
+export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string {
+    return [
+        item.address,
+        quoted(item.title, 120),
+        `on ${quoted(item.machine, 80)}`,
+        formatOwnedWorkerStatus(item),
+        `folder ${quoted(item.folder, 80)}`,
+        item.model,
+        ...(item.archived ? ["archived"] : []),
+    ].join(" · ");
+}
+
+/**
+ * Core A-side durable source-bound remote worker proxy and bounded session lifecycle coordinator
+ * shared by Agent Teams (`team`) and PiP (`session_start`/`send`/`stop`/`archive`/`read`).
+ */
+export class PeerAgentSessionsService {
+    readonly #app: PocketApp;
+
+    constructor(app: PocketApp) {
+        this.#app = app;
+    }
+
+    /**
+     * Durable source-specific ownership verifier proving `sourceConversationId` owns a remote
+     * worker proxy on `(linkId, remoteSessionId)` inside its own `PeerWorkerProxiesDoc`.
+     */
+    async verifyOwnWorkerOwnership(target: {
+        readonly sourceConversationId: ConversationId;
+        readonly linkId: string;
+        readonly remoteSessionId?: number;
+    }): Promise<boolean> {
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            target.sourceConversationId,
+            context,
+        );
+
+        if (doc === undefined) {
+            return false;
+        }
+
+        const service = this.#app.peerService();
+        const link = service?.getOutgoingLink(target.linkId);
+
+        if (link === undefined) {
+            return false;
+        }
+
+        const proxies = Object.values(doc.items);
+
+        if (target.remoteSessionId === undefined) {
+            return proxies.some(
+                (proxy) =>
+                    proxy.linkId === target.linkId &&
+                    peerIdsEqual(link.peerId, proxy.peerId as PeerId),
+            );
+        }
+
+        return proxies.some(
+            (proxy) =>
+                proxy.linkId === target.linkId &&
+                proxy.remoteSessionId === target.remoteSessionId &&
+                peerIdsEqual(link.peerId, proxy.peerId as PeerId),
+        );
+    }
+
+    /**
+     * Verify whether `sourceConversationId` currently controls an ACTIVE run on B for the owned
+     * worker `(linkId, remoteSessionId)` before allowing the safe-direction Stop exception in
+     * plan mode / take-turns / spend-held state. Fails closed on drift to idle, removal, or error.
+     */
+    async isControlledActiveRun(
+        target: {
+            readonly sourceConversationId: ConversationId;
+            readonly linkId: string;
+            readonly remoteSessionId: number;
+        },
+        signal?: AbortSignal,
+    ): Promise<boolean> {
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            target.sourceConversationId,
+            context,
+        );
+
+        if (doc === undefined) {
+            return false;
+        }
+
+        const service = this.#app.peerService();
+        const link = service?.getOutgoingLink(target.linkId);
+
+        if (link === undefined) {
+            return false;
+        }
+
+        const matched = Object.values(doc.items).find(
+            (proxy) =>
+                proxy.linkId === target.linkId &&
+                proxy.remoteSessionId === target.remoteSessionId &&
+                peerIdsEqual(link.peerId, proxy.peerId as PeerId),
+        );
+
+        if (matched === undefined || matched.controlledRunActive !== true) {
+            return false;
+        }
+
+        // Cross-check live B status so status drift to idle/removed revokes the plan-mode stop exception.
+        try {
+            const relayed = await this.#app.peerClient().listSessionsAsAgent(target.linkId, {
+                timeoutMs: STATUS_REFRESH_TIMEOUT_MS,
+                signal,
+            });
+            const summary = relayed.sessions.find((item) => item.id === target.remoteSessionId);
+            const activeNow = summary !== undefined && (summary.busy || summary.waiting);
+
+            if (!activeNow) {
+                await this.#updateProxyCache(target.sourceConversationId, matched.address, {
+                    controlledRunActive: false,
+                    lastStatus: summary?.status ?? "idle",
+                    ...(summary === undefined ? {} : { archived: summary.archived }),
+                });
+
+                return false;
+            }
+
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Start a new remote worker session on an approved paired peer B and persist a durable
+     * source-bound proxy (`peerw:<16-hex>`) + per-tool invocation receipt BEFORE calling B.
+     */
+    async start(
+        sourceConversationId: ConversationId,
+        request: PeerAgentStartRequest,
+        callKey: string,
+    ): Promise<PeerAgentStartResult> {
+        const validKey = validateCallKey(callKey);
+
+        // 1. Validate source eligibility BEFORE resolving machine names or revealing ceilings.
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        // 2. Strictly refuse worktree: true in Slice 2b before any network call.
+        if (request.worktree === true) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Remote peer worktree sessions are not supported yet.",
+            );
+        }
+
+        const link = resolveOutgoingPeerMachine(this.#app, request.on);
+        const message = validateAgentMessageText(request.message, "Start message");
+        const title = validateOptionalStartTitle(request.title);
+        const thinking = validateOptionalThinking(request.thinking);
+        const folder = resolveStartFolderLabel(request.folder, link);
+        const model = await resolveStartModelSpec(
+            this.#app,
+            sourceConversationId,
+            request.model,
+            link,
+        );
+
+        // 3. Enforce canonical A-side authority + pinned capabilities (`peer.agent.sessions.v1`).
+        const preGrant = await this.#authorizeWithPinnedCapabilities(
+            sourceConversationId,
+            link.linkId,
+            "start",
+            { signal: request.signal },
+        );
+
+        const service = this.#app.peerService()!;
+        const localPeerId = service.publicIdentity().id;
+        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const intentHash = hashAgentCallIntent([
+            localPeerId,
+            String(sourceConversationId),
+            request.surface,
+            preGrant.linkId,
+            preGrant.peerId,
+            "start",
+            null,
+            folder,
+            model,
+            message,
+            title ?? null,
+            thinking ?? null,
+            false,
+        ]);
+
+        // 4. Commit 1 on A: atomically check replay / conflict or persist durable pending receipt & opKey.
+        const reserved = await this.#app.harness.commit(async (tx) => {
+            const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+            const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+            const existing = Object.hasOwn(callsDoc.items, callToken)
+                ? callsDoc.items[callToken]
+                : undefined;
+
+            if (existing !== undefined) {
+                if (
+                    existing.op !== "start" ||
+                    existing.surface !== request.surface ||
+                    existing.requesterId !== preGrant.requesterId ||
+                    existing.linkId !== preGrant.linkId ||
+                    existing.peerId !== preGrant.peerId ||
+                    existing.intentHash !== intentHash
+                ) {
+                    throw new PeerProtocolError(
+                        "OPERATION_KEY_CONFLICT",
+                        409,
+                        "This tool call key was already used with a different peer operation or parameters.",
+                    );
+                }
+
+                if (existing.status === "completed" && existing.result?.op === "start") {
+                    return { kind: "replayed" as const, result: { ...existing.result } };
+                }
+
+                return {
+                    kind: "send" as const,
+                    fresh: false,
+                    operationKey: existing.operationKey,
+                    proxyAddress: existing.proxyAddress,
+                };
+            }
+
+            request.onBeforeFreshCall?.();
+
+            const now = this.#app.now();
+
+            pruneSettledCallReceipts(callsDoc.items, now);
+
+            const opKeyId = derivePeerOpKeyId(
+                localPeerId,
+                sourceConversationId,
+                request.surface,
+                "start",
+                validKey,
+            );
+            const operationKey = formatPeerOperationKey(now, opKeyId);
+            const proxyAddress = allocateProxyAddress(proxiesDoc.items);
+
+            callsDoc.items[callToken] = {
+                op: "start",
+                surface: request.surface,
+                requesterId: preGrant.requesterId,
+                linkId: preGrant.linkId,
+                peerId: preGrant.peerId,
+                operationKey,
+                intentHash,
+                proxyAddress,
+                status: "pending",
+                createdAt: now,
+                updatedAt: now,
+            };
+
+            return { kind: "send" as const, fresh: true, operationKey, proxyAddress };
+        }, context);
+
+        if (reserved.kind === "replayed") {
+            return Object.freeze({
+                address: reserved.result.address,
+                machine: reserved.result.machine,
+                folder: reserved.result.folder,
+                model: reserved.result.model,
+                title: reserved.result.title,
+                ...(reserved.result.submissionId === undefined
+                    ? {}
+                    : { submissionId: reserved.result.submissionId }),
+                replayed: true,
+                answers: false,
+            });
+        }
+
+        // 5. Execute typed signed `role: "agent"` POST /peer/v1/sessions on B with durable operationKey.
+        let relayed: Awaited<
+            ReturnType<ReturnType<PocketApp["peerClient"]>["startSessionAsAgent"]>
+        >;
+
+        try {
+            relayed = await this.#app.peerClient().startSessionAsAgent(
+                preGrant.linkId,
+                {
+                    operationKey: reserved.operationKey,
+                    folder,
+                    model,
+                    message,
+                    ...(title === undefined ? {} : { title }),
+                    ...(thinking === undefined ? {} : { thinking }),
+                    worktree: false,
+                },
+                { signal: request.signal },
+            );
+        } catch (error) {
+            if (reserved.fresh && isDefinitePreEffectRejection(error)) {
+                await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
+            }
+
+            throw error;
+        }
+
+        const machineName =
+            sanitizePeerOneLine(relayed.peerName, MAX_MACHINE_NAME_LENGTH) || link.peerName;
+        const displayTitle =
+            title ??
+            (sanitizePeerOneLine(message.split(/\r?\n/, 1)[0] ?? "", 80, (t) =>
+                this.#app.hidden.replace(t, 0),
+            ) ||
+                "Remote worker");
+
+        // 6. Commit 2 on A: durably persist owned proxy record + completed receipt BEFORE returning.
+        const settledResult: Extract<PeerWorkerCallResult, { op: "start" }> = {
+            op: "start",
+            address: reserved.proxyAddress,
+            machine: machineName,
+            folder,
+            model,
+            title: displayTitle,
+            ...(relayed.submissionId === undefined ? {} : { submissionId: relayed.submissionId }),
+        };
+
+        await this.#app.harness.commit(async (tx) => {
+            const now = this.#app.now();
+            const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+            const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+
+            proxiesDoc.items[reserved.proxyAddress] = {
+                address: reserved.proxyAddress,
+                sourceClass: preGrant.sourceClass,
+                requesterId: preGrant.requesterId,
+                linkId: preGrant.linkId,
+                peerId: preGrant.peerId,
+                peerName: machineName,
+                remoteSessionId: relayed.sessionId,
+                folder,
+                model,
+                title: displayTitle,
+                createdAt: now,
+                updatedAt: now,
+                archived: false,
+                controlledRunActive: true,
+                lastStatus: "working",
+            };
+
+            const callRecord = callsDoc.items[callToken];
+
+            if (callRecord !== undefined && callRecord.intentHash === intentHash) {
+                callRecord.remoteSessionId = relayed.sessionId;
+                callRecord.status = "completed";
+                callRecord.updatedAt = now;
+                callRecord.result = settledResult;
+            }
+        }, context);
+
+        // 7. Post-await authority recheck (durable state stays consistent even if authority drifted).
+        const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId: preGrant.linkId,
+            operation: "start",
+        });
+
+        if (!postDecision.allowed || !grantsStillPinnedForMutation(preGrant, postDecision)) {
+            throw postDecision.allowed
+                ? new PeerProtocolError(
+                      "GENERATION_MISMATCH",
+                      403,
+                      "Source or peer link authority changed while starting remote worker.",
+                  )
+                : new PeerProtocolError(
+                      postDecision.code,
+                      postDecision.status,
+                      postDecision.message,
+                  );
+        }
+
+        return Object.freeze({
+            address: settledResult.address,
+            machine: settledResult.machine,
+            folder: settledResult.folder,
+            model: settledResult.model,
+            title: settledResult.title,
+            ...(settledResult.submissionId === undefined
+                ? {}
+                : { submissionId: settledResult.submissionId }),
+            replayed: relayed.status === "replayed",
+            answers: false,
+        });
+    }
+
+    /** Send a bounded message to an owned durable remote worker proxy (`peerw:<16-hex>`). */
+    async send(
+        sourceConversationId: ConversationId,
+        request: PeerAgentSendRequest,
+        callKey: string,
+    ): Promise<PeerAgentSendResult> {
+        const validKey = validateCallKey(callKey);
+
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        const message = validateAgentMessageText(request.message, "Message text");
+        const mode: "steer" | "followUp" =
+            request.surface === "team"
+                ? request.steer === false
+                    ? "followUp"
+                    : "steer"
+                : request.steer === true
+                  ? "steer"
+                  : "followUp";
+        const { proxy, link } = await this.#requireOwnedProxy(
+            sourceConversationId,
+            request.to,
+            request.on,
+        );
+        const preGrant = await this.#authorizeWithPinnedCapabilities(
+            sourceConversationId,
+            link.linkId,
+            "message",
+            {
+                remoteSessionId: proxy.remoteSessionId,
+                signal: request.signal,
+            },
+        );
+        const service = this.#app.peerService()!;
+        const localPeerId = service.publicIdentity().id;
+        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const intentHash = hashAgentCallIntent([
+            localPeerId,
+            String(sourceConversationId),
+            request.surface,
+            preGrant.linkId,
+            preGrant.peerId,
+            "message",
+            proxy.address,
+            proxy.remoteSessionId,
+            message,
+            mode,
+        ]);
+
+        const reserved = await this.#reserveTargetedCall(
+            sourceConversationId,
+            callToken,
+            {
+                op: "message",
+                surface: request.surface,
+                requesterId: preGrant.requesterId,
+                linkId: preGrant.linkId,
+                peerId: preGrant.peerId,
+                proxyAddress: proxy.address,
+                remoteSessionId: proxy.remoteSessionId,
+                intentHash,
+                localPeerId,
+                callKey: validKey,
+            },
+            request.onBeforeFreshCall,
+        );
+
+        if (reserved.kind === "replayed" && reserved.result.op === "message") {
+            return Object.freeze({
+                address: reserved.result.address,
+                machine: reserved.result.machine,
+                submissionId: reserved.result.submissionId,
+                replayed: true,
+                answers: false,
+            });
+        }
+
+        if (reserved.kind !== "send") {
+            throw new PeerProtocolError(
+                "OPERATION_KEY_CONFLICT",
+                409,
+                "This tool call key was already used with a different peer operation.",
+            );
+        }
+
+        let relayed: Awaited<ReturnType<ReturnType<PocketApp["peerClient"]>["sendMessageAsAgent"]>>;
+
+        try {
+            relayed = await this.#app.peerClient().sendMessageAsAgent(
+                preGrant.linkId,
+                proxy.remoteSessionId,
+                {
+                    operationKey: reserved.operationKey,
+                    text: message,
+                    mode,
+                },
+                { signal: request.signal },
+            );
+        } catch (error) {
+            if (reserved.fresh && isDefinitePreEffectRejection(error)) {
+                await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
+            }
+
+            throw error;
+        }
+
+        const machineName =
+            sanitizePeerOneLine(relayed.peerName, MAX_MACHINE_NAME_LENGTH) || link.peerName;
+        const settledResult: Extract<PeerWorkerCallResult, { op: "message" }> = {
+            op: "message",
+            address: proxy.address,
+            machine: machineName,
+            submissionId: relayed.submissionId,
+        };
+
+        await this.#completeTargetedCall(
+            sourceConversationId,
+            callToken,
+            intentHash,
+            proxy.address,
+            settledResult,
+            {
+                peerName: machineName,
+                controlledRunActive: true,
+                lastStatus: "working",
+            },
+        );
+
+        const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId: preGrant.linkId,
+            operation: "message",
+            remoteSessionId: proxy.remoteSessionId,
+        });
+
+        if (!postDecision.allowed || !grantsStillPinnedForMutation(preGrant, postDecision)) {
+            throw postDecision.allowed
+                ? new PeerProtocolError(
+                      "GENERATION_MISMATCH",
+                      403,
+                      "Source or peer link authority changed while messaging remote worker.",
+                  )
+                : new PeerProtocolError(
+                      postDecision.code,
+                      postDecision.status,
+                      postDecision.message,
+                  );
+        }
+
+        return Object.freeze({
+            address: settledResult.address,
+            machine: settledResult.machine,
+            submissionId: settledResult.submissionId,
+            replayed: relayed.status === "replayed",
+            answers: false,
+        });
+    }
+
+    /**
+     * Stop the active run and withdraw queued agent messages of an owned remote worker proxy.
+     * Bypasses plan mode / take-turns / spend limit ONLY when live verification confirms an active
+     * controlled run owned by this source (the safe direction).
+     */
+    async stop(
+        sourceConversationId: ConversationId,
+        request: PeerAgentStopRequest,
+        callKey: string,
+    ): Promise<PeerAgentStopResult> {
+        const validKey = validateCallKey(callKey);
+
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        const { proxy, link } = await this.#requireOwnedProxy(
+            sourceConversationId,
+            request.to,
+            request.on,
+        );
+        const preGrant = await this.#authorizeWithPinnedCapabilities(
+            sourceConversationId,
+            link.linkId,
+            "stop",
+            {
+                remoteSessionId: proxy.remoteSessionId,
+                isControlledActiveRun: (target) =>
+                    this.isControlledActiveRun(target, request.signal),
+                signal: request.signal,
+            },
+        );
+        const service = this.#app.peerService()!;
+        const localPeerId = service.publicIdentity().id;
+        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const intentHash = hashAgentCallIntent([
+            localPeerId,
+            String(sourceConversationId),
+            request.surface,
+            preGrant.linkId,
+            preGrant.peerId,
+            "stop",
+            proxy.address,
+            proxy.remoteSessionId,
+        ]);
+
+        const reserved = await this.#reserveTargetedCall(sourceConversationId, callToken, {
+            op: "stop",
+            surface: request.surface,
+            requesterId: preGrant.requesterId,
+            linkId: preGrant.linkId,
+            peerId: preGrant.peerId,
+            proxyAddress: proxy.address,
+            remoteSessionId: proxy.remoteSessionId,
+            intentHash,
+            localPeerId,
+            callKey: validKey,
+        });
+
+        if (reserved.kind === "replayed" && reserved.result.op === "stop") {
+            return Object.freeze({
+                address: reserved.result.address,
+                machine: reserved.result.machine,
+                stopped: reserved.result.stopped,
+                withdrawn: reserved.result.withdrawn,
+                replayed: true,
+            });
+        }
+
+        if (reserved.kind !== "send") {
+            throw new PeerProtocolError(
+                "OPERATION_KEY_CONFLICT",
+                409,
+                "This tool call key was already used with a different peer operation.",
+            );
+        }
+
+        let relayed: Awaited<ReturnType<ReturnType<PocketApp["peerClient"]>["stopSessionAsAgent"]>>;
+
+        try {
+            relayed = await this.#app
+                .peerClient()
+                .stopSessionAsAgent(
+                    preGrant.linkId,
+                    proxy.remoteSessionId,
+                    { operationKey: reserved.operationKey },
+                    { signal: request.signal },
+                );
+        } catch (error) {
+            if (reserved.fresh && isDefinitePreEffectRejection(error)) {
+                await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
+            }
+
+            throw error;
+        }
+
+        const machineName =
+            sanitizePeerOneLine(relayed.peerName, MAX_MACHINE_NAME_LENGTH) || link.peerName;
+        const settledResult: Extract<PeerWorkerCallResult, { op: "stop" }> = {
+            op: "stop",
+            address: proxy.address,
+            machine: machineName,
+            stopped: relayed.stopped,
+            withdrawn: relayed.withdrawn,
+        };
+
+        await this.#completeTargetedCall(
+            sourceConversationId,
+            callToken,
+            intentHash,
+            proxy.address,
+            settledResult,
+            {
+                peerName: machineName,
+                controlledRunActive: false,
+                lastStatus: relayed.stopped ? "stopped" : "idle",
+            },
+        );
+
+        const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId: preGrant.linkId,
+            operation: "stop",
+            remoteSessionId: proxy.remoteSessionId,
+            // If preGrant already qualified for controlled-run Stop (and we just stopped it!),
+            // allow post-check to validate live link/requester/switch/generations cleanly.
+            isControlledActiveRun: preGrant.stopExceptionApplied ? () => true : undefined,
+        });
+
+        if (!postDecision.allowed || !grantsStillPinnedForMutation(preGrant, postDecision)) {
+            throw postDecision.allowed
+                ? new PeerProtocolError(
+                      "GENERATION_MISMATCH",
+                      403,
+                      "Source or peer link authority changed while stopping remote worker.",
+                  )
+                : new PeerProtocolError(
+                      postDecision.code,
+                      postDecision.status,
+                      postDecision.message,
+                  );
+        }
+
+        return Object.freeze({
+            address: settledResult.address,
+            machine: settledResult.machine,
+            stopped: settledResult.stopped,
+            withdrawn: settledResult.withdrawn,
+            replayed: relayed.status === "replayed",
+        });
+    }
+
+    /** Archive or restore an owned remote worker proxy (strictly obeys plan mode / turns / spend). */
+    async archive(
+        sourceConversationId: ConversationId,
+        request: PeerAgentArchiveRequest,
+        callKey: string,
+    ): Promise<PeerAgentArchiveResult> {
+        const validKey = validateCallKey(callKey);
+        const archived = request.archived !== false;
+
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        const { proxy, link } = await this.#requireOwnedProxy(
+            sourceConversationId,
+            request.to,
+            request.on,
+        );
+        const preGrant = await this.#authorizeWithPinnedCapabilities(
+            sourceConversationId,
+            link.linkId,
+            "archive",
+            {
+                remoteSessionId: proxy.remoteSessionId,
+                signal: request.signal,
+            },
+        );
+        const service = this.#app.peerService()!;
+        const localPeerId = service.publicIdentity().id;
+        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const intentHash = hashAgentCallIntent([
+            localPeerId,
+            String(sourceConversationId),
+            request.surface,
+            preGrant.linkId,
+            preGrant.peerId,
+            "archive",
+            proxy.address,
+            proxy.remoteSessionId,
+            archived,
+        ]);
+
+        const reserved = await this.#reserveTargetedCall(
+            sourceConversationId,
+            callToken,
+            {
+                op: "archive",
+                surface: request.surface,
+                requesterId: preGrant.requesterId,
+                linkId: preGrant.linkId,
+                peerId: preGrant.peerId,
+                proxyAddress: proxy.address,
+                remoteSessionId: proxy.remoteSessionId,
+                intentHash,
+                localPeerId,
+                callKey: validKey,
+            },
+            request.onBeforeFreshCall,
+        );
+
+        if (reserved.kind === "replayed" && reserved.result.op === "archive") {
+            return Object.freeze({
+                address: reserved.result.address,
+                machine: reserved.result.machine,
+                archived: reserved.result.archived,
+                repeating: reserved.result.repeating,
+                replayed: true,
+            });
+        }
+
+        if (reserved.kind !== "send") {
+            throw new PeerProtocolError(
+                "OPERATION_KEY_CONFLICT",
+                409,
+                "This tool call key was already used with a different peer operation.",
+            );
+        }
+
+        let relayed: Awaited<
+            ReturnType<ReturnType<PocketApp["peerClient"]>["archiveSessionAsAgent"]>
+        >;
+
+        try {
+            relayed = await this.#app.peerClient().archiveSessionAsAgent(
+                preGrant.linkId,
+                proxy.remoteSessionId,
+                {
+                    operationKey: reserved.operationKey,
+                    archived,
+                },
+                { signal: request.signal },
+            );
+        } catch (error) {
+            if (reserved.fresh && isDefinitePreEffectRejection(error)) {
+                await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
+            }
+
+            throw error;
+        }
+
+        const machineName =
+            sanitizePeerOneLine(relayed.peerName, MAX_MACHINE_NAME_LENGTH) || link.peerName;
+        const settledResult: Extract<PeerWorkerCallResult, { op: "archive" }> = {
+            op: "archive",
+            address: proxy.address,
+            machine: machineName,
+            archived: relayed.archived,
+            repeating: relayed.repeating,
+        };
+
+        await this.#completeTargetedCall(
+            sourceConversationId,
+            callToken,
+            intentHash,
+            proxy.address,
+            settledResult,
+            {
+                peerName: machineName,
+                archived: relayed.archived,
+            },
+        );
+
+        const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId: preGrant.linkId,
+            operation: "archive",
+            remoteSessionId: proxy.remoteSessionId,
+        });
+
+        if (!postDecision.allowed || !grantsStillPinnedForMutation(preGrant, postDecision)) {
+            throw postDecision.allowed
+                ? new PeerProtocolError(
+                      "GENERATION_MISMATCH",
+                      403,
+                      "Source or peer link authority changed while archiving remote worker.",
+                  )
+                : new PeerProtocolError(
+                      postDecision.code,
+                      postDecision.status,
+                      postDecision.message,
+                  );
+        }
+
+        return Object.freeze({
+            address: settledResult.address,
+            machine: settledResult.machine,
+            archived: settledResult.archived,
+            repeating: settledResult.repeating,
+            replayed: relayed.status === "replayed",
+        });
+    }
+
+    /**
+     * Read bounded projected entries of an OWNED remote worker proxy (`peerw:<16-hex>`).
+     * Allowed even for a shared A lead or Orchestrate (`reach: "own"`) link because durable
+     * source-specific ownership is proven via `PeerWorkerProxiesDoc`, without exposing other B
+     * sessions. Re-verifies authority asynchronously AFTER the final await and fences all text.
+     */
+    async readOwnWorker(
+        sourceConversationId: ConversationId,
+        request: PeerAgentReadOwnWorkerRequest,
+    ): Promise<PeerAgentReadSessionResult> {
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        const { proxy, link } = await this.#requireOwnedProxy(
+            sourceConversationId,
+            request.to,
+            request.on,
+        );
+        const verifyOwn = (target: {
+            readonly sourceConversationId: ConversationId;
+            readonly linkId: string;
+            readonly remoteSessionId?: number;
+        }) => this.verifyOwnWorkerOwnership(target);
+        const preGrant = await this.#authorizeWithPinnedCapabilities(
+            sourceConversationId,
+            link.linkId,
+            "read",
+            {
+                targetScope: "own_worker",
+                remoteSessionId: proxy.remoteSessionId,
+                verifyOwnWorkerOwnership: verifyOwn,
+                signal: request.signal,
+            },
+        );
+        const wantedEntries = clampInt(
+            request.entries,
+            DEFAULT_ENTRIES_LIMIT,
+            1,
+            MAX_ENTRIES_LIMIT,
+        );
+        const collected: PeerTranscriptEntry[] = [];
+        let after = 0;
+        let hasMore = false;
+        let pages = 0;
+
+        while (pages < MAX_ENTRIES_PAGES) {
+            const page = await this.#app
+                .peerClient()
+                .listSessionEntriesAsAgent(link.linkId, proxy.remoteSessionId, {
+                    after,
+                    limit: ENTRIES_PAGE_SIZE,
+                    signal: request.signal,
+                });
+
+            pages += 1;
+            collected.push(...page.entries);
+            hasMore = page.hasMore;
+
+            if (!page.hasMore || page.nextAfter <= after) {
+                break;
+            }
+
+            after = page.nextAfter;
+        }
+
+        const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId: link.linkId,
+            operation: "read",
+            targetScope: "own_worker",
+            remoteSessionId: proxy.remoteSessionId,
+            verifyOwnWorkerOwnership: verifyOwn,
+        });
+
+        if (!postDecision.allowed || !grantsStillPinnedForOwnWorker(preGrant, postDecision)) {
+            throw postDecision.allowed
+                ? new PeerProtocolError(
+                      "GENERATION_MISMATCH",
+                      403,
+                      "Source or peer link authority changed while reading remote worker.",
+                  )
+                : new PeerProtocolError(
+                      postDecision.code,
+                      postDecision.status,
+                      postDecision.message,
+                  );
+        }
+
+        const recentEntries =
+            collected.length > wantedEntries
+                ? collected.slice(collected.length - wantedEntries)
+                : collected;
+        const rawRendered = renderProjectedEntries(recentEntries);
+        const sanitized = sanitizePeerPlainText(rawRendered, MAX_FORMATTED_READ_BYTES, (text) =>
+            this.#app.hidden.replace(text, 0),
+        );
+        const sliced = sliceSafely(sanitized.text, request.from, request.limit);
+        const machineName =
+            sanitizePeerOneLine(link.peerName, MAX_MACHINE_NAME_LENGTH) || proxy.peerName;
+        const base = {
+            machine: machineName,
+            handle: proxy.address,
+            title: proxy.title,
+            text: sliced.slice,
+            total: sanitized.text.length,
+            from: sliced.from,
+            end: sliced.end,
+            more: sliced.more,
+            entriesTruncated: hasMore || collected.length > wantedEntries || sanitized.truncated,
+        };
+
+        return Object.freeze({
+            ...base,
+            formatted: formatPeerAgentReadForTool(base, request.surface, { ownedWorker: true }),
+        });
+    }
+
+    /**
+     * List ONLY the owned durable remote proxy workers belonging to `sourceConversationId`
+     * (never exposing any other B sessions or another A source's workers). Best-effort refreshes
+     * live status per link and falls back cleanly to `"unavailable"` when a peer is offline or
+     * revoked so local `team list` / `sessions` never fails.
+     */
+    async listOwnWorkers(
+        sourceConversationId: ConversationId,
+        options: { readonly refresh?: boolean; readonly signal?: AbortSignal } = {},
+    ): Promise<readonly PeerOwnedWorkerListItem[]> {
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            sourceConversationId,
+            context,
+        );
+
+        if (doc === undefined) {
+            return Object.freeze([]);
+        }
+
+        const proxies = Object.values(doc.items);
+
+        if (proxies.length === 0) {
+            return Object.freeze([]);
+        }
+
+        const byLink = new Map<string, PeerWorkerProxy[]>();
+
+        for (const proxy of proxies) {
+            const list = byLink.get(proxy.linkId) ?? [];
+
+            list.push(proxy);
+            byLink.set(proxy.linkId, list);
+        }
+
+        const liveByLink = new Map<
+            string,
+            | {
+                  readonly ok: true;
+                  readonly peerName: string;
+                  readonly bySessionId: ReadonlyMap<
+                      number,
+                      {
+                          readonly status: "working" | "waiting" | "failed" | "stopped" | "idle";
+                          readonly busy: boolean;
+                          readonly waiting: boolean;
+                          readonly archived: boolean;
+                          readonly failure: string | null;
+                          readonly step: string | null;
+                          readonly updatedAt: number;
+                          readonly title: string;
+                      }
+                  >;
+              }
+            | { readonly ok: false }
+        >();
+
+        if (options.refresh !== false) {
+            const verifyOwn = (target: {
+                readonly sourceConversationId: ConversationId;
+                readonly linkId: string;
+                readonly remoteSessionId?: number;
+            }) => this.verifyOwnWorkerOwnership(target);
+
+            await Promise.all(
+                [...byLink.keys()].map(async (linkId) => {
+                    try {
+                        const grant = await this.#authorizeWithPinnedCapabilities(
+                            sourceConversationId,
+                            linkId,
+                            "list",
+                            {
+                                targetScope: "own_worker",
+                                verifyOwnWorkerOwnership: verifyOwn,
+                                signal: options.signal,
+                            },
+                        );
+                        const relayed = await this.#app.peerClient().listSessionsAsAgent(linkId, {
+                            timeoutMs: STATUS_REFRESH_TIMEOUT_MS,
+                            signal: options.signal,
+                        });
+                        const post = await evaluateAgentPeerSourceAuthority(this.#app, {
+                            sourceConversationId,
+                            linkId,
+                            operation: "list",
+                            targetScope: "own_worker",
+                            verifyOwnWorkerOwnership: verifyOwn,
+                        });
+
+                        if (!post.allowed || !grantsStillPinnedForOwnWorker(grant, post)) {
+                            liveByLink.set(linkId, { ok: false });
+
+                            return;
+                        }
+
+                        const ownedIds = new Set(
+                            (byLink.get(linkId) ?? []).map((proxy) => proxy.remoteSessionId),
+                        );
+                        const filtered = new Map<
+                            number,
+                            {
+                                readonly status:
+                                    "working" | "waiting" | "failed" | "stopped" | "idle";
+                                readonly busy: boolean;
+                                readonly waiting: boolean;
+                                readonly archived: boolean;
+                                readonly failure: string | null;
+                                readonly step: string | null;
+                                readonly updatedAt: number;
+                                readonly title: string;
+                            }
+                        >();
+
+                        for (const summary of relayed.sessions) {
+                            if (ownedIds.has(summary.id)) {
+                                filtered.set(summary.id, {
+                                    status: summary.status,
+                                    busy: summary.busy,
+                                    waiting: summary.waiting,
+                                    archived: summary.archived,
+                                    failure:
+                                        summary.failure === null ? null : GENERIC_PEER_RUN_FAILURE,
+                                    step: summary.step,
+                                    updatedAt: summary.updatedAt,
+                                    title:
+                                        sanitizePeerOneLine(summary.title, 120, (t) =>
+                                            this.#app.hidden.replace(t, 0),
+                                        ) || "Remote worker",
+                                });
+                            }
+                        }
+
+                        liveByLink.set(linkId, {
+                            ok: true,
+                            peerName:
+                                sanitizePeerOneLine(relayed.peerName, MAX_MACHINE_NAME_LENGTH) ||
+                                (this.#app.peerService()?.getOutgoingLink(linkId)?.peerName ??
+                                    "Peer"),
+                            bySessionId: filtered,
+                        });
+                    } catch {
+                        liveByLink.set(linkId, { ok: false });
+                    }
+                }),
+            );
+        }
+
+        const cacheUpdates: {
+            readonly address: string;
+            readonly patch: Partial<
+                Pick<
+                    PeerWorkerProxy,
+                    "peerName" | "title" | "archived" | "controlledRunActive" | "lastStatus"
+                >
+            >;
+        }[] = [];
+        const service = this.#app.peerService();
+        const items: PeerOwnedWorkerListItem[] = [];
+
+        for (const proxy of proxies) {
+            const link = service?.getOutgoingLink(proxy.linkId);
+            const linkMatches =
+                link !== undefined && peerIdsEqual(link.peerId, proxy.peerId as PeerId);
+            const live = linkMatches ? liveByLink.get(proxy.linkId) : undefined;
+
+            if (live?.ok === true) {
+                const summary = live.bySessionId.get(proxy.remoteSessionId);
+
+                if (summary === undefined) {
+                    if (proxy.controlledRunActive === true) {
+                        cacheUpdates.push({
+                            address: proxy.address,
+                            patch: { controlledRunActive: false, lastStatus: "idle" },
+                        });
+                    }
+
+                    items.push(
+                        Object.freeze({
+                            address: proxy.address,
+                            machine: live.peerName,
+                            title: proxy.title,
+                            folder: proxy.folder,
+                            model: proxy.model,
+                            status: "missing" as const,
+                            archived: proxy.archived === true,
+                            failure: null,
+                            step: null,
+                            updatedAt: proxy.updatedAt,
+                        }),
+                    );
+                } else {
+                    const activeNow = summary.busy || summary.waiting;
+
+                    if (
+                        proxy.controlledRunActive !== activeNow ||
+                        proxy.lastStatus !== summary.status ||
+                        proxy.archived !== summary.archived ||
+                        proxy.peerName !== live.peerName
+                    ) {
+                        cacheUpdates.push({
+                            address: proxy.address,
+                            patch: {
+                                peerName: live.peerName,
+                                archived: summary.archived,
+                                controlledRunActive: activeNow,
+                                lastStatus: summary.status,
+                            },
+                        });
+                    }
+
+                    items.push(
+                        Object.freeze({
+                            address: proxy.address,
+                            machine: live.peerName,
+                            title: summary.title || proxy.title,
+                            folder: proxy.folder,
+                            model: proxy.model,
+                            status: summary.status,
+                            archived: summary.archived,
+                            failure: summary.failure,
+                            step: summary.step,
+                            updatedAt: summary.updatedAt,
+                        }),
+                    );
+                }
+            } else {
+                items.push(
+                    Object.freeze({
+                        address: proxy.address,
+                        machine: linkMatches ? link.peerName : proxy.peerName,
+                        title: proxy.title,
+                        folder: proxy.folder,
+                        model: proxy.model,
+                        status: "unavailable" as const,
+                        archived: proxy.archived === true,
+                        failure: null,
+                        step: null,
+                        updatedAt: proxy.updatedAt,
+                    }),
+                );
+            }
+        }
+
+        if (cacheUpdates.length > 0) {
+            await this.#app.harness
+                .commit(async (tx) => {
+                    const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+                    const now = this.#app.now();
+
+                    for (const update of cacheUpdates) {
+                        const existing = proxiesDoc.items[update.address];
+
+                        if (existing !== undefined) {
+                            Object.assign(existing, update.patch);
+                            existing.updatedAt = now;
+                        }
+                    }
+                }, context)
+                .catch(() => {});
+        }
+
+        items.sort((a, b) => b.updatedAt - a.updatedAt);
+
+        return Object.freeze(items);
+    }
+
+    async #requireOwnedProxy(
+        sourceConversationId: ConversationId,
+        rawAddress: unknown,
+        rawOn?: unknown,
+    ): Promise<{ readonly proxy: PeerWorkerProxy; readonly link: OutgoingLinkView }> {
+        if (!isPeerWorkerAddress(rawAddress)) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Remote worker operations require a durable owned worker address (peerw:<id>) started by this session.",
+            );
+        }
+
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            sourceConversationId,
+            context,
+        );
+        const proxy =
+            doc !== undefined && Object.hasOwn(doc.items, rawAddress)
+                ? doc.items[rawAddress]
+                : undefined;
+
+        if (proxy === undefined) {
+            throw new PeerProtocolError(
+                "SESSION_NOT_FOUND",
+                404,
+                "No remote worker with that address belongs to this session.",
+            );
+        }
+
+        if (rawOn !== undefined) {
+            const explicitLink = resolveOutgoingPeerMachine(this.#app, rawOn);
+
+            if (
+                explicitLink.linkId !== proxy.linkId ||
+                !peerIdsEqual(explicitLink.peerId, proxy.peerId as PeerId)
+            ) {
+                throw new PeerProtocolError(
+                    "SESSION_FORBIDDEN",
+                    403,
+                    "Remote worker address belongs to a different peer machine.",
+                );
+            }
+        }
+
+        const service = this.#app.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        if (service.storageFaulted) {
+            throw new PeerProtocolError("STORAGE_DAMAGED", 503, "Peer storage is unavailable.");
+        }
+
+        const link = service.outgoingLinkView(proxy.linkId);
+
+        if (link === undefined) {
+            throw new PeerProtocolError(
+                "LINK_NOT_FOUND",
+                404,
+                "The peer link for this remote worker no longer exists.",
+            );
+        }
+
+        if (!peerIdsEqual(link.peerId, proxy.peerId as PeerId)) {
+            throw new PeerProtocolError(
+                "PEER_ID_MISMATCH",
+                403,
+                "The peer link identity no longer matches this remote worker.",
+            );
+        }
+
+        return { proxy, link };
+    }
+
+    async #authorizeWithPinnedCapabilities(
+        sourceConversationId: ConversationId,
+        linkId: string,
+        operation: "list" | "read" | "start" | "message" | "stop" | "archive",
+        options: {
+            readonly targetScope?: "own_worker" | "other_ordinary";
+            readonly remoteSessionId?: number;
+            readonly verifyOwnWorkerOwnership?: (target: {
+                readonly sourceConversationId: ConversationId;
+                readonly linkId: string;
+                readonly remoteSessionId?: number;
+            }) => Promise<boolean> | boolean;
+            readonly isControlledActiveRun?: (target: {
+                readonly sourceConversationId: ConversationId;
+                readonly linkId: string;
+                readonly remoteSessionId: number;
+            }) => Promise<boolean> | boolean;
+            readonly signal?: AbortSignal;
+        } = {},
+    ): Promise<PeerAgentSourceAuthorityGrant> {
+        let decision = await evaluateAgentPeerSourceAuthority(this.#app, {
+            sourceConversationId,
+            linkId,
+            operation,
+            ...(options.targetScope === undefined ? {} : { targetScope: options.targetScope }),
+            ...(options.remoteSessionId === undefined
+                ? {}
+                : { remoteSessionId: options.remoteSessionId }),
+            ...(options.verifyOwnWorkerOwnership === undefined
+                ? {}
+                : { verifyOwnWorkerOwnership: options.verifyOwnWorkerOwnership }),
+            ...(options.isControlledActiveRun === undefined
+                ? {}
+                : { isControlledActiveRun: options.isControlledActiveRun }),
+        });
+
+        if (!decision.allowed && decision.reason === "capabilities_unverified") {
+            await this.#app.peerClient().ensurePinnedCapabilities(linkId, {
+                signal: options.signal,
+            });
+            decision = await evaluateAgentPeerSourceAuthority(this.#app, {
+                sourceConversationId,
+                linkId,
+                operation,
+                ...(options.targetScope === undefined ? {} : { targetScope: options.targetScope }),
+                ...(options.remoteSessionId === undefined
+                    ? {}
+                    : { remoteSessionId: options.remoteSessionId }),
+                ...(options.verifyOwnWorkerOwnership === undefined
+                    ? {}
+                    : { verifyOwnWorkerOwnership: options.verifyOwnWorkerOwnership }),
+                ...(options.isControlledActiveRun === undefined
+                    ? {}
+                    : { isControlledActiveRun: options.isControlledActiveRun }),
+            });
+        }
+
+        if (!decision.allowed) {
+            throw new PeerProtocolError(decision.code, decision.status, decision.message);
+        }
+
+        return decision;
+    }
+
+    async #reserveTargetedCall(
+        sourceConversationId: ConversationId,
+        callToken: string,
+        input: {
+            readonly op: Exclude<PeerMutationOp, "start">;
+            readonly surface: PeerAgentReadSurface;
+            readonly requesterId: string;
+            readonly linkId: string;
+            readonly peerId: PeerId;
+            readonly proxyAddress: string;
+            readonly remoteSessionId: number;
+            readonly intentHash: string;
+            readonly localPeerId: PeerId;
+            readonly callKey: string;
+        },
+        onBeforeFreshCall?: () => void,
+    ): Promise<
+        | { readonly kind: "replayed"; readonly result: PeerWorkerCallResult }
+        | { readonly kind: "send"; readonly fresh: boolean; readonly operationKey: string }
+    > {
+        return this.#app.harness.commit(async (tx) => {
+            const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+            const existing = Object.hasOwn(callsDoc.items, callToken)
+                ? callsDoc.items[callToken]
+                : undefined;
+
+            if (existing !== undefined) {
+                if (
+                    existing.op !== input.op ||
+                    existing.surface !== input.surface ||
+                    existing.requesterId !== input.requesterId ||
+                    existing.linkId !== input.linkId ||
+                    existing.peerId !== input.peerId ||
+                    existing.proxyAddress !== input.proxyAddress ||
+                    existing.remoteSessionId !== input.remoteSessionId ||
+                    existing.intentHash !== input.intentHash
+                ) {
+                    throw new PeerProtocolError(
+                        "OPERATION_KEY_CONFLICT",
+                        409,
+                        "This tool call key was already used with a different peer operation or parameters.",
+                    );
+                }
+
+                if (existing.status === "completed" && existing.result !== undefined) {
+                    return { kind: "replayed" as const, result: { ...existing.result } };
+                }
+
+                return { kind: "send" as const, fresh: false, operationKey: existing.operationKey };
+            }
+
+            onBeforeFreshCall?.();
+
+            const now = this.#app.now();
+
+            pruneSettledCallReceipts(callsDoc.items, now);
+
+            const opKeyId = derivePeerOpKeyId(
+                input.localPeerId,
+                sourceConversationId,
+                input.surface,
+                input.op,
+                input.callKey,
+            );
+            const operationKey = formatPeerOperationKey(now, opKeyId);
+
+            callsDoc.items[callToken] = {
+                op: input.op,
+                surface: input.surface,
+                requesterId: input.requesterId,
+                linkId: input.linkId,
+                peerId: input.peerId,
+                operationKey,
+                intentHash: input.intentHash,
+                proxyAddress: input.proxyAddress,
+                remoteSessionId: input.remoteSessionId,
+                status: "pending",
+                createdAt: now,
+                updatedAt: now,
+            };
+
+            return { kind: "send" as const, fresh: true, operationKey };
+        }, context);
+    }
+
+    async #completeTargetedCall(
+        sourceConversationId: ConversationId,
+        callToken: string,
+        intentHash: string,
+        proxyAddress: string,
+        result: PeerWorkerCallResult,
+        proxyPatch: Partial<
+            Pick<PeerWorkerProxy, "peerName" | "archived" | "controlledRunActive" | "lastStatus">
+        >,
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const now = this.#app.now();
+            const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+            const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+            const record = callsDoc.items[callToken];
+
+            if (record !== undefined && record.intentHash === intentHash) {
+                record.status = "completed";
+                record.updatedAt = now;
+                record.result = result;
+            }
+
+            const proxy = proxiesDoc.items[proxyAddress];
+
+            if (proxy !== undefined) {
+                Object.assign(proxy, proxyPatch);
+                proxy.updatedAt = now;
+            }
+        }, context);
+    }
+
+    async #clearPendingCallReceipt(
+        sourceConversationId: ConversationId,
+        callToken: string,
+        intentHash: string,
+    ): Promise<void> {
+        await this.#app.harness
+            .commit(async (tx) => {
+                const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+                const record = callsDoc.items[callToken];
+
+                if (
+                    record !== undefined &&
+                    record.status === "pending" &&
+                    record.intentHash === intentHash
+                ) {
+                    delete callsDoc.items[callToken];
+                }
+            }, context)
+            .catch(() => {});
+    }
+
+    async #updateProxyCache(
+        sourceConversationId: ConversationId,
+        proxyAddress: string,
+        patch: Partial<Pick<PeerWorkerProxy, "archived" | "controlledRunActive" | "lastStatus">>,
+    ): Promise<void> {
+        await this.#app.harness
+            .commit(async (tx) => {
+                const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+                const proxy = proxiesDoc.items[proxyAddress];
+
+                if (proxy !== undefined) {
+                    Object.assign(proxy, patch);
+                    proxy.updatedAt = this.#app.now();
+                }
+            }, context)
+            .catch(() => {});
+    }
+}
+
+function isDefinitePreEffectRejection(error: unknown): boolean {
+    return error instanceof PeerProtocolError && DEFINITE_PRE_EFFECT_ERROR_CODES.has(error.code);
+}

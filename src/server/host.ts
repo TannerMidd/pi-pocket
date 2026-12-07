@@ -19,6 +19,14 @@ import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
 import type { Pip } from "./pip.ts";
+import type { PeerAgentReadListResult, PeerAgentReadSessionResult } from "./peers/agent-read.ts";
+import type {
+    PeerAgentArchiveResult,
+    PeerAgentSendResult,
+    PeerAgentStartResult,
+    PeerAgentStopResult,
+    PeerOwnedWorkerListItem,
+} from "./peers/agent-sessions.ts";
 import type { PipCompaction } from "./pip-compact.ts";
 import type { Schedules } from "./schedules.ts";
 import type { SessionCleanup } from "./session-cleanup.ts";
@@ -34,7 +42,7 @@ import type { TurnAnnotator } from "./turn-notes.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
-import type { PeerRequestOp } from "./requests.ts";
+import type { PeerRequestOp, PeerRequestRole } from "./requests.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -168,6 +176,59 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /** List remote ordinary sessions on an unambiguously named paired peer machine (read-only). */
+    listPeer?(
+        source: ConversationId,
+        request: { on: string; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadListResult>;
+    /** List ONLY this source's durable owned remote proxy workers (never exposing other B sessions). */
+    listPeerWorkers?(
+        source: ConversationId,
+        signal?: AbortSignal,
+    ): Promise<readonly PeerOwnedWorkerListItem[]>;
+    /** Read bounded projected remote session text using a source-context-bound handle or owned worker address. */
+    readPeer?(
+        source: ConversationId,
+        request: { on?: string; to: string; from?: number; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadSessionResult>;
+    /** Start a bounded remote worker session on an approved paired peer machine. */
+    startPeer?(
+        source: ConversationId,
+        request: {
+            on: string;
+            folder?: string;
+            title?: string;
+            message: string;
+            model?: string;
+            thinking?: string;
+            worktree?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStartResult>;
+    /** Send a bounded message to an owned durable remote worker proxy. */
+    sendPeer?(
+        source: ConversationId,
+        request: { on?: string; to: string; message: string; steer?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentSendResult>;
+    /** Stop an owned durable remote worker proxy (controlled-run Stop exception applies in plan mode). */
+    stopPeer?(
+        source: ConversationId,
+        request: { on?: string; to: string },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStopResult>;
+    /** Archive or restore an owned durable remote worker proxy. */
+    archivePeer?(
+        source: ConversationId,
+        request: { on?: string; to: string; archived?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentArchiveResult>;
     /**
      * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
      * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
@@ -464,6 +525,7 @@ export type PeerGuardContext = {
     readonly principalId: string;
     readonly peerId: string;
     readonly scope: PeerRequestOp;
+    readonly role?: PeerRequestRole;
     readonly turnEntry: number;
 };
 
@@ -1015,11 +1077,18 @@ export interface PocketHost {
         | "ownerName"
         | "task"
         | "sessions"
+        | "peerSessions"
+        | "peerWorkers"
         | "read"
+        | "readPeer"
         | "start"
+        | "startPeer"
         | "send"
+        | "sendPeer"
         | "stop"
+        | "stopPeer"
         | "archive"
+        | "archivePeer"
         | "approvals"
         | "deny"
         | "status"

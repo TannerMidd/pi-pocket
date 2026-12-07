@@ -30,14 +30,7 @@ import {
     validatePeerStartPayload,
     validatePositiveSessionId,
 } from "./admission-codec.ts";
-import {
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
-    type PeerCeiling,
-} from "./descriptor.ts";
+import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
 import { normalizePeerEndpoint } from "./endpoint.ts";
 import type { PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
@@ -599,46 +592,23 @@ export function computePeerEffectiveActions(
     ceiling: PeerCeiling,
     capabilities: readonly string[] | null,
 ): PeerEffectiveActions {
-    if (capabilities === null) {
-        return Object.freeze({
-            hasFenceCapability: false,
-            capabilitiesKnown: false,
-            canList: false,
-            canRead: false,
-            canEvents: false,
-            canSpend: false,
-            canStart: false,
-            canMessage: false,
-            canStop: false,
-            canArchive: false,
-            canApprove: false,
-            canWorktree: false,
-        });
-    }
-
-    const capSet = new Set(capabilities);
-    const hasFenceCapability = capSet.has(PEER_CAPABILITY_FENCE_V1);
-    const hasRead = hasFenceCapability && capSet.has(PEER_CAPABILITY_READ_V1);
-    const hasEvents = hasFenceCapability && capSet.has(PEER_CAPABILITY_EVENTS_V1);
-    const hasSpend = hasFenceCapability && capSet.has(PEER_CAPABILITY_SPEND_V1);
-    const hasSessions = hasFenceCapability && capSet.has(PEER_CAPABILITY_SESSIONS_V1);
-    const scopes = new Set(ceiling.scopes);
+    const negotiated = negotiatePeerCapabilities({
+        remoteAdvertised: capabilities,
+        ceiling,
+        agentsEnabled: false,
+    });
 
     return Object.freeze({
-        hasFenceCapability,
-        capabilitiesKnown: true,
-        canList: hasRead && scopes.has("list"),
-        canRead: hasRead && scopes.has("read"),
-        canEvents: hasEvents && scopes.has("list"),
-        canSpend: hasSpend && scopes.has("list"),
-        canStart:
-            hasSessions &&
-            scopes.has("start") &&
-            ceiling.folders.length > 0 &&
-            ceiling.models.length > 0,
-        canMessage: hasSessions && scopes.has("message"),
-        canStop: hasSessions && scopes.has("stop"),
-        canArchive: hasSessions && scopes.has("stop"),
+        hasFenceCapability: negotiated.hasFence,
+        capabilitiesKnown: negotiated.capabilitiesKnown,
+        canList: negotiated.human.canList,
+        canRead: negotiated.human.canRead,
+        canEvents: negotiated.human.canEvents,
+        canSpend: negotiated.human.canSpend,
+        canStart: negotiated.human.canStart,
+        canMessage: negotiated.human.canMessage,
+        canStop: negotiated.human.canStop,
+        canArchive: negotiated.human.canArchive,
         canApprove: false,
         canWorktree: false,
     });

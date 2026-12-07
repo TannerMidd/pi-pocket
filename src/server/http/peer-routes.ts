@@ -26,9 +26,10 @@ import { disconnectSignal } from "./io.ts";
 import {
     assertAllowedKeys,
     assertNoForbiddenPeerHeaders,
+    assertPeerIncomingOperationAccess,
     assertPeerScope,
-    assertPeerSessionAccess,
     createPeerPrincipal,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
     DEFAULT_PEER_ENTRIES_PAGE,
     DEFAULT_PEER_EVENTS_PAGE,
     isPlainRecord,
@@ -43,12 +44,6 @@ import {
     MAX_RESPONSE_BYTES,
     type P1PeerScope,
     parseBoundedJson,
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_PAIR_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
     type PeerArchiveRequest,
     type PeerAuditOp,
     type PeerHttpMethod,
@@ -68,18 +63,13 @@ import {
 } from "../peers/index.ts";
 
 /**
- * Capabilities implemented and advertised on B in Slice 3b.3b.
+ * Capabilities implemented and advertised on B.
  * Capability advertisement is NOT a grant; each link remains bounded by its B-owner ceiling.
- * Worktree, approval relay, and P2 agent capabilities remain unadvertised.
+ * Advertises P1 human capabilities plus finished P2 `peer.agent.read.v1` and
+ * `peer.agent.sessions.v1`; unfinished P2 operations (durable follow/report orchestration,
+ * worktree, approval relay) remain unadvertised.
  */
-export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = Object.freeze([
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_PAIR_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
-]);
+export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = DEFAULT_LOCAL_PEER_CAPABILITIES;
 
 /** Static redacted public error messages by protocol code (never leaks local paths, OS/DB errors, or secrets). */
 const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>> = Object.freeze({
@@ -1032,6 +1022,17 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         }
 
         // Authenticated signed routes: verify BEFORE acting, then sign EVERY response (including errors).
+        // Slice 2a/2b enables `role: "agent"` ONLY on the 6 fixed session routes (list, entries, start,
+        // message, stop, archive); B independently enforces pinned `ceiling.allowAgents === true`, scope,
+        // and own-origin write fencing inside `verifyIncomingRequest`, `PeerMutationAdmission`, and live checks.
+        // Events, folders, models, spend, probe, and unlink remain forbidden for `role: "agent"`.
+        const allowAgentRole =
+            spec.op === "peer.sessions.list" ||
+            spec.op === "peer.sessions.entries" ||
+            spec.op === "peer.sessions.start" ||
+            spec.op === "peer.sessions.message" ||
+            spec.op === "peer.sessions.stop" ||
+            spec.op === "peer.sessions.archive";
         let verifiedResult: ReturnType<typeof service.verifyIncomingRequest>;
 
         try {
@@ -1042,6 +1043,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 headers: request.headers,
                 rawBody,
                 maxBodyBytes: spec.maxBodyBytes,
+                allowAgentRole,
                 op: spec.op,
             });
         } catch (error) {
@@ -1175,8 +1177,19 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 const delivery = limits.peerMutations ?? app.peerMutations;
                 const work = service.registerLinkWork(link.linkId);
 
+                const mutationIntent =
+                    spec.op === "peer.sessions.start"
+                        ? ("start" as const)
+                        : spec.op === "peer.sessions.message"
+                          ? ("message" as const)
+                          : spec.op === "peer.sessions.stop"
+                            ? ("stop" as const)
+                            : ("archive" as const);
+
                 try {
-                    const revalidateAfterMutation = (): "disabled" | "ok" => {
+                    const revalidateAfterMutation = (
+                        targetSessionId: number,
+                    ): "disabled" | "ok" => {
                         if (app.peerService() !== service) {
                             return "disabled";
                         }
@@ -1204,9 +1217,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const currentPrincipal = createPeerPrincipal(currentLink);
 
-                        if (spec.scope !== undefined) {
-                            assertPeerScope(currentPrincipal, spec.scope);
-                        }
+                        assertPeerIncomingOperationAccess({
+                            principal: currentPrincipal,
+                            role: verified.role,
+                            operation: mutationIntent,
+                            subject: app.peerSessionSubject(
+                                targetSessionId as unknown as ConversationId,
+                            ),
+                        });
 
                         if (
                             work.signal.aborted ||
@@ -1231,7 +1249,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.startSession(caller, startRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1248,7 +1266,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.sendMessage(caller, messageRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1265,7 +1283,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.stopSession(caller, stopRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1281,7 +1299,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                     const outcome = await delivery.archiveSession(caller, archiveRequest);
 
-                    if (revalidateAfterMutation() === "disabled") {
+                    if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                         return sendPeerJson(response, 404, { error: "Not found" });
                     }
 
@@ -1295,6 +1313,12 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
 
             if (spec.op === "peer.sessions.list") {
+                assertPeerIncomingOperationAccess({
+                    principal,
+                    role: verified.role,
+                    operation: "list",
+                });
+
                 const list = projectPeerSessionsList(app, principal, { maxResponseBytes });
 
                 return sendSigned(200, list);
@@ -1502,7 +1526,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 }
             }
 
-            // spec.op === "peer.sessions.entries" (asynchronous storage read with post-read revalidation)
+            // spec.op === "peer.sessions.entries" (asynchronous storage read with pre & post-read revalidation)
             const sessionId = spec.sessionId!;
             const params = parseAllowedQuery(verified.route.query, ENTRIES_QUERY_KEYS);
             const after = parseNonNegativeIntParam(params.get("after"), 0, "after");
@@ -1511,12 +1535,20 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 DEFAULT_PEER_ENTRIES_PAGE,
                 MAX_PEER_ENTRIES_PAGE,
             );
+
+            assertPeerIncomingOperationAccess({
+                principal,
+                role: verified.role,
+                operation: "read",
+                subject: app.peerSessionSubject(sessionId as unknown as ConversationId),
+            });
+
             const work = service.registerLinkWork(link.linkId);
             const disconnect = disconnectSignal(request, response);
             const signal = AbortSignal.any([work.signal, disconnect.signal]);
 
             const revalidateAfterEntriesRead = (): "disabled" | "ok" => {
-                // Recheck active service, link generation, scope, and session reach BEFORE releasing bytes.
+                // Recheck active service, link generation, live allowAgents, scope, and session reach BEFORE releasing bytes.
                 if (app.peerService() !== service) {
                     return "disabled";
                 }
@@ -1541,11 +1573,12 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                 const currentPrincipal = createPeerPrincipal(currentLink);
 
-                assertPeerScope(currentPrincipal, "read");
-                assertPeerSessionAccess(
-                    currentPrincipal,
-                    app.peerSessionSubject(sessionId as unknown as ConversationId),
-                );
+                assertPeerIncomingOperationAccess({
+                    principal: currentPrincipal,
+                    role: verified.role,
+                    operation: "read",
+                    subject: app.peerSessionSubject(sessionId as unknown as ConversationId),
+                });
 
                 if (
                     work.signal.aborted ||

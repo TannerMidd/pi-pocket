@@ -202,8 +202,14 @@ export const peersApi = {
         api(`peers/links/${encodeURIComponent(linkId)}/narrow`, { ceiling }),
     revokeIncoming: (linkId, stopPeerOriginRuns) =>
         api(`peers/links/${encodeURIComponent(linkId)}/revoke`, { stopPeerOriginRuns }),
-    pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false) =>
-        api("peers/outgoing/pair", { pairingString, allowTlsTerminatingTunnel }),
+    pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false, agentsEnabled) =>
+        api("peers/outgoing/pair", {
+            pairingString,
+            allowTlsTerminatingTunnel,
+            ...(typeof agentsEnabled === "boolean" ? { agentsEnabled } : {}),
+        }),
+    setOutgoingAgents: (linkId, agentsEnabled) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/agents`, { agentsEnabled }),
     reviewEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint/review`, {
             endpoint,

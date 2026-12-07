@@ -19,25 +19,30 @@ const PRESETS = [
         id: "drive",
         name: "Drive",
         badge: "Suggested",
-        summary: "List, read, start, message, stop · all ordinary sessions on this machine",
+        summary:
+            "List, read, start, message, stop · all ordinary sessions · agents allowed by default",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "all",
+        allowAgents: true,
     },
     {
         id: "orchestrate",
         name: "Orchestrate",
         badge: null,
-        summary: "List, read, start, message, stop · only sessions this link starts",
+        summary:
+            "List, read, start, message, stop · only sessions this link starts · agents allowed by default",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "own",
+        allowAgents: true,
     },
     {
         id: "watch",
         name: "Watch",
         badge: "Read-only",
-        summary: "List and read all ordinary sessions · changes nothing",
+        summary: "List and read all ordinary sessions · changes nothing · people only by default",
         scopes: ["list", "read"],
         reach: "all",
+        allowAgents: false,
     },
 ];
 
@@ -104,6 +109,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
     const [reach, setReach] = useState(initialPreset.reach);
+    const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
     const [folderRows, setFolderRows] = useState(() =>
         Object.entries(configuredFolders).map(([label, path]) => ({
             label,
@@ -139,6 +145,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setPreset(chosen.id);
         setScopes([...chosen.scopes]);
         setReach(chosen.reach);
+        setAllowAgents(chosen.allowAgents === true);
     }
 
     function toggleScope(scope) {
@@ -264,7 +271,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     maxRunningSessions: parsedRunning,
                     maxStartsPerHour: parsedStarts,
                     maxMessagesPerHour: parsedMessages,
-                    allowAgents: false,
+                    allowAgents,
                 },
                 ...(selectedFolderLabels.length > 0 ? { folderBindings } : {}),
                 ttlMs: Math.round(parsedTtl * 60_000),
@@ -457,6 +464,25 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     />
                     <span class="small">Only sessions this peer link starts</span>
                 </label>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Agent access ceiling</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        checked=${allowAgents}
+                        onChange=${(event) => setAllowAgents(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow agents on the connecting machine to use this link
+                    </span>
+                </label>
+                <p class="muted small">
+                    When enabled on both machines, the owner's PiP and owner-only leads may list
+                    and read ordinary sessions within this link's reach (read-only; excludes PiP,
+                    workspaces, and other peers' sessions; agents never approve Lancet Guard
+                    requests). You can turn this off later without re-pairing, never back on.
+                </p>
             </fieldset>
             ${
                 allowsDrive &&
@@ -731,6 +757,14 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 <div class="small muted">
                     Granted scopes: ${(link.ceiling?.scopes ?? []).join(", ") || "none"} · Reach:
                     ${" "}${link.ceiling?.reach === "all" ? "all ordinary sessions" : "own sessions"}
+                    ${" "}· Agents:
+                    ${" "}${
+                        link.ceiling?.allowAgents === true
+                            ? link.agentsEnabled === true
+                                ? "allowed (on)"
+                                : "allowed by peer (off here)"
+                            : "off (people only)"
+                    }
                 </div>
             </div>
             ${probeMessage !== "" && html`<div class="peer-info-box">${probeMessage}</div>`}
@@ -958,6 +992,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
     const [maxRunning, setMaxRunning] = useState(String(c.maxRunningSessions));
     const [maxStarts, setMaxStarts] = useState(String(c.maxStartsPerHour));
     const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
+    const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
 
@@ -996,7 +1031,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                 maxRunningSessions: Number(maxRunning),
                 maxStartsPerHour: Number(maxStarts),
                 maxMessagesPerHour: Number(maxMessages),
-                allowAgents: false,
+                allowAgents: c.allowAgents === true && allowAgents,
             });
 
             notify(
@@ -1064,6 +1099,32 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                     />
                     <span class="small">Own sessions only</span>
                 </label>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Agent access ceiling</legend>
+                ${
+                    c.allowAgents === true
+                        ? html`<label class="peer-check-row">
+                                  <input
+                                      type="checkbox"
+                                      checked=${allowAgents}
+                                      onChange=${(event) =>
+                                          setAllowAgents(event.currentTarget.checked)}
+                                  />
+                                  <span class="small">
+                                      Allow agents on ${link.peerName} (read-only list/read within
+                                      reach)
+                                  </span>
+                              </label>
+                              <p class="muted small">
+                                  Unchecking immediately blocks all agent calls on this link and
+                                  cannot be re-enabled without a new pairing.
+                              </p>`
+                        : html`<p class="muted small">
+                              Agent access is disabled by this link's ceiling (people only; cannot
+                              be widened without a new pairing).
+                          </p>`
+                }
             </fieldset>
             ${
                 c.folders.length > 0 &&

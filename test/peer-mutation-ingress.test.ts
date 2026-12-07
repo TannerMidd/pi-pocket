@@ -35,6 +35,8 @@ import {
     PAIRING_STRING_PREFIX,
     parsePairingString,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_READ_V1,
+    PEER_CAPABILITY_AGENT_SESSIONS_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_PAIR_V1,
@@ -1101,6 +1103,8 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             };
 
             assert.deepEqual(desc.capabilities, [
+                PEER_CAPABILITY_AGENT_READ_V1,
+                PEER_CAPABILITY_AGENT_SESSIONS_V1,
                 PEER_CAPABILITY_EVENTS_V1,
                 PEER_CAPABILITY_FENCE_V1,
                 PEER_CAPABILITY_PAIR_V1,
@@ -1841,14 +1845,27 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             assert.equal(credRes.status, 401);
             assert.equal(credRes.data.code, "CREDENTIALS_FORBIDDEN");
 
-            // - agent role rejected 403 ROLE_FORBIDDEN; wrong key rejected 401 INVALID_SIGNATURE
+            // - agent role rejected 403 ROLE_FORBIDDEN on human-only link (`allowAgents: false`); wrong key rejected 401 INVALID_SIGNATURE
+            const humanOnlyLink = await pairViaHttp({
+                baseB: b.base,
+                portB: b.port,
+                ownerTokenB: b.ownerToken,
+                clock,
+                preset: "orchestrate",
+                overrides: {
+                    models: [ALLOWED_MODEL],
+                    allowAgents: false,
+                },
+                offerFolderBindings: { "Project A": folderA },
+                callerName: "Human Only A",
+            });
             const agentRes = await signedPeerRequest<{ code: string }>({
                 port: b.port,
                 clock,
-                identityA: orchLink.identityA,
-                targetPeerId: orchLink.targetPeerId,
-                targetPublicKey: orchLink.targetPublicKey,
-                linkId: orchLink.link.linkId,
+                identityA: humanOnlyLink.identityA,
+                targetPeerId: humanOnlyLink.targetPeerId,
+                targetPublicKey: humanOnlyLink.targetPublicKey,
+                linkId: humanOnlyLink.link.linkId,
                 role: "agent",
                 method: "POST",
                 path: "/peer/v1/sessions",

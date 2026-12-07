@@ -17,6 +17,7 @@ import { isAbsolute } from "node:path";
 import type { PeerOrigin } from "../docs.ts";
 import type { P1PeerScope, PeerCeiling } from "./descriptor.ts";
 import type { PeerId } from "./identity.ts";
+import type { PeerCallerRole } from "./wire.ts";
 import {
     assertAllowedKeys,
     FORBIDDEN_PEER_TEXT,
@@ -76,6 +77,44 @@ export type PeerSessionAccessDecision =
           readonly code: PeerProtocolErrorCode;
           readonly reason: PeerSessionDenialReason;
       };
+
+/** Canonical peer operation intents evaluated on A and B. */
+export type PeerOperationIntent =
+    "list" | "read" | "start" | "message" | "stop" | "archive" | "approve" | "manage";
+
+export type PeerIncomingOperationDenialReason =
+    | PeerSessionDenialReason
+    | "invalid_principal"
+    | "ceiling_disallows_agents"
+    | "approve_forbidden"
+    | "manage_forbidden"
+    | "scope_forbidden"
+    | "agent_write_requires_own_origin"
+    | "start_target_not_own_origin";
+
+export type PeerIncomingOperationDecision =
+    | {
+          readonly allowed: true;
+          readonly effectiveRole: PeerCallerRole;
+          readonly operation: Exclude<PeerOperationIntent, "approve" | "manage">;
+      }
+    | {
+          readonly allowed: false;
+          readonly effectiveRole: PeerCallerRole;
+          readonly status: 403 | 404;
+          readonly code: PeerProtocolErrorCode;
+          readonly reason: PeerIncomingOperationDenialReason;
+          readonly message: string;
+      };
+
+export interface EvaluatePeerIncomingOperationInput {
+    readonly principal: PeerPrincipal;
+    /** Missing role fails safe to `"agent"` (§C, rule 41). */
+    readonly role?: PeerCallerRole;
+    readonly operation: PeerOperationIntent;
+    /** Required for session-targeted operations (`read`, `message`, `stop`, `archive`); optional post-create check for `start`. */
+    readonly subject?: PeerSessionSubject;
+}
 
 /** Label-only folder descriptor returned by `GET /peer/v1/folders` (never exposes host paths). */
 export interface PeerFolderDescriptor {
@@ -271,6 +310,203 @@ export function assertPeerSessionAccess(
               : "Session not found.";
 
     throw new PeerProtocolError(decision.code, decision.status, message);
+}
+
+function requiredScopeForIntent(
+    operation: Exclude<PeerOperationIntent, "approve" | "manage">,
+): P1PeerScope {
+    if (operation === "archive") {
+        return "stop";
+    }
+
+    return operation;
+}
+
+function isOwnOriginSubject(principal: PeerPrincipal, subject: PeerSessionSubject): boolean {
+    return (
+        subject.peerOrigin !== undefined &&
+        subject.peerOrigin.linkId === principal.linkId &&
+        subject.peerOrigin.principalId === principal.id
+    );
+}
+
+/**
+ * Evaluate B-side non-owner peer authority for an incoming operation (§D, §E, rules 39–41, 48).
+ *
+ * - Missing `role` fails safe to `"agent"`.
+ * - Agents require `principal.ceiling.allowAgents === true`.
+ * - Agents can NEVER approve or manage links (403 `ROLE_FORBIDDEN`).
+ * - Agent reads (`list`, `read`) follow `evaluatePeerSessionAccess` (reach + no PiP/workspace/foreign origin).
+ * - Agent writes (`message`, `stop`, `archive`, and post-create `start` targets) are ALWAYS fenced to
+ *   THIS link's own `peerOrigin` sessions, even when `reach === "all"` (Drive).
+ */
+export function evaluatePeerIncomingOperationAccess(
+    input: EvaluatePeerIncomingOperationInput,
+): PeerIncomingOperationDecision {
+    const effectiveRole: PeerCallerRole = input.role === "person" ? "person" : "agent";
+    const { principal, operation, subject } = input;
+
+    if (
+        principal.kind !== "peer" ||
+        principal.role !== "peer" ||
+        !isPeerPrincipalId(principal.id) ||
+        !isLowerHex32(principal.linkId) ||
+        principal.id !== peerPrincipalId(principal.linkId)
+    ) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "invalid_principal",
+            message: "Peer requests require a valid non-owner per-link principal.",
+        });
+    }
+
+    if (operation === "manage") {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "manage_forbidden",
+            message: "Peer links cannot manage settings, people, or peer links.",
+        });
+    }
+
+    if (operation === "approve") {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "approve_forbidden",
+            message:
+                effectiveRole === "agent"
+                    ? "Agents cannot approve Lancet Guard requests."
+                    : "Approval relay is not enabled for this link.",
+        });
+    }
+
+    if (effectiveRole === "agent" && principal.ceiling.allowAgents !== true) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "ceiling_disallows_agents",
+            message: "Agent access is not allowed by this peer link's ceiling.",
+        });
+    }
+
+    const requiredScope = requiredScopeForIntent(operation);
+
+    if (!hasPeerScope(principal, requiredScope)) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "SCOPE_FORBIDDEN",
+            reason: "scope_forbidden",
+            message: `Peer link does not grant the required '${requiredScope}' scope.`,
+        });
+    }
+
+    if (operation === "list") {
+        return Object.freeze({ allowed: true, effectiveRole, operation });
+    }
+
+    if (operation === "start") {
+        if (subject !== undefined) {
+            const base = evaluatePeerSessionAccess(principal, subject);
+
+            if (!base.allowed) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: base.status,
+                    code: base.code,
+                    reason: base.reason,
+                    message:
+                        base.reason === "pip"
+                            ? "PiP conversations cannot be accessed through a peer link."
+                            : base.reason === "workspace"
+                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                              : "Session not found.",
+                });
+            }
+
+            if (!isOwnOriginSubject(principal, subject)) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: 403,
+                    code: "SESSION_FORBIDDEN",
+                    reason: "start_target_not_own_origin",
+                    message: "Start session target is not owned by this peer link.",
+                });
+            }
+        }
+
+        return Object.freeze({ allowed: true, effectiveRole, operation });
+    }
+
+    // Session-targeted operations: `read`, `message`, `stop`, `archive`.
+    if (subject === undefined) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 404,
+            code: "SESSION_NOT_FOUND",
+            reason: "missing",
+            message: "Session not found.",
+        });
+    }
+
+    const base = evaluatePeerSessionAccess(principal, subject);
+
+    if (!base.allowed) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: base.status,
+            code: base.code,
+            reason: base.reason,
+            message:
+                base.reason === "pip"
+                    ? "PiP conversations cannot be accessed through a peer link."
+                    : base.reason === "workspace"
+                      ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                      : "Session not found.",
+        });
+    }
+
+    if (
+        effectiveRole === "agent" &&
+        operation !== "read" &&
+        !isOwnOriginSubject(principal, subject)
+    ) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "SESSION_FORBIDDEN",
+            reason: "agent_write_requires_own_origin",
+            message:
+                "Agent mutations are fenced to sessions started by this peer link, even with Drive.",
+        });
+    }
+
+    return Object.freeze({ allowed: true, effectiveRole, operation });
+}
+
+/** Enforce B-side non-owner peer operation access and throw `PeerProtocolError` on denial. */
+export function assertPeerIncomingOperationAccess(input: EvaluatePeerIncomingOperationInput): void {
+    const decision = evaluatePeerIncomingOperationAccess(input);
+
+    if (!decision.allowed) {
+        throw new PeerProtocolError(decision.code, decision.status, decision.message);
+    }
 }
 
 /** Refuse workspace provider addresses for any `peerOrigin` session or descendant (rule 39). */

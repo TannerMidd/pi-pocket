@@ -1289,11 +1289,15 @@ export type PeerPendingRecovery =
           withdrawn?: number;
           /** Pinned caller peer id so startup/explicit recovery verifies identity without A resending. */
           callerPeerId?: string;
+          /** Pinned caller role (`"person"` or `"agent"`) bound to this pending stop. */
+          role?: "person" | "agent";
       };
 
 /** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
 export type PeerMutationReceipt = {
     op: PeerMutationOp;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human receipts (defaults to `"person"`). */
+    role?: "person" | "agent";
     targetSessionId: number | null;
     issuedAtMs: number;
     acceptedAtMs: number;
@@ -1363,6 +1367,8 @@ export const PeerAdmissionDoc = defineDoc<PeerAdmissionState>({
 export type PeerPendingStartInput = {
     linkId: string;
     callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
     durableKey: string;
     initialRequestId: string;
     folderLabel: string;
@@ -1397,11 +1403,13 @@ export const PeerStartInputDoc = defineDoc<{ pending?: PeerPendingStartInput }>(
 export type PeerQueuedItem = {
     /** Real Pi Durable submission id created in `status: "queued"` at admission. */
     submissionId: number;
-    /** Exact peer request id (`peer:<linkId>:<start|msg>.<key>`). */
+    /** Exact peer request id (`peer:<linkId>:<start|msg|astart|amsg>.<key>`). */
     requestId: string;
     linkId: string;
     principalId: string;
     callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
     op: "start" | "message";
     mode: "followUp" | "steer";
     /** B-formatted, machine-marked, defanged peer message text. */
@@ -1432,4 +1440,132 @@ export const PeerQueueDoc = defineDoc<{
     history: "latest",
     fork: "initial",
     initial: () => ({ items: [] }),
+});
+
+/**
+ * Durable A-side source-family proxy record for one remote worker session started by this A source
+ * conversation on a paired peer B. Never leaks B's numeric session id into A's transcript; `fork: "initial"`
+ * ensures forks start clean and never inherit another conversation's remote workers.
+ */
+export type PeerWorkerProxy = {
+    /** Opaque durable source-bound worker address (`peerw:<16-hex>`). */
+    address: string;
+    /** Source class that created this proxy (`linked_session` or `pip`). */
+    sourceClass: "linked_session" | "pip";
+    /** Owner user id on A who originated this worker. */
+    requesterId: string;
+    /** Pinned outgoing link id on A (32 lowercase hex). */
+    linkId: string;
+    /** Pinned remote peer id on B. */
+    peerId: string;
+    /** Sanitized one-line display name of B (display text only; never authorization authority). */
+    peerName: string;
+    /** Remote session id on B (internal only; never emitted as local `/s/ID`). */
+    remoteSessionId: number;
+    /** B-approved folder label used to start this worker (no host path). */
+    folder: string;
+    /** B-approved model spec used to start this worker. */
+    model: string;
+    /** Sanitized one-line title of the worker. */
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+    /** Cached archive flag updated on archive calls or live list refresh. */
+    archived?: boolean;
+    /**
+     * Whether this source initiated a run that may still be active on B. Always cross-checked
+     * against live B status before allowing the controlled-run Stop exception in plan mode.
+     */
+    controlledRunActive?: boolean;
+    /** Best-effort cached status from the last live observation. */
+    lastStatus?: "working" | "waiting" | "failed" | "stopped" | "idle";
+};
+
+/**
+ * Conversation-scoped durable A-side registry of owned remote worker proxies (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerProxiesDoc = defineDoc<{
+    items: Record<string, PeerWorkerProxy>;
+}>({
+    kind: "pocket.peer-worker-proxies",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
+/** Compact A-side settled result for a per-tool peer worker mutation (no prompt text or secrets). */
+export type PeerWorkerCallResult =
+    | {
+          op: "start";
+          address: string;
+          machine: string;
+          folder: string;
+          model: string;
+          title: string;
+          submissionId?: string;
+      }
+    | {
+          op: "message";
+          address: string;
+          machine: string;
+          submissionId: string;
+      }
+    | {
+          op: "stop";
+          address: string;
+          machine: string;
+          stopped: boolean;
+          withdrawn: number;
+      }
+    | {
+          op: "archive";
+          address: string;
+          machine: string;
+          archived: boolean;
+          repeating: number;
+      };
+
+/**
+ * Durable A-side per-tool invocation receipt binding `(sourceConversationId, surface, callKey)` to
+ * one canonical B operation key, intent hash, pinned link/peer/worker, and compact settled result.
+ * Persisted BEFORE any network call so crashes, timeouts, and restarts reuse the exact same key.
+ */
+export type PeerWorkerCallRecord = {
+    op: PeerMutationOp;
+    surface: "team" | "pip";
+    requesterId: string;
+    linkId: string;
+    peerId: string;
+    /** Canonical `<issuedAtMs>.<id>` operation key sent to B; reused across retries/restarts. */
+    operationKey: string;
+    /** SHA-256 intent digest binding role, source, surface, link, peer, op, target, and payload. */
+    intentHash: string;
+    /** Pre-allocated or target durable proxy address (`peerw:<16-hex>`). */
+    proxyAddress: string;
+    /** Known target remote session id (filled on `start` completion). */
+    remoteSessionId?: number;
+    status: "pending" | "completed";
+    createdAt: number;
+    updatedAt: number;
+    result?: PeerWorkerCallResult;
+};
+
+/**
+ * Conversation-scoped durable A-side per-tool peer invocation receipts (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerCallsDoc = defineDoc<{
+    items: Record<string, PeerWorkerCallRecord>;
+}>({
+    kind: "pocket.peer-worker-calls",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
 });

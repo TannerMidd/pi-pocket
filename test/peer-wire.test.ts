@@ -306,13 +306,66 @@ describe("signed peer requests and aligned replay protection (rule 36)", () => {
                 err.status === 403,
         );
 
+        // Omitting `allowAgents` on the resolved link MUST NOT pass wire approval (fails closed).
+        assert.throws(
+            () =>
+                verifyPeerRequest({
+                    method: "GET",
+                    path: "/peer/v1/sessions",
+                    headers: omittedAgentHeader,
+                    rawBody: body,
+                    expectedTargetPeerId: peerB.id,
+                    resolveLink,
+                    replayCache: new ReplayCache({ clock }),
+                    allowAgentRole: true,
+                }),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "ROLE_FORBIDDEN" &&
+                err.status === 403,
+        );
+
+        // Explicit `allowAgents: false` also fails closed.
+        assert.throws(
+            () =>
+                verifyPeerRequest({
+                    method: "GET",
+                    path: "/peer/v1/sessions",
+                    headers: omittedAgentHeader,
+                    rawBody: body,
+                    expectedTargetPeerId: peerB.id,
+                    resolveLink: (id) =>
+                        id === linkId
+                            ? {
+                                  callerPeerId: peerA.id,
+                                  callerPublicKey: peerA.publicKey,
+                                  allowAgents: false,
+                              }
+                            : undefined,
+                    replayCache: new ReplayCache({ clock }),
+                    allowAgentRole: true,
+                }),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "ROLE_FORBIDDEN" &&
+                err.status === 403,
+        );
+
+        // Explicit `allowAgents: true` + `allowAgentRole: true` passes wire approval.
         const verifiedAgent = verifyPeerRequest({
             method: "GET",
             path: "/peer/v1/sessions",
             headers: omittedAgentHeader,
             rawBody: body,
             expectedTargetPeerId: peerB.id,
-            resolveLink,
+            resolveLink: (id) =>
+                id === linkId
+                    ? {
+                          callerPeerId: peerA.id,
+                          callerPublicKey: peerA.publicKey,
+                          allowAgents: true,
+                      }
+                    : undefined,
             replayCache: new ReplayCache({ clock }),
             allowAgentRole: true,
         });

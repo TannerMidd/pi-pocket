@@ -285,8 +285,12 @@ export function blockedInPlanMode(
         return undefined;
     }
 
-    // Read-only inspection actions on built-in tools (keeping write/start/send/mutate actions blocked).
-    if (tool === "team" && (args.action === "list" || args.action === "read")) {
+    // Read-only inspection actions and safe-direction stop on built-in tools (keeping start/send/archive/mutate blocked;
+    // `team stop` enforces ownership and controlled-run checks inside `linked.stop` / `peerAgentSessions.stop`).
+    if (
+        tool === "team" &&
+        (args.action === "list" || args.action === "read" || args.action === "stop")
+    ) {
         return undefined;
     }
 

@@ -68,12 +68,13 @@ import {
 } from "./admission-codec.ts";
 import type { P1PeerScope } from "./descriptor.ts";
 import {
+    assertPeerIncomingOperationAccess,
     assertPeerModelAllowed,
     assertPeerScope,
     assertPeerSessionAccess,
     createPeerOrigin,
     createPeerPrincipal,
-    evaluatePeerSessionAccess,
+    evaluatePeerIncomingOperationAccess,
     hasPeerScope,
     isPeerPrincipalId,
     peerPrincipalId,
@@ -115,6 +116,7 @@ export interface PeerMutationCaller {
 interface ValidatedCaller {
     readonly callerPeerId: PeerId;
     readonly linkId: string;
+    readonly role: PeerCallerRole;
     readonly service: PeerService;
     readonly expectedServiceGeneration: number;
     readonly expectedPolicyGeneration: number;
@@ -123,6 +125,8 @@ interface ValidatedCaller {
 /** Verified transactional admission context passed into an operation's DB-staging callback. */
 export interface PeerAdmissionTxContext {
     readonly principal: PeerPrincipal;
+    /** Verified caller role (`"person"` or `"agent"`) from the signed envelope. */
+    readonly role: PeerCallerRole;
     /** Always `peer:<linkId>`; never falls back to owner or People. */
     readonly effectivePayer: string;
     readonly effectiveNowMs: number;
@@ -491,12 +495,8 @@ export class PeerMutationAdmission {
     }
 
     #validateCallerPreTx(caller: PeerMutationCaller): ValidatedCaller {
-        if (caller.role !== "person") {
-            fail(
-                "ROLE_FORBIDDEN",
-                403,
-                "Only human peer callers may invoke P1 mutation admission.",
-            );
+        if (caller.role !== "person" && caller.role !== "agent") {
+            fail("ROLE_FORBIDDEN", 403, "Invalid peer caller role for mutation admission.");
         }
 
         const callerPeerId = parsePeerId(caller.callerPeerId, "Caller peer id");
@@ -520,6 +520,7 @@ export class PeerMutationAdmission {
         return {
             callerPeerId,
             linkId: caller.linkId,
+            role: caller.role,
             service: caller.service,
             expectedServiceGeneration: assertSafeNonNegativeInt(
                 caller.expectedServiceGeneration,
@@ -532,7 +533,7 @@ export class PeerMutationAdmission {
         };
     }
 
-    /** Synchronous live authority check against pinned service, active link (single prune), generations, and scope. */
+    /** Synchronous live authority check against pinned service, active link (single prune), generations, role, and scope. */
     #verifyLiveAuthoritySync(caller: ValidatedCaller, requiredScope: P1PeerScope): PeerPrincipal {
         const activeService = this.#app.peerService();
 
@@ -569,6 +570,10 @@ export class PeerMutationAdmission {
 
         if (!isPeerPrincipalId(principal.id)) {
             fail("ROLE_FORBIDDEN", 403, "Effective peer payer could not be resolved.");
+        }
+
+        if (caller.role === "agent" && principal.ceiling.allowAgents !== true) {
+            fail("ROLE_FORBIDDEN", 403, "Agent access is not allowed by this peer link's ceiling.");
         }
 
         assertPeerScope(principal, requiredScope);
@@ -702,11 +707,12 @@ export class PeerMutationAdmission {
         }
 
         if (targetSubject !== undefined) {
-            assertPeerSessionAccess(principal, targetSubject);
-
-            if (request.op === "start") {
-                assertOwnPeerOrigin(principal, targetSubject);
-            }
+            assertPeerIncomingOperationAccess({
+                principal,
+                role: caller.role,
+                operation: request.op,
+                subject: targetSubject,
+            });
         }
 
         return principal;
@@ -721,11 +727,12 @@ export class PeerMutationAdmission {
         const principal = this.#verifyLiveAuthoritySync(caller, requiredScopeForOp(request.op));
         const liveSubject = this.#app.peerSessionSubject(sessionId as unknown as ConversationId);
 
-        assertPeerSessionAccess(principal, liveSubject);
-
-        if (request.op === "start") {
-            assertOwnPeerOrigin(principal, liveSubject);
-        }
+        assertPeerIncomingOperationAccess({
+            principal,
+            role: caller.role,
+            operation: request.op,
+            subject: liveSubject,
+        });
 
         return principal;
     }
@@ -747,7 +754,7 @@ export class PeerMutationAdmission {
             validatedCaller.linkId,
             parsedKey.token,
         );
-        const intentHash = hashPeerMutationIntent(request);
+        const intentHash = hashPeerMutationIntent(request, validatedCaller.role);
         const committed = await this.#app.harness.commit(async (tx) => {
             const prepared = await this.#prepareInTx(
                 tx,
@@ -813,6 +820,7 @@ export class PeerMutationAdmission {
             await this.#finalizeInTx(
                 tx,
                 request,
+                validatedCaller.role,
                 parsedKey,
                 durableKey,
                 intentHash,
@@ -887,14 +895,16 @@ export class PeerMutationAdmission {
             validatedCaller.linkId,
             parsedKey.token,
         );
-        const intentHash = hashPeerMutationIntent(request);
+        const intentHash = hashPeerMutationIntent(request, validatedCaller.role);
         const commit1 = await this.#app.harness.commit(async (tx) => {
             try {
                 this.#verifyLiveAuthoritySync(validatedCaller, "start");
             } catch (error) {
                 if (
                     error instanceof PeerProtocolError &&
-                    (error.code === "INVALID_SIGNATURE" || error.code === "SCOPE_FORBIDDEN")
+                    (error.code === "INVALID_SIGNATURE" ||
+                        error.code === "SCOPE_FORBIDDEN" ||
+                        error.code === "ROLE_FORBIDDEN")
                 ) {
                     await this.#repairOrRetireDeniedPendingStartInTx(
                         tx,
@@ -976,6 +986,7 @@ export class PeerMutationAdmission {
             await this.#finalizeInTx(
                 tx,
                 request,
+                validatedCaller.role,
                 parsedKey,
                 durableKey,
                 intentHash,
@@ -1101,14 +1112,16 @@ export class PeerMutationAdmission {
             validatedCaller.linkId,
             parsedKey.token,
         );
-        const intentHash = hashPeerMutationIntent(request);
+        const intentHash = hashPeerMutationIntent(request, validatedCaller.role);
         const commit1 = await this.#app.harness.commit(async (tx) => {
             try {
                 this.#verifyLiveAuthoritySync(validatedCaller, "stop");
             } catch (error) {
                 if (
                     error instanceof PeerProtocolError &&
-                    (error.code === "INVALID_SIGNATURE" || error.code === "SCOPE_FORBIDDEN")
+                    (error.code === "INVALID_SIGNATURE" ||
+                        error.code === "SCOPE_FORBIDDEN" ||
+                        error.code === "ROLE_FORBIDDEN")
                 ) {
                     await this.#repairOrRetireDeniedPendingStopInTx(
                         tx,
@@ -1173,6 +1186,7 @@ export class PeerMutationAdmission {
                 request.sessionId,
                 validatedCaller.callerPeerId,
                 await handlers.captureAndWithdraw(tx, prepared.txContext),
+                validatedCaller.role,
             );
 
             if (stage.targetRunTaskId === null) {
@@ -1186,6 +1200,7 @@ export class PeerMutationAdmission {
                 await this.#finalizeInTx(
                     tx,
                     request,
+                    validatedCaller.role,
                     parsedKey,
                     durableKey,
                     intentHash,
@@ -1215,6 +1230,7 @@ export class PeerMutationAdmission {
             await this.#finalizeInTx(
                 tx,
                 request,
+                validatedCaller.role,
                 parsedKey,
                 durableKey,
                 intentHash,
@@ -1276,7 +1292,12 @@ export class PeerMutationAdmission {
                             request.sessionId as unknown as ConversationId,
                         );
 
-                        assertPeerSessionAccess(livePrincipal, liveSubject);
+                        assertPeerIncomingOperationAccess({
+                            principal: livePrincipal,
+                            role: validatedCaller.role,
+                            operation: "stop",
+                            subject: liveSubject,
+                        });
                     } catch (error) {
                         if (isTerminalPendingFailure(error)) {
                             await this.#app.harness.commit(
@@ -1454,11 +1475,11 @@ export class PeerMutationAdmission {
             fail("STORAGE_DAMAGED", 503, "Pending stop receipt disappeared before completion.");
         }
 
-        if (receipt.intentHash !== intentHash) {
+        if (receipt.intentHash !== intentHash || (receipt.role ?? "person") !== caller.role) {
             fail(
                 "OPERATION_KEY_CONFLICT",
                 409,
-                "Operation key was already used with a different operation, target, or payload.",
+                "Operation key was already used with a different operation, role, target, or payload.",
             );
         }
 
@@ -1662,11 +1683,11 @@ export class PeerMutationAdmission {
             fail("STORAGE_DAMAGED", 503, "Pending start receipt disappeared before completion.");
         }
 
-        if (receipt.intentHash !== intentHash) {
+        if (receipt.intentHash !== intentHash || (receipt.role ?? "person") !== caller.role) {
             fail(
                 "OPERATION_KEY_CONFLICT",
                 409,
-                "Operation key was already used with a different operation, target, or payload.",
+                "Operation key was already used with a different operation, role, target, or payload.",
             );
         }
 
@@ -1849,6 +1870,7 @@ export class PeerMutationAdmission {
 
         const completeCtx: PeerStartCompleteTxContext = Object.freeze({
             principal,
+            role: caller.role,
             effectivePayer: principal.id,
             effectiveNowMs,
             durableKey,
@@ -2169,7 +2191,12 @@ export class PeerMutationAdmission {
                 deletedDoc.items,
             );
 
-            assertPeerSessionAccess(principal, target.subject);
+            assertPeerIncomingOperationAccess({
+                principal,
+                role: caller.role,
+                operation: request.op,
+                subject: target.subject,
+            });
             targetSubject = target.subject;
             targetAgentModel = target.agentModel;
         }
@@ -2198,11 +2225,14 @@ export class PeerMutationAdmission {
                     : undefined;
 
         if (existingReceipt !== undefined) {
-            if (existingReceipt.intentHash !== intentHash) {
+            if (
+                existingReceipt.intentHash !== intentHash ||
+                (existingReceipt.role ?? "person") !== caller.role
+            ) {
                 fail(
                     "OPERATION_KEY_CONFLICT",
                     409,
-                    "Operation key was already used with a different operation, target, or payload.",
+                    "Operation key was already used with a different operation, role, target, or payload.",
                 );
             }
 
@@ -2353,6 +2383,7 @@ export class PeerMutationAdmission {
             targetSubject,
             txContext: Object.freeze({
                 principal,
+                role: caller.role,
                 effectivePayer: principal.id,
                 effectiveNowMs,
                 durableKey,
@@ -2392,6 +2423,7 @@ export class PeerMutationAdmission {
     async #finalizeInTx(
         tx: Tx,
         request: PeerMutationRequest,
+        role: PeerCallerRole,
         parsedKey: ParsedPeerOperationKey,
         durableKey: string,
         intentHash: string,
@@ -2408,6 +2440,7 @@ export class PeerMutationAdmission {
             outcome.kind === "completed"
                 ? {
                       op: request.op,
+                      role,
                       targetSessionId: targetSessionIdOf(request),
                       issuedAtMs: parsedKey.issuedAtMs,
                       acceptedAtMs: effectiveNowMs,
@@ -2417,6 +2450,7 @@ export class PeerMutationAdmission {
                   }
                 : {
                       op: request.op,
+                      role,
                       targetSessionId: targetSessionIdOf(request),
                       issuedAtMs: parsedKey.issuedAtMs,
                       acceptedAtMs: effectiveNowMs,
@@ -2608,9 +2642,16 @@ export class PeerMutationAdmission {
                         target.subject.isWorkspace ||
                         target.subject.peerOrigin?.linkId !== entryLinkId ||
                         target.subject.peerOrigin?.principalId !== linkState.principalId;
+                    const pendingRole: PeerCallerRole = receipt.role ?? "person";
                     const revokedOrUnscoped =
                         canCheckLiveLinks &&
-                        (livePrincipal === undefined || !hasPeerScope(livePrincipal, "start"));
+                        (livePrincipal === undefined ||
+                            !evaluatePeerIncomingOperationAccess({
+                                principal: livePrincipal,
+                                role: pendingRole,
+                                operation: "start",
+                                subject: target.subject,
+                            }).allowed);
 
                     if (expired || targetInvalid || revokedOrUnscoped) {
                         await this.#retirePendingStartInTx(tx, linkState, durableKey, receipt);
@@ -2646,6 +2687,8 @@ export class PeerMutationAdmission {
                         sessionsDoc.items,
                         deletedDoc.items,
                     );
+                    const pendingStopRole: PeerCallerRole =
+                        pending.role ?? receipt.role ?? "person";
                     const targetInvalid =
                         !target.subject.exists ||
                         target.subject.removed ||
@@ -2655,10 +2698,21 @@ export class PeerMutationAdmission {
                         (target.subject.peerOrigin !== undefined &&
                             target.subject.peerOrigin.linkId !== entryLinkId) ||
                         (livePrincipal !== undefined &&
-                            !evaluatePeerSessionAccess(livePrincipal, target.subject).allowed);
+                            !evaluatePeerIncomingOperationAccess({
+                                principal: livePrincipal,
+                                role: pendingStopRole,
+                                operation: "stop",
+                                subject: target.subject,
+                            }).allowed);
                     const revokedOrUnscoped =
                         canCheckLiveLinks &&
-                        (livePrincipal === undefined || !hasPeerScope(livePrincipal, "stop"));
+                        (livePrincipal === undefined ||
+                            !evaluatePeerIncomingOperationAccess({
+                                principal: livePrincipal,
+                                role: pendingStopRole,
+                                operation: "stop",
+                                subject: target.subject,
+                            }).allowed);
 
                     if (expired || targetInvalid || revokedOrUnscoped) {
                         receipt.status = "cancelled";
@@ -2979,9 +3033,14 @@ export class PeerMutationAdmission {
                     fail("ROLE_FORBIDDEN", 403, "Effective peer payer could not be resolved.");
                 }
 
-                assertPeerScope(principal, "start");
-                assertPeerSessionAccess(principal, target.subject);
-                assertOwnPeerOrigin(principal, target.subject);
+                const pendingStartRole: PeerCallerRole = workItem.role ?? receipt.role ?? "person";
+
+                assertPeerIncomingOperationAccess({
+                    principal,
+                    role: pendingStartRole,
+                    operation: "start",
+                    subject: target.subject,
+                });
 
                 if (conversation === undefined || Number(conversation.id) !== pending.sessionId) {
                     fail(
@@ -3038,6 +3097,7 @@ export class PeerMutationAdmission {
             const inbox = await tx.doc(InboxDoc, cid);
             const peerQueue = await tx.doc(PeerQueueDoc, cid);
             const courierAlive = await isPeerQueueCourierWorking(tx, peerQueue.courier);
+            const pendingStartRole: PeerCallerRole = workItem.role ?? receipt.role ?? "person";
             const submissionId =
                 live.run === undefined && inbox.items.length === 0 && peerQueue.items.length === 0
                     ? await conversation!.admit(tx, {
@@ -3054,6 +3114,7 @@ export class PeerMutationAdmission {
                               linkId: verifiedPrincipal!.linkId,
                               principalId: verifiedPrincipal!.id,
                               callerPeerId: verifiedPrincipal!.peerId,
+                              role: pendingStartRole,
                               op: "start",
                               mode: "followUp",
                               content: workItem.content,
@@ -3097,7 +3158,12 @@ export class PeerMutationAdmission {
 
             const finalPrincipal = createPeerPrincipal(finalLink);
 
-            assertPeerScope(finalPrincipal, "start");
+            assertPeerIncomingOperationAccess({
+                principal: finalPrincipal,
+                role: pendingStartRole,
+                operation: "start",
+                subject: target.subject,
+            });
 
             const finalFolder = this.#resolveAllowedStartFolderSync(
                 finalPrincipal,
@@ -3115,8 +3181,6 @@ export class PeerMutationAdmission {
                 workItem.model,
                 this.#availableModelIds(),
             );
-            assertPeerSessionAccess(finalPrincipal, target.subject);
-            assertOwnPeerOrigin(finalPrincipal, target.subject);
 
             return "completed";
         }, context);
@@ -3238,9 +3302,14 @@ export class PeerMutationAdmission {
                 }
 
                 const principal = createPeerPrincipal(liveLink);
+                const pendingStopRole: PeerCallerRole = pending.role ?? receipt.role ?? "person";
 
-                assertPeerScope(principal, "stop");
-                assertPeerSessionAccess(principal, target.subject);
+                assertPeerIncomingOperationAccess({
+                    principal,
+                    role: pendingStopRole,
+                    operation: "stop",
+                    subject: target.subject,
+                });
             } catch (error) {
                 if (isTerminalPendingFailure(error)) {
                     receipt.status = "cancelled";

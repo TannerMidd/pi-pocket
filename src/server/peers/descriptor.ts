@@ -48,6 +48,32 @@ export const PEER_CAPABILITY_SESSIONS_V1 = "peer.sessions.v1";
 export const PEER_CAPABILITY_EVENTS_V1 = "peer.events.v1";
 export const PEER_CAPABILITY_SPEND_V1 = "peer.spend.v1";
 
+/** Optional P2 capability names (advertised ONLY once implemented end-to-end). */
+export const PEER_CAPABILITY_AGENT_READ_V1 = "peer.agent.read.v1";
+export const PEER_CAPABILITY_AGENT_SESSIONS_V1 = "peer.agent.sessions.v1";
+export const PEER_CAPABILITY_AGENT_ORCHESTRATE_V1 = "peer.agent.orchestrate.v1";
+export const PEER_CAPABILITY_WORKTREE_V1 = "peer.worktree.v1";
+export const PEER_CAPABILITY_APPROVE_V1 = "peer.approve.v1";
+
+/** Capabilities implemented and locally supported in the current build (excludes unfinished P2 ops). */
+export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze([
+    PEER_CAPABILITY_AGENT_READ_V1,
+    PEER_CAPABILITY_AGENT_SESSIONS_V1,
+    PEER_CAPABILITY_EVENTS_V1,
+    PEER_CAPABILITY_FENCE_V1,
+    PEER_CAPABILITY_PAIR_V1,
+    PEER_CAPABILITY_READ_V1,
+    PEER_CAPABILITY_SESSIONS_V1,
+    PEER_CAPABILITY_SPEND_V1,
+]);
+
+/** Unfinished P2 capability names that MUST NOT be advertised until implemented end-to-end. */
+export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
+    PEER_CAPABILITY_APPROVE_V1,
+]);
+
 const CAPABILITY_RE = new RegExp(`^[a-z][a-z0-9._-]{0,${MAX_CAPABILITY_LENGTH - 1}}$`);
 const DESCRIPTOR_KEYS = new Set(["protocolVersion", "peerId", "publicKey", "capabilities"]);
 
@@ -87,7 +113,7 @@ export type PeerReach = "own" | "all";
 /** Owner-facing ceiling presets (§D). */
 export type PeerPreset = "watch" | "orchestrate" | "drive";
 
-/** P1 permission ceiling set by B's owner at pairing; narrows only, never widens (§D, rule 40). */
+/** Permission ceiling set by B's owner at pairing; narrows only, never widens (§D, rule 40). */
 export interface PeerCeiling {
     readonly scopes: readonly P1PeerScope[];
     readonly reach: PeerReach;
@@ -97,7 +123,7 @@ export interface PeerCeiling {
     readonly maxRunningSessions: number;
     readonly maxStartsPerHour: number;
     readonly maxMessagesPerHour: number;
-    readonly allowAgents: false;
+    readonly allowAgents: boolean;
 }
 
 const CEILING_KEYS = new Set([
@@ -397,12 +423,8 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         MAX_MESSAGES_PER_HOUR_LIMIT,
     );
 
-    if (input.allowAgents !== false) {
-        throw new PeerProtocolError(
-            "ROLE_FORBIDDEN",
-            400,
-            "Agent peer access is disabled in P1 (allowAgents must be false).",
-        );
+    if (typeof input.allowAgents !== "boolean") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling allowAgents must be a boolean.");
     }
 
     return Object.freeze({
@@ -414,7 +436,7 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         maxRunningSessions,
         maxStartsPerHour,
         maxMessagesPerHour,
-        allowAgents: false,
+        allowAgents: input.allowAgents,
     });
 }
 
@@ -425,14 +447,15 @@ export interface PresetCeilingOverrides {
     readonly maxRunningSessions?: number;
     readonly maxStartsPerHour?: number;
     readonly maxMessagesPerHour?: number;
+    readonly allowAgents?: boolean;
 }
 
 /**
- * Construct a validated P1 ceiling from one of the three §D presets (`watch`, `orchestrate`, `drive`).
+ * Construct a validated ceiling from one of the three §D presets (`watch`, `orchestrate`, `drive`).
  *
- * When `overrides.models` is omitted (`undefined`), non-watch presets snapshot `defaultModels`
- * (the owner's default model set at offer creation time). An explicitly supplied `overrides.models`
- * (including `[]`) is preserved verbatim so `[]` always authorizes zero models.
+ * Defaults `allowAgents` to `false` for `watch` and `true` for `orchestrate` and `drive` unless
+ * explicitly overridden by B's owner. When `overrides.models` is omitted, non-watch presets
+ * snapshot `defaultModels`; an explicit `[]` authorizes zero models.
  */
 export function ceilingFromPreset(
     preset: PeerPreset,
@@ -441,6 +464,7 @@ export function ceilingFromPreset(
 ): PeerCeiling {
     const isWatch = preset === "watch";
     const models = overrides.models !== undefined ? overrides.models : isWatch ? [] : defaultModels;
+    const allowAgents = overrides.allowAgents !== undefined ? overrides.allowAgents : !isWatch;
 
     return validatePeerCeiling({
         scopes: isWatch ? ["list", "read"] : ["list", "read", "start", "message", "stop"],
@@ -453,7 +477,7 @@ export function ceilingFromPreset(
         maxStartsPerHour: overrides.maxStartsPerHour ?? (isWatch ? 0 : DEFAULT_MAX_STARTS_PER_HOUR),
         maxMessagesPerHour:
             overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
-        allowAgents: false,
+        allowAgents,
     });
 }
 
@@ -467,6 +491,7 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
     if (
         !isSubset(next.scopes, current.scopes) ||
         (current.reach === "own" && next.reach === "all") ||
+        (!current.allowAgents && next.allowAgents) ||
         !isSubset(next.folders, current.folders) ||
         !isSubset(next.models, current.models)
     ) {
@@ -506,4 +531,186 @@ export function assertNarrowedCeiling(current: PeerCeiling, next: unknown): Peer
     }
 
     return validNext;
+}
+
+export interface NegotiatePeerCapabilitiesInput {
+    readonly remoteAdvertised: readonly string[] | null;
+    readonly ceiling: PeerCeiling;
+    /** A-owner per-link agent switch (defaults fail-closed to `false`). */
+    readonly agentsEnabled?: boolean;
+    /** Locally implemented capabilities (defaults to finished capabilities only). */
+    readonly localSupported?: readonly string[];
+}
+
+export interface NegotiatedPeerHumanCapabilities {
+    readonly canList: boolean;
+    readonly canRead: boolean;
+    readonly canEvents: boolean;
+    readonly canSpend: boolean;
+    readonly canStart: boolean;
+    readonly canMessage: boolean;
+    readonly canStop: boolean;
+    readonly canArchive: boolean;
+    readonly canWorktree: boolean;
+    readonly canApprove: boolean;
+}
+
+export interface NegotiatedPeerAgentCapabilities {
+    readonly enabled: boolean;
+    readonly readReach: PeerReach | null;
+    /** Agent writes are ALWAYS fenced to the link's own `peerOrigin` sessions (rule 41). */
+    readonly writeReach: "own";
+    readonly canList: boolean;
+    readonly canRead: boolean;
+    readonly canStart: boolean;
+    readonly canMessage: boolean;
+    readonly canStop: boolean;
+    readonly canArchive: boolean;
+    readonly canWorktree: boolean;
+    /** Agents may NEVER approve guard requests (rule 48). */
+    readonly canApprove: false;
+    /** Agents may NEVER manage peer links (rule 42). */
+    readonly canManage: false;
+}
+
+export interface NegotiatedPeerCapabilities {
+    readonly capabilitiesKnown: boolean;
+    readonly hasFence: boolean;
+    readonly commonCapabilities: readonly string[];
+    readonly ignoredRemoteCapabilities: readonly string[];
+    readonly agentPolicyApproved: boolean;
+    readonly human: NegotiatedPeerHumanCapabilities;
+    readonly agent: NegotiatedPeerAgentCapabilities;
+}
+
+/**
+ * Intersect local support, pinned remote capabilities, B-owner ceiling, and A-owner agent switch
+ * (rule 44). Capability claims NEVER widen scopes, reach, models, folders, or agent authority.
+ */
+export function negotiatePeerCapabilities(
+    input: NegotiatePeerCapabilitiesInput,
+): NegotiatedPeerCapabilities {
+    const ceiling = validatePeerCeiling(input.ceiling);
+    const agentPolicyApproved = ceiling.allowAgents === true && input.agentsEnabled === true;
+
+    if (input.remoteAdvertised === null) {
+        return Object.freeze({
+            capabilitiesKnown: false,
+            hasFence: false,
+            commonCapabilities: Object.freeze([]),
+            ignoredRemoteCapabilities: Object.freeze([]),
+            agentPolicyApproved,
+            human: Object.freeze({
+                canList: false,
+                canRead: false,
+                canEvents: false,
+                canSpend: false,
+                canStart: false,
+                canMessage: false,
+                canStop: false,
+                canArchive: false,
+                canWorktree: false,
+                canApprove: false,
+            }),
+            agent: Object.freeze({
+                enabled: false,
+                readReach: null,
+                writeReach: "own" as const,
+                canList: false,
+                canRead: false,
+                canStart: false,
+                canMessage: false,
+                canStop: false,
+                canArchive: false,
+                canWorktree: false,
+                canApprove: false as const,
+                canManage: false as const,
+            }),
+        });
+    }
+
+    const local = new Set(
+        validateCapabilities(input.localSupported ?? DEFAULT_LOCAL_PEER_CAPABILITIES),
+    );
+    const remote = validateCapabilities(input.remoteAdvertised);
+    const common: string[] = [];
+    const ignored: string[] = [];
+
+    for (const cap of remote) {
+        if (local.has(cap)) {
+            common.push(cap);
+        } else {
+            ignored.push(cap);
+        }
+    }
+
+    const commonSet = new Set(common);
+    const hasFence = commonSet.has(PEER_CAPABILITY_FENCE_V1);
+    const scopes = new Set(ceiling.scopes);
+    const hasRead = hasFence && commonSet.has(PEER_CAPABILITY_READ_V1);
+    const hasEvents = hasFence && commonSet.has(PEER_CAPABILITY_EVENTS_V1);
+    const hasSpend = hasFence && commonSet.has(PEER_CAPABILITY_SPEND_V1);
+    const hasSessions = hasFence && commonSet.has(PEER_CAPABILITY_SESSIONS_V1);
+    const hasStartMaterials = ceiling.folders.length > 0 && ceiling.models.length > 0;
+    const hasWorktree = hasSessions && commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
+    const canHumanStart = hasSessions && scopes.has("start") && hasStartMaterials;
+
+    const agentReadCap =
+        agentPolicyApproved && hasRead && commonSet.has(PEER_CAPABILITY_AGENT_READ_V1);
+    const agentSessionsCap =
+        agentPolicyApproved && hasSessions && commonSet.has(PEER_CAPABILITY_AGENT_SESSIONS_V1);
+    const agentOrchCap =
+        agentPolicyApproved &&
+        hasSessions &&
+        hasEvents &&
+        commonSet.has(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1);
+    const canAgentMutate = agentSessionsCap || agentOrchCap;
+    const canAgentList = agentReadCap && scopes.has("list");
+    const canAgentRead = agentReadCap && scopes.has("read");
+    const canAgentStart = canAgentMutate && scopes.has("start") && hasStartMaterials;
+    const canAgentMessage = canAgentMutate && scopes.has("message");
+    const canAgentStop = canAgentMutate && scopes.has("stop");
+    const canAgentArchive = canAgentMutate && scopes.has("stop");
+    const agentEnabled =
+        canAgentList ||
+        canAgentRead ||
+        canAgentStart ||
+        canAgentMessage ||
+        canAgentStop ||
+        canAgentArchive;
+
+    return Object.freeze({
+        capabilitiesKnown: true,
+        hasFence,
+        commonCapabilities: Object.freeze(common),
+        ignoredRemoteCapabilities: Object.freeze(ignored),
+        agentPolicyApproved,
+        human: Object.freeze({
+            canList: hasRead && scopes.has("list"),
+            canRead: hasRead && scopes.has("read"),
+            canEvents: hasEvents && scopes.has("list"),
+            canSpend: hasSpend && scopes.has("list"),
+            canStart: canHumanStart,
+            canMessage: hasSessions && scopes.has("message"),
+            canStop: hasSessions && scopes.has("stop"),
+            canArchive: hasSessions && scopes.has("stop"),
+            canWorktree: canHumanStart && hasWorktree,
+            // Approval scope is not yet enabled in P1/S1 ceilings; cannot widen from capability claims.
+            canApprove: false,
+        }),
+        agent: Object.freeze({
+            enabled: agentEnabled,
+            readReach: canAgentList || canAgentRead ? ceiling.reach : null,
+            writeReach: "own" as const,
+            canList: canAgentList,
+            canRead: canAgentRead,
+            canStart: canAgentStart,
+            canMessage: canAgentMessage,
+            canStop: canAgentStop,
+            canArchive: canAgentArchive,
+            canWorktree: canAgentStart && hasWorktree,
+            canApprove: false as const,
+            canManage: false as const,
+        }),
+    });
 }

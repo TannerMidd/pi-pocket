@@ -33,6 +33,8 @@ import type { PeerAuditOp } from "./audit.ts";
 import {
     type P1PeerScope,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_READ_V1,
+    PEER_CAPABILITY_AGENT_SESSIONS_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_READ_V1,
@@ -119,7 +121,7 @@ import {
     validateTransportRequest,
     validateTransportResponseBounds,
 } from "./transport.ts";
-import { PEER_RESPONSE_HEADER, verifyPeerResponse } from "./wire.ts";
+import { type PeerCallerRole, PEER_RESPONSE_HEADER, verifyPeerResponse } from "./wire.ts";
 
 const PROBE_RESPONSE_KEYS = new Set(["ok", "peerId"]);
 const UNLINK_RESPONSE_KEYS = new Set(["ok", "unlinked"]);
@@ -155,6 +157,7 @@ export interface PeerClientCallOptions {
 export interface PairWithPeerInput extends PeerClientCallOptions {
     readonly pairingString: unknown;
     readonly allowTlsTerminatingTunnel?: boolean;
+    readonly agentsEnabled?: boolean;
 }
 
 export interface OutboundPairResult {
@@ -247,6 +250,7 @@ export interface PeerLinkStatusSnapshot {
     readonly tunnelWarning: string | null;
     readonly state: PeerLinkRelayState;
     readonly ceiling: PeerCeiling;
+    readonly agentsEnabled: boolean;
     readonly capabilities: readonly string[] | null;
     readonly actions: PeerEffectiveActions;
     readonly openOnMachine: PeerOpenOnMachine;
@@ -758,6 +762,9 @@ export class PeerClient {
 
                 const saved = service.saveOutgoingLink(verified, {
                     allowTlsTerminatingTunnel: allowTunnel,
+                    ...(input.agentsEnabled === undefined
+                        ? {}
+                        : { agentsEnabled: input.agentsEnabled }),
                 });
                 const view = service.outgoingLinkView(saved.linkId);
 
@@ -2128,10 +2135,632 @@ export class PeerClient {
         });
     }
 
+    // ─── Scoped P2 Agent Read Operations (Slice 2a, read-only) ──────────────
+
+    /**
+     * Fetch and pin remote capabilities for a confirmed, probed outgoing link without sending
+     * any session data. Enforces backoff, generation pinning, and fingerprint verification.
+     */
+    async ensurePinnedCapabilities(
+        linkId: string,
+        options: PeerClientCallOptions = {},
+    ): Promise<readonly string[]> {
+        const service = this.#requireHealthyService();
+        const serviceGeneration = service.generation;
+        const localPeerId = service.publicIdentity().id;
+
+        this.#pruneStalePartitions(service, localPeerId);
+
+        const initialView = service.outgoingLinkView(linkId);
+
+        if (initialView === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (initialView.confirmation !== "confirmed") {
+            throw new PeerProtocolError(
+                "AWAITING_PEER_CONFIRMATION",
+                409,
+                "Remote peer has not confirmed this link yet. Confirm it on the peer machine and probe first.",
+            );
+        }
+
+        if (!initialView.endpointProbed) {
+            throw new PeerProtocolError(
+                "PROBE_REQUIRED",
+                409,
+                "A signed empty probe is required before sending content to this peer endpoint.",
+            );
+        }
+
+        const expectedEndpointGeneration = initialView.endpointGeneration;
+        const expectedEndpoint = initialView.endpoint;
+        const expectedPeerId = initialView.peerId;
+        const existingPart = this.#getPartition(localPeerId, serviceGeneration, initialView);
+        const nowBefore = this.#clock.now();
+
+        if (
+            existingPart !== undefined &&
+            existingPart.backoffUntil !== null &&
+            nowBefore < existingPart.backoffUntil
+        ) {
+            throw new PeerProtocolError(
+                "UNVERIFIED_RESPONSE",
+                502,
+                "Peer is temporarily in backoff after a protocol defect. Probe the peer or retry after backoff.",
+            );
+        }
+
+        if (
+            existingPart?.capabilities !== undefined &&
+            nowBefore - existingPart.capabilities.fetchedAt <= this.#capabilityCacheTtlMs
+        ) {
+            return existingPart.capabilities.list;
+        }
+
+        const releaseSlot = this.#acquireRelaySlot(initialView.linkId, false);
+        const work = service.registerLinkWork(initialView.linkId);
+        const combined = combineSignals(work.signal, options.signal);
+
+        const revalidateLink = (): OutgoingLinkView => {
+            this.#assertServiceGeneration(service, serviceGeneration, work.signal);
+
+            const current = service.outgoingLinkView(initialView.linkId);
+
+            if (current === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            if (
+                !peerIdsEqual(current.peerId, expectedPeerId) ||
+                current.endpointGeneration !== expectedEndpointGeneration ||
+                current.endpoint !== expectedEndpoint ||
+                !current.endpointProbed
+            ) {
+                throw new PeerProtocolError(
+                    "GENERATION_MISMATCH",
+                    409,
+                    "Outgoing peer endpoint or probe state changed while verifying capabilities.",
+                );
+            }
+
+            return current;
+        };
+
+        try {
+            const endpoint = normalizePeerEndpoint(initialView.endpoint, {
+                allowLoopbackHttp: service.allowLoopbackHttp,
+                allowTlsTerminatingTunnel: initialView.allowTlsTerminatingTunnel,
+            });
+
+            return await this.#ensurePinnedCapabilities({
+                service,
+                serviceGeneration,
+                localPeerId,
+                view: initialView,
+                endpoint,
+                timeoutMs: Math.min(options.timeoutMs ?? this.#listTimeoutMs, this.#listTimeoutMs),
+                signal: combined.signal,
+                callerSignal: options.signal,
+                revalidateLink,
+            });
+        } finally {
+            combined.dispose();
+            work.release();
+            releaseSlot();
+        }
+    }
+
+    /**
+     * Scoped read-only agent `GET /peer/v1/sessions`: signs with `role: "agent"`, requires both
+     * B-owner `ceiling.allowAgents === true` and A-owner `agentsEnabled === true`, confirmed +
+     * probed endpoint, and pinned `peer.fence.v1` + `peer.read.v1` + `peer.agent.read.v1`.
+     */
+    async listSessionsAsAgent(
+        linkId: string,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerSessionsResponse> {
+        const { service, localPeerId, view, actions, rawBody } = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.list",
+            auditOp: "peer.sessions.list",
+            method: "GET",
+            path: "/peer/v1/sessions",
+            query: "",
+            rawBody: new Uint8Array(0),
+            requiredScope: "list",
+            requiredCapabilities: [PEER_CAPABILITY_READ_V1, PEER_CAPABILITY_AGENT_READ_V1],
+            maxResponseBytes: this.#maxResponseBytes,
+            timeoutMs: options.timeoutMs ?? this.#listTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: false,
+            preCheckLink: (current) => {
+                if (current.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (current.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            localPeerId,
+            service,
+            view,
+            "peer.sessions.list",
+            () =>
+                parseVerifiedSessionsListReply(
+                    rawBody,
+                    view,
+                    this.#redactFn(),
+                    this.#maxResponseBytes,
+                ),
+        );
+        const sessions = Object.freeze(
+            parsed.sessions.map((summary) =>
+                enrichRelayedSessionSummary(summary, view, actions, service.allowLoopbackHttp),
+            ),
+        );
+
+        return Object.freeze({
+            linkId: view.linkId,
+            peerId: view.peerId,
+            peerName: view.peerName,
+            status: this.#buildStatusSnapshot(service, localPeerId, view),
+            sessions,
+            truncated: parsed.truncated,
+            fetchedAt: this.#clock.now(),
+        });
+    }
+
+    /**
+     * Scoped read-only agent `GET /peer/v1/sessions/:id/entries?after=&limit=`: signs with
+     * `role: "agent"`, requires pinned `peer.fence.v1` + `peer.read.v1` + `peer.agent.read.v1`,
+     * and validates/redacts every entry fail-closed on A.
+     */
+    async listSessionEntriesAsAgent(
+        linkId: string,
+        sessionId: number,
+        options: PeerClientCallOptions & {
+            readonly after?: number;
+            readonly limit?: number;
+        } = {},
+    ): Promise<RelayedPeerEntriesResponse> {
+        const validSessionId = validatePositiveSessionId(sessionId);
+        const query = buildCanonicalEntriesQuery({ after: options.after, limit: options.limit });
+        const { service, localPeerId, view, actions, rawBody } = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.entries",
+            auditOp: "peer.sessions.entries",
+            method: "GET",
+            path: `/peer/v1/sessions/${validSessionId}/entries`,
+            query,
+            rawBody: new Uint8Array(0),
+            requiredScope: "read",
+            requiredCapabilities: [PEER_CAPABILITY_READ_V1, PEER_CAPABILITY_AGENT_READ_V1],
+            maxResponseBytes: this.#maxResponseBytes,
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: false,
+            preCheckLink: (current) => {
+                if (current.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (current.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            localPeerId,
+            service,
+            view,
+            "peer.sessions.entries",
+            () =>
+                parseVerifiedEntriesReply(
+                    rawBody,
+                    validSessionId,
+                    this.#redactFn(),
+                    this.#maxResponseBytes,
+                ),
+        );
+
+        return Object.freeze({
+            linkId: view.linkId,
+            peerId: view.peerId,
+            peerName: view.peerName,
+            sessionId: parsed.sessionId,
+            entries: parsed.entries,
+            nextAfter: parsed.nextAfter,
+            hasMore: parsed.hasMore,
+            openOnMachine: buildPeerOpenOnMachine(
+                view,
+                parsed.sessionId,
+                service.allowLoopbackHttp,
+            ),
+            actions: Object.freeze({
+                canMessage: actions.canMessage,
+                canStop: actions.canStop,
+                canArchive: actions.canArchive,
+            }),
+        });
+    }
+
+    // ─── Scoped P2 Agent Session Mutations (Slice 2b, own-origin fenced) ────
+
+    /**
+     * Scoped agent `POST /peer/v1/sessions` with caller-supplied durable `operationKey`:
+     * signs with `role: "agent"`, requires `allowAgents === true`, `agentsEnabled === true`,
+     * pinned `peer.fence.v1` + `peer.sessions.v1` + `peer.agent.sessions.v1`, and enforces
+     * `worktree: false` plus folder/model ceiling bounds.
+     */
+    async startSessionAsAgent(
+        linkId: string,
+        rawInput: unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerStartResponse> {
+        const validated = validateRelayStartInput(rawInput);
+        const intentHash = hashPeerMutationIntent(validated, "agent");
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                folder: validated.payload.folder,
+                model: validated.payload.model,
+                message: validated.payload.message,
+                ...(validated.payload.title === undefined
+                    ? {}
+                    : { title: validated.payload.title }),
+                ...(validated.payload.thinking === undefined
+                    ? {}
+                    : { thinking: validated.payload.thinking }),
+                worktree: false,
+            }),
+            "utf8",
+        );
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.start",
+            auditOp: "peer.sessions.start",
+            method: "POST",
+            path: "/peer/v1/sessions",
+            query: "",
+            rawBody: wireBody,
+            requiredScope: "start",
+            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            acceptStatuses: new Set([200, 201]),
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (view.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+
+                if (!view.ceiling.folders.includes(validated.payload.folder)) {
+                    throw new PeerProtocolError(
+                        "FOLDER_FORBIDDEN",
+                        403,
+                        "That folder label is not allowed by this peer link ceiling.",
+                    );
+                }
+
+                if (!view.ceiling.models.includes(validated.payload.model)) {
+                    throw new PeerProtocolError(
+                        "MODEL_FORBIDDEN",
+                        403,
+                        "That model is not allowed by this peer link ceiling.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.start",
+            () =>
+                parseVerifiedStartReply(
+                    result.rawBody,
+                    Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "start",
+            sessionId: parsed.sessionId,
+            ...(parsed.submissionId === undefined ? {} : { submissionId: parsed.submissionId }),
+            status: parsed.status,
+            operationKey: validated.operationKey,
+            openOnMachine: buildPeerOpenOnMachine(
+                result.view,
+                parsed.sessionId,
+                result.service.allowLoopbackHttp,
+            ),
+        });
+    }
+
+    /**
+     * Scoped agent `POST /peer/v1/sessions/:id/messages` with caller-supplied durable `operationKey`:
+     * signs with `role: "agent"`, requires pinned `peer.agent.sessions.v1`, and B independently
+     * enforces own-origin fencing even on Drive links.
+     */
+    async sendMessageAsAgent(
+        linkId: string,
+        sessionId: number,
+        rawInput: unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerMessageResponse> {
+        const validated = validateRelayMessageInput(sessionId, rawInput);
+        const intentHash = hashPeerMutationIntent(validated, "agent");
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                text: validated.payload.text,
+                mode: validated.payload.mode,
+            }),
+            "utf8",
+        );
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.message",
+            auditOp: "peer.sessions.message",
+            method: "POST",
+            path: `/peer/v1/sessions/${validated.sessionId}/messages`,
+            query: "",
+            rawBody: wireBody,
+            requiredScope: "message",
+            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (view.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.message",
+            () =>
+                parseVerifiedMessageReply(
+                    result.rawBody,
+                    validated.sessionId,
+                    Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "message",
+            sessionId: parsed.sessionId,
+            submissionId: parsed.submissionId,
+            status: parsed.status,
+            operationKey: validated.operationKey,
+        });
+    }
+
+    /**
+     * Scoped agent `POST /peer/v1/sessions/:id/stop` with caller-supplied durable `operationKey`.
+     */
+    async stopSessionAsAgent(
+        linkId: string,
+        sessionId: number,
+        rawInput: unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerStopResponse> {
+        const validated = validateRelayStopInput(sessionId, rawInput);
+        const intentHash = hashPeerMutationIntent(validated, "agent");
+        const wireBody = Buffer.from(
+            JSON.stringify({ operationKey: validated.operationKey }),
+            "utf8",
+        );
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.stop",
+            auditOp: "peer.sessions.stop",
+            method: "POST",
+            path: `/peer/v1/sessions/${validated.sessionId}/stop`,
+            query: "",
+            rawBody: wireBody,
+            requiredScope: "stop",
+            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (view.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.stop",
+            () =>
+                parseVerifiedStopReply(
+                    result.rawBody,
+                    validated.sessionId,
+                    Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "stop",
+            sessionId: parsed.sessionId,
+            stopped: parsed.stopped,
+            withdrawn: parsed.withdrawn,
+            status: parsed.status,
+            operationKey: validated.operationKey,
+        });
+    }
+
+    /**
+     * Scoped agent `POST /peer/v1/sessions/:id/archive` with caller-supplied durable `operationKey`.
+     */
+    async archiveSessionAsAgent(
+        linkId: string,
+        sessionId: number,
+        rawInput: unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerArchiveResponse> {
+        const validated = validateRelayArchiveInput(sessionId, rawInput);
+        const intentHash = hashPeerMutationIntent(validated, "agent");
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                archived: validated.payload.archived,
+            }),
+            "utf8",
+        );
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "sessions.archive",
+            auditOp: "peer.sessions.archive",
+            method: "POST",
+            path: `/peer/v1/sessions/${validated.sessionId}/archive`,
+            query: "",
+            rawBody: wireBody,
+            requiredScope: "stop",
+            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (view.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.archive",
+            () =>
+                parseVerifiedArchiveReply(
+                    result.rawBody,
+                    validated.sessionId,
+                    Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "archive",
+            sessionId: parsed.sessionId,
+            archived: parsed.archived,
+            repeating: parsed.repeating,
+            status: parsed.status,
+            operationKey: validated.operationKey,
+        });
+    }
+
     // ─── Internal Signed Relay Core ─────────────────────────────────────────
 
     async #executeSignedRelay(input: {
         readonly linkId: string;
+        readonly role?: PeerCallerRole;
         readonly operation: PeerWireOperation;
         readonly auditOp: PeerAuditOp;
         readonly method: PeerHttpMethod;
@@ -2139,7 +2768,8 @@ export class PeerClient {
         readonly query: string;
         readonly rawBody: Uint8Array;
         readonly requiredScope: P1PeerScope;
-        readonly requiredCapability: string;
+        readonly requiredCapability?: string;
+        readonly requiredCapabilities?: readonly string[];
         readonly maxResponseBytes: number;
         readonly timeoutMs: number;
         readonly signal?: AbortSignal;
@@ -2156,6 +2786,10 @@ export class PeerClient {
         readonly status: number;
         readonly rawBody: Uint8Array;
     }> {
+        const callerRole: PeerCallerRole = input.role ?? "person";
+        const requiredCapabilities =
+            input.requiredCapabilities ??
+            (input.requiredCapability === undefined ? [] : [input.requiredCapability]);
         const service = this.#requireHealthyService();
         const serviceGeneration = service.generation;
         const localPeerId = service.publicIdentity().id;
@@ -2276,6 +2910,17 @@ export class PeerClient {
                 );
             }
 
+            if (
+                callerRole === "agent" &&
+                (current.ceiling.allowAgents !== true || current.agentsEnabled !== true)
+            ) {
+                throw new PeerProtocolError(
+                    "ROLE_FORBIDDEN",
+                    403,
+                    "Agent access is disabled for this peer link.",
+                );
+            }
+
             return current;
         };
 
@@ -2297,18 +2942,16 @@ export class PeerClient {
             });
             const postCapView = revalidateLink();
 
-            if (
-                !capabilities.includes(PEER_CAPABILITY_FENCE_V1) ||
-                !capabilities.includes(input.requiredCapability)
-            ) {
-                const missing = !capabilities.includes(PEER_CAPABILITY_FENCE_V1)
-                    ? PEER_CAPABILITY_FENCE_V1
-                    : input.requiredCapability;
+            const missingCapability = !capabilities.includes(PEER_CAPABILITY_FENCE_V1)
+                ? PEER_CAPABILITY_FENCE_V1
+                : requiredCapabilities.find((cap) => !capabilities.includes(cap));
 
+            if (missingCapability !== undefined) {
                 service.recordOutgoingAudit({
                     event: "request.refused",
                     op: input.auditOp,
                     method: input.method,
+                    role: callerRole,
                     linkId: postCapView.linkId,
                     peerId: postCapView.peerId,
                     peerName: postCapView.peerName,
@@ -2318,14 +2961,14 @@ export class PeerClient {
                 throw new PeerProtocolError(
                     "CAPABILITY_REQUIRED",
                     400,
-                    `Remote peer does not advertise the required ${missing} capability.`,
+                    `Remote peer does not advertise the required ${missingCapability} capability.`,
                 );
             }
 
             const actions = computePeerEffectiveActions(postCapView.ceiling, capabilities);
             const { signed } = service.signOutgoingRequest({
                 linkId: postCapView.linkId,
-                role: "person",
+                role: callerRole,
                 method: input.method,
                 path: input.path,
                 query: input.query,
@@ -2965,6 +3608,7 @@ export class PeerClient {
                     : formatTlsTunnelWarning(view.tlsTerminatingTunnel),
             state,
             ceiling: view.ceiling,
+            agentsEnabled: view.agentsEnabled,
             capabilities: caps,
             actions: computePeerEffectiveActions(view.ceiling, caps),
             openOnMachine: buildPeerOpenOnMachine(view, undefined, service.allowLoopbackHttp),

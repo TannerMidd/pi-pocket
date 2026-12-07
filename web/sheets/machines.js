@@ -32,8 +32,9 @@ function scopeSummary(ceiling) {
 
     const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
     const reach = ceiling.reach === "all" ? "all ordinary sessions" : "own sessions only";
+    const agents = ceiling.allowAgents === true ? "agents allowed" : "people only";
 
-    return `${scopes.join(", ") || "none"} · ${reach}`;
+    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}`;
 }
 
 function capSummary(ceiling) {
@@ -55,6 +56,7 @@ function OutgoingPeerCard({
     onRefreshSpend,
     onProbe,
     onUpdateAddress,
+    onToggleAgents,
     onUnlink,
     onStartSession,
     busyKey,
@@ -95,6 +97,34 @@ function OutgoingPeerCard({
             <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
+            </div>
+            <div class="peer-agent-switch">
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        checked=${ceiling.allowAgents === true && link.agentsEnabled === true}
+                        disabled=${isBusy || ceiling.allowAgents !== true}
+                        onChange=${(event) =>
+                            onToggleAgents(link.linkId, event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Agents may use ${link.peerName}
+                        ${
+                            busyKey === `agents:${link.linkId}`
+                                ? " (saving…)"
+                                : ceiling.allowAgents !== true
+                                  ? " (disabled by peer ceiling)"
+                                  : ""
+                        }
+                    </span>
+                </label>
+                <div class="muted small">
+                    ${
+                        ceiling.allowAgents === true
+                            ? `When on, your PiP and owner-only leads may list and read ordinary sessions on ${link.peerName} within reach (read-only; shared leads cannot read unrelated sessions; agents never approve requests).`
+                            : `${link.peerName}'s ceiling only permits people on this link.`
+                    }
+                </div>
             </div>
             <div class="peer-spend-line">
                 <span class="muted">Observed spend on peer: </span>
@@ -279,6 +309,16 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
             <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Agent access: </span>
+                <span>
+                    ${
+                        ceiling.allowAgents === true
+                            ? "Allowed (read-only list/read within reach; use Narrow permissions to turn off)"
+                            : "Off (people only)"
+                    }
+                </span>
             </div>
             <div>
                 <span class="muted">Observed spend here: </span>
@@ -671,6 +711,27 @@ export function PeersSection({ onSubviewChange }) {
         }
     }
 
+    async function handleToggleAgents(linkId, enabled) {
+        setBusyKey(`agents:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.setOutgoingAgents(linkId, enabled);
+
+            notify(
+                "info",
+                enabled
+                    ? `Enabled read-only agent access for ${res?.link?.peerName ?? "peer"}.`
+                    : `Turned off agent access for ${res?.link?.peerName ?? "peer"}.`,
+            );
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     async function handleUnlink(linkId) {
         setBusyKey(`unlink:${linkId}`);
         setActionError("");
@@ -1013,6 +1074,11 @@ export function PeersSection({ onSubviewChange }) {
                                                                     type: "endpoint",
                                                                     link: target,
                                                                 })}
+                                                            onToggleAgents=${(id, enabled) =>
+                                                                void handleToggleAgents(
+                                                                    id,
+                                                                    enabled,
+                                                                )}
                                                             onUnlink=${(id) =>
                                                                 void handleUnlink(id)}
                                                             onStartSession=${(id) =>

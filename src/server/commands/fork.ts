@@ -501,7 +501,7 @@ export class Forks {
 
             this.#requireForkable(id, this.#queue.requireRequester(id, user.id));
             const sessions = await tx.doc(SessionsDoc);
-            const parentOrigin = sessions.items[String(id)]?.peerOrigin;
+            const parentOrigin = sessions.items[String(id)]?.peerOrigin ?? app.peerOriginOf(id);
             const stampedOrigin =
                 parentOrigin === undefined ? undefined : validatePeerOrigin(parentOrigin);
 

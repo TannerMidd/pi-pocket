@@ -119,7 +119,7 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         );
     });
 
-    test("P1 ceilings enforce presets, forbid P2 approve/agents, and allow narrowing only (rule 40)", () => {
+    test("ceilings enforce presets, allowAgents narrowing, forbid unfinished approve, and block widening (rule 40)", () => {
         const watch = ceilingFromPreset("watch");
         const orchestrate = ceilingFromPreset("orchestrate", {
             folders: ["repo"],
@@ -131,20 +131,28 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
             maxSpendUsd: 50,
         });
+        const driveNoAgents = ceilingFromPreset("drive", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            allowAgents: false,
+        });
 
         assert.deepEqual(watch.scopes, ["list", "read"]);
         assert.equal(watch.reach, "all");
+        assert.equal(watch.allowAgents, false);
         assert.equal(orchestrate.reach, "own");
+        assert.equal(orchestrate.allowAgents, true);
         assert.equal(drive.reach, "all");
-        assert.equal(drive.allowAgents, false);
+        assert.equal(drive.allowAgents, true);
+        assert.equal(driveNoAgents.allowAgents, false);
 
         assert.throws(
             () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "approve"] }),
             (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
         );
         assert.throws(
-            () => validatePeerCeiling({ ...drive, allowAgents: true }),
-            (err: unknown) => err instanceof PeerProtocolError && err.code === "ROLE_FORBIDDEN",
+            () => validatePeerCeiling({ ...drive, allowAgents: "yes" }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
         );
 
         const narrowed = assertNarrowedCeiling(drive, {
@@ -157,14 +165,18 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             maxRunningSessions: 2,
             maxStartsPerHour: 5,
             maxMessagesPerHour: 30,
+            allowAgents: false,
         });
 
         assert.equal(narrowed.reach, "own");
         assert.equal(narrowed.maxSpendUsd, 10);
+        assert.equal(narrowed.allowAgents, false);
 
         const wideningCases: [typeof orchestrate, Record<string, unknown>][] = [
             [orchestrate, { ...orchestrate, reach: "all" }],
             [watch, { ...watch, scopes: ["list", "read", "stop"] }],
+            [watch, { ...watch, allowAgents: true }],
+            [driveNoAgents, { ...driveNoAgents, allowAgents: true }],
             [orchestrate, { ...orchestrate, folders: ["repo", "extra"] }],
             [
                 orchestrate,

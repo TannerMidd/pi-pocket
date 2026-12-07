@@ -413,13 +413,25 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
         const key = "a".repeat(64);
         const startId = peerRequest(linkId, "start", key);
         const msgId = peerRequest(linkId, "message", key);
+        const agentStartId = peerRequest(linkId, "start", key, "agent");
+        const agentMsgId = peerRequest(linkId, "message", key, "agent");
 
         assert.equal(startId, `peer:${linkId}:start.${key}`);
         assert.equal(msgId, `peer:${linkId}:msg.${key}`);
+        assert.equal(agentStartId, `peer:${linkId}:astart.${key}`);
+        assert.equal(agentMsgId, `peer:${linkId}:amsg.${key}`);
         assert.deepEqual(requestPeer(startId), {
             linkId,
             principalId: `peer:${linkId}`,
             op: "start",
+            role: "person",
+            key,
+        });
+        assert.deepEqual(requestPeer(agentStartId), {
+            linkId,
+            principalId: `peer:${linkId}`,
+            op: "start",
+            role: "agent",
             key,
         });
         assert.deepEqual(requestPerson(startId), {
@@ -428,6 +440,7 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             peer: true,
             linkId,
             peerOp: "start",
+            peerRole: "person",
         });
         assert.deepEqual(requestPerson(`${msgId}~42`), {
             userId: `peer:${linkId}`,
@@ -435,6 +448,15 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             peer: true,
             linkId,
             peerOp: "message",
+            peerRole: "person",
+        });
+        assert.deepEqual(requestPerson(`${agentMsgId}~42`), {
+            userId: `peer:${linkId}`,
+            wrote: true,
+            peer: true,
+            linkId,
+            peerOp: "message",
+            peerRole: "agent",
         });
 
         // Legacy u:/p: request IDs stay completely unchanged and can never become peer principals.
@@ -3659,7 +3681,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                 403,
             );
 
-            // Agent caller refused for both stop and archive.
+            // Agent caller refused on ordinary (non-peerOrigin) session even on Drive (`SESSION_FORBIDDEN`).
             await assertPeerError(
                 fixture.delivery.stopSession(drivePeer.caller({ role: "agent" }), {
                     op: "stop",
@@ -3667,7 +3689,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                     operationKey: opKey(fixture.clock, "agent-stop"),
                     payload: {},
                 }),
-                "ROLE_FORBIDDEN",
+                "SESSION_FORBIDDEN",
                 403,
             );
             await assertPeerError(
@@ -3677,7 +3699,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                     operationKey: opKey(fixture.clock, "agent-arch"),
                     payload: { archived: true },
                 }),
-                "ROLE_FORBIDDEN",
+                "SESSION_FORBIDDEN",
                 403,
             );
 

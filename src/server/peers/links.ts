@@ -69,6 +69,7 @@ const OUTGOING_LINK_KEYS = new Set([
     "endpointGeneration",
     "confirmation",
     "ceiling",
+    "agentsEnabled",
     "pairedAt",
     "lastUsedAt",
 ]);
@@ -104,6 +105,8 @@ export interface StoredOutgoingLink {
     readonly endpointGeneration: number;
     readonly confirmation: OutgoingLinkConfirmation;
     readonly ceiling: PeerCeiling;
+    /** A-owner per-link agent switch; never widens a ceiling with `allowAgents: false`. */
+    readonly agentsEnabled: boolean;
     readonly pairedAt: number;
     readonly lastUsedAt: number;
 }
@@ -339,6 +342,18 @@ function parseStoredOutgoing(
             allowTlsTerminatingTunnel: raw.allowTlsTerminatingTunnel,
         });
         const ceiling = validatePeerCeiling(raw.ceiling);
+
+        // Legacy P1 links lack `agentsEnabled` and MUST fail closed to `false`.
+        if (raw.agentsEnabled !== undefined && typeof raw.agentsEnabled !== "boolean") {
+            throw new Error("Invalid agentsEnabled flag.");
+        }
+
+        const agentsEnabled = raw.agentsEnabled === true;
+
+        if (agentsEnabled && !ceiling.allowAgents) {
+            throw new Error("agentsEnabled cannot be true when ceiling disallows agents.");
+        }
+
         const pairedAt = assertSafeNonNegativeInt(raw.pairedAt, "pairedAt");
         const lastUsedAt = assertSafeNonNegativeInt(raw.lastUsedAt, "lastUsedAt");
 
@@ -358,6 +373,7 @@ function parseStoredOutgoing(
             endpointGeneration,
             confirmation: raw.confirmation,
             ceiling,
+            agentsEnabled,
             pairedAt,
             lastUsedAt,
         });
@@ -483,7 +499,10 @@ export class PeerLinkStore {
     /** Persist a paired outgoing link on home server A. */
     addOutgoing(
         verified: VerifiedPairingResult,
-        options: { readonly allowTlsTerminatingTunnel?: boolean } = {},
+        options: {
+            readonly allowTlsTerminatingTunnel?: boolean;
+            readonly agentsEnabled?: boolean;
+        } = {},
     ): StoredOutgoingLink {
         if (!isLowerHex32(verified.linkId)) {
             throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid outgoing link id.");
@@ -516,6 +535,25 @@ export class PeerLinkStore {
             allowLoopbackHttp: this.#allowLoopbackHttp,
             allowTlsTerminatingTunnel: allowTunnel,
         });
+        const ceiling = validatePeerCeiling(verified.ceiling);
+
+        if (options.agentsEnabled !== undefined && typeof options.agentsEnabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        if (options.agentsEnabled === true && !ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        // Watch / read-only defaults off; Orchestrate & Drive default on when B approved agents.
+        const agentsEnabled =
+            options.agentsEnabled !== undefined
+                ? options.agentsEnabled
+                : ceiling.allowAgents && ceiling.scopes.includes("start");
         const pairedAt = assertSafeNonNegativeInt(verified.pairedAt, "pairedAt");
         const record: StoredOutgoingLink = Object.freeze({
             direction: "outgoing",
@@ -528,7 +566,8 @@ export class PeerLinkStore {
             allowTlsTerminatingTunnel: allowTunnel && endpoint.tlsTerminatingTunnel !== undefined,
             endpointGeneration: 1,
             confirmation: "awaiting_peer_owner",
-            ceiling: validatePeerCeiling(verified.ceiling),
+            ceiling,
+            agentsEnabled,
             pairedAt,
             lastUsedAt: pairedAt,
         });
@@ -635,6 +674,47 @@ export class PeerLinkStore {
             endpoint: normalized.url,
             allowTlsTerminatingTunnel: allowTunnel && normalized.tlsTerminatingTunnel !== undefined,
             endpointGeneration: existing.endpointGeneration + 1,
+        });
+
+        const nextOutgoing = new Map(this.#outgoing);
+
+        nextOutgoing.set(linkId, updated);
+        this.#commit(this.#incoming, nextOutgoing);
+
+        return updated;
+    }
+
+    /** Toggle A's per-link agent switch; refuses enabling when B's ceiling forbids agents. */
+    setOutgoingAgentsEnabled(linkId: string, enabled: boolean, nowMs: number): StoredOutgoingLink {
+        if (typeof enabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        const existing = this.#outgoing.get(linkId);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (isLinkIdleExpired(existing.lastUsedAt, nowMs)) {
+            throw new PeerProtocolError("LINK_EXPIRED", 401, "Outgoing peer link has expired.");
+        }
+
+        if (enabled && !existing.ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        if (existing.agentsEnabled === enabled) {
+            return existing;
+        }
+
+        const updated: StoredOutgoingLink = Object.freeze({
+            ...existing,
+            agentsEnabled: enabled,
         });
 
         const nextOutgoing = new Map(this.#outgoing);

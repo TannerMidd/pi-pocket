@@ -974,7 +974,10 @@ export class PeerService {
     /** Persist a verified outgoing pairing result on home server A before publishing. */
     saveOutgoingLink(
         verified: VerifiedPairingResult,
-        options: { readonly allowTlsTerminatingTunnel?: boolean } = {},
+        options: {
+            readonly allowTlsTerminatingTunnel?: boolean;
+            readonly agentsEnabled?: boolean;
+        } = {},
     ): StoredOutgoingLink {
         const state = this.#requireHealthy();
         let stored: StoredOutgoingLink;
@@ -1075,6 +1078,66 @@ export class PeerService {
         });
 
         return updated;
+    }
+
+    /** Toggle A's per-link agent switch; turning it off immediately cancels active link work. */
+    setOutgoingAgentsEnabled(linkId: string, enabled: boolean): OutgoingLinkView {
+        const state = this.#requireHealthy();
+        const now = this.#now();
+
+        this.pruneExpiredLinks();
+
+        const existing = state.links.getOutgoing(linkId, now);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (typeof enabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        if (enabled && !existing.ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        if (existing.agentsEnabled === enabled) {
+            return this.#toOutgoingView(existing);
+        }
+
+        if (!enabled) {
+            this.#cancelLinkWork(linkId, "agents_disabled");
+        }
+
+        this.#policyGeneration += 1;
+        this.#bumpLinkPolicyGeneration(linkId);
+
+        let updated: StoredOutgoingLink;
+
+        try {
+            updated = state.links.setOutgoingAgentsEnabled(linkId, enabled, now);
+        } catch (error) {
+            if (isStorageFailure(error)) {
+                this.#latchFault("Failed to persist outgoing peer agent setting.");
+            }
+
+            throw error;
+        }
+
+        this.#auditOrFault(state, {
+            event: "link.agents_updated",
+            direction: "outgoing",
+            linkId: updated.linkId,
+            peerId: updated.peerId,
+            peerName: updated.peerName,
+            reason: enabled ? "agents_enabled" : "agents_disabled",
+        });
+
+        return this.#toOutgoingView(updated);
     }
 
     /** Owner-facing view of an active outgoing link including volatile endpoint-probe and tunnel status. */
@@ -1485,7 +1548,11 @@ export class PeerService {
 
                     return link === undefined
                         ? undefined
-                        : { callerPeerId: link.peerId, callerPublicKey: link.publicKey };
+                        : {
+                              callerPeerId: link.peerId,
+                              callerPublicKey: link.publicKey,
+                              allowAgents: link.ceiling.allowAgents,
+                          };
                 },
                 replayCache: state.replay,
                 maxBodyBytes: input.maxBodyBytes,
@@ -1571,6 +1638,7 @@ export class PeerService {
         readonly event: "pairing.failed" | "request.verified" | "request.refused";
         readonly op: PeerAuditOp;
         readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
         readonly linkId?: string;
         readonly peerId?: PeerId;
         readonly peerName?: string;
@@ -1589,7 +1657,11 @@ export class PeerService {
                 ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
                 ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
                 ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
-                ...(input.event === "request.verified" ? { role: "person" as const } : {}),
+                ...(input.role !== undefined
+                    ? { role: input.role }
+                    : input.event === "request.verified"
+                      ? { role: "person" as const }
+                      : {}),
                 ...(input.code === undefined ? {} : { code: input.code }),
             });
         } catch {

@@ -43,6 +43,7 @@ import {
     validatePeerDisplayName,
     validatePeerModelId,
 } from "./limits.ts";
+import type { PeerCallerRole } from "./wire.ts";
 
 export const PEER_MUTATION_OPS = ["start", "message", "stop", "archive"] as const;
 
@@ -442,10 +443,15 @@ export function derivePeerOperationKey(
 
 /**
  * Compute the canonical SHA-256 intent digest binding the operation, target session, canonical
- * operation key token, and every validated payload field (never stored in plaintext).
+ * operation key token, caller role (`"person"` vs `"agent"`), and every validated payload field
+ * (never stored in plaintext).
  */
-export function hashPeerMutationIntent(request: PeerMutationRequest): string {
+export function hashPeerMutationIntent(
+    request: PeerMutationRequest,
+    role: PeerCallerRole = "person",
+): string {
     const valid = validatePeerMutationRequest(request);
+    const roleSuffix: readonly string[] = role === "agent" ? ["agent"] : [];
 
     if (valid.op === "start") {
         return sha256Hex(
@@ -459,6 +465,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
                 valid.payload.title ?? null,
                 valid.payload.thinking ?? null,
                 valid.payload.worktree,
+                ...roleSuffix,
             ]),
         );
     }
@@ -471,6 +478,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
                 valid.operationKey,
                 valid.payload.text,
                 valid.payload.mode,
+                ...roleSuffix,
             ]),
         );
     }
@@ -481,6 +489,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
                 "stop",
                 valid.sessionId,
                 valid.operationKey,
+                ...roleSuffix,
             ]),
         );
     }
@@ -491,6 +500,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
             valid.sessionId,
             valid.operationKey,
             valid.payload.archived,
+            ...roleSuffix,
         ]),
     );
 }
@@ -612,6 +622,7 @@ export function validateStopStage(
     sessionId: number,
     callerPeerId: PeerId,
     raw: unknown,
+    role: PeerCallerRole = "person",
 ): {
     readonly targetRunTaskId: number | null;
     readonly targetQueuedIds: number[];
@@ -649,6 +660,7 @@ export function validateStopStage(
             targetQueuedIds,
             withdrawn,
             callerPeerId,
+            role,
         },
     };
 }

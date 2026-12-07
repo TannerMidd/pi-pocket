@@ -290,10 +290,13 @@ describe("M3 slice 2b.1: PocketApp lifecycle, owner management, and /peer/v1/* i
         assert.equal(desc.peerId, id1.id);
         assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_SESSIONS_V1), true);
+        assert.equal(desc.capabilities.includes("peer.agent.read.v1"), true);
         assert.equal(
             desc.capabilities.some(
                 (cap) =>
-                    cap.includes("worktree") || cap.includes("approve") || cap.includes("agent"),
+                    cap.includes("worktree") ||
+                    cap.includes("approve") ||
+                    cap.includes("orchestrate"),
             ),
             false,
         );

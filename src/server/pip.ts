@@ -45,6 +45,18 @@ import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
 import { findModel } from "./models.ts";
 import { homePath } from "./paths.ts";
+import {
+    isPeerWorkerAddress,
+    type PeerAgentReadListResult,
+    type PeerAgentReadSessionResult,
+} from "./peers/agent-read.ts";
+import type {
+    PeerAgentArchiveResult,
+    PeerAgentSendResult,
+    PeerAgentStartResult,
+    PeerAgentStopResult,
+    PeerOwnedWorkerListItem,
+} from "./peers/agent-sessions.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
@@ -912,6 +924,178 @@ export class Pip {
             more: Math.max(0, matching.length - limit),
             folders: folders.slice(0, 12),
         };
+    }
+
+    /** List remote ordinary sessions on a paired peer machine (read-only, scoped agent switch). */
+    async peerSessions(
+        pipId: ConversationId,
+        request: {
+            on: string;
+            query?: string;
+            state?: "working" | "needs approval" | "idle";
+            archived?: boolean;
+            limit?: number;
+        },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadListResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentRead.list(pipId, {
+            ...request,
+            surface: "pip",
+            signal,
+        });
+    }
+
+    /** List ONLY PiP's durable owned remote proxy workers (never exposing other B sessions). */
+    async peerWorkers(
+        pipId: ConversationId,
+        signal?: AbortSignal,
+    ): Promise<readonly PeerOwnedWorkerListItem[]> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.listOwnWorkers(pipId, { signal });
+    }
+
+    /** Read bounded projected remote session text using a source-context-bound handle or owned worker address. */
+    async readPeer(
+        pipId: ConversationId,
+        request: {
+            on?: string;
+            handle: string;
+            entries?: number;
+            from?: number;
+            limit?: number;
+        },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadSessionResult> {
+        this.#person(pipId);
+
+        if (isPeerWorkerAddress(request.handle)) {
+            return this.#app.peerAgentSessions.readOwnWorker(pipId, {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                ...(request.entries === undefined ? {} : { entries: request.entries }),
+                ...(request.from === undefined ? {} : { from: request.from }),
+                ...(request.limit === undefined ? {} : { limit: request.limit }),
+                surface: "pip",
+                signal,
+            });
+        }
+
+        if (request.on === undefined) {
+            throw new HttpError(
+                400,
+                "Reading a remote peer session requires both 'on' (paired machine name) and 'handle' (from sessions on that machine).",
+            );
+        }
+
+        return this.#app.peerAgentRead.read(pipId, {
+            on: request.on,
+            handle: request.handle,
+            ...(request.entries === undefined ? {} : { entries: request.entries }),
+            ...(request.from === undefined ? {} : { from: request.from }),
+            ...(request.limit === undefined ? {} : { limit: request.limit }),
+            surface: "pip",
+            signal,
+        });
+    }
+
+    /** Start a bounded remote worker session on an approved paired peer machine (honors PiP hourly start cap). */
+    async startPeer(
+        pipId: ConversationId,
+        request: {
+            on: string;
+            folder?: string;
+            title?: string;
+            message: string;
+            model?: string;
+            thinking?: string;
+            worktree?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStartResult> {
+        const user = this.#person(pipId);
+
+        return this.#app.peerAgentSessions.start(
+            pipId,
+            {
+                ...request,
+                surface: "pip",
+                signal,
+                onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
+            },
+            key,
+        );
+    }
+
+    /** Send a bounded message to an owned remote worker proxy (honors PiP hourly action cap). */
+    async sendPeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string; message: string; steer?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentSendResult> {
+        const user = this.#person(pipId);
+
+        return this.#app.peerAgentSessions.send(
+            pipId,
+            {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                message: request.message,
+                ...(request.steer === undefined ? {} : { steer: request.steer }),
+                surface: "pip",
+                signal,
+                onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
+            },
+            key,
+        );
+    }
+
+    /** Stop an owned remote worker proxy (controlled-run Stop exception applies in plan mode). */
+    async stopPeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStopResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.stop(
+            pipId,
+            {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                surface: "pip",
+                signal,
+            },
+            key,
+        );
+    }
+
+    /** Archive or restore an owned remote worker proxy (honors PiP hourly action cap). */
+    async archivePeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string; archived?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentArchiveResult> {
+        const user = this.#person(pipId);
+
+        return this.#app.peerAgentSessions.archive(
+            pipId,
+            {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                ...(request.archived === undefined ? {} : { archived: request.archived }),
+                surface: "pip",
+                signal,
+                onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
+            },
+            key,
+        );
     }
 
     async read(pipId: ConversationId, sessionId: number, entries = 40, from = 0): Promise<string> {
