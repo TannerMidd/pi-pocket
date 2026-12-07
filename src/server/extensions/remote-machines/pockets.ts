@@ -54,6 +54,17 @@ export class PocketListError extends Error {
     }
 }
 
+/**
+ * The changes under way, by file, for the whole process: a module that loads again makes a new `PocketList` while a
+ * request of the old one can still write, and both must take their turn at the one file.
+ */
+function queues(): Map<string, Promise<void>> {
+    const key = Symbol.for("pocket-remote.pockets.writes");
+    const scope = globalThis as Record<symbol, unknown>;
+
+    return (scope[key] ??= new Map<string, Promise<void>>()) as Map<string, Promise<void>>;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -198,7 +209,6 @@ export class PocketList {
     readonly #folder: string;
     readonly #file: string;
     readonly #damagedFile: string;
-    #queue: Promise<unknown> = Promise.resolve();
 
     constructor(folder: string) {
         this.#folder = folder;
@@ -208,7 +218,7 @@ export class PocketList {
 
     /** List all valid stored Pi Pockets. */
     async list(): Promise<PocketEntry[]> {
-        await this.#queue.catch(() => {});
+        await (queues().get(this.#file) ?? Promise.resolve());
 
         return this.#read().pockets.map(toEntry);
     }
@@ -269,10 +279,21 @@ export class PocketList {
         });
     }
 
+    /** One change at a time for each file, also from another list of the same file (the module loaded again). */
     #enqueue<T>(work: () => Promise<T>): Promise<T> {
-        const next = this.#queue.catch(() => {}).then(work);
+        const all = queues();
+        const next = (all.get(this.#file) ?? Promise.resolve()).then(work);
+        const settled = next.then(
+            () => {},
+            () => {},
+        );
 
-        this.#queue = next.catch(() => {});
+        all.set(this.#file, settled);
+        void settled.then(() => {
+            if (all.get(this.#file) === settled) {
+                all.delete(this.#file);
+            }
+        });
 
         return next;
     }

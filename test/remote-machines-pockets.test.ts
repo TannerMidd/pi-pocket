@@ -396,6 +396,41 @@ test(
     },
 );
 
+test("changes from two lists of one file take turns: none is lost when the module loads again", async () => {
+    const folder = join(root, "overlap", "x.pocket-remote");
+    // A module that loads again makes a second list while a request of the first can still write.
+    const before = new PocketList(folder);
+    const after = new PocketList(folder);
+    const added = await Promise.all(
+        Array.from({ length: 24 }, (_, index) =>
+            (index % 2 === 0 ? before : after).add({ url: `https://box-${index}.example` }),
+        ),
+    );
+
+    assert.equal((await after.list()).length, 24);
+
+    // Removes and adds that overlap, through both lists.
+    await Promise.all([
+        ...added
+            .slice(0, 12)
+            .map((entry, index) => (index % 2 === 0 ? after : before).remove(entry.id)),
+        ...Array.from({ length: 6 }, (_, index) =>
+            (index % 2 === 0 ? before : after).add({ url: `https://late-${index}.example` }),
+        ),
+    ]);
+
+    const urls = (await before.list()).map((entry) => entry.url).sort();
+
+    assert.deepEqual(
+        urls,
+        [
+            ...added.slice(12).map((entry) => entry.url),
+            ...Array.from({ length: 6 }, (_, index) => `https://late-${index}.example/`),
+        ].sort(),
+    );
+    assert.deepEqual((await after.list()).map((entry) => entry.url).sort(), urls);
+});
+
 test("damaged pockets.json yields an empty list and is kept once as pockets.json.damaged on next save", async () => {
     const folder = join(root, "damaged-list");
 
