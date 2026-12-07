@@ -547,7 +547,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 worktree: opt(
                     bool({
                         description:
-                            "Work in a git worktree of its own, on a new branch, apart from the folder (local sessions only)",
+                            "Work in a git worktree of its own, on a new branch, apart from the folder (supported on paired peer machines only when explicitly granted for a pinned git repository root)",
                     }),
                 ),
                 model: opt(
@@ -612,8 +612,13 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     ? "A report comes back when its run ends."
                     : `Reports are off for this call; use session_read with handle=${JSON.stringify(started.address)} to check progress.`;
 
+                const branchNote =
+                    started.worktreeBranch === undefined
+                        ? ""
+                        : `, git worktree branch ${started.worktreeBranch}`;
+
                 return reply(
-                    `Started remote worker ${started.address} on ${quoted(started.machine, 80)} (folder ${quoted(started.folder, 80)}, model ${started.model}) and sent the message. ${reportNote}`,
+                    `Started remote worker ${started.address} on ${quoted(started.machine, 80)} (folder ${quoted(started.folder, 80)}, model ${started.model}${branchNote}) and sent the message. ${reportNote}`,
                 );
             }
 

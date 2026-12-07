@@ -147,6 +147,7 @@ export async function peerManagementRoutes(
                 outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
                 configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                 defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
+                worktreeSafety: app.peerWorktreeDestinationSafety(),
             });
         }
 

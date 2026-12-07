@@ -45,6 +45,7 @@ import {
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
     peerAuditPath,
     peerLinksPath,
     PeerMutationDelivery,
@@ -1104,7 +1105,8 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 version?: unknown;
             };
 
-            assert.deepEqual(desc.capabilities, [
+            const worktreeSafe = b1.app.peerWorktreeDestinationSafety().safe;
+            const expectedCapabilities = [
                 PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
                 PEER_CAPABILITY_AGENT_READ_V1,
                 PEER_CAPABILITY_AGENT_SESSIONS_V1,
@@ -1115,8 +1117,13 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 PEER_CAPABILITY_READ_V1,
                 PEER_CAPABILITY_SESSIONS_V1,
                 PEER_CAPABILITY_SPEND_V1,
-            ]);
-            assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+                ...(worktreeSafe ? [PEER_CAPABILITY_WORKTREE_V1] : []),
+            ];
+
+            assert.equal(worktreeSafe, process.platform !== "win32");
+            assert.deepEqual(desc.capabilities, expectedCapabilities);
+            assert.deepEqual(desc.capabilities, [...b1.app.peerAdvertisedCapabilities()]);
+            assert.equal(PEER_ADVERTISED_CAPABILITIES.includes(PEER_CAPABILITY_WORKTREE_V1), true);
             assert.equal("version" in desc, false);
 
             // Pair link via explicit offer-time B folder binding (real disposable app, no OpenOptions.peerFolderBindings).
@@ -1763,8 +1770,8 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 expectSigned: true,
             });
 
-            assert.equal(wtRes.status, 400);
-            assert.equal(wtRes.data.code, "INVALID_INPUT");
+            assert.equal(wtRes.status, 403);
+            assert.equal(wtRes.data.code, "SCOPE_FORBIDDEN");
 
             // - unknown/raw-path fields rejected (cwd, files, sessionId in body)
             for (const badBody of [

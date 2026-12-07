@@ -598,7 +598,10 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_SESSIONS_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
-            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
+            assert.equal(
+                desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
+                appB.peerWorktreeDestinationSafety().safe,
+            );
             assert.equal(
                 desc.capabilities.some((cap) => PEER_UNFINISHED_CAPABILITIES.has(cap)),
                 false,

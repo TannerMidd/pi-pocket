@@ -47,6 +47,8 @@ export interface PeerPrincipal {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local directory bindings for this link (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
 }
 
 /** Facts about a conversation evaluated by the peer fence. */
@@ -117,9 +119,19 @@ export interface EvaluatePeerIncomingOperationInput {
     readonly subject?: PeerSessionSubject;
 }
 
+/** Strict regex for safe B-controlled worktree branch names (`pocket/<slug>-<id>`), never paths or `.git`. */
+export const PEER_WORKTREE_BRANCH_RE = /^pocket\/[a-z0-9][a-z0-9-]{0,79}$/;
+
+/** True iff `value` is a strictly safe B-controlled peer worktree branch name. */
+export function isSafePeerWorktreeBranch(value: unknown): value is string {
+    return typeof value === "string" && PEER_WORKTREE_BRANCH_RE.test(value);
+}
+
 /** Label-only folder descriptor returned by `GET /peer/v1/folders` (never exposes host paths). */
 export interface PeerFolderDescriptor {
     readonly label: string;
+    /** True ONLY when this link explicitly grants worktrees and B verified this label as an eligible git repo root. */
+    readonly worktree?: boolean;
 }
 
 /** Deterministic non-owner principal id for an incoming peer link (`peer:<linkId>`). */
@@ -185,6 +197,9 @@ export function createPeerPrincipal(link: StoredIncomingLink): PeerPrincipal {
         peerName: link.peerName,
         ceiling: link.ceiling,
         ...(link.folderBindings === undefined ? {} : { folderBindings: link.folderBindings }),
+        ...(link.worktreeRepoRoots === undefined
+            ? {}
+            : { worktreeRepoRoots: link.worktreeRepoRoots }),
     });
 }
 
@@ -956,12 +971,82 @@ export function pruneFolderBindingsToCeiling(
 }
 
 /**
+ * Structurally validate persisted B-only pinned git repo roots (`label -> absolute local path`)
+ * for worktree starts. Requires `ceiling.allowWorktree === true`, restricts keys to `ceiling.folders`,
+ * and requires exact equality with `folderBindings[label]` whenever `folderBindings` is present.
+ */
+export function validateStoredWorktreeRepoRoots(
+    raw: unknown,
+    ceiling: PeerCeiling,
+    folderBindings?: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+    if (ceiling.allowWorktree !== true) {
+        throw new PeerProtocolError(
+            "FOLDER_FORBIDDEN",
+            400,
+            "Worktree repository roots cannot be stored when allowWorktree is off.",
+        );
+    }
+
+    const validated = validateStoredFolderBindings(raw, ceiling.folders);
+
+    if (folderBindings !== undefined) {
+        for (const [label, rootPath] of Object.entries(validated)) {
+            if (!Object.hasOwn(folderBindings, label) || folderBindings[label] !== rootPath) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    400,
+                    `Worktree repository root '${label}' must match the pinned folder binding.`,
+                );
+            }
+        }
+    }
+
+    return validated;
+}
+
+/**
+ * Prune pinned worktree repo roots to match a narrowed ceiling (and optional narrowed folder bindings).
+ * Clears to `undefined` whenever `ceiling.allowWorktree !== true`.
+ */
+export function pruneWorktreeRepoRootsToCeiling(
+    current: Readonly<Record<string, string>> | undefined,
+    ceiling: PeerCeiling,
+    folderBindings?: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> | undefined {
+    if (current === undefined || ceiling.allowWorktree !== true) {
+        return undefined;
+    }
+
+    const allowed = new Set(ceiling.folders);
+    const out: Record<string, string> = {};
+
+    for (const key of Object.keys(current).sort()) {
+        if (!allowed.has(key)) {
+            continue;
+        }
+
+        if (
+            folderBindings !== undefined &&
+            (!Object.hasOwn(folderBindings, key) || folderBindings[key] !== current[key])
+        ) {
+            continue;
+        }
+
+        out[key] = current[key]!;
+    }
+
+    return Object.freeze(out);
+}
+
+/**
  * Intersect `ceiling.folders` with B's explicit owner-configured local folder bindings.
- * Returns ONLY sanitized `{ label }` entries — NEVER raw filesystem paths and NEVER unbound labels.
+ * Returns ONLY sanitized `{ label, worktree? }` entries — NEVER raw filesystem paths and NEVER unbound labels.
  */
 export function resolvePeerAllowedFolders(
     ceiling: PeerCeiling,
     ownerBindings: ReadonlyMap<string, string>,
+    eligibleWorktreeLabels?: ReadonlySet<string>,
 ): readonly PeerFolderDescriptor[] {
     if (ownerBindings.size === 0 || ceiling.folders.length === 0) {
         return Object.freeze([]);
@@ -971,7 +1056,10 @@ export function resolvePeerAllowedFolders(
 
     for (const label of ceiling.folders) {
         if (ownerBindings.has(label)) {
-            out.push(Object.freeze({ label }));
+            const worktree =
+                ceiling.allowWorktree === true && eligibleWorktreeLabels?.has(label) === true;
+
+            out.push(Object.freeze(worktree ? { label, worktree: true } : { label }));
         }
     }
 

@@ -119,4 +119,8 @@ Pi Pocket keeps a team small. Past these limits ([Limits](reference/limits.md#li
 
 Give a `key` that stays the same when the call runs again: `${api.taskId}:${api.callId}`. A call with a key that Pi Pocket saw before returns what the first call returned, and does not act again. So a replay makes one session, sends one message, stops one run, and archives once. A repeated `stop` returns the first call's `{ busy }`. A repeated `archive` returns the first call's `{ archived, repeating }`, not a state someone changed later. Pi Pocket keeps the record of a key for a limited time, and for a limited number of calls ([limits](reference/limits.md#linked-sessions)).
 
+## Paired peer machines
+
+When **Peers** is enabled and a paired link grants agent access on both sides (`allowAgents` on peer **B** and **Allow agents** on home server **A**), Agent Teams (`team`) and PiP also accept `on: "<machine>"` for owner-attributed local non-`peerOrigin` leads. Remote workers use opaque source-bound `peerw:` handles (`start`, `send`, `read`, `stop`, `archive`), remote `list` returns read-only `peer:` handles, `worktree: true` creates a hardened **B**-local worktree only when **B** explicitly granted `allowWorktree` for that pinned git repository root, and durable run-end reports return automatically without polling (one hop only, no chaining; see [Peers](../peers.md#agent-orchestration-across-peers-agent-teams--pip)).
+
 The errors say what is wrong. They do not tell Pi what to do about it: your tool tells Pi that.

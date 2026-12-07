@@ -13,7 +13,12 @@
  */
 import { join } from "node:path";
 import { assertNarrowedCeiling, type PeerCeiling, validatePeerCeiling } from "./descriptor.ts";
-import { pruneFolderBindingsToCeiling, validateStoredFolderBindings } from "./fence.ts";
+import {
+    pruneFolderBindingsToCeiling,
+    pruneWorktreeRepoRootsToCeiling,
+    validateStoredFolderBindings,
+    validateStoredWorktreeRepoRoots,
+} from "./fence.ts";
 import {
     detectTlsTerminatingTunnel,
     normalizePeerEndpoint,
@@ -54,6 +59,7 @@ const INCOMING_LINK_KEYS = new Set([
     "peerName",
     "ceiling",
     "folderBindings",
+    "worktreeRepoRoots",
     "confirmedAt",
     "lastUsedAt",
 ]);
@@ -88,6 +94,8 @@ export interface StoredIncomingLink {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly confirmedAt: number;
     readonly lastUsedAt: number;
 }
@@ -269,6 +277,10 @@ function parseStoredIncoming(raw: unknown, localPeerId: PeerId): StoredIncomingL
             raw.folderBindings === undefined
                 ? undefined
                 : validateStoredFolderBindings(raw.folderBindings, ceiling.folders);
+        const worktreeRepoRoots =
+            raw.worktreeRepoRoots === undefined
+                ? undefined
+                : validateStoredWorktreeRepoRoots(raw.worktreeRepoRoots, ceiling, folderBindings);
         const confirmedAt = assertSafeNonNegativeInt(raw.confirmedAt, "confirmedAt");
         const lastUsedAt = assertSafeNonNegativeInt(raw.lastUsedAt, "lastUsedAt");
 
@@ -285,6 +297,7 @@ function parseStoredIncoming(raw: unknown, localPeerId: PeerId): StoredIncomingL
             peerName,
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             confirmedAt,
             lastUsedAt,
         });
@@ -475,6 +488,14 @@ export class PeerLinkStore {
             confirmed.folderBindings === undefined
                 ? undefined
                 : validateStoredFolderBindings(confirmed.folderBindings, ceiling.folders);
+        const worktreeRepoRoots =
+            confirmed.worktreeRepoRoots === undefined
+                ? undefined
+                : validateStoredWorktreeRepoRoots(
+                      confirmed.worktreeRepoRoots,
+                      ceiling,
+                      folderBindings,
+                  );
         const record: StoredIncomingLink = Object.freeze({
             direction: "incoming",
             linkId: confirmed.linkId,
@@ -484,6 +505,7 @@ export class PeerLinkStore {
             peerName: validatePeerDisplayName(confirmed.callerName, "Peer name"),
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             confirmedAt: assertSafeNonNegativeInt(confirmed.confirmedAt, "confirmedAt"),
             lastUsedAt: assertSafeNonNegativeInt(confirmed.lastUsedAt, "lastUsedAt"),
         });
@@ -628,10 +650,23 @@ export class PeerLinkStore {
 
         const narrowed = assertNarrowedCeiling(existing.ceiling, nextCeiling);
         const folderBindings = pruneFolderBindingsToCeiling(existing.folderBindings, narrowed);
+        const worktreeRepoRoots = pruneWorktreeRepoRootsToCeiling(
+            existing.worktreeRepoRoots,
+            narrowed,
+            folderBindings,
+        );
         const updated: StoredIncomingLink = Object.freeze({
-            ...existing,
+            direction: existing.direction,
+            linkId: existing.linkId,
+            peerId: existing.peerId,
+            publicKey: existing.publicKey,
+            fingerprint: existing.fingerprint,
+            peerName: existing.peerName,
             ceiling: narrowed,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
+            confirmedAt: existing.confirmedAt,
+            lastUsedAt: existing.lastUsedAt,
         });
 
         const nextIncoming = new Map(this.#incoming);

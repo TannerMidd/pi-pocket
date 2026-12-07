@@ -105,6 +105,18 @@ function OutgoingPeerCard({
                 </span>
             </div>
             <div>
+                <span class="muted">Git worktrees: </span>
+                <span>
+                    ${
+                        ceiling.allowWorktree === true
+                            ? status?.actions?.canWorktree === true
+                                ? "Allowed for pinned git repository roots"
+                                : "Granted by ceiling (capability unavailable or not probed)"
+                            : "Off"
+                    }
+                </span>
+            </div>
+            <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
             </div>
@@ -302,6 +314,7 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
     const ceiling = link.ceiling;
     const spend = link.observedSpend ?? null;
     const folderBindings = link.folderBindings ?? {};
+    const worktreeRoots = link.worktreeRepoRoots ?? {};
 
     return html`<li class="peer-card setting" data-incoming-link=${link.linkId}>
         <div class="peer-card-head">
@@ -323,6 +336,16 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                         ceiling.scopes?.includes("approve")
                             ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
                             : "Local on peer only (Open on machine)"
+                    }
+                </span>
+            </div>
+            <div>
+                <span class="muted">Git worktrees: </span>
+                <span>
+                    ${
+                        ceiling.allowWorktree === true
+                            ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
+                            : "Off"
                     }
                 </span>
             </div>
@@ -370,11 +393,15 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                         ${
                             ceiling.folders.length > 0
                                 ? ceiling.folders
-                                      .map((label) =>
-                                          folderBindings[label]
+                                      .map((label) => {
+                                          const base = folderBindings[label]
                                               ? `${label} (${folderBindings[label]})`
-                                              : label,
-                                      )
+                                              : label;
+
+                                          return worktreeRoots[label]
+                                              ? `${base} [worktree root]`
+                                              : base;
+                                      })
                                       .join(", ")
                                 : "none"
                         }
@@ -1004,6 +1031,13 @@ export function PeersSection({ onSubviewChange }) {
                                           Refresh
                                       </button>
                                   </div>
+                                  ${
+                                      overview.worktreeSafety?.safe === false &&
+                                      html`<div class="peer-warn-box small" role="note">
+                                          <strong>Peer git worktrees unavailable:</strong>
+                                          ${" "}${overview.worktreeSafety.reason}
+                                      </div>`
+                                  }
                                   ${actionError !== "" && html`<div class="error-box">${actionError}</div>`}
                                   ${
                                       pending.length > 0 &&

@@ -34,6 +34,7 @@ import {
     checkWorktreeDestination,
     createWorktree,
     discardWorktree,
+    parseDriverConfigKeys,
     setWorktreeGitForTest,
     type WorktreeDestProbe,
     worktreeReportFacts,
@@ -806,6 +807,219 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             discardWorktree(createdAfter.worktree),
             ...parallelMade.map((entry) => discardWorktree(entry.worktree)),
         ]);
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("hardened worktree driver config inspection distinguishes empty config from errors, fails closed before checkout without leaking config, and preserves ordinary local worktrees", async () => {
+    // 1. Strict bounded machine-formatted key parser checks.
+    assert.deepEqual(
+        parseDriverConfigKeys(
+            "filter.noop.clean\0filter.my driver.smudge\0filter.dotted.name.process\0diff.doc.textconv\0",
+        ),
+        {
+            filters: ["noop", "my driver", "dotted.name"],
+            diffs: ["doc"],
+        },
+    );
+
+    for (const malformed of [
+        "",
+        "filter.noop.clean",
+        "\0",
+        "filter..smudge\0",
+        "filter.a=b.smudge\0",
+        "filter.bad\nname.clean\0",
+        "diff.bad=name.command\0",
+        "filter.noop.clean value\0",
+        "core.autocrlf\0",
+        `filter.${"x".repeat(257)}.clean\0`,
+        Array.from({ length: 513 }, (_, i) => `filter.d${String(i)}.clean`).join("\0") + "\0",
+        Array.from({ length: 129 }, (_, i) => `filter.d${String(i)}.clean`).join("\0") + "\0",
+    ]) {
+        assert.throws(() => parseDriverConfigKeys(malformed), {
+            status: 500,
+            message: /Worktree creation refused:/,
+        });
+    }
+
+    const driverRepo = join(root, "driver-check-repo");
+    const outDir = join(root, "driver-check-worktrees");
+
+    mkdirSync(driverRepo, { recursive: true });
+    writeFileSync(join(driverRepo, "hello.txt"), "clean-head\n");
+    gitIn(driverRepo, "init", "-q");
+    gitIn(driverRepo, "config", "--local", "core.autocrlf", "false");
+    gitIn(driverRepo, "config", "user.email", "t@example.com");
+    gitIn(driverRepo, "config", "user.name", "Test");
+    gitIn(driverRepo, "add", ".");
+    gitIn(driverRepo, "commit", "-qm", "init");
+
+    // 2. Genuine empty effective driver config (exit 1 with empty stdout/stderr) succeeds.
+    try {
+        let sawNameOnlyNull = false;
+        let worktreeAddCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "config") {
+                sawNameOnlyNull = args.includes("--name-only") && args.includes("--null");
+                assert.equal(options?.rejectStderr, true);
+                assert.equal(options?.allowExit, undefined);
+
+                throw new GitError("Command failed with exit code 1", 1, true);
+            }
+
+            if (args.includes("worktree") && args.includes("add")) {
+                worktreeAddCalls += 1;
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const emptyOk = await createWorktree(driverRepo, outDir, "empty-drivers", undefined, {
+            requireRepoRoot: true,
+            hardened: true,
+            cleanFromHead: true,
+        });
+
+        assert.equal(sawNameOnlyNull, true);
+        assert.equal(worktreeAddCalls, 1);
+        await discardWorktree(emptyOk.worktree, undefined, { hardened: true });
+
+        // 3. Harmless no-op driver fixtures (including a driver name with a space) are neutralized by name only.
+        gitIn(driverRepo, "config", "--local", "filter.noop.clean", "cat");
+        gitIn(driverRepo, "config", "--local", "filter.my driver.smudge", "cat");
+        gitIn(driverRepo, "config", "--local", "diff.doc.textconv", "cat");
+
+        let capturedAddArgs: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args.includes("worktree") && args.includes("add")) {
+                capturedAddArgs = [...args];
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const noopOk = await createWorktree(driverRepo, outDir, "noop-drivers", undefined, {
+            requireRepoRoot: true,
+            hardened: true,
+            cleanFromHead: true,
+        });
+
+        assert.equal(capturedAddArgs.includes("filter.noop.clean="), true);
+        assert.equal(capturedAddArgs.includes("filter.my driver.smudge="), true);
+        assert.equal(capturedAddArgs.includes("diff.doc.textconv="), true);
+        await discardWorktree(noopOk.worktree, undefined, { hardened: true });
+
+        // 4. Every error/warning/oversize/unparseable config lookup fails closed BEFORE checkout and never leaks raw config.
+        const secretMarker = "SENTINEL_RAW_CONFIG_VALUE_DO_NOT_LEAK";
+        const injectedFailures: { label: string; run: () => Promise<string> }[] = [
+            {
+                label: "exit-128",
+                run: async () => {
+                    throw new GitError(`fatal: bad config line ${secretMarker}`, 128, false);
+                },
+            },
+            {
+                label: "exit-1-non-quiet-stderr",
+                run: async () => {
+                    throw new GitError(`warning: unable to access ${secretMarker}`, 1, false);
+                },
+            },
+            {
+                label: "oversize-max-buffer",
+                run: async () => {
+                    throw new GitError(
+                        `stdout maxBuffer length exceeded ${secretMarker}`,
+                        undefined,
+                        false,
+                    );
+                },
+            },
+            {
+                label: "unparseable-output",
+                run: async () => `filter.bad=driver.smudge\0`,
+            },
+            {
+                label: "truncated-without-nul",
+                run: async () => "filter.noop.clean",
+            },
+        ];
+
+        for (const failure of injectedFailures) {
+            let addAttempted = false;
+            const branch = `pocket/fail-${failure.label}`;
+            const targetPath = join(outDir, `fail-${failure.label}`);
+
+            setWorktreeGitForTest(async (cwd, args, options) => {
+                if (args[0] === "config") {
+                    return await failure.run();
+                }
+
+                if (args.includes("worktree") && args.includes("add")) {
+                    addAttempted = true;
+                }
+
+                return await runGit(cwd, args, options);
+            });
+
+            await assert.rejects(
+                createWorktree(driverRepo, outDir, failure.label, undefined, {
+                    requireRepoRoot: true,
+                    hardened: true,
+                    cleanFromHead: true,
+                    name: `fail-${failure.label}`,
+                    branch,
+                }),
+                (error: unknown) => {
+                    const msg = error instanceof Error ? error.message : String(error);
+
+                    assert.match(msg, /Worktree creation refused:/);
+                    assert.equal(
+                        msg.includes(secretMarker),
+                        false,
+                        "raw Git config or stderr must never appear in worktree error",
+                    );
+
+                    return true;
+                },
+            );
+            assert.equal(
+                addAttempted,
+                false,
+                `${failure.label}: must fail closed before git worktree add`,
+            );
+            assert.equal(existsSync(targetPath), false, `${failure.label}: no folder created`);
+            assert.equal(
+                gitIn(driverRepo, "branch", "--list", branch),
+                "",
+                `${failure.label}: no branch created`,
+            );
+        }
+
+        // 5. Ordinary local worktree (non-hardened) still works normally without running driver config lookup.
+        let configCalledForLocal = false;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "config") {
+                configCalledForLocal = true;
+
+                throw new GitError("unexpected config call", 128, false);
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const localOk = await createWorktree(driverRepo, outDir, "ordinary-local");
+
+        assert.equal(configCalledForLocal, false);
+        assert.equal(
+            readFileSync(join(localOk.worktree.path, "hello.txt"), "utf8"),
+            "clean-head\n",
+        );
+        await discardWorktree(localOk.worktree);
     } finally {
         setWorktreeGitForTest();
     }

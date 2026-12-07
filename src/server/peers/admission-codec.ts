@@ -23,6 +23,7 @@ import type {
     PeerStopReceiptResult,
 } from "../docs.ts";
 import { isThinkingLevel } from "../models.ts";
+import { isSafePeerWorktreeBranch } from "./fence.ts";
 import {
     DOMAIN_OPERATION_INTENT,
     DOMAIN_OPERATION_KEY,
@@ -68,7 +69,7 @@ const POSITIVE_INT_STRING_RE = /^[1-9][0-9]{0,14}$/;
 const START_REQUEST_KEYS = new Set(["op", "operationKey", "payload"]);
 const TARGETED_REQUEST_KEYS = new Set(["op", "sessionId", "operationKey", "payload"]);
 
-const START_RESULT_KEYS = new Set(["op", "sessionId", "submissionId"]);
+const START_RESULT_KEYS = new Set(["op", "sessionId", "submissionId", "worktreeBranch"]);
 const MESSAGE_RESULT_KEYS = new Set(["op", "sessionId", "submissionId"]);
 const STOP_RESULT_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn"]);
 const ARCHIVE_RESULT_KEYS = new Set(["op", "sessionId", "archived", "repeating"]);
@@ -616,11 +617,25 @@ export function validateCompactReceiptResult(
             raw.submissionId === undefined
                 ? undefined
                 : validateBoundedReceiptId(raw.submissionId, "Start submissionId");
+        let worktreeBranch: string | undefined;
+
+        if (raw.worktreeBranch !== undefined) {
+            if (!isSafePeerWorktreeBranch(raw.worktreeBranch)) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "Start receipt worktreeBranch is invalid.",
+                );
+            }
+
+            worktreeBranch = raw.worktreeBranch;
+        }
 
         return {
             op: "start",
             sessionId,
             ...(submissionId === undefined ? {} : { submissionId }),
+            ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
         };
     }
 

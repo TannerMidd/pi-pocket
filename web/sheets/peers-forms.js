@@ -109,6 +109,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
     const [allowApprove, setAllowApprove] = useState(false);
+    const [allowWorktree, setAllowWorktree] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
     const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
     const [folderRows, setFolderRows] = useState(() =>
@@ -146,6 +147,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setPreset(chosen.id);
         setScopes([...chosen.scopes]);
         setAllowApprove(false);
+        setAllowWorktree(false);
         setReach(chosen.reach);
         setAllowAgents(chosen.allowAgents === true);
     }
@@ -278,6 +280,9 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     maxStartsPerHour: parsedStarts,
                     maxMessagesPerHour: parsedMessages,
                     allowAgents,
+                    ...(allowWorktree && effectiveScopes.includes("start")
+                        ? { allowWorktree: true }
+                        : {}),
                 },
                 ...(selectedFolderLabels.length > 0 ? { folderBindings } : {}),
                 ttlMs: Math.round(parsedTtl * 60_000),
@@ -464,6 +469,34 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     be displayed safely. Existing links never gain this; you can turn it off
                     immediately via Narrow permissions.
                 </p>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Git worktree starts (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-worktree-opt-in="true"
+                        checked=${allowWorktree && scopes.includes("start")}
+                        disabled=${!scopes.includes("start") || overview?.worktreeSafety?.safe === false}
+                        onChange=${(event) => setAllowWorktree(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow isolated B-managed git worktree starts in pinned git repository roots
+                    </span>
+                </label>
+                ${
+                    overview?.worktreeSafety?.safe === false
+                        ? html`<p class="error-box small">
+                              Worktree capability is currently off on this server:
+                              ${" "}${overview.worktreeSafety.reason}
+                          </p>`
+                        : html`<p class="muted small">
+                              Off in every preset by default. Only selected folders that are actual
+                              local git repository roots are eligible (subfolders never expose
+                              parent repositories or siblings). Existing links never gain this; you
+                              can turn it off immediately via Narrow permissions.
+                          </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Session reach</legend>
@@ -1017,6 +1050,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
     const [maxStarts, setMaxStarts] = useState(String(c.maxStartsPerHour));
     const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
     const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
+    const [allowWorktree, setAllowWorktree] = useState(c.allowWorktree === true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
 
@@ -1056,6 +1090,9 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                 maxStartsPerHour: Number(maxStarts),
                 maxMessagesPerHour: Number(maxMessages),
                 allowAgents: c.allowAgents === true && allowAgents,
+                ...(c.allowWorktree === true && allowWorktree && scopes.includes("start")
+                    ? { allowWorktree: true }
+                    : {}),
             });
 
             notify(
@@ -1137,6 +1174,33 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                     />
                     <span class="small">Own sessions only</span>
                 </label>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Git worktree starts</legend>
+                ${
+                    c.allowWorktree === true
+                        ? html`<label class="peer-check-row">
+                                  <input
+                                      type="checkbox"
+                                      data-narrow-worktree="true"
+                                      checked=${allowWorktree && scopes.includes("start")}
+                                      disabled=${!scopes.includes("start")}
+                                      onChange=${(event) =>
+                                          setAllowWorktree(event.currentTarget.checked)}
+                                  />
+                                  <span class="small">
+                                      Allow git worktree starts in pinned git repository roots
+                                  </span>
+                              </label>
+                              <p class="muted small">
+                                  Unchecking immediately disables worktree starts on this link and
+                                  cannot be re-enabled without a new pairing.
+                              </p>`
+                        : html`<p class="muted small">
+                              Git worktree starts are off on this link (cannot be added without a
+                              new pairing).
+                          </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Agent access ceiling</legend>

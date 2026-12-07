@@ -516,7 +516,12 @@ describe("M4/P2 slice 1: ceilings, A-owner switch, legacy P1 links, and capabili
         const descRes = await fetch(`${baseB}/peer/v1/descriptor`);
         const desc = (await descRes.json()) as { capabilities: string[] };
 
-        assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+        const expectedCapabilities = appB.peerWorktreeDestinationSafety().safe
+            ? [...PEER_ADVERTISED_CAPABILITIES]
+            : PEER_ADVERTISED_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1);
+
+        assert.deepEqual(desc.capabilities, expectedCapabilities);
+        assert.deepEqual(desc.capabilities, [...appB.peerAdvertisedCapabilities()]);
         assert.equal(
             desc.capabilities.some((cap) => PEER_UNFINISHED_CAPABILITIES.has(cap)),
             false,
@@ -569,12 +574,11 @@ describe("M4/P2 slice 1: ceilings, A-owner switch, legacy P1 links, and capabili
         assert.equal(defaultNeg.agent.canManage, false);
         assert.equal(defaultNeg.agent.writeReach, "own");
         assert.equal(defaultNeg.ignoredRemoteCapabilities.includes("peer.superadmin.v9"), true);
-        assert.equal(
-            defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
-            true,
-        );
-        // `peer.approve.v1` is implemented and advertised, yet Drive preset has `approve` off by default,
-        // so capability claims NEVER widen `human.canApprove` or `agent.canApprove`.
+        // `peer.worktree.v1` and `peer.approve.v1` are implemented and advertised, yet Drive preset
+        // keeps both off by default so capability claims NEVER widen `canWorktree` or `canApprove`.
+        assert.equal(defaultNeg.commonCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1), true);
+        assert.equal(defaultNeg.human.canWorktree, false);
+        assert.equal(defaultNeg.agent.canWorktree, false);
         assert.equal(defaultNeg.commonCapabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
         assert.equal(defaultNeg.human.canApprove, false);
         assert.equal(defaultNeg.agent.canApprove, false);

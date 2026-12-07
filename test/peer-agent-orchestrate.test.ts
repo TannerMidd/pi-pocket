@@ -636,7 +636,10 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
 
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
-            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
+            assert.equal(
+                desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
+                appB.peerWorktreeDestinationSafety().safe,
+            );
 
             const link = await pairApps({ appA, baseA, appB, baseB }, "drive");
             const ownerA = ownerOf(appA);

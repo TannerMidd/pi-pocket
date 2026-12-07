@@ -42,6 +42,7 @@ import {
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
     type PeerCeiling,
     type PeerScope,
     pinPeerDescriptor,
@@ -368,6 +369,7 @@ export interface RelayedPeerFoldersResponse {
     readonly peerId: PeerId;
     readonly peerName: string;
     readonly folders: readonly PeerFolderDescriptor[];
+    readonly canWorktree: boolean;
     readonly cached: boolean;
     readonly fetchedAt: number;
 }
@@ -397,6 +399,7 @@ export interface RelayedPeerStartResponse {
     readonly op: "start";
     readonly sessionId: number;
     readonly submissionId?: string;
+    readonly worktreeBranch?: string;
     readonly status: PeerMutationOutcomeStatus;
     readonly operationKey: string;
     readonly openOnMachine: PeerOpenOnMachine;
@@ -2136,11 +2139,22 @@ export class PeerClient {
             part.capabilities.list.includes(PEER_CAPABILITY_READ_V1) &&
             (part.backoffUntil === null || now >= part.backoffUntil)
         ) {
+            const canWorktree = computePeerEffectiveActions(
+                view.ceiling,
+                part.capabilities.list,
+            ).canWorktree;
+            const effectiveFolders = canWorktree
+                ? part.folders.list
+                : Object.freeze(
+                      part.folders.list.map((item) => Object.freeze({ label: item.label })),
+                  );
+
             return Object.freeze({
                 linkId: view.linkId,
                 peerId: view.peerId,
                 peerName: view.peerName,
-                folders: part.folders.list,
+                folders: effectiveFolders,
+                canWorktree,
                 cached: true,
                 fetchedAt: part.folders.fetchedAt,
             });
@@ -2180,14 +2194,22 @@ export class PeerClient {
             result.service.generation,
             result.view,
         );
+        const canWorktree = computePeerEffectiveActions(
+            result.view.ceiling,
+            latestPart.capabilities?.list ?? null,
+        ).canWorktree;
+        const effectiveFolders = canWorktree
+            ? parsed.folders
+            : Object.freeze(parsed.folders.map((item) => Object.freeze({ label: item.label })));
 
-        latestPart.folders = { list: parsed.folders, fetchedAt };
+        latestPart.folders = { list: effectiveFolders, fetchedAt };
 
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
             peerName: result.view.peerName,
-            folders: parsed.folders,
+            folders: effectiveFolders,
+            canWorktree,
             cached: false,
             fetchedAt,
         });
@@ -2380,7 +2402,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: false,
+                worktree: validated.payload.worktree,
             }),
             "utf8",
         );
@@ -2393,7 +2415,9 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapability: PEER_CAPABILITY_SESSIONS_V1,
+            requiredCapabilities: validated.payload.worktree
+                ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_WORKTREE_V1]
+                : [PEER_CAPABILITY_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -2402,6 +2426,14 @@ export class PeerClient {
             acceptStatuses: new Set([200, 201]),
             mutationDedup: { operationKey: validated.operationKey, intentHash },
             preCheckLink: (view) => {
+                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant git worktree starts.",
+                    );
+                }
+
                 if (!view.ceiling.folders.includes(validated.payload.folder)) {
                     throw new PeerProtocolError(
                         "FOLDER_FORBIDDEN",
@@ -2440,6 +2472,9 @@ export class PeerClient {
             op: "start",
             sessionId: parsed.sessionId,
             ...(parsed.submissionId === undefined ? {} : { submissionId: parsed.submissionId }),
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
             status: parsed.status,
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(
@@ -3183,7 +3218,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: false,
+                worktree: validated.payload.worktree,
             }),
             "utf8",
         );
@@ -3197,7 +3232,13 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            requiredCapabilities: validated.payload.worktree
+                ? [
+                      PEER_CAPABILITY_SESSIONS_V1,
+                      PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                      PEER_CAPABILITY_WORKTREE_V1,
+                  ]
+                : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -3219,6 +3260,14 @@ export class PeerClient {
                         "ROLE_FORBIDDEN",
                         403,
                         "Agent access is switched off for this peer link.",
+                    );
+                }
+
+                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant git worktree starts.",
                     );
                 }
 
@@ -3260,6 +3309,9 @@ export class PeerClient {
             op: "start",
             sessionId: parsed.sessionId,
             ...(parsed.submissionId === undefined ? {} : { submissionId: parsed.submissionId }),
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
             status: parsed.status,
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(

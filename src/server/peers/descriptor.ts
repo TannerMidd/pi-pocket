@@ -55,7 +55,7 @@ export const PEER_CAPABILITY_AGENT_ORCHESTRATE_V1 = "peer.agent.orchestrate.v1";
 export const PEER_CAPABILITY_WORKTREE_V1 = "peer.worktree.v1";
 export const PEER_CAPABILITY_APPROVE_V1 = "peer.approve.v1";
 
-/** Capabilities implemented and locally supported in the current build (excludes unfinished P2 ops). */
+/** Capabilities implemented and locally supported in the current build. */
 export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze([
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
@@ -67,12 +67,11 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
 ]);
 
 /** Unfinished P2 capability names that MUST NOT be advertised until implemented end-to-end. */
-export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([
-    PEER_CAPABILITY_WORKTREE_V1,
-]);
+export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([]);
 
 const CAPABILITY_RE = new RegExp(`^[a-z][a-z0-9._-]{0,${MAX_CAPABILITY_LENGTH - 1}}$`);
 const DESCRIPTOR_KEYS = new Set(["protocolVersion", "peerId", "publicKey", "capabilities"]);
@@ -128,6 +127,8 @@ export interface PeerCeiling {
     readonly maxStartsPerHour: number;
     readonly maxMessagesPerHour: number;
     readonly allowAgents: boolean;
+    /** Explicit B-owner opt-in for B-local git worktree starts in pinned repo roots (off by default). */
+    readonly allowWorktree?: boolean;
 }
 
 const CEILING_KEYS = new Set([
@@ -140,6 +141,7 @@ const CEILING_KEYS = new Set([
     "maxStartsPerHour",
     "maxMessagesPerHour",
     "allowAgents",
+    "allowWorktree",
 ]);
 
 function validateCapabilities(value: unknown): readonly string[] {
@@ -431,6 +433,14 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling allowAgents must be a boolean.");
     }
 
+    if (input.allowWorktree !== undefined && typeof input.allowWorktree !== "boolean") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Ceiling allowWorktree must be a boolean.",
+        );
+    }
+
     return Object.freeze({
         scopes: Object.freeze(PEER_SCOPES.filter((scope) => scopeSet.has(scope))),
         reach: input.reach,
@@ -441,6 +451,7 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         maxStartsPerHour,
         maxMessagesPerHour,
         allowAgents: input.allowAgents,
+        ...(input.allowWorktree === true ? { allowWorktree: true } : {}),
     });
 }
 
@@ -454,14 +465,16 @@ export interface PresetCeilingOverrides {
     readonly allowAgents?: boolean;
     /** Explicit opt-in for remote human owner Lancet Guard approval; ALWAYS false by default in every preset. */
     readonly allowApprove?: boolean;
+    /** Explicit opt-in for B-local git worktree starts in pinned repo roots; ALWAYS false by default in every preset. */
+    readonly allowWorktree?: boolean;
 }
 
 /**
  * Construct a validated ceiling from one of the three §D presets (`watch`, `orchestrate`, `drive`).
  *
  * Defaults `allowAgents` to `false` for `watch` and `true` for `orchestrate` and `drive` unless
- * explicitly overridden by B's owner. `approve` is ALWAYS off by default in every preset and is
- * granted ONLY when B's owner explicitly sets `allowApprove: true` at new pairing. When
+ * explicitly overridden by B's owner. `approve` and `allowWorktree` are ALWAYS off by default in
+ * every preset and are granted ONLY when B's owner explicitly opts in at new pairing. When
  * `overrides.models` is omitted, non-watch presets snapshot `defaultModels`; an explicit `[]`
  * authorizes zero models.
  */
@@ -481,6 +494,14 @@ export function ceilingFromPreset(
         baseScopes.push("approve");
     }
 
+    if (isWatch && overrides.allowWorktree === true) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Watch preset does not allow starting sessions or git worktrees.",
+        );
+    }
+
     return validatePeerCeiling({
         scopes: baseScopes,
         reach: preset === "orchestrate" ? "own" : "all",
@@ -493,6 +514,7 @@ export function ceilingFromPreset(
         maxMessagesPerHour:
             overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
         allowAgents,
+        ...(overrides.allowWorktree === true ? { allowWorktree: true } : {}),
     });
 }
 
@@ -507,6 +529,7 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
         !isSubset(next.scopes, current.scopes) ||
         (current.reach === "own" && next.reach === "all") ||
         (!current.allowAgents && next.allowAgents) ||
+        (current.allowWorktree !== true && next.allowWorktree === true) ||
         !isSubset(next.folders, current.folders) ||
         !isSubset(next.models, current.models)
     ) {
@@ -669,7 +692,8 @@ export function negotiatePeerCapabilities(
     const hasSpend = hasFence && commonSet.has(PEER_CAPABILITY_SPEND_V1);
     const hasSessions = hasFence && commonSet.has(PEER_CAPABILITY_SESSIONS_V1);
     const hasStartMaterials = ceiling.folders.length > 0 && ceiling.models.length > 0;
-    const hasWorktree = hasSessions && commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
+    const hasWorktree =
+        hasSessions && ceiling.allowWorktree === true && commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
     const hasApprove = hasFence && commonSet.has(PEER_CAPABILITY_APPROVE_V1);
     const canHumanStart = hasSessions && scopes.has("start") && hasStartMaterials;
 

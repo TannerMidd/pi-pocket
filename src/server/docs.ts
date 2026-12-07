@@ -1266,6 +1266,8 @@ export type PeerStartReceiptResult = {
     op: "start";
     sessionId: number;
     submissionId?: string;
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree. */
+    worktreeBranch?: string;
 };
 
 /** Compact message receipt payload (never stores message text or credentials). */
@@ -1367,10 +1369,23 @@ export type PeerLinkAdmissionState = {
     accounting: PeerLinkAccounting;
 };
 
+/** Staged B-managed peer worktree tracked between pre-creation and Commit 1 for crash-safe orphan cleanup. */
+export type PeerStagedWorktree = {
+    name: string;
+    branch: string;
+    path: string;
+    source: string;
+    linkId: string;
+    durableKey: string;
+    createdAtMs: number;
+};
+
 export type PeerAdmissionState = {
     /** Persisted server-side monotone clock watermark (never moves backward across restarts). */
     monotoneNowMs: number;
     links: Record<string, PeerLinkAdmissionState>;
+    /** B-managed worktrees staged before Commit 1 and removed atomically on session attach or orphan sweep. */
+    stagedWorktrees?: Record<string, PeerStagedWorktree>;
 };
 
 /**
@@ -1404,6 +1419,12 @@ export type PeerPendingStartInput = {
     /** B-formatted, machine-marked, defanged initial user message text. */
     content: string;
     createdAtMs: number;
+    /** True when this start created a B-managed git worktree (never falls back to source cwd). */
+    worktree?: boolean;
+    /** Safe B-controlled `pocket/...` branch name for a worktree start. */
+    worktreeBranch?: string;
+    /** B-only pinned canonical git repository root for a worktree start. */
+    worktreeSource?: string;
 };
 
 /**
@@ -1524,6 +1545,8 @@ export type PeerWorkerProxy = {
     offlineSince?: number;
     /** Best-effort cached status from the last live observation. */
     lastStatus?: "working" | "waiting" | "failed" | "stopped" | "idle";
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree (never a B path). */
+    worktreeBranch?: string;
 };
 
 /**
@@ -1552,6 +1575,7 @@ export type PeerWorkerCallResult =
           model: string;
           title: string;
           submissionId?: string;
+          worktreeBranch?: string;
       }
     | {
           op: "message";

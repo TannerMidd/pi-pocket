@@ -36,6 +36,7 @@ import {
     assertPeerScope,
     assertPeerSessionAccess,
     canPeerSeeSession,
+    isSafePeerWorktreeBranch,
     type PeerFolderDescriptor,
     type PeerPrincipal,
     type PeerSessionSubject,
@@ -43,6 +44,7 @@ import {
     resolvePeerAllowedFolders,
     resolvePeerAllowedModels,
 } from "./fence.ts";
+import { inspectEligibleLocalGitRepoRootSync } from "../worktrees.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -108,6 +110,8 @@ export interface PeerSessionSummary {
     readonly spendUsd?: number;
     /** Safe closed stop-actor enum ONLY when `status === "stopped"`. */
     readonly stopBy?: PeerRunStopBy;
+    /** Safe B-controlled `pocket/...` branch name ONLY when `ownOrigin === true` and session has a worktree. */
+    readonly worktreeBranch?: string;
 }
 
 export interface PeerSessionsListResponse {
@@ -685,6 +689,10 @@ export function projectPeerSessionsList(
             status === "stopped"
                 ? ((row.stopped as { by?: PeerRunStopBy } | undefined)?.by ?? "unknown")
                 : undefined;
+        const rawWorktreeBranch = ownOrigin ? app.sessionMeta(convId)?.worktree?.branch : undefined;
+        const worktreeBranch = isSafePeerWorktreeBranch(rawWorktreeBranch)
+            ? rawWorktreeBranch
+            : undefined;
         const item: PeerSessionSummary = Object.freeze({
             id: row.id,
             title,
@@ -702,6 +710,7 @@ export function projectPeerSessionsList(
             ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
             ...(spendUsd === undefined ? {} : { spendUsd }),
             ...(stopBy === undefined ? {} : { stopBy }),
+            ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
         });
         const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
 
@@ -889,6 +898,9 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
 
     const bindings = app.peerFolderBindingsFor(principal);
     const verified = new Map<string, string>();
+    const canWorktreeGlobally =
+        principal.ceiling.allowWorktree === true && app.peerWorktreeDestinationSafety().safe;
+    const eligibleWorktreeLabels = new Set<string>();
 
     for (const [label, pinnedPath] of bindings) {
         try {
@@ -900,6 +912,21 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
 
             if (liveCanonical === pinnedPath) {
                 verified.set(label, pinnedPath);
+
+                // Pure-FS check only (zero git subprocesses): verify label was pinned as a repo root
+                // and still resolves directly to an eligible non-bare local git root with HEAD commit.
+                if (
+                    canWorktreeGlobally &&
+                    principal.worktreeRepoRoots !== undefined &&
+                    Object.hasOwn(principal.worktreeRepoRoots, label) &&
+                    principal.worktreeRepoRoots[label] === pinnedPath
+                ) {
+                    const inspected = inspectEligibleLocalGitRepoRootSync(pinnedPath);
+
+                    if (inspected.eligible && inspected.hasHeadCommit) {
+                        eligibleWorktreeLabels.add(label);
+                    }
+                }
             }
         } catch {
             // Omit inaccessible or redirected bound folders without leaking paths or OS errors.
@@ -907,7 +934,7 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
     }
 
     return Object.freeze({
-        folders: resolvePeerAllowedFolders(principal.ceiling, verified),
+        folders: resolvePeerAllowedFolders(principal.ceiling, verified, eligibleWorktreeLabels),
     });
 }
 

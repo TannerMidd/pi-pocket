@@ -146,6 +146,7 @@ export interface PeerAgentStartResult {
     readonly model: string;
     readonly title: string;
     readonly submissionId?: string;
+    readonly worktreeBranch?: string;
     readonly replayed: boolean;
     /** True when durable run-end automatic reporting is armed for this remote worker. */
     readonly answers: boolean;
@@ -238,6 +239,7 @@ export interface PeerOwnedWorkerListItem {
     readonly failure: string | null;
     readonly step: string | null;
     readonly updatedAt: number;
+    readonly worktreeBranch?: string;
 }
 
 function sha256Hex(bytes: Buffer): string {
@@ -573,6 +575,7 @@ export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string
         `on ${quoted(item.machine, 80)}`,
         formatOwnedWorkerStatus(item),
         `folder ${quoted(item.folder, 80)}`,
+        ...(item.worktreeBranch === undefined ? [] : [`branch ${item.worktreeBranch}`]),
         item.model,
         ...(item.archived ? ["archived"] : []),
     ].join(" · ");
@@ -665,6 +668,34 @@ export class PeerAgentSessionsService {
     }
 
     /** Whether a link has negotiated `peer.agent.orchestrate.v1` + `peer.events.v1` + `list` scope. */
+    #canWorktreeLink(linkId: string): boolean {
+        const service = this.#app.peerService();
+        const link = service?.getOutgoingLink(linkId);
+
+        if (
+            link === undefined ||
+            link.agentsEnabled !== true ||
+            link.ceiling.allowAgents !== true ||
+            link.ceiling.allowWorktree !== true
+        ) {
+            return false;
+        }
+
+        let remoteCapabilities: readonly string[] | null = null;
+
+        try {
+            remoteCapabilities = this.#app.peerClient().linkStatus(linkId).capabilities;
+        } catch {
+            return false;
+        }
+
+        return negotiatePeerCapabilities({
+            remoteAdvertised: remoteCapabilities,
+            ceiling: link.ceiling,
+            agentsEnabled: link.agentsEnabled,
+        }).agent.canWorktree;
+    }
+
     #canFollowLink(linkId: string): boolean {
         const service = this.#app.peerService();
         const link = service?.getOutgoingLink(linkId);
@@ -1105,15 +1136,11 @@ export class PeerAgentSessionsService {
         // 1. Validate source eligibility BEFORE resolving machine names or revealing ceilings.
         await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
 
-        // 2. Strictly refuse worktree: true in Slice 2b before any network call.
-        if (request.worktree === true) {
-            throw new PeerProtocolError(
-                "INVALID_INPUT",
-                400,
-                "Remote peer worktree sessions are not supported yet.",
-            );
+        if (request.worktree !== undefined && typeof request.worktree !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "Start worktree must be a boolean.");
         }
 
+        const worktree = request.worktree === true;
         const link = resolveOutgoingPeerMachine(this.#app, request.on);
         const message = validateAgentMessageText(request.message, "Start message");
         const title = validateOptionalStartTitle(request.title);
@@ -1126,13 +1153,31 @@ export class PeerAgentSessionsService {
             link,
         );
 
-        // 3. Enforce canonical A-side authority + pinned capabilities (`peer.agent.sessions.v1`).
+        // 2. Enforce canonical A-side authority + pinned capabilities (`peer.agent.sessions.v1`, plus `peer.worktree.v1` when requested).
         const preGrant = await this.#authorizeWithPinnedCapabilities(
             sourceConversationId,
             link.linkId,
             "start",
             { signal: request.signal },
         );
+
+        if (worktree) {
+            if (link.ceiling.allowWorktree !== true) {
+                throw new PeerProtocolError(
+                    "SCOPE_FORBIDDEN",
+                    403,
+                    "This peer link does not grant git worktree starts.",
+                );
+            }
+
+            if (!this.#canWorktreeLink(preGrant.linkId)) {
+                throw new PeerProtocolError(
+                    "CAPABILITY_REQUIRED",
+                    400,
+                    "Remote peer does not support git worktree starts on this link.",
+                );
+            }
+        }
 
         const service = this.#app.peerService()!;
         const localPeerId = service.publicIdentity().id;
@@ -1150,7 +1195,7 @@ export class PeerAgentSessionsService {
             message,
             title ?? null,
             thinking ?? null,
-            false,
+            worktree,
         ]);
 
         // 4. Commit 1 on A: atomically check replay / conflict or persist durable pending receipt & opKey.
@@ -1268,6 +1313,9 @@ export class PeerAgentSessionsService {
                 ...(reserved.result.submissionId === undefined
                     ? {}
                     : { submissionId: reserved.result.submissionId }),
+                ...(reserved.result.worktreeBranch === undefined
+                    ? {}
+                    : { worktreeBranch: reserved.result.worktreeBranch }),
                 replayed: true,
                 answers: reportEnabled && this.#canFollowLink(preGrant.linkId),
             });
@@ -1288,7 +1336,7 @@ export class PeerAgentSessionsService {
                     message,
                     ...(title === undefined ? {} : { title }),
                     ...(thinking === undefined ? {} : { thinking }),
-                    worktree: false,
+                    worktree,
                 },
                 { signal: request.signal },
             );
@@ -1318,6 +1366,9 @@ export class PeerAgentSessionsService {
             model,
             title: displayTitle,
             ...(relayed.submissionId === undefined ? {} : { submissionId: relayed.submissionId }),
+            ...(relayed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: relayed.worktreeBranch }),
         };
 
         const canFollow = this.#canFollowLink(preGrant.linkId);
@@ -1356,6 +1407,9 @@ export class PeerAgentSessionsService {
                 reportEnabled: pipReportEnabled,
                 countedSpendUsd: existingProxy?.countedSpendUsd ?? 0,
                 lastStatus: "working",
+                ...(relayed.worktreeBranch === undefined
+                    ? {}
+                    : { worktreeBranch: relayed.worktreeBranch }),
             };
 
             if (canFollow && !followAlive && controlledIds.length > 0) {
@@ -1427,6 +1481,9 @@ export class PeerAgentSessionsService {
             ...(settledResult.submissionId === undefined
                 ? {}
                 : { submissionId: settledResult.submissionId }),
+            ...(settledResult.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: settledResult.worktreeBranch }),
             replayed: relayed.status === "replayed",
             answers,
         });
@@ -2286,6 +2343,9 @@ export class PeerAgentSessionsService {
                             failure: null,
                             step: null,
                             updatedAt: proxy.updatedAt,
+                            ...(proxy.worktreeBranch === undefined
+                                ? {}
+                                : { worktreeBranch: proxy.worktreeBranch }),
                         }),
                     );
                 } else {
@@ -2332,6 +2392,9 @@ export class PeerAgentSessionsService {
                             failure: summary.failure,
                             step: summary.step,
                             updatedAt: summary.updatedAt,
+                            ...(proxy.worktreeBranch === undefined
+                                ? {}
+                                : { worktreeBranch: proxy.worktreeBranch }),
                         }),
                     );
                 }
@@ -2348,6 +2411,9 @@ export class PeerAgentSessionsService {
                         failure: null,
                         step: null,
                         updatedAt: proxy.updatedAt,
+                        ...(proxy.worktreeBranch === undefined
+                            ? {}
+                            : { worktreeBranch: proxy.worktreeBranch }),
                     }),
                 );
             }

@@ -347,7 +347,7 @@ describe("peer approvals — policy, safe display, and codec", () => {
         assert.equal(noCap.human.canApprove, false);
         assert.equal(noCap.agent.canApprove, false);
 
-        // Worktree remains unfinished and ignored even when advertised.
+        // Worktree capability claim NEVER widens a link whose ceiling omits `allowWorktree`.
         const withWorktree = negotiatePeerCapabilities({
             remoteAdvertised: [
                 PEER_CAPABILITY_FENCE_V1,
@@ -360,10 +360,7 @@ describe("peer approvals — policy, safe display, and codec", () => {
 
         assert.equal(withWorktree.human.canWorktree, false);
         assert.equal(withWorktree.agent.canWorktree, false);
-        assert.equal(
-            withWorktree.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
-            true,
-        );
+        assert.equal(withWorktree.commonCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1), true);
 
         // Narrowing removes `approve` monotonically.
         const narrowed = assertNarrowedCeiling(optedIn, {

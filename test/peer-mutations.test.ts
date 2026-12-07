@@ -540,7 +540,7 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             "Workstation A",
         );
 
-        // 1. worktree:true is explicitly refused BEFORE any effect (zero sessions, zero receipts, zero rate).
+        // 1. worktree:true is explicitly refused BEFORE any effect on a link without allowWorktree (zero sessions, zero receipts, zero rate).
         const wtKey = formatPeerOperationKey(fixture.clock.now(), "wt-refused-key-0001");
 
         await assertPeerError(
@@ -554,8 +554,8 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
                     worktree: true,
                 },
             }),
-            "INVALID_INPUT",
-            400,
+            "SCOPE_FORBIDDEN",
+            403,
         );
 
         const acctAfterWt = await fixture.delivery.admission.getLinkAccounting(peer.link.linkId);

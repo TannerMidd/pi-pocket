@@ -711,7 +711,12 @@ describe("M3 slice 3a: B read-only signed /peer/v1/* routes, DTO sanitization, e
         assert.equal(descRes.status, 200);
         const desc = JSON.parse(descRes.body.toString("utf8")) as { capabilities: string[] };
 
-        assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+        const expectedCapabilities = app.peerWorktreeDestinationSafety().safe
+            ? [...PEER_ADVERTISED_CAPABILITIES]
+            : PEER_ADVERTISED_CAPABILITIES.filter((cap) => cap !== "peer.worktree.v1");
+
+        assert.deepEqual(desc.capabilities, expectedCapabilities);
+        assert.deepEqual(desc.capabilities, [...app.peerAdvertisedCapabilities()]);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_SESSIONS_V1), true);
 
         // Unsigned session mutation routes are refused with 401; encoded/non-exact routes stay 404

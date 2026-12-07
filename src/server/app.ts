@@ -10,7 +10,7 @@ import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, hostname, loadavg } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -87,6 +87,8 @@ import {
     type PeerPrincipal,
     peerPrincipalId,
     PeerProtocolError,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
+    PEER_CAPABILITY_WORKTREE_V1,
     type PeerPublicIdentity,
     inspectAncestryPeerOrigin,
     PeerAgentReadService,
@@ -123,6 +125,12 @@ import { Commands } from "./commands.ts";
 import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
+import {
+    checkWorktreeDestinationSafety,
+    inspectEligibleLocalGitRepoRootSync,
+    type Worktree,
+    type WorktreeDestinationSafety,
+} from "./worktrees.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
@@ -6835,6 +6843,76 @@ export class PocketApp {
         });
     }
 
+    /** Verify B's managed `worktrees/` destination confinement and private permissions (`0700`). */
+    peerWorktreeDestinationSafety(): WorktreeDestinationSafety {
+        return checkWorktreeDestinationSafety(this.managedStorage);
+    }
+
+    /**
+     * Advertised capabilities for `GET /peer/v1/descriptor`.
+     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed.
+     */
+    peerAdvertisedCapabilities(): readonly string[] {
+        if (this.peerWorktreeDestinationSafety().safe) {
+            return DEFAULT_LOCAL_PEER_CAPABILITIES;
+        }
+
+        return Object.freeze(
+            DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1),
+        );
+    }
+
+    /** Verify that a B-managed peer worktree folder stays pinned inside `ManagedStorage`'s `worktrees/` root. */
+    verifyPeerWorktreeFolder(worktree: Pick<Worktree, "path">): string {
+        const safety = this.peerWorktreeDestinationSafety();
+
+        if (!safety.safe) {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Worktree destination safety cannot be guaranteed on this server.",
+            );
+        }
+
+        const name = basename(worktree.path);
+
+        if (
+            !name ||
+            name === "." ||
+            name === ".." ||
+            (worktree.path !== join(this.dataDir, "worktrees", name) &&
+                worktree.path !== join(safety.root, name))
+        ) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Worktree path is outside the managed worktrees directory.",
+            );
+        }
+
+        let verified: string | undefined;
+
+        try {
+            verified = this.managedStorage.folder("worktrees", name);
+        } catch {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Managed worktree directory identity could not be verified.",
+            );
+        }
+
+        if (verified === undefined) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Managed worktree directory is missing.",
+            );
+        }
+
+        return verified;
+    }
+
     /** Explicit owner-configured startup local folder bindings for peer `start` scope (default-deny: empty). */
     peerFolderBindings(): ReadonlyMap<string, string> {
         this.#peerFolderBindingsCache ??= validatePeerFolderBindings(this.#rawPeerFolderBindings, {
@@ -7298,9 +7376,17 @@ export class PocketApp {
                 return true;
             }
 
-            let hasPending = false;
+            let hasPending =
+                snapshot.stagedWorktrees !== undefined &&
+                Object.values(snapshot.stagedWorktrees).some(
+                    (entry) => linkId === undefined || entry.linkId === linkId,
+                );
 
             for (const [entryLinkId, state] of Object.entries(snapshot.links)) {
+                if (hasPending) {
+                    break;
+                }
+
                 if (linkId !== undefined && entryLinkId !== linkId) {
                     continue;
                 }
@@ -7471,6 +7557,8 @@ export class PocketApp {
                         checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
                     }),
                 defaultFolderBindings: () => this.configuredPeerFolderBindings(),
+                fallbackStartupFolderBindings: () => this.peerFolderBindings(),
+                inspectWorktreeRepoRoot: (dir) => inspectEligibleLocalGitRepoRootSync(dir).eligible,
                 onLifecycleEvent: (event) => this.#onPeerLifecycleEvent(event),
             });
         }

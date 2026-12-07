@@ -1400,11 +1400,19 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         ? "Its final answer comes to you by itself when its run ends; do not poll. Send to that address only for more work or a question."
                         : "Automatic run-end reports are off for this worker; use team list or team read to check its status or output.";
 
+                    const branchNote =
+                        started.worktreeBranch === undefined
+                            ? ""
+                            : `, git worktree branch ${started.worktreeBranch}`;
+
                     return reply(
-                        `Started remote worker ${started.address} on ${text.quoted(started.machine, 80)} (folder ${text.quoted(started.folder, 80)}, model ${started.model}) and sent its first message. ${reportNote}`,
+                        `Started remote worker ${started.address} on ${text.quoted(started.machine, 80)} (folder ${text.quoted(started.folder, 80)}, model ${started.model}${branchNote}) and sent its first message. ${reportNote}`,
                         {
                             remote: true,
                             address: started.address,
+                            ...(started.worktreeBranch === undefined
+                                ? {}
+                                : { worktreeBranch: started.worktreeBranch }),
                         },
                     );
                 }

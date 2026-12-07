@@ -40,12 +40,14 @@ import {
     type PeerOrigin,
     type PeerPendingRecovery,
     PeerQueueDoc,
+    type PeerStagedWorktree,
     PeerStartInputDoc,
     type PeerStartReceiptResult,
     type PeerStopReceiptResult,
     SessionsDoc,
     SpendDoc,
 } from "../docs.ts";
+import { inspectEligibleLocalGitRepoRootSync, type Worktree } from "../worktrees.ts";
 import {
     cloneReceiptResult,
     derivePeerOperationKey,
@@ -77,6 +79,7 @@ import {
     evaluatePeerIncomingOperationAccess,
     hasPeerScope,
     isPeerPrincipalId,
+    isSafePeerWorktreeBranch,
     peerPrincipalId,
     resolveCanonicalPeerLocalDir,
     type PeerPrincipal,
@@ -270,7 +273,7 @@ async function readTransactionalSessionSubject(
     tx: Tx,
     sessionId: number,
     sessionsItems: Readonly<
-        Record<string, { cwd?: string; pip?: string; peerOrigin?: PeerOrigin }>
+        Record<string, { cwd?: string; pip?: string; peerOrigin?: PeerOrigin; worktree?: Worktree }>
     >,
     deletedItems: Readonly<Record<string, { conversations: readonly number[] }>>,
 ): Promise<{
@@ -278,6 +281,7 @@ async function readTransactionalSessionSubject(
     readonly agentModel: { readonly provider: string; readonly modelId: string } | undefined;
     readonly metaCwd: string;
     readonly agentCwd: string;
+    readonly metaWorktree: Worktree | undefined;
 }> {
     const sidStr = String(sessionId);
     const cid = sessionId as unknown as ConversationId;
@@ -323,6 +327,7 @@ async function readTransactionalSessionSubject(
         agentModel,
         metaCwd,
         agentCwd,
+        metaWorktree: meta?.worktree,
     };
 }
 
@@ -641,12 +646,118 @@ export class PeerMutationAdmission {
         return resolved;
     }
 
+    #resolveAllowedWorktreeRepoRootSync(principal: PeerPrincipal, folderLabel: string): string {
+        if (principal.ceiling.allowWorktree !== true) {
+            fail("SCOPE_FORBIDDEN", 403, "Peer link does not allow git worktree starts.");
+        }
+
+        if (!this.#app.peerWorktreeDestinationSafety().safe) {
+            fail(
+                "STORAGE_DAMAGED",
+                503,
+                "Worktree destination safety cannot be guaranteed on this server.",
+            );
+        }
+
+        const resolved = this.#resolveAllowedStartFolderSync(principal, folderLabel);
+
+        if (
+            principal.worktreeRepoRoots === undefined ||
+            !Object.hasOwn(principal.worktreeRepoRoots, folderLabel) ||
+            principal.worktreeRepoRoots[folderLabel] !== resolved
+        ) {
+            fail(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Folder label is not pinned as an eligible git repository root for worktree starts.",
+            );
+        }
+
+        const inspected = inspectEligibleLocalGitRepoRootSync(resolved);
+
+        if (!inspected.eligible) {
+            fail(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Selected folder is not an eligible git repository root for worktree starts.",
+            );
+        }
+
+        if (!inspected.hasHeadCommit) {
+            fail("INVALID_INPUT", 400, "Selected git repository has no commits yet.");
+        }
+
+        return resolved;
+    }
+
     #assertCanonicalStartCwdSync(
         resolvedFolderPath: string,
         metaCwd: string,
         agentCwd: string,
         expectedCanonicalCwd?: string,
+        worktree?: {
+            readonly metaWorktree: Worktree | undefined;
+            readonly expectedBranch?: string;
+            readonly expectedSource?: string;
+        },
     ): void {
+        if (worktree !== undefined) {
+            const metaWt = worktree.metaWorktree;
+
+            if (
+                metaWt === undefined ||
+                !isSafePeerWorktreeBranch(metaWt.branch) ||
+                metaWt.source !== resolvedFolderPath ||
+                (worktree.expectedSource !== undefined &&
+                    worktree.expectedSource !== resolvedFolderPath) ||
+                (worktree.expectedBranch !== undefined && worktree.expectedBranch !== metaWt.branch)
+            ) {
+                fail(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Start session worktree no longer matches the pinned repository root or branch.",
+                );
+            }
+
+            const verifiedWorktreePath = this.#app.verifyPeerWorktreeFolder(metaWt);
+            const metaCanonical = this.#checkCanonicalLocalDirSync(
+                metaCwd,
+                "Start session metadata directory cannot target a remote or sandbox workspace.",
+                "Start session worktree metadata directory is missing or inaccessible.",
+            );
+            const agentCanonical = this.#checkCanonicalLocalDirSync(
+                agentCwd,
+                "Start session agent directory cannot target a remote or sandbox workspace.",
+                "Start session worktree agent directory is missing or inaccessible.",
+            );
+            const expectedCanonical =
+                expectedCanonicalCwd === undefined
+                    ? undefined
+                    : this.#checkCanonicalLocalDirSync(
+                          expectedCanonicalCwd,
+                          "Start session pinned directory cannot target a remote or sandbox workspace.",
+                          "Start session worktree directory is missing or inaccessible.",
+                      );
+
+            if (
+                metaCwd !== verifiedWorktreePath ||
+                agentCwd !== verifiedWorktreePath ||
+                metaCanonical !== verifiedWorktreePath ||
+                agentCanonical !== verifiedWorktreePath ||
+                (expectedCanonicalCwd !== undefined &&
+                    (expectedCanonicalCwd !== verifiedWorktreePath ||
+                        expectedCanonical !== verifiedWorktreePath))
+            ) {
+                fail(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Start session directory no longer matches its B-managed git worktree.",
+                );
+            }
+
+            return;
+        }
+
         const metaCanonical = this.#checkCanonicalLocalDirSync(
             metaCwd,
             "Start session metadata directory cannot target a remote or sandbox workspace.",
@@ -695,7 +806,12 @@ export class PeerMutationAdmission {
 
         if (!isReplay) {
             if (request.op === "start") {
-                this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
+                if (request.payload.worktree) {
+                    this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder);
+                } else {
+                    this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
+                }
+
                 assertPeerModelAllowed(
                     principal.ceiling,
                     request.payload.model,
@@ -817,6 +933,8 @@ export class PeerMutationAdmission {
                     prepared.txContext.resolvedFolderPath!,
                     staged.metaCwd,
                     staged.agentCwd,
+                    undefined,
+                    request.payload.worktree ? { metaWorktree: staged.metaWorktree } : undefined,
                 );
                 targetSubject = staged.subject;
             }
@@ -985,6 +1103,8 @@ export class PeerMutationAdmission {
                 prepared.txContext.resolvedFolderPath!,
                 staged.metaCwd,
                 staged.agentCwd,
+                undefined,
+                request.payload.worktree ? { metaWorktree: staged.metaWorktree } : undefined,
             );
 
             await this.#finalizeInTx(
@@ -1066,6 +1186,204 @@ export class PeerMutationAdmission {
             principal: postPrincipal,
             effectiveNowMs: commit2.effectiveNowMs,
         };
+    }
+
+    /**
+     * Read-only pre-flight before running `git worktree add` for a peer worktree start:
+     * - Detects any existing receipt (completed, pending, cancelled, or conflicting) so retries and
+     *   recoveries NEVER create a duplicate worktree.
+     * - Enforces live authority, `allowWorktree`, destination safety, pinned eligible git repo root,
+     *   model ceiling, key window, spend cap, and hourly start rate BEFORE touching git.
+     */
+    async preflightWorktreeStart(
+        caller: PeerMutationCaller,
+        rawRequest: PeerStartRequest,
+    ): Promise<
+        | {
+              readonly kind: "existing_receipt";
+              readonly durableKey: string;
+              readonly intentHash: string;
+          }
+        | {
+              readonly kind: "fresh";
+              readonly durableKey: string;
+              readonly intentHash: string;
+              readonly repoRoot: string;
+              readonly principal: PeerPrincipal;
+              readonly effectiveNowMs: number;
+          }
+    > {
+        const validatedCaller = this.#validateCallerPreTx(caller);
+        const validated = validatePeerMutationRequest(rawRequest);
+
+        if (validated.op !== "start" || validated.payload.worktree !== true) {
+            fail(
+                "INVALID_INPUT",
+                400,
+                "preflightWorktreeStart only accepts worktree start requests.",
+            );
+        }
+
+        const request: PeerStartRequest = validated;
+        const parsedKey = parsePeerOperationKey(request.operationKey);
+        const durableKey = derivePeerOperationKey(
+            validatedCaller.callerPeerId,
+            validatedCaller.linkId,
+            parsedKey.token,
+        );
+        const intentHash = hashPeerMutationIntent(request, validatedCaller.role);
+        const principal = this.#verifyLiveAuthoritySync(validatedCaller, "start");
+        const doc = await this.#app.harness.snapshot(PeerAdmissionDoc, context);
+        const effectiveNowMs = Math.max(
+            doc?.monotoneNowMs ?? 0,
+            assertSafeNonNegativeInt(this.#clock.now(), "Timestamp"),
+        );
+        const existingLinkState =
+            doc !== undefined && Object.hasOwn(doc.links, validatedCaller.linkId)
+                ? doc.links[validatedCaller.linkId]
+                : undefined;
+        const existingReceipt =
+            existingLinkState === undefined
+                ? undefined
+                : Object.hasOwn(existingLinkState.receipts, durableKey)
+                  ? existingLinkState.receipts[durableKey]
+                  : Object.hasOwn(existingLinkState.stopReceipts, durableKey)
+                    ? existingLinkState.stopReceipts[durableKey]
+                    : undefined;
+
+        if (existingReceipt !== undefined) {
+            return { kind: "existing_receipt", durableKey, intentHash };
+        }
+
+        if (parsedKey.issuedAtMs > effectiveNowMs + this.#futureSkewMs) {
+            fail("CLOCK_SKEW", 401, "Operation key timestamp is too far in the future.");
+        }
+
+        const minIssuedAtMs = existingLinkState?.minIssuedAtMs ?? 0;
+
+        if (
+            isKeyRetired(
+                parsedKey.issuedAtMs,
+                effectiveNowMs,
+                minIssuedAtMs,
+                this.#operationKeyWindowMs,
+            )
+        ) {
+            fail(
+                "OPERATION_KEY_EXPIRED",
+                409,
+                "Operation key is retired or outside the allowed server time window.",
+            );
+        }
+
+        const repoRoot = this.#resolveAllowedWorktreeRepoRootSync(
+            principal,
+            request.payload.folder,
+        );
+
+        assertPeerModelAllowed(principal.ceiling, request.payload.model, this.#availableModelIds());
+
+        if (principal.ceiling.maxSpendUsd !== null) {
+            const spendDoc = await this.#app.harness.snapshot(SpendDoc, context);
+            const peerSpentUsd =
+                spendDoc === undefined
+                    ? 0
+                    : this.#app.spend.effectivePersonSpentInTx(spendDoc, principal.id);
+
+            if (!Number.isFinite(peerSpentUsd) || peerSpentUsd < 0) {
+                fail("STORAGE_DAMAGED", 503, "Peer spend accounting state is invalid.");
+            }
+
+            if (peerSpentUsd >= principal.ceiling.maxSpendUsd) {
+                fail("SPEND_LIMIT_EXCEEDED", 409, "Peer link has reached its spend limit.");
+            }
+        }
+
+        if (existingLinkState !== undefined) {
+            const recentStarts = pruneSlidingHour(
+                existingLinkState.startTimestampsMs,
+                effectiveNowMs,
+            );
+
+            if (recentStarts.length >= principal.ceiling.maxStartsPerHour) {
+                fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
+            }
+
+            let activeReceiptCount = 0;
+
+            for (const receipt of Object.values(existingLinkState.receipts)) {
+                if (
+                    receipt.status === "pending" ||
+                    !isKeyRetired(
+                        receipt.issuedAtMs,
+                        effectiveNowMs,
+                        minIssuedAtMs,
+                        this.#operationKeyWindowMs,
+                    )
+                ) {
+                    activeReceiptCount += 1;
+                }
+            }
+
+            if (activeReceiptCount >= this.#maxReceiptsPerLink) {
+                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
+            }
+        }
+
+        return {
+            kind: "fresh",
+            durableKey,
+            intentHash,
+            repoRoot,
+            principal,
+            effectiveNowMs,
+        };
+    }
+
+    /** Record a B-managed peer worktree BEFORE `git worktree add` so crashes leave zero orphans. */
+    async recordStagedWorktree(entry: PeerStagedWorktree): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(PeerAdmissionDoc);
+
+            doc.stagedWorktrees ??= {};
+            doc.stagedWorktrees[entry.name] = { ...entry };
+        }, context);
+    }
+
+    /** Remove a staged peer worktree entry after attach, failure rollback, or orphan sweep. */
+    async clearStagedWorktree(name: string): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(PeerAdmissionDoc);
+
+            if (doc.stagedWorktrees !== undefined && Object.hasOwn(doc.stagedWorktrees, name)) {
+                delete doc.stagedWorktrees[name];
+
+                if (Object.keys(doc.stagedWorktrees).length === 0) {
+                    delete doc.stagedWorktrees;
+                }
+            }
+        }, context);
+    }
+
+    /** List any staged peer worktrees awaiting attach or orphan cleanup. */
+    async listStagedWorktrees(linkId?: string): Promise<readonly PeerStagedWorktree[]> {
+        const snapshot = await this.#app.harness.snapshot(PeerAdmissionDoc, context);
+
+        if (snapshot?.stagedWorktrees === undefined) {
+            return Object.freeze([]);
+        }
+
+        const out: PeerStagedWorktree[] = [];
+
+        for (const entry of Object.values(snapshot.stagedWorktrees)) {
+            if (linkId !== undefined && entry.linkId !== linkId) {
+                continue;
+            }
+
+            out.push(Object.freeze({ ...entry }));
+        }
+
+        return Object.freeze(out);
     }
 
     /**
@@ -1729,10 +2047,13 @@ export class PeerMutationAdmission {
             return undefined;
         }
 
+        const sessionsDoc = await tx.doc(SessionsDoc);
+        const branch = sessionsDoc.items[String(pending.sessionId)]?.worktree?.branch;
         const repaired: PeerStartReceiptResult = {
             op: "start",
             sessionId: pending.sessionId,
             submissionId: String(existingSubmission.id),
+            ...(isSafePeerWorktreeBranch(branch) ? { worktreeBranch: branch } : {}),
         };
 
         receipt.status = "completed";
@@ -1901,10 +2222,9 @@ export class PeerMutationAdmission {
                 );
             }
 
-            resolvedFolderPath = this.#resolveAllowedStartFolderSync(
-                principal,
-                request.payload.folder,
-            );
+            resolvedFolderPath = request.payload.worktree
+                ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder)
+                : this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
             const startInput = (
                 await tx.doc(PeerStartInputDoc, pending.sessionId as unknown as ConversationId)
             ).pending;
@@ -1916,7 +2236,8 @@ export class PeerMutationAdmission {
                     startInput.durableKey !== durableKey ||
                     startInput.initialRequestId !== pending.initialRequestId ||
                     startInput.folderLabel !== request.payload.folder ||
-                    startInput.model !== request.payload.model
+                    startInput.model !== request.payload.model ||
+                    (startInput.worktree === true) !== request.payload.worktree
                 ) {
                     fail(
                         "FOLDER_FORBIDDEN",
@@ -1931,6 +2252,13 @@ export class PeerMutationAdmission {
                 target.metaCwd,
                 target.agentCwd,
                 startInput?.canonicalCwd,
+                request.payload.worktree
+                    ? {
+                          metaWorktree: target.metaWorktree,
+                          expectedBranch: startInput?.worktreeBranch,
+                          expectedSource: startInput?.worktreeSource,
+                      }
+                    : undefined,
             );
             assertPeerModelAllowed(
                 principal.ceiling,
@@ -2399,10 +2727,9 @@ export class PeerMutationAdmission {
         let peerOrigin: PeerOrigin | undefined;
 
         if (request.op === "start") {
-            resolvedFolderPath = this.#resolveAllowedStartFolderSync(
-                principal,
-                request.payload.folder,
-            );
+            resolvedFolderPath = request.payload.worktree
+                ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder)
+                : this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
             assertPeerModelAllowed(
                 principal.ceiling,
                 request.payload.model,
@@ -3154,16 +3481,23 @@ export class PeerMutationAdmission {
                     );
                 }
 
-                const resolvedFolderPath = this.#resolveAllowedStartFolderSync(
-                    principal,
-                    workItem.folderLabel,
-                );
+                const resolvedFolderPath =
+                    workItem.worktree === true
+                        ? this.#resolveAllowedWorktreeRepoRootSync(principal, workItem.folderLabel)
+                        : this.#resolveAllowedStartFolderSync(principal, workItem.folderLabel);
 
                 this.#assertCanonicalStartCwdSync(
                     resolvedFolderPath,
                     target.metaCwd,
                     target.agentCwd,
                     workItem.canonicalCwd,
+                    workItem.worktree === true
+                        ? {
+                              metaWorktree: target.metaWorktree,
+                              expectedBranch: workItem.worktreeBranch,
+                              expectedSource: workItem.worktreeSource,
+                          }
+                        : undefined,
                 );
                 assertPeerModelAllowed(
                     principal.ceiling,
@@ -3231,6 +3565,9 @@ export class PeerMutationAdmission {
                 op: "start",
                 sessionId: pending.sessionId,
                 submissionId: String(submissionId),
+                ...(workItem.worktree === true && isSafePeerWorktreeBranch(workItem.worktreeBranch)
+                    ? { worktreeBranch: workItem.worktreeBranch }
+                    : {}),
             };
 
             delete inputDoc.pending;
@@ -3269,16 +3606,23 @@ export class PeerMutationAdmission {
                 subject: target.subject,
             });
 
-            const finalFolder = this.#resolveAllowedStartFolderSync(
-                finalPrincipal,
-                workItem.folderLabel,
-            );
+            const finalFolder =
+                workItem.worktree === true
+                    ? this.#resolveAllowedWorktreeRepoRootSync(finalPrincipal, workItem.folderLabel)
+                    : this.#resolveAllowedStartFolderSync(finalPrincipal, workItem.folderLabel);
 
             this.#assertCanonicalStartCwdSync(
                 finalFolder,
                 target.metaCwd,
                 target.agentCwd,
                 workItem.canonicalCwd,
+                workItem.worktree === true
+                    ? {
+                          metaWorktree: target.metaWorktree,
+                          expectedBranch: workItem.worktreeBranch,
+                          expectedSource: workItem.worktreeSource,
+                      }
+                    : undefined,
             );
             assertPeerModelAllowed(
                 finalPrincipal.ceiling,

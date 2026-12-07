@@ -976,6 +976,15 @@ export function PeerSessionView({ linkId, sessionId }) {
                         storeSession?.model &&
                         html`<span class="mono small muted">${storeSession.model}</span>`
                     }
+                    ${
+                        storeSession?.worktreeBranch &&
+                        html`<span
+                            class="peer-pill mono small"
+                            data-peer-worktree-branch=${storeSession.worktreeBranch}
+                        >
+                            ⎇ ${storeSession.worktreeBranch}
+                        </span>`
+                    }
                     <span class="small muted">
                         · ${liveState === "live" ? "Live" : liveState === "offline" ? "Reconnecting" : "Connecting"}
                     </span>

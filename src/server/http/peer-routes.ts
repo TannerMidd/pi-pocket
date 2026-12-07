@@ -66,10 +66,10 @@ import {
 } from "../peers/index.ts";
 
 /**
- * Capabilities implemented and advertised on B.
+ * Capabilities implemented and advertised on B when all safety checks pass.
  * Capability advertisement is NOT a grant; each link remains bounded by its B-owner ceiling.
- * Advertises finished P1/P2 capabilities (`peer.approve.v1` included now that both ends implement
- * the opt-in human approval relay); unfinished P2 operations (`peer.worktree.v1`) stay unadvertised.
+ * `GET /peer/v1/descriptor` computes live capabilities via `app.peerAdvertisedCapabilities()` so
+ * `peer.worktree.v1` stays off whenever managed worktree destination safety cannot be guaranteed.
  */
 export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = DEFAULT_LOCAL_PEER_CAPABILITIES;
 
@@ -1099,10 +1099,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Public descriptor (advertises only implemented P1 capabilities; flag is not a grant).
+        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be guaranteed).
         if (spec.auth === "public") {
             try {
-                const descriptor = service.descriptor(PEER_ADVERTISED_CAPABILITIES);
+                const capabilities =
+                    typeof app.peerAdvertisedCapabilities === "function"
+                        ? app.peerAdvertisedCapabilities()
+                        : undefined;
+                const descriptor = service.descriptor(capabilities);
 
                 return sendPeerJson(response, 200, descriptor);
             } catch (error) {

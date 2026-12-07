@@ -49,7 +49,7 @@ import {
 } from "./admission-codec.ts";
 import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
 import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
-import type { PeerFolderDescriptor } from "./fence.ts";
+import { isSafePeerWorktreeBranch, type PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
 import {
     assertAllowedKeys,
@@ -130,6 +130,7 @@ const SESSION_SUMMARY_KEYS = new Set([
     "activeRunSubmissionIds",
     "spendUsd",
     "stopBy",
+    "worktreeBranch",
 ]);
 const SESSION_STATUSES = new Set<string>(["working", "waiting", "failed", "stopped", "idle"]);
 const STOP_BY_VALUES = new Set<string>([
@@ -203,7 +204,7 @@ const EVENT_TYPES = new Set<string>([
 const EVENT_OUTCOMES = new Set<string>(["done", "failed", "aborted"]);
 
 const FOLDERS_RESPONSE_KEYS = new Set(["folders"]);
-const FOLDER_ITEM_KEYS = new Set(["label"]);
+const FOLDER_ITEM_KEYS = new Set(["label", "worktree"]);
 const MODELS_RESPONSE_KEYS = new Set(["models"]);
 const MODEL_ITEM_KEYS = new Set(["id", "provider", "modelId", "name"]);
 const SPEND_RESPONSE_KEYS = new Set([
@@ -218,7 +219,7 @@ const SPEND_RESPONSE_KEYS = new Set([
     "observedAt",
 ]);
 
-const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
+const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status", "worktreeBranch"]);
 const MESSAGE_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
 const STOP_REPLY_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn", "status"]);
 const ARCHIVE_REPLY_KEYS = new Set(["op", "sessionId", "archived", "repeating", "status"]);
@@ -261,7 +262,7 @@ export interface PeerEffectiveActions {
     readonly canStop: boolean;
     readonly canArchive: boolean;
     readonly canApprove: boolean;
-    readonly canWorktree: false;
+    readonly canWorktree: boolean;
 }
 
 /** Narrow typed B-observed per-link spend and limit-usage DTO (never confuses cap with actual spend). */
@@ -303,6 +304,7 @@ export interface ParsedPeerStartReply {
     readonly sessionId: number;
     readonly submissionId?: string;
     readonly status: PeerMutationOutcomeStatus;
+    readonly worktreeBranch?: string;
 }
 
 export interface ParsedPeerMessageReply {
@@ -674,7 +676,7 @@ export function computePeerEffectiveActions(
         canStop: negotiated.human.canStop,
         canArchive: negotiated.human.canArchive,
         canApprove: negotiated.human.canApprove,
-        canWorktree: false,
+        canWorktree: negotiated.human.canWorktree,
     });
 }
 
@@ -941,15 +943,6 @@ export function validateRelayStartInput(raw: unknown): PeerStartRequest {
     assertAllowedKeys(raw, RELAY_START_INPUT_KEYS, "Start request");
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
-
-    if (raw.worktree === true) {
-        throw new PeerProtocolError(
-            "INVALID_INPUT",
-            400,
-            "Remote worktree starts are not supported in P1.",
-        );
-    }
-
     const payload: PeerStartPayload = validatePeerStartPayload({
         folder: raw.folder,
         model: raw.model,
@@ -1161,6 +1154,18 @@ export function parseVerifiedSessionsListReply(
             stopBy = rawItem.stopBy as PeerRunStopBy;
         }
 
+        let worktreeBranch: string | undefined;
+
+        if (rawItem.worktreeBranch !== undefined) {
+            if (!isSafePeerWorktreeBranch(rawItem.worktreeBranch)) {
+                unverified("Peer session worktreeBranch is invalid.");
+            }
+
+            if (ownOrigin) {
+                worktreeBranch = rawItem.worktreeBranch;
+            }
+        }
+
         sessions.push(
             Object.freeze({
                 id,
@@ -1179,6 +1184,7 @@ export function parseVerifiedSessionsListReply(
                 ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
                 ...(spendUsd === undefined ? {} : { spendUsd }),
                 ...(stopBy === undefined ? {} : { stopBy }),
+                ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
             }),
         );
     }
@@ -1682,12 +1688,18 @@ export function parseVerifiedFoldersReply(
             unverified("Peer folder label is invalid.");
         }
 
+        if (rawItem.worktree !== undefined && typeof rawItem.worktree !== "boolean") {
+            unverified("Peer folder worktree flag must be a boolean.");
+        }
+
         if (!allowedLabels.has(label) || seen.has(label)) {
             continue;
         }
 
+        const worktree = rawItem.worktree === true && link.ceiling.allowWorktree === true;
+
         seen.add(label);
-        folders.push(Object.freeze({ label }));
+        folders.push(Object.freeze(worktree ? { label, worktree: true } : { label }));
     }
 
     folders.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
@@ -1789,12 +1801,22 @@ export function parseVerifiedStartReply(
             ? undefined
             : requireBoundedId(parsed.submissionId, "start.submissionId");
     const status = requireMutationStatus(parsed.status, "start.status");
+    let worktreeBranch: string | undefined;
+
+    if (parsed.worktreeBranch !== undefined) {
+        if (!isSafePeerWorktreeBranch(parsed.worktreeBranch)) {
+            unverified("Peer start reply worktreeBranch is invalid.");
+        }
+
+        worktreeBranch = parsed.worktreeBranch;
+    }
 
     return Object.freeze({
         op: "start",
         sessionId,
         ...(submissionId === undefined ? {} : { submissionId }),
         status,
+        ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
     });
 }
 
