@@ -1249,9 +1249,17 @@ export type RequestRef = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    normalized?: true;
     omittedContext?: true;
     /** Set while a queued message is held or moving through an Interrupt task before re-admission. */
     requeuing?: true;
+};
+
+/** Unanswered ref dropped when the active batch exceeded `MAX_REQUEST_REFS`; tracked until settled/answered. */
+export type DroppedActiveRef = {
+    submissionId: number;
+    role: DelegationRole;
+    entryId?: number;
 };
 
 /** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */
@@ -1260,6 +1268,10 @@ export type RequestRefsState = {
     lastAnsweredEntryId?: number;
     droppedActiveCount?: number;
     droppedActiveOwnerCount?: number;
+    /** Exact dropped unanswered submissions tracked through placement/answer/abort. */
+    droppedActive?: DroppedActiveRef[];
+    /** Overflow counts if more than `MAX_DROPPED_ACTIVE` unanswered refs are evicted at once. */
+    droppedActiveOverflow?: { count: number; ownerCount: number };
     items: RequestRef[];
 };
 
@@ -1293,7 +1305,10 @@ export type ResolvedMessage = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    normalized?: true;
     omittedContext?: true;
+    /** Internal Pocket user ID of the original author for consistent cross-hop role checks (never rendered). */
+    by?: string;
     /** Internal opaque source identity for cross-sender deduplication (never rendered in envelopes). */
     origin?: string;
     /** Source-local ref before target-local aliasing (never rendered in envelopes). */

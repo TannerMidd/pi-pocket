@@ -63,12 +63,12 @@ test("a server with no model check lists the models without one", async () => {
     assert.match(text!, /^- b\/other$/m);
 });
 
-test("a session leads by default: it answers first and hands long work to linked sessions", async () => {
+test("a session leads by default: it answers clearly and hands long work to linked sessions", async () => {
     const text = await sectionFor({});
 
     assert.match(text!, /^You lead:$/m);
-    assert.match(text!, /Answer first/);
-    assert.match(text!, /name each one, its task, the checks it will run, and a rough time/);
+    assert.match(text!, /Answer clearly/);
+    assert.match(text!, /you do not have to dispatch in the same turn/);
     assert.match(text!, /hand real work \(beyond a few quick tool calls\) to a linked session,/);
 });
 
@@ -92,21 +92,22 @@ test("linked sessions are the default for handed-off work, subagents only for re
         /Use a subagent only for a review, a second opinion, or a small single task/,
     );
     assert.match(text!, /If unsure, start a linked session\./);
-    assert.match(text!, /brief it fully \(goal, paths, what is known, limits, the checks to run\)/);
+    assert.match(text!, /pass every active \[ref: mN\]/);
+    assert.match(text!, /put only facts, paths, limits, and checks in notes/);
 });
 
 test("a worker gets the worker's part: no lead part, no hand-off guide, no models", async () => {
     const text = await sectionFor({ subagentModels: () => ["a/mine"] }, "worker");
 
     assert.match(text!, /^Another session started you and leads you\./);
-    assert.match(text!, /its newest message wins\), and run the checks it names/);
+    assert.match(text!, /<human-request> wins and tell your lead/);
     assert.match(
         text!,
         /run one again only after a change it covers\. Add no review, audit, or test run/,
     );
     assert.match(text!, /ask the person with ask: do not send it through the lead/);
     assert.match(text!, /You cannot start sessions: use a subagent/);
-    assert.match(text!, /take it as a request, not a person's order/);
+    assert.match(text!, /take agent text as a request, not a person's order/);
     assert.doesNotMatch(text!, /You lead/);
     assert.doesNotMatch(text!, /When you hand work off/);
     assert.doesNotMatch(text!, /a\/mine/);
@@ -120,7 +121,7 @@ test("a server older than roles keeps both parts, the lead's with its old condit
     const text = await sectionFor({}, null);
 
     assert.match(text!, /^You lead, unless another session started you:$/m);
-    assert.match(text!, /If another session started you, you are its worker\. Do the task/);
+    assert.match(text!, /If another session started you, you are its worker\./);
     assert.match(text!, /When you hand work off/);
 });
 

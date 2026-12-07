@@ -49,12 +49,51 @@ const route: FauxResponseStep = (request) => {
 
     const call = /^call (\S+) (.*)$/s.exec(text);
 
-    return call === null
-        ? fauxAssistantMessage([fauxText(`pip: ${text}`)])
-        : fauxAssistantMessage(
-              [fauxToolCall(call[1]!, JSON.parse(call[2]!) as Parameters<typeof fauxToolCall>[1])],
-              { stopReason: "toolUse" },
-          );
+    if (call === null) {
+        return fauxAssistantMessage([fauxText(`pip: ${text}`)]);
+    }
+
+    const parsed = JSON.parse(call[2]!) as Record<string, unknown>;
+
+    if (
+        (call[1] === "session_start" || call[1] === "session_send") &&
+        parsed.request === undefined &&
+        parsed.message === undefined
+    ) {
+        const messages =
+            (request as { messages?: { role?: string; content?: unknown }[] }).messages ?? [];
+        let ref: string | undefined;
+
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const msg = messages[i];
+
+            if (msg?.role !== "user") {
+                continue;
+            }
+
+            const raw =
+                typeof msg.content === "string"
+                    ? msg.content
+                    : Array.isArray(msg.content)
+                      ? (msg.content as { type?: string; text?: string }[])
+                            .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+                            .join("")
+                      : "";
+            const matched = /\[ref: (m\d+)\]/.exec(raw);
+
+            if (matched !== null) {
+                ref = matched[1];
+                break;
+            }
+        }
+
+        parsed.request = ref === undefined ? [] : [ref];
+    }
+
+    return fauxAssistantMessage(
+        [fauxToolCall(call[1]!, parsed as Parameters<typeof fauxToolCall>[1])],
+        { stopReason: "toolUse" },
+    );
 };
 
 const faux = fauxProvider({
@@ -220,7 +259,7 @@ test("PiP acts on a session only after it looked at it, and sees how it stands a
     await say(
         app,
         id,
-        `call session_send ${JSON.stringify({ session, message: "run the tests", report: false })}`,
+        `call session_send ${JSON.stringify({ session, notes: "run the tests", report: false })}`,
     );
     assert.match(
         await last(id),

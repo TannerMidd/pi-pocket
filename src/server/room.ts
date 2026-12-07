@@ -938,10 +938,7 @@ export class Room {
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
             held: this.held.map((item) => {
                 const stamp = readInputStamp(item.entry);
-                const text =
-                    stamp === undefined
-                        ? queuedText(item.content)
-                        : extractUserHeader(queuedText(item.content), { stamp }).text;
+                const text = extractUserHeader(queuedText(item.content), { stamp }).text;
 
                 return {
                     key: item.key,
@@ -1257,7 +1254,7 @@ export class Room {
             if (queued === undefined) {
                 const raw = queuedText(item.content);
                 const stamp = readInputStamp(item.entry);
-                const text = stamp === undefined ? raw : extractUserHeader(raw, { stamp }).text;
+                const text = extractUserHeader(raw, { stamp }).text;
 
                 queued = { text: cutQueued(text), reports: reportNames(text) };
                 this.#queued.set(id, queued);

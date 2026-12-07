@@ -20,6 +20,7 @@ import {
     prepareFollowUp,
     prepareHandoff,
     prepareHelper,
+    removeUnsettledRefBySubmission,
     resolveExplicitRefs,
     sanitizeAgentText,
     stampWebMessageRef,
@@ -45,6 +46,7 @@ function makeWorld() {
         role: DelegationRole,
         text: string,
         extra: Partial<{
+            by: string;
             channel: RequestChannel;
             connector: string;
             attachmentCount: number;
@@ -52,6 +54,7 @@ function makeWorld() {
             expanded: true;
             redacted: true;
             trimmed: true;
+            normalized: true;
             queued: boolean;
             at: number;
         }> = {},
@@ -73,7 +76,7 @@ function makeWorld() {
         return allocateRequestRef(refs, {
             submissionId,
             ...(entryId === undefined ? {} : { entryId }),
-            by: role === "owner" ? "u-owner" : "u-guest",
+            by: extra.by ?? (role === "owner" ? "u-owner" : "u-guest"),
             name,
             role,
             channel: extra.channel ?? "web",
@@ -86,6 +89,7 @@ function makeWorld() {
             ...(extra.expanded === true ? { expanded: true } : {}),
             ...(extra.redacted === true ? { redacted: true } : {}),
             ...(extra.trimmed === true ? { trimmed: true } : {}),
+            ...(extra.normalized === true ? { normalized: true } : {}),
         });
     }
 
@@ -1185,4 +1189,207 @@ test("omitted inputs suppress verbatim label and role downgrades clamp owner aut
             err.code === "owner_only_request_ref" &&
             err.status === 403,
     );
+});
+
+test("Astra 1B #3: partial turn completion preserves overflow for queued unanswered submissions", () => {
+    const w = makeWorld();
+    const first = w.say("Alex", "owner", "First running turn.");
+    const queuedSubs: { submissionId: number; text: string }[] = [];
+
+    for (let i = 0; i < MAX_REQUEST_REFS + 10; i++) {
+        const text = `Queued instruction ${String(i + 1)}`;
+        const ref = w.say("Alex", "owner", text, { queued: true });
+
+        queuedSubs.push({ submissionId: ref.submissionId, text });
+    }
+
+    assert.equal(w.refs.items.length, MAX_REQUEST_REFS);
+    assert.equal(w.refs.droppedActiveCount, 11);
+    assert.equal(w.refs.droppedActiveOwnerCount, 11);
+
+    // Completing ONLY the first turn clears m1 (already placed at entryId 10)
+    // but must preserve the 10 dropped queued submissions that have not been placed/answered.
+    markAssistantTurnEnded(w.refs, { answeredThroughEntryId: first.entryId });
+    assert.equal(w.refs.droppedActiveCount, 10);
+    assert.equal(w.refs.droppedActiveOwnerCount, 10);
+
+    // Placing the queued submissions attaches entryIds to both dropped and retained entries.
+    let lastDroppedEntryId = 0;
+
+    for (let i = 0; i < queuedSubs.length; i++) {
+        const sub = queuedSubs[i]!;
+        const entryId = 100 + i;
+        const stored = `[from: Alex] [ref: m${String(i + 2)}] ${sub.text}`;
+
+        w.settle(sub.submissionId, stored, entryId);
+
+        if (i < 10) {
+            lastDroppedEntryId = entryId;
+        }
+    }
+
+    // Before the dropped queued batch is answered, handoff still refuses with incomplete_request_batch.
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "20:c1",
+                request: activeBatchRefs(w.refs),
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "incomplete_request_batch" &&
+            err.status === 409,
+    );
+
+    // Answering through the last dropped queued entry clears the overflow.
+    markAssistantTurnEnded(w.refs, { answeredThroughEntryId: lastDroppedEntryId });
+    assert.equal(w.refs.droppedActiveCount, undefined);
+    assert.equal(w.refs.droppedActiveOwnerCount, undefined);
+
+    // Aborting an unsettled dropped queued submission removes it cleanly from droppedActive.
+    const wAbort = makeWorld();
+    const droppedSub = wAbort.say("Alex", "owner", "Will be aborted before placement.", {
+        queued: true,
+    });
+
+    for (let i = 0; i < MAX_REQUEST_REFS; i++) {
+        wAbort.say("Alex", "owner", `Keep ${String(i + 1)}`, { queued: true });
+    }
+
+    assert.equal(wAbort.refs.droppedActiveCount, 1);
+    assert.equal(removeUnsettledRefBySubmission(wAbort.refs, droppedSub.submissionId), true);
+    assert.equal(wAbort.refs.droppedActiveCount, undefined);
+    assert.equal(wAbort.refs.droppedActiveOwnerCount, undefined);
+});
+
+test("Astra 1B #4: connector-normalized messages emit normalized=true and never verbatim=true", () => {
+    const w = makeWorld();
+
+    w.say("Alex", "owner", "Deploy now", {
+        channel: "relay",
+        connector: "Discord",
+        normalized: true,
+    });
+    w.say("Alex", "owner", "Exact raw body", {
+        channel: "relay",
+        connector: "Discord",
+    });
+
+    const handoff = prepareHandoff(w.refs, w.delegation, {
+        callKey: "21:c1",
+        request: ["m1", "m2"],
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+    const tags = handoff.envelope.match(/<human-request\s+[^>]+>/g) ?? [];
+
+    assert.equal(tags.length, 2);
+    assert.ok(tags[0]!.includes('normalized="true"'));
+    assert.ok(!tags[0]!.includes('verbatim="true"'));
+    assert.ok(tags[1]!.includes('verbatim="true"'));
+    assert.ok(!tags[1]!.includes('normalized="true"'));
+    assert.equal(handoff.messages[0]!.normalized, true);
+    assert.equal(handoff.messages[1]!.normalized, undefined);
+});
+
+test("Astra 1B #5: historical attribution is preserved on replay while fresh dispatch and second hop enforce current role", () => {
+    const w = makeWorld();
+
+    w.say("Alex", "owner", "Initial owner instruction.", { by: "u-alex" });
+
+    let alexRole: DelegationRole | undefined = "owner";
+    const currentRoleOf = (id: string) => (id === "u-alex" ? alexRole : undefined);
+
+    const first = prepareHandoff(w.refs, w.delegation, {
+        callKey: "30:c1",
+        request: ["m1"],
+        notes: "Dispatch once.",
+        readEntryText: w.readEntryText,
+        currentRoleOf,
+        now: w.now(),
+    });
+
+    assert.ok(first.envelope.includes('role="owner"'));
+    assert.equal(first.inherited?.messages[0]?.role, "owner");
+
+    // Demote Alex after call 1 completed. Replaying call 1 MUST preserve historical rendered attribution.
+    alexRole = "guest";
+
+    const replay = prepareHandoff(w.refs, w.delegation, {
+        callKey: "30:c1",
+        request: ["m1"],
+        notes: "Ignored on replay.",
+        readEntryText: w.readEntryText,
+        currentRoleOf,
+        now: w.now(),
+    });
+
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.envelope, first.envelope);
+    assert.ok(replay.envelope.includes('role="owner"'));
+
+    // A brand-new dispatch citing m1 after demotion renders the clamped guest role and blocks ownerOnly.
+    const freshAfterDemote = prepareHandoff(w.refs, w.delegation, {
+        callKey: "31:c1",
+        request: ["m1"],
+        notes: "Fresh call after demotion.",
+        readEntryText: w.readEntryText,
+        currentRoleOf,
+        now: w.now(),
+    });
+
+    assert.equal(freshAfterDemote.replayed, false);
+    assert.ok(freshAfterDemote.envelope.includes('role="guest"'));
+    assert.ok(!freshAfterDemote.envelope.includes('role="owner"'));
+
+    // Replay of freshAfterDemote stays consistent (role="guest") even if Alex is later restored to owner.
+    alexRole = "owner";
+
+    const replayFresh = prepareHandoff(w.refs, w.delegation, {
+        callKey: "31:c1",
+        request: ["m1"],
+        readEntryText: w.readEntryText,
+        currentRoleOf,
+        now: w.now(),
+    });
+
+    assert.equal(replayFresh.replayed, true);
+    assert.equal(replayFresh.envelope, freshAfterDemote.envelope);
+    assert.ok(replayFresh.envelope.includes('role="guest"'));
+
+    // Second hop: worker inherited Alex's owner message from call 1; if Alex is now demoted,
+    // an ownerOnly second hop rejects lead:m1 while non-ownerOnly renders clamped role="guest".
+    const worker = makeWorld();
+
+    worker.delegation.inherited = first.inherited;
+    alexRole = "guest";
+
+    assert.throws(
+        () =>
+            prepareHandoff(worker.refs, worker.delegation, {
+                callKey: "40:c1",
+                request: ["lead:m1"],
+                ownerOnly: true,
+                readEntryText: worker.readEntryText,
+                currentRoleOf,
+                now: worker.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "owner_only_request_ref" &&
+            err.status === 403,
+    );
+
+    const workerNonOwnerOnly = prepareHandoff(worker.refs, worker.delegation, {
+        callKey: "41:c1",
+        request: ["lead:m1"],
+        readEntryText: worker.readEntryText,
+        currentRoleOf,
+        now: worker.now(),
+    });
+
+    assert.ok(workerNonOwnerOnly.envelope.includes('role="guest"'));
+    assert.ok(!workerNonOwnerOnly.envelope.includes('role="owner"'));
 });

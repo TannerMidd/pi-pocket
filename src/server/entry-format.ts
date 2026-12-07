@@ -35,6 +35,45 @@ export type InputStamp = {
     refLen: number;
 };
 
+/** One server-verified human request block attached to a delegated handoff/follow-up/helper card. */
+export type DelegationCardRequest = {
+    ref: string;
+    from: string;
+    role: "owner" | "guest";
+    channel: "web" | "relay" | "schedule" | "watch" | "webhook";
+    connector?: string;
+    at: number;
+    text: string;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    normalized?: true;
+    omittedContext?: true;
+};
+
+/**
+ * Server-authored structured card metadata recorded on `STAMPED_INPUT` / `UPLOAD_INPUT` `entry.data`
+ * for delegated handoffs, follow-ups, and helpers. Projected verbatim by `projection.ts` so the
+ * browser never parses `<human-request>` tags from untrusted text.
+ */
+export type DelegationCardData = {
+    kind: "handoff" | "followUp" | "helper";
+    sender: {
+        kind: "linked" | "pip" | "subagent";
+        address?: string;
+        name?: string;
+    };
+    requests: DelegationCardRequest[];
+    notes?: string;
+    task?: string;
+    omittedGuestCount?: number;
+    omittedInheritedCount?: number;
+    omittedInheritedChars?: number;
+    droppedActiveCount?: number;
+};
+
 /** Whether an entry kind represents a user input message to Pi. */
 export function isUserEntryKind(kind: string | undefined): boolean {
     return kind === "pi.user" || kind === UPLOAD_INPUT || kind === STAMPED_INPUT;
@@ -97,20 +136,174 @@ export function readInputStamp(entryOrData: unknown): InputStamp | undefined {
     return parseStampValue(record.stamp);
 }
 
-/** Attaches authoritative `InputStamp` metadata onto an input entry while preserving `UPLOAD_INPUT`. */
+/** Attaches authoritative `InputStamp` metadata onto an input entry while preserving `UPLOAD_INPUT` and existing fields. */
 export function attachInputStamp<
     E extends { readonly kind: string; readonly data?: unknown } | undefined,
 >(entry: E, stamp: InputStamp): { kind: string; data: Record<string, unknown> } {
-    if (entry?.kind === UPLOAD_INPUT && typeof entry.data === "object" && entry.data !== null) {
+    const existing =
+        typeof entry?.data === "object" && entry.data !== null
+            ? (entry.data as Record<string, unknown>)
+            : {};
+
+    if (entry?.kind === UPLOAD_INPUT) {
         return {
             kind: UPLOAD_INPUT,
-            data: { ...(entry.data as Record<string, unknown>), stamp },
+            data: { ...existing, stamp },
         };
     }
 
     return {
         kind: STAMPED_INPUT,
-        data: { stamp },
+        data: { ...existing, stamp },
+    };
+}
+
+const VALID_CARD_KINDS = new Set(["handoff", "followUp", "helper"]);
+const VALID_SENDER_KINDS = new Set(["linked", "pip", "subagent"]);
+const VALID_CARD_ROLES = new Set(["owner", "guest"]);
+const VALID_CARD_CHANNELS = new Set(["web", "relay", "schedule", "watch", "webhook"]);
+
+function parseDelegationCardRequest(value: unknown): DelegationCardRequest | undefined {
+    if (typeof value !== "object" || value === null) {
+        return undefined;
+    }
+
+    const raw = value as Record<string, unknown>;
+
+    if (
+        typeof raw.ref !== "string" ||
+        typeof raw.from !== "string" ||
+        typeof raw.role !== "string" ||
+        !VALID_CARD_ROLES.has(raw.role) ||
+        typeof raw.channel !== "string" ||
+        !VALID_CARD_CHANNELS.has(raw.channel) ||
+        typeof raw.at !== "number" ||
+        !Number.isFinite(raw.at) ||
+        typeof raw.text !== "string" ||
+        typeof raw.attachmentCount !== "number" ||
+        !Number.isSafeInteger(raw.attachmentCount) ||
+        raw.attachmentCount < 0
+    ) {
+        return undefined;
+    }
+
+    return {
+        ref: raw.ref,
+        from: raw.from,
+        role: raw.role as DelegationCardRequest["role"],
+        channel: raw.channel as DelegationCardRequest["channel"],
+        ...(typeof raw.connector === "string" ? { connector: raw.connector } : {}),
+        at: raw.at,
+        text: raw.text,
+        attachmentCount: raw.attachmentCount,
+        ...(raw.cut === true ? { cut: true } : {}),
+        ...(raw.expanded === true ? { expanded: true } : {}),
+        ...(raw.redacted === true ? { redacted: true } : {}),
+        ...(raw.trimmed === true ? { trimmed: true } : {}),
+        ...(raw.normalized === true ? { normalized: true } : {}),
+        ...(raw.omittedContext === true ? { omittedContext: true } : {}),
+    };
+}
+
+function parseDelegationCard(value: unknown): DelegationCardData | undefined {
+    if (typeof value !== "object" || value === null) {
+        return undefined;
+    }
+
+    const raw = value as Record<string, unknown>;
+    const sender = raw.sender as Record<string, unknown> | undefined;
+
+    if (
+        typeof raw.kind !== "string" ||
+        !VALID_CARD_KINDS.has(raw.kind) ||
+        typeof sender !== "object" ||
+        sender === null ||
+        typeof sender.kind !== "string" ||
+        !VALID_SENDER_KINDS.has(sender.kind) ||
+        !Array.isArray(raw.requests)
+    ) {
+        return undefined;
+    }
+
+    const requests: DelegationCardRequest[] = [];
+
+    for (const item of raw.requests) {
+        const parsed = parseDelegationCardRequest(item);
+
+        if (parsed === undefined) {
+            return undefined;
+        }
+
+        requests.push(parsed);
+    }
+
+    return {
+        kind: raw.kind as DelegationCardData["kind"],
+        sender: {
+            kind: sender.kind as DelegationCardData["sender"]["kind"],
+            ...(typeof sender.address === "string" ? { address: sender.address } : {}),
+            ...(typeof sender.name === "string" ? { name: sender.name } : {}),
+        },
+        requests,
+        ...(typeof raw.notes === "string" ? { notes: raw.notes } : {}),
+        ...(typeof raw.task === "string" ? { task: raw.task } : {}),
+        ...(typeof raw.omittedGuestCount === "number" && raw.omittedGuestCount > 0
+            ? { omittedGuestCount: raw.omittedGuestCount }
+            : {}),
+        ...(typeof raw.omittedInheritedCount === "number" && raw.omittedInheritedCount > 0
+            ? { omittedInheritedCount: raw.omittedInheritedCount }
+            : {}),
+        ...(typeof raw.omittedInheritedChars === "number" && raw.omittedInheritedChars > 0
+            ? { omittedInheritedChars: raw.omittedInheritedChars }
+            : {}),
+        ...(typeof raw.droppedActiveCount === "number" && raw.droppedActiveCount > 0
+            ? { droppedActiveCount: raw.droppedActiveCount }
+            : {}),
+    };
+}
+
+/** Reads server-authored `DelegationCardData` from a trusted `STAMPED_INPUT` / `UPLOAD_INPUT` entry. */
+export function readDelegationCard(entryOrData: unknown): DelegationCardData | undefined {
+    if (typeof entryOrData !== "object" || entryOrData === null) {
+        return undefined;
+    }
+
+    const record = entryOrData as { kind?: unknown; data?: unknown; delegation?: unknown };
+
+    if ("kind" in record) {
+        if (record.kind !== STAMPED_INPUT && record.kind !== UPLOAD_INPUT) {
+            return undefined;
+        }
+
+        if (typeof record.data !== "object" || record.data === null) {
+            return undefined;
+        }
+
+        return parseDelegationCard((record.data as { delegation?: unknown }).delegation);
+    }
+
+    return parseDelegationCard(record.delegation);
+}
+
+/** Attaches server-authored `DelegationCardData` onto an input entry while preserving `UPLOAD_INPUT` and `stamp`. */
+export function attachDelegationCard<
+    E extends { readonly kind: string; readonly data?: unknown } | undefined,
+>(entry: E, delegation: DelegationCardData): { kind: string; data: Record<string, unknown> } {
+    const existing =
+        typeof entry?.data === "object" && entry.data !== null
+            ? (entry.data as Record<string, unknown>)
+            : {};
+
+    if (entry?.kind === UPLOAD_INPUT) {
+        return {
+            kind: UPLOAD_INPUT,
+            data: { ...existing, delegation },
+        };
+    }
+
+    return {
+        kind: STAMPED_INPUT,
+        data: { ...existing, delegation },
     };
 }
 

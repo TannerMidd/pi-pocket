@@ -208,7 +208,10 @@ test("who asked is fixed when the call asks, a subagent works for whoever its pa
         );
         assert.equal(app.attribution.requesterOf(retry), bea.id);
         assert.ok(
-            (await modelTexts(app, retry)).some((text) => text.includes("[from: Bea S] tidy up")),
+            (await modelTexts(app, retry)).some(
+                (text) => text.includes("[from: Alex S]") && text.includes("tidy up"),
+            ),
+            "unchanged resend preserves original author while attributing the retry to Bea",
         );
     } finally {
         await app.setApprovalRule(owner(app), "anyone");

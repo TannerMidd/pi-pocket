@@ -14,7 +14,9 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { ResolvedMessage } from "./delegation.ts";
 import type { StampPlan } from "./delegation-service.ts";
+import type { DelegationCardData } from "./entry-format.ts";
 import { TURN_NOTE_ENTRY, type TurnNoteData } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 
@@ -91,6 +93,10 @@ export class TurnNotes {
         checkAdmission: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
         stampPlan?: StampPlan,
+        delegationHooks?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+        },
     ): Promise<SubmissionId | undefined> {
         if (this.#annotators.length === 0) {
             return undefined;
@@ -123,6 +129,12 @@ export class TurnNotes {
                             await checkPolicy?.(innerTx);
                             checkAdmission();
                         },
+                        ...(delegationHooks?.delegationCard === undefined
+                            ? {}
+                            : { delegationCard: delegationHooks.delegationCard }),
+                        ...(delegationHooks?.inheritedAdditions === undefined
+                            ? {}
+                            : { inheritedAdditions: delegationHooks.inheritedAdditions }),
                     },
                 );
 

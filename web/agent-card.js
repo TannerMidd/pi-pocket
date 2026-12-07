@@ -46,6 +46,132 @@ function Body({ body, open, renderFenced }) {
     }
 }
 
+function fidelityBadges(item) {
+    const badges = [];
+
+    if (item.cut === true) {
+        badges.push("cut");
+    }
+
+    if (item.expanded === true) {
+        badges.push("expanded");
+    }
+
+    if (item.normalized === true) {
+        badges.push("normalized");
+    }
+
+    if (item.redacted === true) {
+        badges.push("redacted");
+    }
+
+    if (item.trimmed === true) {
+        badges.push("trimmed");
+    }
+
+    if (item.omittedContext === true) {
+        badges.push("session context omitted");
+    }
+
+    if (item.attachmentCount > 0) {
+        badges.push(
+            item.attachmentCount === 1
+                ? "1 attached file not passed"
+                : `${item.attachmentCount} attached files not passed`,
+        );
+    }
+
+    return badges;
+}
+
+function disclosureLines(delegation) {
+    const lines = [];
+
+    if ((delegation.omittedGuestCount ?? 0) > 0) {
+        const count = delegation.omittedGuestCount;
+
+        lines.push(
+            `${count} ${count === 1 ? "message" : "messages"} from a guest ${count === 1 ? "was" : "were"} omitted from this owner-only run.`,
+        );
+    }
+
+    if ((delegation.omittedInheritedCount ?? 0) > 0) {
+        const count = delegation.omittedInheritedCount;
+
+        lines.push(
+            `${count} earlier inherited ${count === 1 ? "message" : "messages"} could not be retained due to size limits.`,
+        );
+    }
+
+    if ((delegation.droppedActiveCount ?? 0) > 0) {
+        const count = delegation.droppedActiveCount;
+
+        lines.push(
+            `${count} earlier ${count === 1 ? "message" : "messages"} exceeded the active ref history limit.`,
+        );
+    }
+
+    return lines;
+}
+
+function DelegationBody({ delegation }) {
+    const isHelper = delegation.kind === "helper";
+    const isFollowUp = delegation.kind === "followUp";
+    const requestHeading = isHelper
+        ? "Request (exact words — background only)"
+        : isFollowUp
+          ? "Request update (exact words)"
+          : "Request (exact words)";
+    const notesHeading = isHelper ? "Helper task" : "Notes the agent added";
+    const notesText = isHelper ? delegation.task : delegation.notes;
+    const disclosures = disclosureLines(delegation);
+
+    return html`<div class="acard-delegation" data-part="acard-delegation">
+        ${
+            (delegation.requests.length > 0 || !isHelper) &&
+            html`<section class="acard-section acard-request" data-part="acard-request">
+                <div class="acard-section-label">${requestHeading}</div>
+                ${
+                    delegation.requests.length === 0
+                        ? html`<p class="acard-empty-request">
+                              No request from a person is attached. This text is from an agent.
+                          </p>`
+                        : delegation.requests.map((item) => {
+                              const channel = item.connector ?? item.channel;
+                              const badges = fidelityBadges(item);
+
+                              return html`<div class="acard-request-item" key=${item.ref}>
+                                  <div class="acard-request-meta">
+                                      <span class="acard-request-from">${item.from}</span>
+                                      <span class="acard-request-role">${item.role}</span>
+                                      <span class="acard-request-channel">${channel}</span>
+                                      <span class="acard-request-ref">${item.ref}</span>
+                                      ${badges.map(
+                                          (badge) =>
+                                              html`<span class="acard-request-badge">
+                                                  ${badge}
+                                              </span>`,
+                                      )}
+                                  </div>
+                                  <div class="acard-request-text">${readable(item.text)}</div>
+                              </div>`;
+                          })
+                }
+                ${disclosures.map((line) => html`<p class="acard-disclosure">${line}</p>`)}
+            </section>`
+        }
+        ${
+            notesText &&
+            html`<section class="acard-section acard-notes" data-part="acard-notes">
+                <div class="acard-section-label">${notesHeading}</div>
+                <div class="acard-notes-body">
+                    <${Markdown} text=${notesText} />
+                </div>
+            </section>`
+        }
+    </div>`;
+}
+
 /**
  * One card. `who` is the sender as the app shows them (a linked session's title, never its address; `unknown` when
  * this person cannot see it), `go` what Open does, `onRaw` opens the message sheet with the exact text, and
@@ -117,7 +243,7 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
             }
         </header>
         ${
-            (card.lead || card.command || card.body || extras) &&
+            (card.lead || card.command || card.delegation || card.body || extras) &&
             html`<div class="acard-body" data-part="acard-body linked-body" id=${bodyId}>
                 ${
                     card.lead &&
@@ -131,7 +257,9 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
                         ${card.command}
                     </div>`
                 }
+                ${card.delegation && html`<${DelegationBody} delegation=${card.delegation} />`}
                 ${
+                    !card.delegation &&
                     card.body &&
                     html`<${Body}
                         body=${card.body}

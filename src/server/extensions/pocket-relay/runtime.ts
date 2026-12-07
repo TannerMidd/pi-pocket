@@ -1190,6 +1190,7 @@ export class Relay {
             textLength: number;
             cut: boolean;
             attachmentCount: number;
+            normalized: boolean;
         };
 
         // An event it cannot render (a connector's odd field) is dropped: tried again, it would hold up the queue.
@@ -1352,6 +1353,7 @@ export class Relay {
                           textLength: payloadMeta.textLength,
                           cut: payloadMeta.cut,
                           attachmentCount: payloadMeta.attachmentCount,
+                          ...(payloadMeta.normalized ? { normalized: true } : {}),
                       }
                     : undefined,
             );
@@ -2112,6 +2114,7 @@ function renderPayload(
     textLength: number;
     cut: boolean;
     attachmentCount: number;
+    normalized: boolean;
 } {
     const files = fetchable ? filesOf(event.files) : [];
     const rawFilesCount = Array.isArray(event.files) ? event.files.length : 0;
@@ -2159,5 +2162,6 @@ function renderPayload(
         textLength: text.length,
         cut,
         attachmentCount,
+        normalized: event.normalized === true,
     };
 }

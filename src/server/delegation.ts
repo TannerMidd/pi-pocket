@@ -8,18 +8,21 @@ import type {
     DelegationCallRecord,
     DelegationRole,
     DelegationState,
+    DroppedActiveRef,
     InheritedProvenance,
     RequestChannel,
     RequestRef,
     RequestRefsState,
     ResolvedMessage,
 } from "./docs.ts";
+import type { DelegationCardRequest } from "./entry-format.ts";
 import { attribute, defang, INVISIBLE_CLASS } from "./fence.ts";
 
 export type {
     DelegationCallRecord,
     DelegationRole,
     DelegationState,
+    DroppedActiveRef,
     InheritedProvenance,
     RequestChannel,
     RequestRef,
@@ -28,6 +31,7 @@ export type {
 };
 
 export const MAX_REQUEST_REFS = 200;
+export const MAX_DROPPED_ACTIVE = 256;
 export const MAX_DELEGATION_CALLS = 64;
 export const MAX_RETIRED_CALLS = 1_024;
 export const MAX_INHERITED_MESSAGES = 20;
@@ -106,6 +110,7 @@ export type RequestRefSource = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    normalized?: true;
     omittedContext?: true;
 };
 
@@ -121,9 +126,13 @@ export type HandoffRequest = {
 
 export type HandoffResult = {
     envelope: string;
+    messages: ResolvedMessage[];
+    notes?: string;
     inherited?: InheritedProvenance;
     resolvedRefs: string[];
     omittedGuestCount: number;
+    omittedInherited?: OmittedInherited;
+    droppedActiveCount?: number;
     replayed: boolean;
 };
 
@@ -137,9 +146,12 @@ export type FollowUpRequest = {
 
 export type FollowUpResult = {
     envelope: string;
+    updates: ResolvedMessage[];
+    notes?: string;
     resolvedRefs: string[];
     inheritedAdditions: ResolvedMessage[];
     omittedGuestCount: number;
+    droppedActiveCount?: number;
 };
 
 export type HelperRequest = {
@@ -151,8 +163,33 @@ export type HelperRequest = {
 
 export type HelperResult = {
     envelope: string;
+    task: string;
+    contextMessages: ResolvedMessage[];
     contextRefs: string[];
+    omittedGuestCount: number;
+    omittedInherited?: OmittedInherited;
+    droppedActiveCount?: number;
 };
+
+/** Converts resolved provenance messages into server-authored transcript card request blocks. */
+export function toCardRequests(messages: readonly ResolvedMessage[]): DelegationCardRequest[] {
+    return messages.map((msg) => ({
+        ref: msg.ref,
+        from: msg.from,
+        role: msg.role,
+        channel: msg.channel,
+        ...(msg.connector === undefined ? {} : { connector: msg.connector }),
+        at: msg.at,
+        text: msg.text,
+        attachmentCount: msg.attachmentCount,
+        ...(msg.cut === true ? { cut: true } : {}),
+        ...(msg.expanded === true ? { expanded: true } : {}),
+        ...(msg.redacted === true ? { redacted: true } : {}),
+        ...(msg.trimmed === true ? { trimmed: true } : {}),
+        ...(msg.normalized === true ? { normalized: true } : {}),
+        ...(msg.omittedContext === true ? { omittedContext: true } : {}),
+    }));
+}
 
 export class DelegationError extends Error {
     readonly code: string;
@@ -230,6 +267,34 @@ function isAnswered(refs: RequestRefsState, item: RequestRef): boolean {
     );
 }
 
+function syncDroppedCounts(refs: RequestRefsState): void {
+    const tracked = refs.droppedActive ?? [];
+    const overflow = refs.droppedActiveOverflow;
+    const count = tracked.length + (overflow?.count ?? 0);
+    const ownerCount =
+        tracked.filter((item) => item.role === "owner").length + (overflow?.ownerCount ?? 0);
+
+    if (tracked.length === 0) {
+        delete refs.droppedActive;
+    }
+
+    if (overflow !== undefined && overflow.count === 0 && overflow.ownerCount === 0) {
+        delete refs.droppedActiveOverflow;
+    }
+
+    if (count > 0) {
+        refs.droppedActiveCount = count;
+    } else {
+        delete refs.droppedActiveCount;
+    }
+
+    if (ownerCount > 0) {
+        refs.droppedActiveOwnerCount = ownerCount;
+    } else {
+        delete refs.droppedActiveOwnerCount;
+    }
+}
+
 function pruneRequestRefs(refs: RequestRefsState): void {
     while (refs.items.length > MAX_REQUEST_REFS) {
         const answeredIdx = refs.items.findIndex((item) => isAnswered(refs, item));
@@ -241,10 +306,26 @@ function pruneRequestRefs(refs: RequestRefsState): void {
 
         const [removed] = refs.items.splice(0, 1);
 
-        refs.droppedActiveCount = (refs.droppedActiveCount ?? 0) + 1;
+        if (removed !== undefined) {
+            const tracked = (refs.droppedActive ??= []);
 
-        if (removed?.role === "owner") {
-            refs.droppedActiveOwnerCount = (refs.droppedActiveOwnerCount ?? 0) + 1;
+            if (tracked.length < MAX_DROPPED_ACTIVE) {
+                tracked.push({
+                    submissionId: removed.submissionId,
+                    role: removed.role,
+                    ...(removed.entryId === undefined ? {} : { entryId: removed.entryId }),
+                });
+            } else {
+                const overflow = (refs.droppedActiveOverflow ??= { count: 0, ownerCount: 0 });
+
+                overflow.count += 1;
+
+                if (removed.role === "owner") {
+                    overflow.ownerCount += 1;
+                }
+            }
+
+            syncDroppedCounts(refs);
         }
     }
 }
@@ -287,6 +368,7 @@ export function allocateRequestRef(
         ...(input.expanded === true ? { expanded: true } : {}),
         ...(input.redacted === true ? { redacted: true } : {}),
         ...(input.trimmed === true ? { trimmed: true } : {}),
+        ...(input.normalized === true ? { normalized: true } : {}),
         ...(input.omittedContext === true ? { omittedContext: true } : {}),
         ...(input.requeuing === true ? { requeuing: true } : {}),
     };
@@ -297,7 +379,7 @@ export function allocateRequestRef(
     return item;
 }
 
-/** Backfills `entryId` on a previously queued `RequestRef` once Pi Durable places the entry. */
+/** Backfills `entryId` on a previously queued `RequestRef` (or dropped active ref) once Pi Durable places the entry. */
 export function attachRefEntryId(
     refs: RequestRefsState,
     submissionId: number,
@@ -308,6 +390,12 @@ export function attachRefEntryId(
     if (item !== undefined && item.entryId === undefined) {
         item.entryId = entryId;
         delete item.requeuing;
+    }
+
+    const dropped = refs.droppedActive?.find((each) => each.submissionId === submissionId);
+
+    if (dropped !== undefined && dropped.entryId === undefined) {
+        dropped.entryId = entryId;
     }
 
     return item;
@@ -373,13 +461,26 @@ export function removeUnsettledRefBySubmission(
             each.requeuing !== true,
     );
 
-    if (index < 0) {
-        return false;
+    if (index >= 0) {
+        refs.items.splice(index, 1);
+
+        return true;
     }
 
-    refs.items.splice(index, 1);
+    if (refs.droppedActive !== undefined) {
+        const droppedIndex = refs.droppedActive.findIndex(
+            (each) => each.submissionId === submissionId && each.entryId === undefined,
+        );
 
-    return true;
+        if (droppedIndex >= 0) {
+            refs.droppedActive.splice(droppedIndex, 1);
+            syncDroppedCounts(refs);
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /** Prunes a copied `RequestRefsState` on fork creation to entries at or before the fork point `at`. */
@@ -392,17 +493,29 @@ export function pruneForkRequestRefs(
 
     if (atIsAssistant) {
         refs.lastAnsweredEntryId = at;
+        delete refs.droppedActive;
+        delete refs.droppedActiveOverflow;
         delete refs.droppedActiveCount;
         delete refs.droppedActiveOwnerCount;
-    } else if (refs.lastAnsweredEntryId !== undefined && refs.lastAnsweredEntryId > at) {
-        refs.lastAnsweredEntryId = at;
+    } else {
+        if (refs.lastAnsweredEntryId !== undefined && refs.lastAnsweredEntryId > at) {
+            refs.lastAnsweredEntryId = at;
+        }
+
+        if (refs.droppedActive !== undefined) {
+            refs.droppedActive = refs.droppedActive.filter(
+                (item) => item.entryId !== undefined && item.entryId <= at,
+            );
+            syncDroppedCounts(refs);
+        }
     }
 }
 
 /**
  * Advances the answered-entry watermark at the end of an assistant turn using durable entry
  * placement (never admission order), so an earlier-queued message that settles into a later entry
- * remains in the next active batch.
+ * remains in the next active batch. Only drops tracked overflow entries whose placed `entryId` is
+ * at or before `watermark`, preserving overflow for still-queued or later-placed messages.
  */
 export function markAssistantTurnEnded(
     refs: RequestRefsState,
@@ -437,8 +550,28 @@ export function markAssistantTurnEnded(
         (refs.lastAnsweredEntryId === undefined || watermark > refs.lastAnsweredEntryId)
     ) {
         refs.lastAnsweredEntryId = watermark;
-        delete refs.droppedActiveCount;
-        delete refs.droppedActiveOwnerCount;
+
+        if (refs.droppedActive !== undefined) {
+            refs.droppedActive = refs.droppedActive.filter(
+                (item) => item.entryId === undefined || item.entryId > watermark!,
+            );
+        }
+
+        const hasUnanswered =
+            (refs.droppedActive?.length ?? 0) > 0 ||
+            refs.items.some((item) => item.entryId === undefined || item.entryId > watermark!);
+
+        if (!hasUnanswered) {
+            delete refs.droppedActiveOverflow;
+        }
+
+        if (refs.droppedActive !== undefined || refs.droppedActiveOverflow !== undefined) {
+            syncDroppedCounts(refs);
+        } else if (!hasUnanswered) {
+            // Legacy count-only state with no remaining unanswered items clears once everything is answered.
+            delete refs.droppedActiveCount;
+            delete refs.droppedActiveOwnerCount;
+        }
     }
 
     pruneRequestRefs(refs);
@@ -534,6 +667,7 @@ function renderMessageBlocks(
             msg.expanded !== true &&
             msg.redacted !== true &&
             msg.trimmed !== true &&
+            msg.normalized !== true &&
             msg.omittedContext !== true &&
             msg.attachmentCount === 0;
         const fidelityAttrs = isVerbatim
@@ -543,6 +677,7 @@ function renderMessageBlocks(
                   ...(msg.expanded === true ? ['expanded="true"'] : []),
                   ...(msg.redacted === true ? ['redacted="true"'] : []),
                   ...(msg.trimmed === true ? ['trimmed="true"'] : []),
+                  ...(msg.normalized === true ? ['normalized="true"'] : []),
                   ...(msg.omittedContext === true ? ['context-omitted="true"'] : []),
               ];
         const attrs = [
@@ -645,7 +780,7 @@ function formatHelperEnvelope(params: {
     omittedGuestCount?: number;
     omittedInherited?: OmittedInherited;
     droppedActiveCount?: number;
-}): { envelope: string; deliveredRefs: string[] } {
+}): { envelope: string; deliveredRefs: string[]; deliveredMessages: ResolvedMessage[] } {
     const task = params.task.trim();
 
     if (task === "") {
@@ -708,6 +843,7 @@ function formatHelperEnvelope(params: {
     return {
         envelope: sections.join("\n\n"),
         deliveredRefs: capped.map((msg) => msg.ref),
+        deliveredMessages: capped,
     };
 }
 
@@ -804,9 +940,21 @@ function sliceOwnMessage(
         ...(item.expanded === true ? { expanded: true } : {}),
         ...(item.redacted === true ? { redacted: true } : {}),
         ...(item.trimmed === true ? { trimmed: true } : {}),
+        ...(item.normalized === true ? { normalized: true } : {}),
         ...(item.omittedContext === true ? { omittedContext: true } : {}),
+        by: item.by,
         ...(sourceOrigin === undefined ? {} : { origin: sourceOrigin, originRef: item.ref }),
     };
+}
+
+function resolveInheritedRole(msg: ResolvedMessage, currentRoleOf?: RoleResolver): ResolvedMessage {
+    if (msg.by === undefined || currentRoleOf === undefined) {
+        return msg;
+    }
+
+    const role = effectiveRole(msg.role, msg.by, currentRoleOf);
+
+    return role === msg.role ? msg : { ...msg, role };
 }
 
 function resolveRefsInternal(
@@ -843,8 +991,10 @@ function resolveRefsInternal(
         const inherited = inheritedByRef.get(ref);
 
         if (inherited !== undefined) {
-            inheritedMessages.push(inherited);
-            combined.push({ msg: inherited });
+            const effective = resolveInheritedRole(inherited, currentRoleOf);
+
+            inheritedMessages.push(effective);
+            combined.push({ msg: effective });
             continue;
         }
 
@@ -1135,6 +1285,7 @@ function rebuildFromReceipt(
     refsState: RequestRefsState,
     delegationState: DelegationState,
     readEntryText: EntryReader,
+    currentRoleOf?: RoleResolver,
 ): HandoffResult {
     let messages: ResolvedMessage[];
 
@@ -1161,6 +1312,7 @@ function rebuildFromReceipt(
             existing.refs,
             readEntryText,
             existing.sourceOrigin,
+            currentRoleOf,
         ).messages;
     } else {
         messages = [];
@@ -1183,9 +1335,17 @@ function rebuildFromReceipt(
 
     return {
         envelope,
+        messages,
+        ...(existing.notes === undefined ? {} : { notes: existing.notes }),
         ...(inherited === undefined ? {} : { inherited }),
         resolvedRefs: messages.map((msg) => msg.ref),
         omittedGuestCount: existing.omittedGuestCount ?? 0,
+        ...(existing.omittedInherited === undefined
+            ? {}
+            : { omittedInherited: existing.omittedInherited }),
+        ...(existing.droppedActiveCount === undefined
+            ? {}
+            : { droppedActiveCount: existing.droppedActiveCount }),
         replayed: true,
     };
 }
@@ -1209,7 +1369,13 @@ export function prepareHandoff(
     const existing = delegationState.calls[params.callKey];
 
     if (existing !== undefined) {
-        return rebuildFromReceipt(existing, refsState, delegationState, params.readEntryText);
+        return rebuildFromReceipt(
+            existing,
+            refsState,
+            delegationState,
+            params.readEntryText,
+            params.currentRoleOf,
+        );
     }
 
     assertCallKeyNotRetired(delegationState, params.callKey);
@@ -1261,10 +1427,13 @@ export function prepareHandoff(
                 : effectiveRole(item.role, item.by, params.currentRoleOf);
         };
 
-        const ownerInherited = inheritedAll
+        const inheritedEffective = inheritedAll.map((msg) =>
+            resolveInheritedRole(msg, params.currentRoleOf),
+        );
+        const ownerInherited = inheritedEffective
             .filter((msg) => msg.role === "owner")
             .map((msg) => msg.ref);
-        const guestInherited = inheritedAll
+        const guestInherited = inheritedEffective
             .filter((msg) => msg.role !== "owner")
             .map((msg) => msg.ref);
         const ownerBatch = batch.filter((ref) => roleOfRef(ref) === "owner");
@@ -1350,9 +1519,12 @@ export function prepareHandoff(
 
     return {
         envelope,
+        messages: finalMessages,
+        ...(notes === "" ? {} : { notes }),
         ...(inherited === undefined ? {} : { inherited }),
         resolvedRefs: finalRefs,
         omittedGuestCount,
+        ...(omittedInherited === undefined ? {} : { omittedInherited }),
         replayed: false,
     };
 }
@@ -1479,6 +1651,8 @@ export function prepareFollowUp(
 
     return {
         envelope,
+        updates,
+        ...(notes === "" ? {} : { notes }),
         resolvedRefs: updates.map((msg) => msg.ref),
         inheritedAdditions,
         omittedGuestCount,
@@ -1504,11 +1678,12 @@ export function prepareHelper(
     const ownByRef = new Map(refsState.items.map((item) => [item.ref, item]));
 
     for (const msg of delegationState.inherited?.messages ?? []) {
-        const key = messageIdentity(msg);
+        const effective = resolveInheritedRole(msg, params.currentRoleOf);
+        const key = messageIdentity(effective);
 
         if (!seen.has(key)) {
             seen.add(key);
-            combined.push({ msg });
+            combined.push({ msg: effective });
         }
     }
 
@@ -1573,7 +1748,7 @@ export function prepareHelper(
 
     const omittedInherited = currentOmittedInherited(delegationState);
     const droppedActiveCount = refsState.droppedActiveCount ?? 0;
-    const { envelope, deliveredRefs } = formatHelperEnvelope({
+    const { envelope, deliveredRefs, deliveredMessages } = formatHelperEnvelope({
         task: params.task,
         contextMessages,
         ...(params.maxContextChars === undefined
@@ -1584,5 +1759,13 @@ export function prepareHelper(
         ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
     });
 
-    return { envelope, contextRefs: deliveredRefs };
+    return {
+        envelope,
+        task: params.task.trim(),
+        contextMessages: deliveredMessages,
+        contextRefs: deliveredRefs,
+        omittedGuestCount,
+        ...(omittedInherited === undefined ? {} : { omittedInherited }),
+        ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
+    };
 }

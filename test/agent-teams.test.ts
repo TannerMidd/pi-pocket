@@ -20,9 +20,40 @@ let app: App;
 /** Every request the model got, as JSON: what each prompt and message said. */
 const requests: string[] = [];
 
+function activeRef(request: {
+    messages?: { role?: string; content?: unknown }[];
+}): string | undefined {
+    const messages = request.messages ?? [];
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+
+        if (msg?.role !== "user") {
+            continue;
+        }
+
+        const raw =
+            typeof msg.content === "string"
+                ? msg.content
+                : Array.isArray(msg.content)
+                  ? (msg.content as { type?: string; text?: string }[])
+                        .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+                        .join("")
+                  : "";
+        const match = /\[ref: (m\d+)\]/.exec(raw);
+
+        if (match !== null) {
+            return match[1];
+        }
+    }
+
+    return undefined;
+}
+
 before(async () => {
     const model = scriptedModel((request) => {
         const { text, role } = lastText(request as never);
+        const ref = activeRef(request as never);
 
         requests.push(JSON.stringify(request));
 
@@ -41,14 +72,33 @@ before(async () => {
         }
 
         if (role === "user" && call !== null) {
-            return fauxAssistantMessage([fauxToolCall("team", JSON.parse(call[1]!))], {
-                stopReason: "toolUse",
-            });
+            const parsed = JSON.parse(call[1]!) as Record<string, unknown>;
+
+            if (
+                (parsed.action === "start" || parsed.action === "send") &&
+                parsed.request === undefined &&
+                parsed.message === undefined
+            ) {
+                parsed.request = ref === undefined ? [] : [ref];
+            }
+
+            return fauxAssistantMessage(
+                [fauxToolCall("team", parsed as Parameters<typeof fauxToolCall>[1])],
+                {
+                    stopReason: "toolUse",
+                },
+            );
         }
 
         if (role === "user" && text.includes("START_A_TEAM")) {
             return fauxAssistantMessage(
-                [fauxToolCall("team", { action: "start", message: "Count the files." })],
+                [
+                    fauxToolCall("team", {
+                        action: "start",
+                        request: ref === undefined ? [] : [ref],
+                        notes: "Count the files.",
+                    }),
+                ],
                 { stopReason: "toolUse" },
             );
         }
@@ -79,9 +129,8 @@ test("the team tool and the linked message tell Pi that the answer comes by itse
     const leadRequest = requests.find((request) => request.includes("START_A_TEAM"));
 
     assert.ok(leadRequest);
-    assert.match(leadRequest, /silence as a stall or duplicating the work, check team list once/);
+    assert.match(leadRequest, /Check team list once before treating silence as a stall/);
     assert.match(leadRequest, /proves neither progress nor failure/);
-    assert.match(leadRequest, /Ask the worker for the missing fact only if you still need it/);
 
     await until(
         async () =>
@@ -119,7 +168,7 @@ test("team send says the worker was idle, list says how it is, and team stop say
 
     assert.match(await call({ action: "list" }), new RegExp(`${to} · .* · idle · `));
     assert.match(
-        await call({ action: "send", to, message: "More, please." }),
+        await call({ action: "send", to, notes: "More, please." }),
         /It was idle: your message started it\./,
     );
     await until(() => !app.isBusy(started.id as never), "its second answer");
@@ -189,33 +238,29 @@ test("agents write to each other in their person's language, ASD-STE100 in Engli
     const all = requests.join("\n");
 
     // The source: its team messages, and its tasks for subagents.
+    assert.match(all, /~80% ASD-STE100/);
     assert.match(
         all,
-        /In English, use ASD-STE100 \(Simplified Technical English\) at about 80% adherence/,
+        /Write agent-to-agent notes and replies in your person's language \(ASD-STE100 in English\)/,
     );
     assert.match(
         all,
-        /Write messages in the language of the person you work for \(in ASD-STE100 when it is English\)/,
+        /Write your helper task in the language of the person you work for \(ASD-STE100 in English\)/,
     );
-    assert.match(
-        all,
-        /Write each message to a subagent \(spawn and send\) in the language of the person you work for \(in ASD-STE100 when it is English\)/,
-    );
-    assert.match(all, /ask for the report in that language too/);
     // The linked session: the message asks for the reply in its own language, under a marker its prompt names.
     const target = (await modelTexts(app, started.id as never)).join("\n");
 
     assert.match(target, /\[via linked session session-[^\]]+\] Message from linked session/);
     assert.match(
         target,
-        /Write to that address in the language of the message below: in ASD-STE100 \(Simplified Technical English\) when it is English/,
+        /Write your own messages to that address in the language of the message below: in ASD-STE100 \(Simplified Technical English\) when it is English/,
     );
     // The linked session's own requests (those with its message) carry the rule for that marker.
     const own = requests.filter((each) => each.includes("<linked-session-message>")).join("\n");
 
     assert.match(
         own,
-        /A message with the marker .*\[via linked session …\].* comes from another agent\. Write your answer to it/,
+        /A message starting with .*\[via linked session …\].* is from another agent\. Write your own agent-to-agent text/,
     );
 });
 

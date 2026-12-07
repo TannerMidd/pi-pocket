@@ -151,7 +151,10 @@ function rowDeps(entry) {
         }
 
         // A linked session's message names its session: it shows again when the session's name or access changes.
-        const address = /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
+        const address =
+            entry.delegation?.sender?.kind === "linked"
+                ? entry.delegation.sender.address
+                : /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
 
         if (address !== undefined) {
             const id = view.linkedPeers?.[address];

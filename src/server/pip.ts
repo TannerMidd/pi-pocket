@@ -35,9 +35,10 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import type { InheritedProvenance, ResolvedMessage } from "./delegation.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
-import { NOTE_ENTRY } from "./entry-format.ts";
+import { type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
@@ -514,6 +515,10 @@ export class Pip {
         key: string,
         steer: boolean,
         checks: () => Promise<void> = async () => {},
+        submitOptions?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+        },
     ): Promise<string> {
         const app = this.#app;
         const asked = requestKey(key);
@@ -538,6 +543,10 @@ export class Pip {
                 user,
                 { text, requestId: asked, ...(steer ? { mode: "steer" as const } : {}) },
                 PIP_NAME,
+                undefined,
+                undefined,
+                undefined,
+                submitOptions,
             )
         ).requestId;
     }
@@ -1063,6 +1072,8 @@ export class Pip {
             worktree?: boolean;
             model?: string;
             message?: string;
+            notes?: string;
+            inherited?: InheritedProvenance;
         },
     ): Promise<ConversationId> {
         const app = this.#app;
@@ -1076,7 +1087,7 @@ export class Pip {
         await this.#requireNoModelChoice(
             pipId,
             user,
-            `${request.title ?? ""}\n${request.message ?? ""}`,
+            `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
         );
 
         if (request.folder !== undefined && request.repo !== undefined) {
@@ -1100,6 +1111,10 @@ export class Pip {
             await app.commands.configure(id, user, { model });
         }
 
+        if (request.inherited !== undefined) {
+            await app.delegation.setInherited(id, request.inherited);
+        }
+
         // PiP made it, and knows what it is doing: nothing yet.
         this.#looked(pipId, id);
 
@@ -1116,20 +1131,48 @@ export class Pip {
         message: string,
         steer: boolean,
         key: string,
-        options: { started?: boolean } = {},
+        options: {
+            started?: boolean;
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+            notesForModelCheck?: string;
+        } = {},
     ): Promise<{ requestId: string }> {
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
+        const submitOptions =
+            options.delegationCard === undefined && options.inheritedAdditions === undefined
+                ? undefined
+                : {
+                      ...(options.delegationCard === undefined
+                          ? {}
+                          : { delegationCard: options.delegationCard }),
+                      ...(options.inheritedAdditions === undefined
+                          ? {}
+                          : { inheritedAdditions: options.inheritedAdditions }),
+                  };
 
         return {
-            requestId: await this.#submit(id, user, message, key, steer, async () => {
-                // The first message of a session the same call started (`started`) needs no look, there being nothing to
-                // see, and was checked for model names as the session started.
-                if (options.started !== true) {
-                    this.#requireLooked(pipId, sessionId, "message");
-                    await this.#requireNoModelChoice(pipId, user, message);
-                }
-            }),
+            requestId: await this.#submit(
+                id,
+                user,
+                message,
+                key,
+                steer,
+                async () => {
+                    // The first message of a session the same call started (`started`) needs no look, there being nothing to
+                    // see, and was checked for model names as the session started.
+                    if (options.started !== true) {
+                        this.#requireLooked(pipId, sessionId, "message");
+                        await this.#requireNoModelChoice(
+                            pipId,
+                            user,
+                            options.notesForModelCheck ?? message,
+                        );
+                    }
+                },
+                submitOptions,
+            ),
         };
     }
 

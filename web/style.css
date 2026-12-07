@@ -2251,6 +2251,93 @@ kbd {
     white-space: pre-wrap;
 }
 
+/* Server-driven two-part delegation handoff/follow-up/helper card. */
+.acard-delegation {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.acard-section {
+    padding: 10px 12px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--bg-elev, var(--surface));
+}
+
+.acard-section.acard-request {
+    border-left: 3px solid var(--accent);
+}
+
+.acard-section.acard-notes {
+    background: var(--surface);
+}
+
+.acard-section-label {
+    margin-bottom: 6px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+.acard-request-item + .acard-request-item {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hair);
+}
+
+.acard-request-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.acard-request-from {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.acard-request-role,
+.acard-request-channel,
+.acard-request-ref,
+.acard-request-badge {
+    padding: 1px 5px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-pill, 4px);
+    font-family: var(--mono);
+    font-size: 11px;
+}
+
+.acard-request-badge {
+    color: var(--warn);
+}
+
+.acard-request-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.acard-empty-request,
+.acard-disclosure {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.acard-notes-body > :first-child {
+    margin-top: 0;
+}
+
+.acard-notes-body > :last-child {
+    margin-bottom: 0;
+}
+
 .acard-code {
     margin: 0;
     padding: 8px 10px;

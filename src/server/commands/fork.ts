@@ -16,7 +16,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { type DelegationRole, pruneForkRequestRefs } from "../delegation.ts";
+import { type DelegationRole, pruneForkRequestRefs, rawEntryText } from "../delegation.ts";
 import type { StampPlan } from "../delegation-service.ts";
 import {
     AuthorsDoc,
@@ -187,7 +187,8 @@ export class Forks {
 
         const original = userContent(entry.model?.[0]);
         const originalStamp = readInputStamp(entry);
-        const strippedOriginal = extractUserHeader(original.text, { stamp: originalStamp }).text;
+        const originalHeader = extractUserHeader(original.text, { stamp: originalStamp });
+        const strippedOriginal = originalHeader.text;
         // Who sent it comes first, then the heading, whole or (from before 0.14.0) without its blank line.
         const [written, files] = splitAttachments(strippedOriginal);
         // An edit that changes nothing is the same as sending the message again.
@@ -200,18 +201,13 @@ export class Forks {
             throw new HttpError(400, "Nothing to send");
         }
 
-        // Sent again, edited or not, the message is from whoever sent it again, with the original's files attached: what
-        // Pi does next is on them.
-        const body = edit ?? written.trim();
-        const fromPrefix = this.#prep.fromPrefix(user);
-        const text = `${fromPrefix}${files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`}`;
         const authoredId = (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[
             String(entryId)
         ];
-        const author = authoredId ?? user.id;
         const originalRef = (await app.harness.snapshot(RequestRefsDoc, id, context))?.items.find(
             (item) => item.entryId === entryId,
         );
+        const author = originalRef?.by ?? authoredId ?? user.id;
         const images = model.input.includes("image") ? original.images : [];
         const droppedImages = !model.input.includes("image") ? original.images.length : 0;
         const rawParts = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
@@ -244,39 +240,138 @@ export class Forks {
         }
 
         const refs = Object.keys(contentByRef);
-        const isAuthoritative =
-            (user.role === "owner" || user.role === "guest") &&
-            (edit !== undefined ||
-                originalRef !== undefined ||
-                (authoredId !== undefined && !written.trim().startsWith("[via ")));
-        const trimmed =
-            edit !== undefined
-                ? rawEdited !== undefined && edited !== rawEdited
-                : written.trim() !== written || originalRef?.trimmed === true;
-        const redacted = edit !== undefined ? edit !== edited : originalRef?.redacted === true;
-        const expanded = edit === undefined && originalRef?.expanded === true;
-        const cut = edit === undefined && originalRef?.cut === true;
-        const omittedContext =
-            strippedContext || (edit === undefined && originalRef?.omittedContext === true);
         const attachmentCount =
             Math.max(refs.length, fileLineCount) +
             (edit === undefined ? strippedFiles + droppedImages : droppedImages);
-        const stampPlan: StampPlan = isAuthoritative
-            ? {
-                  kind: "web",
-                  by: user.id,
-                  name: user.name,
-                  role: user.role as DelegationRole,
-                  serverFromPrefixLength: fromPrefix.length,
-                  textLength: body.length,
-                  attachmentCount,
-                  ...(cut ? { cut: true } : {}),
-                  ...(expanded ? { expanded: true } : {}),
-                  ...(redacted ? { redacted: true } : {}),
-                  ...(trimmed ? { trimmed: true } : {}),
-                  ...(omittedContext ? { omittedContext: true } : {}),
-              }
-            : { kind: "unstamped", serverFromPrefixLength: fromPrefix.length };
+        let text: string;
+        let stampPlan: StampPlan;
+
+        if (edit !== undefined) {
+            // A genuine edit is new human text authored by the person submitting the edit.
+            const fromPrefix = this.#prep.fromPrefix(user);
+            const trimmed = rawEdited !== undefined && edited !== rawEdited;
+            const redacted = edit !== edited;
+
+            text = `${fromPrefix}${files === undefined ? edit : `${edit}${ATTACHMENTS_HEADING}${files}`}`;
+            stampPlan =
+                user.role === "owner" || user.role === "guest"
+                    ? {
+                          kind: "web",
+                          by: user.id,
+                          name: user.name,
+                          role: user.role as DelegationRole,
+                          serverFromPrefixLength: fromPrefix.length,
+                          textLength: edit.length,
+                          attachmentCount,
+                          ...(redacted ? { redacted: true } : {}),
+                          ...(trimmed ? { trimmed: true } : {}),
+                          ...(strippedContext ? { omittedContext: true } : {}),
+                      }
+                    : { kind: "unstamped", serverFromPrefixLength: fromPrefix.length };
+        } else {
+            // Unchanged retry: separate permission to retry (`user.id`) from original authorship.
+            // Only an entry with a verified `RequestRef` retains provenance; unverifiable historical
+            // or extension inputs fail closed as unstamped.
+            const rawFull = rawEntryText(entry) ?? original.text;
+
+            if (originalRef !== undefined && originalRef.channel === "relay") {
+                const origFromLen = originalStamp?.fromLen ?? 0;
+                const rawAfterFrom = rawFull.slice(origFromLen);
+                const relStart = originalRef.textStart - origFromLen;
+                const relEnd = originalRef.textEnd - origFromLen;
+                const origRefToken = `[ref: ${originalRef.ref}]`;
+                const prefixBeforeBody =
+                    relStart >= 0 && relStart <= rawAfterFrom.length
+                        ? rawAfterFrom.slice(0, relStart)
+                        : "";
+                const refIdx = prefixBeforeBody.indexOf(origRefToken);
+
+                if (
+                    relStart >= 0 &&
+                    relEnd >= relStart &&
+                    relEnd <= rawAfterFrom.length &&
+                    refIdx >= 0
+                ) {
+                    const origFromPrefix =
+                        origFromLen > 0
+                            ? rawFull.slice(0, origFromLen)
+                            : this.#prep.fromPrefix({ name: originalRef.name });
+                    const exactBody = rawAfterFrom.slice(relStart, relEnd);
+                    const beforeRef = `${origFromPrefix}${prefixBeforeBody.slice(0, refIdx)}`;
+                    const afterRefBeforeBody = prefixBeforeBody.slice(refIdx + origRefToken.length);
+                    const afterBody = rawAfterFrom.slice(relEnd);
+
+                    text = `${beforeRef}${afterRefBeforeBody}${exactBody}${afterBody}`;
+                    stampPlan = {
+                        kind: "relay",
+                        actorBy: user.id,
+                        by: originalRef.by,
+                        name: originalRef.name,
+                        role: originalRef.role,
+                        connector: originalRef.connector ?? "relay",
+                        serverFromPrefixLength: origFromPrefix.length,
+                        beforeRef,
+                        afterRefBeforeBody,
+                        body: exactBody,
+                        afterBody,
+                        attachmentCount: originalRef.attachmentCount + droppedImages,
+                        authoredAt: originalRef.at,
+                        ...(originalRef.cut === true ? { cut: true } : {}),
+                        ...(originalRef.redacted === true ? { redacted: true } : {}),
+                        ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                        ...(originalRef.normalized === true ? { normalized: true } : {}),
+                    };
+                } else {
+                    const origFromPrefix =
+                        originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+
+                    text = `${origFromPrefix}${strippedOriginal}`;
+                    stampPlan = {
+                        kind: "unstamped",
+                        serverFromPrefixLength: origFromPrefix.length,
+                    };
+                }
+            } else if (
+                originalRef !== undefined &&
+                originalRef.channel === "web" &&
+                originalRef.textStart >= 0 &&
+                originalRef.textEnd >= originalRef.textStart &&
+                originalRef.textEnd <= rawFull.length
+            ) {
+                const exactBody = rawFull.slice(originalRef.textStart, originalRef.textEnd);
+                const origFromPrefix = this.#prep.fromPrefix({ name: originalRef.name });
+                const omittedContext = strippedContext || originalRef.omittedContext === true;
+
+                text = `${origFromPrefix}${files === undefined ? exactBody : `${exactBody}${ATTACHMENTS_HEADING}${files}`}`;
+                stampPlan = {
+                    kind: "web",
+                    actorBy: user.id,
+                    by: originalRef.by,
+                    name: originalRef.name,
+                    role: originalRef.role,
+                    serverFromPrefixLength: origFromPrefix.length,
+                    textLength: exactBody.length,
+                    attachmentCount: Math.max(originalRef.attachmentCount, attachmentCount),
+                    authoredAt: originalRef.at,
+                    ...(originalRef.cut === true ? { cut: true } : {}),
+                    ...(originalRef.expanded === true ? { expanded: true } : {}),
+                    ...(originalRef.redacted === true ? { redacted: true } : {}),
+                    ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                    ...(originalRef.normalized === true ? { normalized: true } : {}),
+                    ...(omittedContext ? { omittedContext: true } : {}),
+                };
+            } else {
+                // Fail closed: unverifiable historical or non-authoritative inputs never gain a ref
+                // or inherit the resender's identity.
+                const origFromPrefix =
+                    originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+                const body = written.trim();
+
+                text = `${origFromPrefix}${files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`}`;
+                stampPlan = { kind: "unstamped", serverFromPrefixLength: origFromPrefix.length };
+            }
+        }
+
         const resend: Resend = {
             text,
             ...(refs.length === 0 ? {} : { uploads: refs, uploadsApproved: true, contentByRef }),

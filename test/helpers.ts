@@ -55,9 +55,14 @@ export function lastText(context: { messages: readonly { role: string; content: 
             : (last.content as { type: string; text?: string }[]);
     const raw = content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join("");
 
+    const unwrapped =
+        last.role === "user"
+            ? (/<helper-task>\n([\s\S]*?)\n<\/helper-task>\s*$/.exec(raw)?.[1] ?? raw)
+            : raw;
+
     return {
         role: last.role,
-        text: raw.replace(/^(\[from: [^\]\n]{1,60}\] )?\[ref: m\d+\] /, "$1"),
+        text: unwrapped.replace(/^(\[from: [^\]\n]{1,60}\] )?\[ref: m\d+\] /, "$1"),
     };
 }
 

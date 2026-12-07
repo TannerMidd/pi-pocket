@@ -50,7 +50,13 @@ import {
     stampWebMessageRef,
 } from "./delegation.ts";
 import { DelegationDoc, RequestRefsDoc, type RequestRef, type RequestRefsState } from "./docs.ts";
-import { attachInputStamp, type InputStamp, readInputStamp } from "./entry-format.ts";
+import {
+    attachDelegationCard,
+    attachInputStamp,
+    type DelegationCardData,
+    type InputStamp,
+    readInputStamp,
+} from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -65,22 +71,29 @@ export type StampPlan =
       }
     | {
           readonly kind: "web";
+          /** Person currently performing the submit/retry (defaults to `by` when omitted). */
+          readonly actorBy?: string;
           readonly by: string;
           readonly name: string;
           readonly role: DelegationRole;
           readonly serverFromPrefixLength: number;
           readonly textLength: number;
           readonly attachmentCount: number;
+          readonly authoredAt?: number;
           readonly cut?: true;
           readonly expanded?: true;
           readonly redacted?: true;
           readonly trimmed?: true;
+          readonly normalized?: true;
           readonly omittedContext?: true;
       }
     | {
           readonly kind: "relay";
+          /** Person currently performing the retry (undefined for direct relay delivery, which requires live owner). */
+          readonly actorBy?: string;
           readonly by: string;
           readonly name: string;
+          readonly role?: DelegationRole;
           readonly connector: string;
           readonly serverFromPrefixLength: number;
           readonly beforeRef: string;
@@ -88,9 +101,11 @@ export type StampPlan =
           readonly body: string;
           readonly afterBody: string;
           readonly attachmentCount: number;
+          readonly authoredAt?: number;
           readonly cut?: true;
           readonly redacted?: true;
           readonly trimmed?: true;
+          readonly normalized?: true;
       };
 
 export type AdmitResult = {
@@ -184,7 +199,12 @@ async function prepareStateInTx(
     visibleRefs: Set<string>;
     entryTexts: Map<number, string>;
 }> {
-    const subLookups: { item: RequestRef; record: SubmissionRecord | undefined }[] = [];
+    const subLookups: {
+        submissionId: number;
+        entryId?: number;
+        requeuing?: true;
+        record: SubmissionRecord | undefined;
+    }[] = [];
 
     for (const item of refsDoc.items) {
         const needsCheck =
@@ -198,20 +218,44 @@ async function prepareStateInTx(
 
         const record = await tx.submission(item.submissionId as unknown as SubmissionId);
 
-        subLookups.push({ item, record });
+        subLookups.push({
+            submissionId: item.submissionId,
+            entryId: item.entryId,
+            requeuing: item.requeuing,
+            record,
+        });
+    }
+
+    for (const dropped of refsDoc.droppedActive ?? []) {
+        const needsCheck =
+            dropped.entryId === undefined ||
+            refsDoc.lastAnsweredEntryId === undefined ||
+            dropped.entryId > refsDoc.lastAnsweredEntryId;
+
+        if (!needsCheck) {
+            continue;
+        }
+
+        const record = await tx.submission(dropped.submissionId as unknown as SubmissionId);
+
+        subLookups.push({
+            submissionId: dropped.submissionId,
+            entryId: dropped.entryId,
+            record,
+        });
     }
 
     const placed = new Map<number, number>();
     const aborted = new Set<number>();
     let answeredThrough: number | undefined;
 
-    for (const { item, record } of subLookups) {
+    for (const { submissionId, entryId, requeuing, record } of subLookups) {
         if (record === undefined) {
             continue;
         }
 
-        if (record.entry !== undefined && item.entryId === undefined) {
-            placed.set(item.submissionId, Number(record.entry));
+        if (record.entry !== undefined && entryId === undefined) {
+            placed.set(submissionId, Number(record.entry));
         }
 
         if (record.type === "input" && record.status === "done") {
@@ -223,9 +267,9 @@ async function prepareStateInTx(
         } else if (
             record.status === "unanswered" &&
             record.entry === undefined &&
-            item.requeuing !== true
+            requeuing !== true
         ) {
-            aborted.add(item.submissionId);
+            aborted.add(submissionId);
         }
     }
 
@@ -300,6 +344,8 @@ export class Delegation {
         hooks?: {
             beforeAdmit?: (tx: Tx) => Promise<void> | void;
             afterAdmit?: () => void;
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
         },
     ): Promise<AdmitResult> {
         const id = conversation.id;
@@ -340,14 +386,20 @@ export class Delegation {
                 };
             }
         } else if (plan.kind === "web") {
-            const liveUser = this.#app.steeringUser(id, plan.by);
+            const actorId = plan.actorBy ?? plan.by;
+            const liveActor = this.#app.steeringUser(id, actorId);
 
             if (
-                liveUser === undefined ||
-                (liveUser.role !== "owner" && liveUser.role !== "guest")
+                liveActor === undefined ||
+                (liveActor.role !== "owner" && liveActor.role !== "guest")
             ) {
                 throw new HttpError(403, "This person can no longer steer this session.");
             }
+
+            const liveAuthor = this.#app.config.userById(plan.by);
+            const authorRole: DelegationRole =
+                plan.role === "owner" && liveAuthor?.role !== "owner" ? "guest" : plan.role;
+            const authorName = plan.actorBy === undefined ? liveActor.name : plan.name;
 
             refsDoc = await tx.doc(RequestRefsDoc, id);
             allocatedRef = `m${String(refsDoc.next)}`;
@@ -370,11 +422,11 @@ export class Delegation {
                 entry: attachInputStamp(draft.entry, stamp) as InputEntry,
             };
             pendingRef = {
-                by: liveUser.id,
-                name: liveUser.name,
-                role: liveUser.role,
+                by: plan.by,
+                name: authorName,
+                role: authorRole,
                 channel: "web",
-                at: this.#app.now(),
+                at: plan.authoredAt ?? this.#app.now(),
                 textStart: stamped.prefixEnd,
                 textEnd: stamped.prefixEnd + plan.textLength,
                 attachmentCount: plan.attachmentCount,
@@ -382,14 +434,32 @@ export class Delegation {
                 ...(plan.expanded === true ? { expanded: true } : {}),
                 ...(plan.redacted === true ? { redacted: true } : {}),
                 ...(plan.trimmed === true ? { trimmed: true } : {}),
+                ...(plan.normalized === true ? { normalized: true } : {}),
                 ...(plan.omittedContext === true ? { omittedContext: true } : {}),
             };
         } else {
-            const liveUser = this.#app.steeringUser(id, plan.by);
+            const actorId = plan.actorBy ?? plan.by;
+            const liveActor = this.#app.steeringUser(id, actorId);
 
-            if (liveUser === undefined || liveUser.role !== "owner") {
-                throw new HttpError(403, "Relay owner authority is no longer active.");
+            if (
+                liveActor === undefined ||
+                (plan.actorBy === undefined
+                    ? liveActor.role !== "owner"
+                    : liveActor.role !== "owner" && liveActor.role !== "guest")
+            ) {
+                throw new HttpError(
+                    403,
+                    plan.actorBy === undefined
+                        ? "Relay owner authority is no longer active."
+                        : "This person can no longer steer this session.",
+                );
             }
+
+            const liveAuthor = this.#app.config.userById(plan.by);
+            const recordedRole: DelegationRole = plan.role ?? "owner";
+            const authorRole: DelegationRole =
+                recordedRole === "owner" && liveAuthor?.role !== "owner" ? "guest" : recordedRole;
+            const authorName = plan.actorBy === undefined ? liveActor.name : plan.name;
 
             refsDoc = await tx.doc(RequestRefsDoc, id);
             allocatedRef = `m${String(refsDoc.next)}`;
@@ -411,19 +481,37 @@ export class Delegation {
                 entry: attachInputStamp(draft.entry, stamp) as InputEntry,
             };
             pendingRef = {
-                by: liveUser.id,
-                name: liveUser.name,
-                role: "owner",
+                by: plan.by,
+                name: authorName,
+                role: authorRole,
                 channel: "relay",
                 connector: plan.connector,
-                at: this.#app.now(),
+                at: plan.authoredAt ?? this.#app.now(),
                 textStart,
                 textEnd,
                 attachmentCount: plan.attachmentCount,
                 ...(plan.cut === true ? { cut: true } : {}),
                 ...(plan.redacted === true ? { redacted: true } : {}),
                 ...(plan.trimmed === true ? { trimmed: true } : {}),
+                ...(plan.normalized === true ? { normalized: true } : {}),
             };
+        }
+
+        if (hooks?.delegationCard !== undefined) {
+            stampedDraft = {
+                ...stampedDraft,
+                entry: attachDelegationCard(stampedDraft.entry, hooks.delegationCard) as InputEntry,
+            };
+        }
+
+        if (hooks?.inheritedAdditions !== undefined && hooks.inheritedAdditions.length > 0) {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+
+            delegationDoc.inherited = mergeInherited(
+                delegationDoc.inherited,
+                hooks.inheritedAdditions,
+                this.#app.now(),
+            );
         }
 
         const submissionId = await conversation.admit(tx, stampedDraft);
@@ -552,7 +640,10 @@ export class Delegation {
 
                 const current = await this.#app.harness.snapshot(RequestRefsDoc, id, context);
 
-                if (current === undefined || current.items.length === 0) {
+                if (
+                    current === undefined ||
+                    (current.items.length === 0 && (current.droppedActive?.length ?? 0) === 0)
+                ) {
                     continue;
                 }
 
@@ -610,11 +701,28 @@ export class Delegation {
         id: ConversationId,
         refsDoc: RequestRefsState | undefined,
     ): Promise<RecoveredRefChanges | undefined> {
-        if (refsDoc === undefined || refsDoc.items.length === 0) {
+        if (
+            refsDoc === undefined ||
+            (refsDoc.items.length === 0 && (refsDoc.droppedActive?.length ?? 0) === 0)
+        ) {
             return undefined;
         }
 
-        const bySubmission = new Map(refsDoc.items.map((item) => [item.submissionId, item]));
+        const bySubmission = new Map<number, { entryId?: number; requeuing?: true }>();
+
+        for (const item of refsDoc.items) {
+            bySubmission.set(item.submissionId, {
+                entryId: item.entryId,
+                requeuing: item.requeuing,
+            });
+        }
+
+        for (const dropped of refsDoc.droppedActive ?? []) {
+            if (!bySubmission.has(dropped.submissionId)) {
+                bySubmission.set(dropped.submissionId, { entryId: dropped.entryId });
+            }
+        }
+
         const placed = new Map<number, number>();
         const aborted = new Set<number>();
         let answeredThrough: number | undefined;
@@ -720,14 +828,19 @@ export class Delegation {
                 receiptEntryIds,
             );
 
-            return prepareHandoff(refsDoc, delegationDoc, {
-                ...request,
-                sourceOrigin: request.sourceOrigin ?? String(id),
-                visibleRefs,
-                readEntryText: (entryId) => entryTexts.get(entryId),
-                currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
-                now: this.#app.now(),
-            });
+            // Detach from Pi Durable's transactional overlay proxies before the commit closes.
+            return JSON.parse(
+                JSON.stringify(
+                    prepareHandoff(refsDoc, delegationDoc, {
+                        ...request,
+                        sourceOrigin: request.sourceOrigin ?? String(id),
+                        visibleRefs,
+                        readEntryText: (entryId) => entryTexts.get(entryId),
+                        currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                        now: this.#app.now(),
+                    }),
+                ),
+            ) as HandoffResult;
         }, context);
     }
 
@@ -738,13 +851,17 @@ export class Delegation {
             const delegationDoc = await tx.doc(DelegationDoc, id);
             const { visibleRefs, entryTexts } = await prepareStateInTx(tx, id, refsDoc);
 
-            return prepareFollowUp(refsDoc, delegationDoc, {
-                ...request,
-                sourceOrigin: request.sourceOrigin ?? String(id),
-                visibleRefs,
-                readEntryText: (entryId) => entryTexts.get(entryId),
-                currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
-            });
+            return JSON.parse(
+                JSON.stringify(
+                    prepareFollowUp(refsDoc, delegationDoc, {
+                        ...request,
+                        sourceOrigin: request.sourceOrigin ?? String(id),
+                        visibleRefs,
+                        readEntryText: (entryId) => entryTexts.get(entryId),
+                        currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                    }),
+                ),
+            ) as FollowUpResult;
         }, context);
     }
 
@@ -755,12 +872,16 @@ export class Delegation {
             const delegationDoc = await tx.doc(DelegationDoc, id);
             const { visibleRefs, entryTexts } = await prepareStateInTx(tx, id, refsDoc);
 
-            return prepareHelper(refsDoc, delegationDoc, {
-                ...request,
-                visibleRefs,
-                readEntryText: (entryId) => entryTexts.get(entryId),
-                currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
-            });
+            return JSON.parse(
+                JSON.stringify(
+                    prepareHelper(refsDoc, delegationDoc, {
+                        ...request,
+                        visibleRefs,
+                        readEntryText: (entryId) => entryTexts.get(entryId),
+                        currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                    }),
+                ),
+            ) as HelperResult;
         }, context);
     }
 
@@ -811,6 +932,7 @@ export class Delegation {
                     ...(msg.expanded === true ? { expanded: true } : {}),
                     ...(msg.redacted === true ? { redacted: true } : {}),
                     ...(msg.trimmed === true ? { trimmed: true } : {}),
+                    ...(msg.normalized === true ? { normalized: true } : {}),
                     ...(msg.omittedContext === true ? { omittedContext: true } : {}),
                 });
             }
@@ -844,6 +966,7 @@ export class Delegation {
                     ...(item.expanded === true ? { expanded: true } : {}),
                     ...(item.redacted === true ? { redacted: true } : {}),
                     ...(item.trimmed === true ? { trimmed: true } : {}),
+                    ...(item.normalized === true ? { normalized: true } : {}),
                     ...(item.omittedContext === true ? { omittedContext: true } : {}),
                 });
             }

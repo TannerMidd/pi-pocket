@@ -30,10 +30,10 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import type { DelegationRole } from "./delegation.ts";
+import type { DelegationRole, ResolvedMessage } from "./delegation.ts";
 import type { StampPlan } from "./delegation-service.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
-import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
+import { ATTACHMENTS_HEADING, type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
@@ -90,6 +90,7 @@ export type RelaySubmitAuthority = {
     readonly attachmentCount: number;
     readonly cut?: true;
     readonly trimmed?: true;
+    readonly normalized?: true;
 };
 
 export type SubmitOptions = {
@@ -97,6 +98,10 @@ export type SubmitOptions = {
     readonly authoritative?: boolean;
     /** Present only for verified owner relay deliveries from `Inbox.deliver`. */
     readonly relayAuthority?: RelaySubmitAuthority;
+    /** Server-authored structured card metadata attached atomically to the admitted entry. */
+    readonly delegationCard?: DelegationCardData;
+    /** Follow-up provenance additions merged atomically into the target conversation's `DelegationDoc`. */
+    readonly inheritedAdditions?: readonly ResolvedMessage[];
 };
 
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
@@ -371,6 +376,7 @@ export class Commands {
                 ...(relayAuthority.cut === true ? { cut: true } : {}),
                 ...(relayRedacted ? { redacted: true } : {}),
                 ...(relayAuthority.trimmed === true ? { trimmed: true } : {}),
+                ...(relayAuthority.normalized === true ? { normalized: true } : {}),
             };
         } else if (
             via === undefined &&
@@ -450,6 +456,8 @@ export class Commands {
                       stampPlan,
                       checkCurrent,
                       checkPolicy,
+                      options?.delegationCard,
+                      options?.inheritedAdditions,
                   )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;
@@ -518,6 +526,8 @@ export class Commands {
         stampPlan: StampPlan,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        delegationCard?: DelegationCardData,
+        inheritedAdditions?: readonly ResolvedMessage[],
     ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
@@ -531,6 +541,13 @@ export class Commands {
         };
 
         check();
+        const delegationHooks =
+            delegationCard === undefined && inheritedAdditions === undefined
+                ? undefined
+                : {
+                      ...(delegationCard === undefined ? {} : { delegationCard }),
+                      ...(inheritedAdditions === undefined ? {} : { inheritedAdditions }),
+                  };
         const noted =
             !known && app.pip.ownerOf(conversation.id) === undefined
                 ? await app.turnNotes.submit(
@@ -541,6 +558,7 @@ export class Commands {
                       check,
                       checkPolicy,
                       stampPlan,
+                      delegationHooks,
                   )
                 : undefined;
 
@@ -561,6 +579,7 @@ export class Commands {
                             check();
                         },
                         afterAdmit: check,
+                        ...delegationHooks,
                     },
                 );
 

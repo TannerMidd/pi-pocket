@@ -177,9 +177,6 @@ export function ModePick({ mode, onPick }) {
     </div>`;
 }
 
-/** Who sent a message, as the server writes it at the start when several people use Pi (`FROM_PREFIX`). */
-export const FROM = /^\[from: [^\]\n]{1,60}\] /;
-
 /** Take turns: who drives, who asked, and the buttons to hand over, ask, or take the wheel. */
 export function DriverBar() {
     const { view, me, users, presence } = store.state;
@@ -307,7 +304,7 @@ export function HeldBar({ blocked, onEdit }) {
                             ${item.mode === "steer" ? "Steer" : "Queue"}
                             <span class="muted">${heldBy(item)}</span>
                         </span>
-                        <span class="queued-text">${(item.text ?? "").replace(FROM, "")}</span>
+                        <span class="queued-text">${item.text ?? ""}</span>
                         ${
                             steer &&
                             !blocked &&

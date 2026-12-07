@@ -8,11 +8,13 @@ import {
     COMMAND_ENTRY,
     type CommandData,
     CONTEXT_BLOCK,
+    type DelegationCardData,
     extractUserHeader,
     FILE_BLOCK,
     FROM_PI_ENTRY,
     type FromPiData,
     NOTE_ENTRY,
+    readDelegationCard,
     readInputStamp,
     STAMPED_INPUT,
     TURN_NOTE_ENTRY,
@@ -60,6 +62,8 @@ export type ClientEntry =
           at?: number;
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
+          /** Server-authored delegation card metadata (`STAMPED_INPUT` / `UPLOAD_INPUT` only). */
+          delegation?: DelegationCardData;
       }
     | {
           id: number;
@@ -515,6 +519,7 @@ function projectUserMessage(
     spec: RegisteredPresentation | undefined,
     prefixed: boolean,
     stamp?: ReturnType<typeof readInputStamp>,
+    delegation?: DelegationCardData,
 ): ClientEntry {
     const header =
         spec === undefined ? extractUserHeader(pieces.raw, { stamp }) : { text: pieces.raw };
@@ -531,6 +536,7 @@ function projectUserMessage(
         ...(header.from === undefined ? {} : { from: header.from }),
         ...named,
         ...madeAt(message),
+        ...(delegation === undefined ? {} : { delegation }),
         ...(spec === undefined
             ? {}
             : {
@@ -565,6 +571,7 @@ export function projectEntry(
         case "pi.user": {
             const pieces = userPieces(message);
             const stamp = readInputStamp(entry);
+            const delegation = readDelegationCard(entry);
             const spec =
                 options?.authored === true ? undefined : matchPrefix(pieces.raw, presentations);
 
@@ -577,6 +584,7 @@ export function projectEntry(
                 spec,
                 spec !== undefined,
                 stamp,
+                delegation,
             );
         }
 
@@ -1119,6 +1127,27 @@ export function peekLines(
                         label,
                         ...(summary === undefined ? {} : { summary: snippet(summary, PEEK_TEXT) }),
                     });
+                    break;
+                }
+
+                if (entry.delegation !== undefined) {
+                    const summaryText =
+                        entry.delegation.requests[0]?.text ??
+                        entry.delegation.task ??
+                        entry.delegation.notes ??
+                        "";
+                    const text = snippet(summaryText, PEEK_TEXT);
+
+                    if (text !== "") {
+                        lines.push({
+                            kind: "user",
+                            text,
+                            ...(entry.delegation.requests[0]?.from === undefined
+                                ? {}
+                                : { from: entry.delegation.requests[0].from }),
+                        });
+                    }
+
                     break;
                 }
 

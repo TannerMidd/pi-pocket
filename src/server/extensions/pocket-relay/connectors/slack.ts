@@ -145,6 +145,7 @@ function eventOf(event: SlackEvent, user: string, channels: string[]): RelayEven
             ? { replyTo: `${event.channel}:${event.thread_ts}` }
             : {}),
         text: text.split(mention).join("").trim(),
+        ...(text.split(mention).join("").trim() !== text ? { normalized: true } : {}),
         author: { id: event.user, name: event.user, bot: event.user === user },
         mentioned: text.includes(mention) || event.channel_type === "im",
         at: Number(event.ts) * 1000,

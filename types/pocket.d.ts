@@ -1213,7 +1213,9 @@ export interface LinkedSessions {
         source: ConversationId,
         request: {
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
@@ -1237,7 +1239,14 @@ export interface LinkedSessions {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
+        request: {
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            interrupt?: boolean;
+        },
         key: string,
     ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
     /**
