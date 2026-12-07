@@ -4,20 +4,22 @@
  * request id per fork, it goes out once either way.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
     type ConversationId,
     defineTask,
     type EntryId,
     type InputEntry,
+    type Tx,
     type UserInput,
 } from "@earendil-works/pi-durable";
-import { InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
+import { HeldDoc, InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
 import { CONTEXT_BLOCK, FILE_BLOCK } from "./entry-format.ts";
-import { describe } from "./errors.ts";
+import { describe, HttpError } from "./errors.ts";
 import { ownRequest, requestPerson } from "./requests.ts";
 import { sameContent, uploadContent, type UploadContent } from "./upload-content.ts";
-import { uploadInput } from "./upload-references.ts";
+import { isModelOnlyUpload, uploadInput } from "./upload-references.ts";
 
 /** What a fork sends: the text, by whom, and the message whose images go along, when the model takes images. */
 export type Resend = {
@@ -62,7 +64,11 @@ export function userContent(model: unknown): { text: string; images: ImageConten
 
 /** The message to send: its text, with the images of the message it repeats. */
 export const resendContent = (text: string, images: readonly ImageContent[]) =>
-    images.length === 0 ? text : [{ type: "text" as const, text }, ...images];
+    images.length === 0
+        ? text
+        : text === ""
+          ? [...images]
+          : [{ type: "text" as const, text }, ...images];
 
 export function resendDraft(
     resend: Resend,
@@ -173,8 +179,44 @@ export type Interrupt = {
     entry?: InputEntry;
     /** The run going at admission: only that run is stopped, never one that came after. */
     run?: number;
+    /** Workspace captured for any model-only image in this handoff. Older tasks may omit it. */
+    expectedCwd?: string;
+    /** Present when the interrupt itself came from the queue, not the composer. */
+    queuedMode?: Requeue["mode"];
     others?: Requeue[];
 };
+
+async function holdRefusedImages(
+    tx: Tx,
+    id: ConversationId,
+    refused: Requeue[],
+    canSteer: CanSteer,
+    now: number,
+) {
+    const held = await tx.doc(HeldDoc, id);
+
+    for (const item of refused) {
+        const { requestId } = item;
+
+        if (
+            held.items.some((existing) => existing.requestId === requestId) ||
+            (await tx.submissionByRequest(id, requestId)) !== undefined ||
+            !canRequeue(id, requestId, canSteer)
+        ) {
+            continue;
+        }
+
+        const writer = requestPerson(requestId);
+
+        held.items.push({
+            ...item,
+            key: requestId,
+            content: item.content as JsonValue,
+            ...(writer?.wrote === true ? { by: writer.userId } : {}),
+            heldAt: now,
+        });
+    }
+}
 
 /** Stops run `run` (a task id) and waits for its end; nothing when it has ended or is not known. */
 export type StopRun = (run: number, context: Context, allowed: () => boolean) => Promise<void>;
@@ -186,17 +228,23 @@ export type StopRun = (run: number, context: Context, allowed: () => boolean) =>
  * made for by its id (`stopRun`, from the app's harness), never whichever run is going: one that started after it ended
  * goes on.
  */
-export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
+export const interruptTask = (
+    stopRun: StopRun,
+    canSteer: CanSteer,
+    requireModelImages: (tx: Tx, id: ConversationId, expectedCwd?: string) => Promise<void>,
+) =>
     defineTask<Interrupt, { phase: "send" }, null>({
         name: "pocket.interrupt",
         version: 1,
         initial: () => ({ phase: "send" }),
         phases: {
             send: async (task, runtime, context) => {
-                const { content, requestId, entry, run, others } = task.input;
+                const { content, requestId, entry, run, others, expectedCwd } = task.input;
                 const id = runtime.conversationId;
                 const allowed = () => canRequeue(id, requestId, canSteer);
+                const refused: Requeue[] = [];
                 let sent = false;
+                let imageRefusal: string | undefined;
 
                 // Run again after a restart: after the send, the run it started must not be stopped.
                 await runtime.commit(async (tx) => {
@@ -217,6 +265,10 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                         await runtime.commit(async (tx) => {
                             const interrupts = await tx.doc(InterruptsDoc, id);
 
+                            if (allowed() && isModelOnlyUpload(entry)) {
+                                await requireModelImages(tx, id, expectedCwd);
+                            }
+
                             if (!allowed()) {
                                 return;
                             }
@@ -234,6 +286,19 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                             throw error;
                         }
 
+                        if (isModelOnlyUpload(entry) && error instanceof HttpError) {
+                            imageRefusal = error.message;
+
+                            if (task.input.queuedMode !== undefined) {
+                                refused.push({
+                                    content,
+                                    entry,
+                                    requestId,
+                                    mode: task.input.queuedMode,
+                                });
+                            }
+                        }
+
                         runtime.report(
                             new Error(
                                 `A message moved to Interrupt was not sent: ${describe(error)}`,
@@ -246,6 +311,20 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                 for (const other of others ?? []) {
                     try {
                         await runtime.commit(async (tx) => {
+                            if (
+                                isModelOnlyUpload(other.entry) &&
+                                canRequeue(id, other.requestId, canSteer)
+                            ) {
+                                if (
+                                    (await tx.submissionByRequest(id, other.requestId)) !==
+                                    undefined
+                                ) {
+                                    return;
+                                }
+
+                                await requireModelImages(tx, id, expectedCwd);
+                            }
+
                             if (canRequeue(id, other.requestId, canSteer)) {
                                 await conversation?.admit(tx, {
                                     type: "input",
@@ -261,6 +340,10 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                             throw error;
                         }
 
+                        if (isModelOnlyUpload(other.entry) && error instanceof HttpError) {
+                            refused.push(other);
+                        }
+
                         runtime.report(
                             new Error(`A queued message was not queued again: ${describe(error)}`),
                         );
@@ -269,9 +352,19 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
 
                 // A message that was not sent leaves no receipt: a retry of its request makes a new handoff.
                 await runtime.commit(async (tx) => {
+                    // Commit the holds with task completion so replay cannot resurrect a later edit or drop.
+                    if (refused.length > 0) {
+                        await holdRefusedImages(tx, id, refused, canSteer, runtime.now());
+                    }
+
                     delete (await tx.doc(InterruptsDoc, id)).pending[requestId];
 
-                    return finished;
+                    return imageRefusal === undefined
+                        ? finished
+                        : {
+                              status: "terminal",
+                              outcome: { status: "failed", error: { message: imageRefusal } },
+                          };
                 }, context);
             },
         },

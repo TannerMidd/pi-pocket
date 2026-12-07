@@ -24,7 +24,11 @@ import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc }
 import { describe, HttpError } from "../errors.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
 import { canRequeue, type CanSteer, type Interrupt, type Requeue } from "../resend.ts";
-import type { Attachment } from "../upload-references.ts";
+import {
+    type Attachment,
+    isModelOnlyUpload,
+    requireSshModelImagesTx,
+} from "../upload-references.ts";
 import { editableInput } from "./message-prep.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -296,6 +300,9 @@ export class RunQueue {
         app.spend.check(user, id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
+        const expectedCwd = held.some((item) => isModelOnlyUpload(item.entry))
+            ? app.cwdOf(id)
+            : undefined;
         let sent = 0;
 
         for (const { key } of held) {
@@ -312,6 +319,14 @@ export class RunQueue {
                 const allowed = canRequeue(id, item.requestId, this.#canSteer);
 
                 if (allowed) {
+                    if (isModelOnlyUpload(item.entry)) {
+                        await requireSshModelImagesTx(app, tx, id, {
+                            expectedCwd,
+                            unsupportedModelMessage:
+                                "The current model does not accept images. Switch to an image-capable model or remove the attached images.",
+                        });
+                    }
+
                     await conversation.admit(tx, {
                         type: "input",
                         content: item.content as unknown as UserInput,
@@ -582,6 +597,7 @@ export class RunQueue {
             { content: UserInput; entry?: InputEntry } | { submissionId: number }
         ),
         admissionContext: Context = context,
+        expectedCwd?: string,
     ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
         const app = this.#app;
         const conversation = await app.conversation(id);
@@ -623,6 +639,15 @@ export class RunQueue {
                     ? undefined
                     : await tx.submissionByRequest(id, subagents.sending.request);
             const live = await tx.doc(LiveDoc, id);
+            const interruptingEntry = "content" in input ? input.entry : item?.entry;
+
+            if (isModelOnlyUpload(interruptingEntry)) {
+                await requireSshModelImagesTx(app, tx, id, {
+                    expectedCwd,
+                    unsupportedModelMessage:
+                        "The current model does not accept images. Switch to an image-capable model or remove the attached images.",
+                });
+            }
 
             if (live.run === undefined && "content" in input) {
                 check();
@@ -669,6 +694,10 @@ export class RunQueue {
                 "content" in input ? input.content : (copyJson(item!.content) as UserInput);
             const entry = "content" in input ? input.entry : item?.entry;
             const run = live.run === undefined ? undefined : Number(live.run.taskId);
+            const imageCwd =
+                isModelOnlyUpload(entry) || others.some((other) => isModelOnlyUpload(other.entry))
+                    ? (expectedCwd ?? app.cwdOf(id))
+                    : undefined;
 
             // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
             for (let at = items.length - 1; at >= 0; at--) {
@@ -716,6 +745,10 @@ export class RunQueue {
                     requestId: input.requestId,
                     ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
                     ...(run === undefined ? {} : { run }),
+                    ...(imageCwd === undefined ? {} : { expectedCwd: imageCwd }),
+                    ...(item === undefined || !isModelOnlyUpload(item.entry)
+                        ? {}
+                        : { queuedMode: item.mode }),
                     others,
                 },
                 { ownership: { kind: "conversation" }, background: true, conversationId: id },

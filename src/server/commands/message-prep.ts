@@ -22,13 +22,19 @@ import {
 import { describe, HttpError } from "../errors.ts";
 import { attribute, folderForModel } from "../fence.ts";
 import { mentionedPaths, viewFile } from "../files.ts";
-import { forModel, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
+import { forModel, issuedModelImage, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
 import { snippet } from "../projection.ts";
 import { unwrapSkill } from "../prompts.ts";
 import { userContent } from "../resend.ts";
 import { wantsTitle, writeTitle } from "../titles.ts";
 import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
-import { type Attachment, checkedUploads, uploadData, uploadRefs } from "../upload-references.ts";
+import {
+    type Attachment,
+    checkedUploads,
+    isModelOnlyUpload,
+    uploadData,
+    uploadRefs,
+} from "../upload-references.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -67,6 +73,34 @@ export async function editableInput(
 
     if (!Array.isArray(data?.uploads) || refs.length === 0 || refs.length !== data.uploads.length) {
         throw unsafe();
+    }
+
+    if (isModelOnlyUpload(entry)) {
+        const attachments = await checkedUploads(app, id, { refs }).catch(() => {
+            throw unsafe();
+        });
+        const bound = await checkedUploads(app, id, { attachments }).catch(() => {
+            throw unsafe();
+        });
+
+        if (
+            images.length !== bound.length ||
+            !bound.every((file) => forModel(file.mime, file.size))
+        ) {
+            throw unsafe();
+        }
+
+        for (const [index, file] of bound.entries()) {
+            const { image } = await issuedModelImage(file).catch(() => {
+                throw unsafe();
+            });
+
+            if (image.mimeType !== images[index]!.mimeType || image.data !== images[index]!.data) {
+                throw unsafe();
+            }
+        }
+
+        return { text: written, attachments };
     }
 
     const at = written.lastIndexOf(ATTACHMENTS_HEADING);

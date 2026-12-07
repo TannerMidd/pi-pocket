@@ -35,7 +35,7 @@ import {
 import { HttpError, optionalText } from "../errors.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
 import { sameContent, uploadContent, type UploadContent } from "../upload-content.ts";
-import { uploadRefs } from "../upload-references.ts";
+import { isModelOnlyUpload, requireImageCapableModel, uploadRefs } from "../upload-references.ts";
 import type { MessagePrep } from "./message-prep.ts";
 import type { RunQueue } from "./queue.ts";
 import { MAX_TITLE, type Place, type SessionCommands } from "./sessions.ts";
@@ -175,15 +175,26 @@ export class Forks {
         }
 
         const original = userContent(entry.model?.[0]);
+        const isSsh = app.workspaceScheme(app.cwdOf(id)) === "ssh";
+        const modelOnly = isModelOnlyUpload(entry) || (isSsh && original.images.length > 0);
+
+        if (modelOnly && original.images.length > 0) {
+            requireImageCapableModel(app, ref);
+        }
+
         // Who sent it comes first, then the heading, whole or (from before 0.14.0) without its blank line.
-        const [written, files] = splitAttachments(original.text.replace(FROM_PREFIX, ""));
+        // Model-only and SSH entries carry no generated file lines, so literal attachment-heading text stays intact.
+        const stripped = original.text.replace(FROM_PREFIX, "");
+        const [written, files] =
+            isModelOnlyUpload(entry) || isSsh ? [stripped, undefined] : splitAttachments(stripped);
         // An edit that changes nothing is the same as sending the message again.
         const edit =
             edited !== undefined && edited !== written.trim()
                 ? app.hidden.replace(edited, id)
                 : undefined;
+        const images = model.input.includes("image") ? original.images : [];
 
-        if (edit === "" && files === undefined) {
+        if (edit === "" && files === undefined && images.length === 0) {
             throw new HttpError(400, "Nothing to send");
         }
 
@@ -197,15 +208,16 @@ export class Forks {
         const author =
             (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[String(entryId)] ??
             user.id;
-        const images = model.input.includes("image") ? original.images : [];
         const allows = await this.#approvedUploads(id);
         const contentByRef: Record<string, UploadContent> = {};
 
-        for (const ref of new Set(uploadRefs(entry))) {
-            const content = await allows(ref);
+        if (!isModelOnlyUpload(entry)) {
+            for (const ref of new Set(uploadRefs(entry))) {
+                const content = await allows(ref);
 
-            if (content) {
-                contentByRef[ref] = content;
+                if (content) {
+                    contentByRef[ref] = content;
+                }
             }
         }
 
@@ -413,6 +425,10 @@ export class Forks {
                 );
 
                 for (const entry of page.items) {
+                    if (isModelOnlyUpload(entry)) {
+                        continue;
+                    }
+
                     for (const ref of uploadRefs(entry)) {
                         refs.add(ref);
                     }

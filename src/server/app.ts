@@ -2312,6 +2312,38 @@ export class PocketApp {
         return this.maySteerConversation(id, user) ? undefined : WORKSPACE_STEER_DENIED;
     }
 
+    /**
+     * Which attachments a conversation's workspace allows: local folders accept arbitrary files, available `ssh://`
+     * sessions accept model-only images (stored on this server, never uploaded to the remote), and all other workspace
+     * schemes accept none.
+     */
+    uploadMode(id: ConversationId, cwd = this.cwdOf(id)): "files" | "model-images" | "none" {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return "files";
+        }
+
+        if (scheme === "ssh" && this.workspaceUnavailable(cwd) === undefined) {
+            return "model-images";
+        }
+
+        return "none";
+    }
+
+    /** Which attachments `user` may upload in conversation `id`, accounting for role and workspace steering policy. */
+    canUploadIn(
+        id: ConversationId,
+        user: User,
+        cwd = this.cwdOf(id),
+    ): "files" | "model-images" | "none" {
+        if (user.role === "viewer" || !this.maySteerConversation(id, user)) {
+            return "none";
+        }
+
+        return this.uploadMode(id, cwd);
+    }
+
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
     requireWorkspaceOwner(user: User, cwd: string): void {
         if (user.role !== "owner" && this.workspaceScheme(cwd.trim()) !== undefined) {

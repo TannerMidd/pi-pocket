@@ -108,14 +108,18 @@ function userMarkdown(
         .split("\n")
         .map((line) => /\((.*?), /.exec(line)?.[1])
         .filter((name): name is string => name !== undefined);
-    const lines = [
-        `**${author ?? entry.from ?? "Someone"}**`,
-        "",
-        body === "" ? "_(files only)_" : body,
-    ];
+    const emptyBody =
+        names.length === 0 && entry.images > 0
+            ? entry.images === 1
+                ? "_(1 image)_"
+                : `_(${entry.images} images)_`
+            : "_(files only)_";
+    const lines = [`**${author ?? entry.from ?? "Someone"}**`, "", body === "" ? emptyBody : body];
 
     if (names.length > 0) {
         lines.push("", `Attached: ${names.map((name) => `\`${name}\``).join(", ")}`);
+    } else if (body !== "" && entry.images > 0) {
+        lines.push("", `Attached: ${entry.images === 1 ? "1 image" : `${entry.images} images`}`);
     }
 
     return lines.join("\n");

@@ -147,9 +147,9 @@ export const InterruptsDoc = defineDoc<{ pending: Record<string, number> }>({
     initial: () => ({ pending: {} }),
 });
 
-/** A message that Stop took out of the queue: it waits, and goes to Pi only when someone sends it. */
+/** A paused queued message: it goes to Pi only when someone sends it. */
 export type HeldMessage = {
-    /** The id of the queued message it was. */
+    /** Stable key for editing or dropping this held message. */
     key: string;
     /** Pi Durable's `UserInput`, as it was queued. */
     content: JsonValue;
@@ -163,7 +163,7 @@ export type HeldMessage = {
     heldAt: number;
 };
 
-/** The messages a Stop kept from the queue, in their order (`Commands.abort`, `Commands.sendHeld`). */
+/** Messages kept from the queue by a Stop or an Interrupt, in their order. */
 export const HeldDoc = defineDoc<{ items: HeldMessage[] }>({
     kind: "pocket.held",
     version: 1,

@@ -11,10 +11,23 @@ import { outcome } from "../background.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { openNoFollow } from "../no-follow.ts";
 import type { Attachment, SubmitRequest } from "../commands.ts";
-import { HttpError } from "../errors.ts";
+import { describe, HttpError } from "../errors.ts";
 import type { CommandRequest } from "../extension-commands.ts";
-import { createUpload } from "../upload-references.ts";
-import { prepareModelImage } from "../model-images.ts";
+import {
+    createUpload,
+    MODEL_IMAGE_SIZE_ERROR,
+    MODEL_IMAGE_TYPES_ERROR,
+    requireImageCapableModel,
+    requireSshModelImageWorkspace,
+} from "../upload-references.ts";
+import {
+    cachePreparedModelImage,
+    IMAGE_TYPES,
+    MAX_INLINE_IMAGE,
+    type ModelImage,
+    prepareModelImage,
+    prepareValidatedModelImage,
+} from "../model-images.ts";
 import { reveal } from "../reveal.ts";
 import { actOnSurface } from "../surfaces/act.ts";
 import { serveImage, TYPES } from "./assets.ts";
@@ -896,43 +909,95 @@ export async function conversationRoutes(
 
     if (third === "upload" && method === "POST") {
         app.requireSteer(user);
+        await app.conversation(id);
 
-        if (Number(request.headers["content-length"] ?? 0) > MAX_UPLOAD) {
-            throw new HttpError(413, "Files can be up to 50 MB");
+        const cwd = app.cwdOf(id);
+        const scheme = app.workspaceScheme(cwd);
+        const modelOnly = scheme === "ssh";
+        const name = safeName(url.searchParams.get("name") ?? "upload");
+        const declaredMime = uploadMime(name, request.headers["content-type"]);
+
+        if (modelOnly) {
+            requireSshModelImageWorkspace(app, id);
+            app.requireSteerIn(id, user);
+            requireImageCapableModel(app, (await app.agentState(id))?.model);
+
+            if (!IMAGE_TYPES.has(declaredMime)) {
+                throw new HttpError(400, MODEL_IMAGE_TYPES_ERROR);
+            }
+
+            if (Number(request.headers["content-length"] ?? 0) > MAX_INLINE_IMAGE) {
+                throw new HttpError(413, MODEL_IMAGE_SIZE_ERROR);
+            }
+        } else {
+            if (Number(request.headers["content-length"] ?? 0) > MAX_UPLOAD) {
+                throw new HttpError(413, "Files can be up to 50 MB");
+            }
+
+            // A remote session's machine cannot read a file stored on this one.
+            app.workspace.requireLocal(id);
+            app.requireSteerIn(id, user);
         }
 
-        await app.conversation(id);
-        // A remote session's machine cannot read a file stored on this one.
-        app.workspace.requireLocal(id);
-        app.requireSteerIn(id, user);
-        const name = safeName(url.searchParams.get("name") ?? "upload");
+        const limit = modelOnly ? MAX_INLINE_IMAGE : MAX_UPLOAD;
         // Unique, and never written over: pasted images all arrive as image.png, often at once.
         const upload = await createUpload(
             app,
             id,
             `${Date.now().toString(36)}-${randomUUID()}-${name}`,
+            modelOnly ? { mode: "model-images", expectedCwd: cwd } : undefined,
         );
         const received = createHash("sha256");
         let size = 0;
         let attachment: Attachment;
         let sha256: string;
+        let prepared: { mime: string; result: ModelImage } | undefined;
 
         try {
             for await (const chunk of request) {
-                size += chunk.length;
+                const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 
-                if (size > MAX_UPLOAD) {
-                    throw new HttpError(413, "Files can be up to 50 MB");
+                size += part.length;
+
+                if (size > limit) {
+                    throw new HttpError(
+                        413,
+                        modelOnly ? MODEL_IMAGE_SIZE_ERROR : "Files can be up to 50 MB",
+                    );
                 }
 
-                received.update(chunk);
-                await upload.handle.writeFile(chunk);
+                received.update(part);
+                await upload.handle.writeFile(part);
             }
 
             sha256 = received.digest("hex");
+
+            if (modelOnly) {
+                if (size === 0) {
+                    throw new HttpError(400, "That image file is empty.");
+                }
+
+                try {
+                    prepared = await prepareValidatedModelImage(
+                        (use) => upload.withVerifiedBytes(size, sha256, use),
+                        declaredMime,
+                        size,
+                    );
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        throw error;
+                    }
+
+                    throw new HttpError(
+                        400,
+                        `Could not prepare ${name} for the model: ${describe(error)}`,
+                    );
+                }
+            }
+
             attachment = await upload.accept(
                 user.id,
-                { name, mime: uploadMime(name, request.headers["content-type"]), size },
+                { name, mime: prepared?.mime ?? declaredMime, size },
                 sha256,
             );
         } catch (error) {
@@ -945,11 +1010,17 @@ export async function conversationRoutes(
             await upload.close();
         }
 
-        prepareModelImage({
+        const issued = {
             path: attachment.path,
             mime: attachment.mime,
             content: { size, sha256 },
-        });
+        };
+
+        if (prepared !== undefined) {
+            cachePreparedModelImage(issued, prepared.result);
+        } else {
+            prepareModelImage(issued);
+        }
 
         return json(response, 200, attachment);
     }

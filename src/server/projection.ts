@@ -1006,8 +1006,18 @@ export function entryText(entry: ClientEntry): string {
     if (entry.kind === "user") {
         const [written, files] = splitAttachments(entry.text);
 
-        // A message of files alone says so: a quote or a pin of it is not empty.
-        return written.trim() === "" && files !== undefined ? "(attachments)" : written;
+        // A message of files or images alone says so: a quote or a pin of it is not empty.
+        if (written.trim() === "") {
+            if (files !== undefined) {
+                return "(attachments)";
+            }
+
+            if (entry.images > 0) {
+                return entry.images === 1 ? "(image)" : "(images)";
+            }
+        }
+
+        return written;
     }
 
     if (entry.kind === "assistant") {

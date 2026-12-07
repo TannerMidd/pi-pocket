@@ -1023,6 +1023,11 @@ export class Room {
             viewers: [...new Set([...this.clients].map((each) => each.user.name))],
             approvals: this.#app.approvals.forConversation(this.id),
             steerBlocked: this.#app.workspaceSteerBlocked(this.id, client.user) ?? null,
+            uploads: this.#app.canUploadIn(
+                this.id,
+                client.user,
+                agentState.cwd ?? this.#app.cwdOf(this.id),
+            ),
             ...fields,
         });
     }
