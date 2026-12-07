@@ -513,7 +513,7 @@ export async function conversationRoutes(
         }
 
         // As the viewer's own route (`view`): reading a file whole takes the right to steer, not only to see.
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         const file = app.workspace.readableFile(user, id, requested);
         const name = basename(typeof file === "string" ? file : file.path);
@@ -808,7 +808,7 @@ export async function conversationRoutes(
         method === "POST"
     ) {
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await app.background.byTask(id, fourth);
 
         if (item === undefined) {
@@ -904,6 +904,7 @@ export async function conversationRoutes(
         await app.conversation(id);
         // A remote session's machine cannot read a file stored on this one.
         app.workspace.requireLocal(id);
+        app.requireSteerIn(id, user);
         const name = safeName(url.searchParams.get("name") ?? "upload");
         // Unique, and never written over: pasted images all arrive as image.png, often at once.
         const upload = await createUpload(

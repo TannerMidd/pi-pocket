@@ -390,7 +390,7 @@ export class SessionCommands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         optionalText(patch.title, "title");
 
         if (patch.archived !== undefined && typeof patch.archived !== "boolean") {

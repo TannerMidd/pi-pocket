@@ -125,13 +125,18 @@ test("after a restart without its provider, a remote session opens and runs noth
 
             return true;
         });
-        // A `!` command ends as a failed command with the same reason, not one left running.
-        await app.shell.start(id, owner(app), { command: "pwd" });
-        await until(
-            async () => (await modelTexts(app, id)).some((t) => /could not run/.test(t)),
-            "the failed command",
+        // A `!` command is also refused with 409 and the same unavailable reason (nothing is queued).
+        await assert.rejects(
+            app.shell.start(id, owner(app), { command: "pwd" }),
+            (error: unknown) => {
+                const err = error as { status?: number; message?: string };
+
+                assert.equal(err.status, 409);
+                assert.equal(err.message, unavailable);
+
+                return true;
+            },
         );
-        assert.match((await modelTexts(app, id)).at(-1)!, /No workspace provider/);
     } finally {
         app.detach(tab.client);
         await app.close();
@@ -573,8 +578,9 @@ test("maySteerWorkspace enforces provider policy and validates optional provider
         assert.equal(app.maySteerWorkspace(work, ownerUser), true);
         assert.equal(app.maySteerWorkspace(work, guestUser), true);
 
-        // Workspace URI with no provider fails closed.
-        assert.equal(app.maySteerWorkspace(posixUri, ownerUser), false);
+        // With no provider nobody can say: only the owner may, to stop, tidy, and archive such a session.
+        assert.equal(app.maySteerWorkspace(posixUri, ownerUser), true);
+        assert.equal(app.maySteerWorkspace(posixUri, guestUser), false);
         assert.equal(app.maySteerWorkspace(winUri, guestUser), false);
 
         // Registered provider without `maySteer` -> missing means yes.
@@ -608,8 +614,9 @@ test("maySteerWorkspace enforces provider policy and validates optional provider
                 true,
             );
             assert.equal(app.maySteerWorkspace(posixUri, guestUser), false);
-            // A throw fails closed.
-            assert.equal(app.maySteerWorkspace(winUri, ownerUser), false);
+            // A throw: only the owner may.
+            assert.equal(app.maySteerWorkspace(winUri, ownerUser), true);
+            assert.equal(app.maySteerWorkspace(winUri, guestUser), false);
             assert.deepEqual(Object.keys(seenUsers[0]!).sort(), ["id", "role"]);
         } finally {
             removeOwnerOnly();

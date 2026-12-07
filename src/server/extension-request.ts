@@ -138,7 +138,11 @@ export class ExtensionRequest implements RequestActor {
         const user = this.current();
 
         if (mutation) {
-            this.#app.requireSteer(user);
+            if (this.#source !== undefined) {
+                this.#app.requireSteerIn(this.#source, user);
+            } else {
+                this.#app.requireSteer(user);
+            }
 
             if (turns?.on === true && turns.driver !== user.id) {
                 throw new HttpError(409, "Take turns is on: take the wheel first.");

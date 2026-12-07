@@ -107,6 +107,7 @@ Pi Pocket refuses `start`, `send`, and `archive` while the source is in plan mod
 Pi Pocket keeps a team small. Past these limits ([Limits](reference/limits.md#linked-sessions)), it refuses the call with a plain error:
 
 - A linked session can send messages to the other sessions of its team. It cannot start sessions.
+- An isolated workspace session can start linked sessions only at its own address, and can message another session only when the target is also isolated and shares the same `<scheme>://<authority>` boundary (machine or sandbox, computed by core; the refusal names no address of the target). A non-isolated lead can still start and message workers on any machine, and a worker's run-end report back to its lead is unchanged.
 - Since 0.19.0, no count limits the sessions that a session starts. Before 0.19.0, a session started a limited number.
 - Since 0.19.0, no count of messages between the sessions of a team stops them, and since 0.28.0 none counts them. Before 0.19.0, they stopped after a limited number until a person wrote in one of them.
 - The budget of the session that started a team covers all of the team. What its linked sessions spend counts against it.

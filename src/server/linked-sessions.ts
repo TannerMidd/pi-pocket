@@ -499,7 +499,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const user = actor.current();
 
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(source, user);
 
         if (plan.on) {
             throw new HttpError(409, "This session is in plan mode.");
@@ -526,7 +526,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         const user = actor.current();
 
         this.#app.requireSee(user, target);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(source, user);
+        this.#app.requireSteerIn(target, user);
         this.#app.spend.check(user, source);
         this.#app.spend.check(user, target);
 
@@ -643,7 +644,8 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                     actor.checkSource(sourceAgent);
                     app.requireSee(current, target);
-                    app.requireSteer(current);
+                    app.requireSteerIn(source, current);
+                    app.requireSteerIn(target, current);
                     app.spend.check(current, source);
                     app.spend.check(current, target);
 
@@ -968,6 +970,18 @@ export class LinkedSessions implements LinkedSessionsApi {
         const owed = `${String(id)}:${token}`;
 
         if (!app.steeringUser(id, user.id) || !app.steeringUser(lead, user.id)) {
+            this.#owed.delete(owed);
+
+            return;
+        }
+
+        // Defense in depth: an isolated lead only starts workers at its own address, so never accept a cross-boundary report.
+        if (
+            app.isIsolatedConversation(lead) &&
+            (!app.isIsolatedConversation(id) ||
+                app.workspaceBoundaryOf(id) === undefined ||
+                app.workspaceBoundaryOf(id) !== app.workspaceBoundaryOf(lead))
+        ) {
             this.#owed.delete(owed);
 
             return;
@@ -1900,7 +1914,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(409, "This start key belongs to another person.");
         }
 
-        app.requireSteer(user);
+        app.requireSteerIn(source, user);
 
         let approved: StartSettings | undefined;
 
@@ -2291,7 +2305,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             ?.items[token];
         const user = this.#caller(source, previous);
 
-        app.requireSteer(user);
+        app.requireSteerIn(source, user);
 
         if (!this.#inFamily(source, target, user)) {
             throw new HttpError(
@@ -2302,11 +2316,23 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const id = target as unknown as ConversationId;
 
-        if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
-            throw new HttpError(
-                403,
-                "Isolated sandbox sessions cannot message non-isolated sessions.",
-            );
+        if (app.isIsolatedConversation(source)) {
+            if (!app.isIsolatedConversation(id)) {
+                throw new HttpError(
+                    403,
+                    "Isolated sandbox sessions cannot message non-isolated sessions.",
+                );
+            }
+
+            const sourceBoundary = app.workspaceBoundaryOf(source);
+            const targetBoundary = app.workspaceBoundaryOf(id);
+
+            if (sourceBoundary === undefined || sourceBoundary !== targetBoundary) {
+                throw new HttpError(
+                    403,
+                    "Isolated workspace sessions can only message sessions on the same machine or sandbox.",
+                );
+            }
         }
 
         const listed = app.config.subagentModels;
@@ -2507,7 +2533,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             ?.items[token];
         const user = this.#caller(source, previous);
 
-        app.requireSteer(user);
+        app.requireSteerIn(source, user);
 
         if (previous?.conversationId !== undefined && previous.conversationId !== Number(source)) {
             throw new HttpError(409, "This call already refers to another linked session.");
@@ -2749,7 +2775,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             ?.items[token];
         const user = this.#caller(source, previous);
 
-        app.requireSteer(user);
+        app.requireSteerIn(source, user);
 
         if (!this.#inFamily(source, target, user)) {
             throw new HttpError(

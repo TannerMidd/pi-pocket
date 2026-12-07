@@ -200,15 +200,9 @@ export class Commands {
 
         app.requireSee(user, id);
         app.requireSteer(user);
-        user = this.#queue.requireRequester(id, user.id);
-        await app.requireDriver(id, user);
 
-        // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
-        // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
-        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
-            throw new HttpError(409, "PiP is turned off in Extensions.");
-        }
-
+        // Report an unavailable workspace (e.g. provider extension turned off) as 409 before the workspace steering gate
+        // fails closed as 403 when no provider is registered.
         const workspaceUnavailable =
             typeof app.workspaceUnavailable === "function" && typeof app.cwdOf === "function"
                 ? app.workspaceUnavailable(app.cwdOf(id))
@@ -216,6 +210,16 @@ export class Commands {
 
         if (workspaceUnavailable !== undefined) {
             throw new HttpError(409, workspaceUnavailable);
+        }
+
+        app.requireSteerIn(id, user);
+        user = this.#queue.requireRequester(id, user.id);
+        await app.requireDriver(id, user);
+
+        // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
+        // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
+        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
+            throw new HttpError(409, "PiP is turned off in Extensions.");
         }
 
         const conversation = await app.conversation(id);
@@ -537,7 +541,7 @@ export class Commands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         let sent = app.limits.retryNow(Number(id));
 

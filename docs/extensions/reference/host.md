@@ -225,7 +225,7 @@ Since 0.31.0 · Experimental: `WorkspaceProvider` also accepts `isolated?: boole
 Since 0.34.0 · Experimental: `WorkspaceProvider` also accepts:
 
 - `describe?(cwd: string): { platform?: string; displayPath: string } | undefined`: synchronous description of `cwd` (human-readable remote path and optional platform) from what the provider already knows. Core never awaits it and validates that returned values are non-empty, single-line strings within length caps; a throw or bad value counts as no answer.
-- `maySteer?(cwd: string, user: { id: string; role: string }): boolean`: whether `user` may steer a session working in `cwd`. Missing means yes.
+- `maySteer?(cwd: string, user: { id: string; role: string }): boolean`: whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
 - `shutdown?(): Promise<void> | void`: called once during server shutdown, after the harness closes, for each provider that was registered when `app.close()` began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown continues.
 
 ### `describeWorkspace`

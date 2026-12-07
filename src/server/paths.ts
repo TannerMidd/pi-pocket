@@ -35,6 +35,21 @@ export function workspaceScheme(cwd: string): string | undefined {
     return /^([a-z][a-z0-9+.-]+):\/\//i.exec(cwd)?.[1]?.toLowerCase();
 }
 
+/**
+ * The machine or sandbox boundary of a workspace URI: `<lower-case scheme>://<authority>` (the text up to the next
+ * `/`), or `undefined` for a local folder (or a URI without an authority). The scheme is lower-cased; the authority is
+ * compared verbatim.
+ */
+export function workspaceBoundary(cwd: string): string | undefined {
+    const match = /^([a-z][a-z0-9+.-]+):\/\/([^/]+)/i.exec(cwd);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    return `${match[1]!.toLowerCase()}://${match[2]!}`;
+}
+
 /** Resolved remote working folder and path rules for a workspace URI, or undefined for a local folder. */
 export type WorkspaceNamespace = {
     readonly cwd: string;

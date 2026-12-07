@@ -70,6 +70,7 @@ function delivery(kind: Delivery) {
             allowed.has(id) && by === user.id ? user : undefined,
         requireSee: (_user: unknown, id: ConversationId) => assert.ok(allowed.has(id)),
         requireSteer: () => {},
+        requireSteerIn: () => {},
         requireDriver: PocketApp.prototype.requireDriver,
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,

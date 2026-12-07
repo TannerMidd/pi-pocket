@@ -1357,9 +1357,12 @@ export function Composer() {
 
     useDock(dock);
     const unavailable = view.workspaceUnavailable ?? null;
-    // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
+    const steerBlocked = view.steerBlocked ?? null;
+    // View only now, an unavailable workspace, a workspace that this person may not steer, or someone else took the
+    // wheel: the box goes, and dictation with it.
     const writes =
         unavailable === null &&
+        steerBlocked === null &&
         (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
@@ -1399,7 +1402,7 @@ export function Composer() {
         </footer>`;
     }
 
-    if (collab() && !canSteer()) {
+    if (steerBlocked !== null || (collab() && !canSteer())) {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
@@ -1408,7 +1411,7 @@ export function Composer() {
             <${ParentSessionButton} />
             <div class="view-only">
                 <span>
-                    <strong>View only.</strong> You can read along and chat here.
+                    <strong>View only.</strong> ${steerBlocked ?? "You can read along and chat here."}
                 </span>
                 <button class="button small" onClick=${() => openSheet({ type: "chat" })}>
                     <${Icon} name="chat" size=${15} /> Chat

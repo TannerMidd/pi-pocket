@@ -123,7 +123,7 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { workspaceNamespace, workspaceScheme } from "./paths.ts";
+import { workspaceBoundary, workspaceNamespace, workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -252,6 +252,9 @@ export const MAX_PEEKS = 20;
  */
 const FAILED_RUN = new Set(["model_error", "no_model", "faulted", "interrupted"]);
 
+/** Generic refusal when a workspace provider's `maySteer` denies steering in a session. */
+const WORKSPACE_STEER_DENIED =
+    "You cannot steer this session: its workspace allows only some people to steer.";
 /** The session list goes to every tab on each change: these bound what it carries. */
 const FAILURE_TEXT = 120;
 
@@ -2244,9 +2247,10 @@ export class PocketApp {
     }
 
     /**
-     * Whether `user` may steer a session working in `cwd`. Local folders always allow steering here; workspace
-     * addresses fail closed when no provider is registered or when `provider.maySteer` throws; a registered provider
-     * without `maySteer` allows steering.
+     * Whether `user` may steer a session working in `cwd`. A local folder: yes. A workspace address: what its provider's
+     * `maySteer` says, and yes when the provider has none. When nobody can say (no provider is registered, or `maySteer`
+     * throws), only the owner may: such a session runs nothing, and the owner must still be able to stop, tidy, and
+     * archive it.
      */
     maySteerWorkspace(cwd: string, user: { id: string; role: string }): boolean {
         const scheme = this.workspaceScheme(cwd);
@@ -2258,7 +2262,7 @@ export class PocketApp {
         const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
 
         if (provider === undefined) {
-            return false;
+            return user.role === "owner";
         }
 
         if (provider.maySteer === undefined) {
@@ -2268,7 +2272,7 @@ export class PocketApp {
         try {
             return provider.maySteer(cwd, { id: user.id, role: user.role }) === true;
         } catch {
-            return false;
+            return user.role === "owner";
         }
     }
 
@@ -2280,6 +2284,32 @@ export class PocketApp {
             this.isIsolatedWorkspace(this.cwdOf(id)) ||
             (root !== id && this.isIsolatedWorkspace(this.cwdOf(root)))
         );
+    }
+
+    /** Machine/sandbox boundary (`<scheme>://<authority>`) of a conversation's root session, or undefined when local. */
+    workspaceBoundaryOf(id: ConversationId): string | undefined {
+        return workspaceBoundary(this.cwdOf(this.rootOf(id)));
+    }
+
+    /** Whether `user` may steer in a conversation's workspace (checking both the conversation and its root session). */
+    maySteerConversation(id: ConversationId, user: { id: string; role: string }): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.maySteerWorkspace(this.cwdOf(id), user) &&
+            (root === id || this.maySteerWorkspace(this.cwdOf(root), user))
+        );
+    }
+
+    /**
+     * Why `user` cannot steer in conversation `id` due to its workspace policy (not their global role), or undefined.
+     */
+    workspaceSteerBlocked(id: ConversationId, user: User): string | undefined {
+        if (user.role === "viewer") {
+            return undefined;
+        }
+
+        return this.maySteerConversation(id, user) ? undefined : WORKSPACE_STEER_DENIED;
     }
 
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
@@ -3236,7 +3266,8 @@ export class PocketApp {
         return person !== undefined &&
             (person.role === "owner" || person.role === "guest") &&
             this.sessionMeta(this.rootOf(id)) !== undefined &&
-            this.canSee(person, id)
+            this.canSee(person, id) &&
+            this.maySteerConversation(id, person)
             ? person
             : undefined;
     }
@@ -3257,9 +3288,18 @@ export class PocketApp {
         }
     }
 
+    /** Require steering rights both globally (not a viewer) and in conversation `id`'s workspace. */
+    requireSteerIn(id: ConversationId, user: User): void {
+        this.requireSteer(user);
+
+        if (!this.maySteerConversation(id, user)) {
+            throw new HttpError(403, WORKSPACE_STEER_DENIED);
+        }
+    }
+
     /** While take turns is on, only the driver sends to Pi or changes its settings. */
     async requireDriver(id: ConversationId, user: User, tx?: Tx): Promise<void> {
-        this.requireSteer(user);
+        this.requireSteerIn(id, user);
         const root = this.rootOf(id);
         const turns =
             tx === undefined
@@ -4487,6 +4527,10 @@ export class PocketApp {
             return "You can view this session but not steer Pi.";
         }
 
+        if (!this.maySteerConversation(request.conversationId, user)) {
+            return WORKSPACE_STEER_DENIED;
+        }
+
         if (request.requestedBy === undefined) {
             return "Nobody is known to have asked for this call. It can only be declined.";
         }
@@ -4534,6 +4578,7 @@ export class PocketApp {
             return false;
         }
 
+        this.requireSteerIn(request.conversationId, current);
         const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {

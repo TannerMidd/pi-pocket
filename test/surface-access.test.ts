@@ -48,6 +48,8 @@ function fixture() {
         },
         canSee: (person: { id: string }, id: ConversationId) =>
             id === session && allowed.has(person.id),
+        // Local folders: no workspace says who may steer.
+        maySteerConversation: () => true,
         steeringUser: PocketApp.prototype.steeringUser,
         now: () => 1,
         inbox: {} as Inbox,

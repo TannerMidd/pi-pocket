@@ -631,7 +631,7 @@ export interface WorkspaceProvider {
      */
     describe?(cwd: string): { platform?: string; displayPath: string } | undefined;
     /**
-     * Whether `user` may steer a session working in `cwd`. Missing means yes.
+     * Whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
      * @experimental @since 0.34.0
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;

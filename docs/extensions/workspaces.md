@@ -30,7 +30,7 @@ Since 0.34.0 (breaking change of this experimental interface), every workspace p
 
 - Only `ExecutionEnv` tools (`read`, `write`, `edit`, `bash`) and pure Pocket tools (`ask`, `ui`, `tool_search`, `subagent`, `codemode`, `schedule`, `goal`, `plan`, inline `artifact`, and session-scoped `memory`) may run. The host browser, host MCP tools, project/global memory writes, and arbitrary host tools are blocked.
 - Host `commandEnv` variables are never injected into the workspace's `ExecutionEnv` (output secret redaction still runs).
-- Sessions cannot be moved into or out of an isolated workspace, and isolated sessions cannot start or message non-isolated linked sessions.
+- Sessions cannot be moved into or out of an isolated workspace, and isolated sessions cannot start linked sessions in another folder or message non-isolated linked sessions or isolated sessions on another machine or sandbox (core derives the boundary from `<scheme>://<authority>`).
 - A provider that intentionally needs host tools, the host browser, host `commandEnv`, or moving sessions across the isolation boundary must explicitly set `isolated: false`.
 - If a workspace URI's provider is disabled or unloaded, core treats it as isolated and fails closed until the provider returns.
 - Implement `disposeWorkspace?(cwd)` to stop or clean up workspace resources when no active session remains on `cwd`.
@@ -38,5 +38,5 @@ Since 0.34.0 (breaking change of this experimental interface), every workspace p
 ## Optional hooks (since 0.34.0, experimental)
 
 - `describe?(cwd)` returns `{ platform?: string; displayPath: string } | undefined` synchronously from what the provider already knows (never awaited). Core validates that returned values are single-line strings within length caps and uses them in the system prompt's `environment` section (omitting `Platform:` when no platform is given).
-- `maySteer?(cwd, user)` returns whether `user` (`{ id, role }`) may steer a session working in `cwd`. Missing means yes.
+- `maySteer?(cwd, user)` returns whether `user` (`{ id, role }`) may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
 - `shutdown?()` runs once during server shutdown, **after** the harness closes, for each provider registered when `app.close()` began (even if the module's `web.onDispose` unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown continues. Use `host.closing()` inside `web.onDispose` to tell a live module reload (close connections now) from server shutdown (leave connections for `shutdown()` so running remote tool calls resume as interrupted after restart).

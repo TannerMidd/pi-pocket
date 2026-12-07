@@ -57,7 +57,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const conversation = await app.conversation(id);
         const busy = app.isBusy(id);
 
@@ -286,7 +286,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         await app.requireDriver(id, user);
 
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
@@ -347,7 +347,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await this.#heldItem(id, key);
 
         if (item.by !== user.id) {
@@ -372,7 +372,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await this.#heldItem(id, key);
 
         if (item.by !== user.id) {
@@ -444,7 +444,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const by = await app.attribution.submitter(submissionId);
 
         if (by !== user.id) {
@@ -475,7 +475,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (!Number.isInteger(submissionId) || submissionId <= 0) {
             throw new HttpError(400, "Say which queued message to edit.");
@@ -524,7 +524,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (!Number.isInteger(submissionId) || submissionId <= 0) {
             throw new HttpError(400, "Say which queued message to move.");

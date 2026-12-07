@@ -452,7 +452,7 @@ export class Collab {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const root = app.rootOf(id);
         const room = await app.room(root);
         const action = String(request.action ?? "");
