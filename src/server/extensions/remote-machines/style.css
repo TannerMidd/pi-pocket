@@ -1,0 +1,160 @@
+/* Machines sheet: phones first, controls ~40 px tall, nothing wider than 390 px, long addresses wrap. */
+.rm-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 100%;
+    color: var(--text);
+}
+
+.rm-sheet *,
+.rm-sheet *::before,
+.rm-sheet *::after {
+    box-sizing: border-box;
+}
+
+.rm-sheet p {
+    margin: 0;
+}
+
+.rm-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.rm-section + .rm-section {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+
+.rm-heading,
+.rm-subheading {
+    margin: 0;
+    font-weight: 600;
+}
+
+.rm-heading {
+    font-size: 1rem;
+}
+
+.rm-subheading {
+    font-size: 0.92rem;
+}
+
+.rm-error-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.rm-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.rm-item.setting {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.rm-item.setting:last-child {
+    border-bottom: 0;
+}
+
+.rm-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 180px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.rm-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.rm-name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.rm-here {
+    font-style: italic;
+}
+
+.rm-url {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.rm-warn {
+    color: var(--warn);
+}
+
+.rm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    max-width: 100%;
+}
+
+.rm-sheet .button {
+    min-height: 40px;
+}
+
+.rm-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.rm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.rm-input {
+    width: 100%;
+    max-width: 100%;
+    min-height: 40px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--bg);
+    color: var(--text);
+}
+
+.rm-submit-row {
+    display: flex;
+    justify-content: flex-end;
+}
+
+@media (pointer: coarse) {
+    .rm-input {
+        font-size: 16px;
+    }
+}

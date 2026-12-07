@@ -26,6 +26,7 @@ export const SIDEBAR = [
             ["docs/extensions/relay.md", "Relay connectors"],
             ["docs/extensions/surfaces.md", "Surfaces: components and A2UI"],
             ["docs/extensions/workspaces.md", "Execution environments for workspaces"],
+            ["docs/extensions/remote-machines.md", "Remote machines"],
             ["docs/extensions/app.md", "Adding to the app"],
             ["docs/extensions/routes.md", "Routes"],
             ["docs/extensions/public-pages.md", "Public pages"],
