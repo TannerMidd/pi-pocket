@@ -13,9 +13,11 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
+import type { Delegation } from "./delegation-service.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
+import type { VerifiedRelayAuthority } from "./inbox.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
 import type { Pip } from "./pip.ts";
@@ -306,6 +308,7 @@ export interface InboxApi {
         target: ConversationId,
         delivery: InboxDelivery,
         checkCurrent: () => void,
+        authority?: VerifiedRelayAuthority,
     ): Promise<{ sent: boolean }>;
 }
 
@@ -889,6 +892,16 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Authoritative human message refs and delegation provenance (`delegation-service.ts`). */
+    readonly delegation: Pick<
+        Delegation,
+        | "prepareHandoff"
+        | "prepareFollowUp"
+        | "prepareHelper"
+        | "setInherited"
+        | "appendInherited"
+        | "listRefs"
+    >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the

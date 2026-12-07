@@ -8,11 +8,13 @@ import {
     COMMAND_ENTRY,
     type CommandData,
     CONTEXT_BLOCK,
+    extractUserHeader,
     FILE_BLOCK,
     FROM_PI_ENTRY,
-    FROM_PREFIX,
     type FromPiData,
     NOTE_ENTRY,
+    readInputStamp,
+    STAMPED_INPUT,
     TURN_NOTE_ENTRY,
     UPLOAD_INPUT,
     type TurnNoteData,
@@ -512,9 +514,11 @@ function projectUserMessage(
     full: boolean,
     spec: RegisteredPresentation | undefined,
     prefixed: boolean,
+    stamp?: ReturnType<typeof readInputStamp>,
 ): ClientEntry {
-    const from = spec === undefined ? FROM_PREFIX.exec(pieces.raw) : null;
-    const text = from === null ? pieces.raw : pieces.raw.slice(from[0].length);
+    const header =
+        spec === undefined ? extractUserHeader(pieces.raw, { stamp }) : { text: pieces.raw };
+    const text = header.text;
     const shown = spec === undefined || full ? { text } : clip(text, OUTPUT_LIMIT);
     const summary = spec === undefined ? undefined : presentationSummary(data);
     const named = pieces.files === undefined ? {} : { files: pieces.files };
@@ -524,7 +528,7 @@ function projectUserMessage(
         kind: "user",
         text: shown.text,
         images: pieces.images,
-        ...(from === null ? {} : { from: from[1]! }),
+        ...(header.from === undefined ? {} : { from: header.from }),
         ...named,
         ...madeAt(message),
         ...(spec === undefined
@@ -556,9 +560,11 @@ export function projectEntry(
 
     switch (entry.kind) {
         case UPLOAD_INPUT:
+        case STAMPED_INPUT:
 
         case "pi.user": {
             const pieces = userPieces(message);
+            const stamp = readInputStamp(entry);
             const spec =
                 options?.authored === true ? undefined : matchPrefix(pieces.raw, presentations);
 
@@ -570,6 +576,7 @@ export function projectEntry(
                 full,
                 spec,
                 spec !== undefined,
+                stamp,
             );
         }
 

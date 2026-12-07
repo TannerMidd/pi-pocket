@@ -60,6 +60,7 @@ import { Alerts } from "./alerts.ts";
 import { AssistantTurns } from "./assistant-turns.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
+import { Delegation, type RecoveredRefChanges } from "./delegation-service.ts";
 import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
@@ -79,9 +80,11 @@ import {
     ChatDoc,
     type ChatMessage,
     DecisionsDoc,
+    DelegationDoc,
     DeletedDoc,
     FolderFavoritesDoc,
     MemoryDoc,
+    RequestRefsDoc,
     RunFailureDoc,
     type RunStop,
     type RemovedSession,
@@ -526,6 +529,8 @@ export class PocketApp {
     readonly spend = new Spend(this);
     /** Who Pi works for in each conversation, and who wrote and queued each message. */
     readonly attribution = new Attribution(this);
+    /** Authoritative human message refs and delegation provenance (`delegation-service.ts`). */
+    readonly delegation = new Delegation(this);
     /** The conversation's folder: files, the viewer, changes, and uploads. */
     readonly workspace = new Workspace(this);
     /** The conversation's stored history, as people read it. */
@@ -1264,6 +1269,8 @@ export class PocketApp {
                     await tx.doc(AuthorsDoc, conversation.id);
                     await tx.doc(ArtifactsDoc, conversation.id);
                     await tx.doc(SubagentsDoc, conversation.id);
+                    await tx.doc(RequestRefsDoc, conversation.id);
+                    await tx.doc(DelegationDoc, conversation.id);
                 },
                 onReport: (report) => {
                     if (this.isClosingError(report.error)) {
@@ -1386,6 +1393,7 @@ export class PocketApp {
         this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
+        const pendingRefs = new Map<ConversationId, RecoveredRefChanges>();
         let cursor: Cursor | undefined;
 
         do {
@@ -1440,6 +1448,16 @@ export class PocketApp {
                     unrecorded.set(id, missing);
                 }
 
+                const refChanges = await this.delegation.recover(
+                    storage,
+                    id,
+                    await this.harness.snapshot(RequestRefsDoc, id, context),
+                );
+
+                if (refChanges !== undefined) {
+                    pendingRefs.set(id, refChanges);
+                }
+
                 this.#noteSubagents(id, await this.harness.snapshot(SubagentsDoc, id, context));
                 this.#noteBackground(id, await this.harness.snapshot(BackgroundDoc, id, context));
                 const surfaces = (await this.harness.snapshot(SurfacesDoc, id, context))?.items;
@@ -1454,6 +1472,7 @@ export class PocketApp {
         } while (cursor !== undefined);
 
         await this.attribution.repair(unrecorded);
+        await this.delegation.repair(pendingRefs);
 
         return conversations;
     }
@@ -1554,6 +1573,7 @@ export class PocketApp {
                 }
             } else if (change.type === "submission") {
                 this.attribution.submissionCommitted(change.value);
+                this.delegation.submissionCommitted(change.value);
 
                 // A run that failed because its provider's sign-in could not be renewed marks that provider; one that
                 // was answered shows its provider works, and a mark it had (signed in again in Pi's terminal app, say)

@@ -1185,14 +1185,23 @@ export class Relay {
         };
 
         let payload: string;
+        let payloadMeta: {
+            textOffset: number;
+            textLength: number;
+            cut: boolean;
+            attachmentCount: number;
+        };
 
         // An event it cannot render (a connector's odd field) is dropped: tried again, it would hold up the queue.
         try {
-            payload = payloadOf(
+            const rendered = renderPayload(
                 event,
                 reference,
                 typeof this.#kinds.get(config.kind)?.fetch === "function",
             );
+
+            payload = rendered.payload;
+            payloadMeta = rendered;
         } catch (error) {
             this.failed(
                 config.id,
@@ -1336,6 +1345,15 @@ export class Relay {
                     signal.throwIfAborted();
                     this.#signal(config);
                 },
+                trusted
+                    ? {
+                          connector: config.name,
+                          textOffset: payloadMeta.textOffset,
+                          textLength: payloadMeta.textLength,
+                          cut: payloadMeta.cut,
+                          attachmentCount: payloadMeta.attachmentCount,
+                      }
+                    : undefined,
             );
 
             return finish("delivered");
@@ -2084,8 +2102,21 @@ function filesOf(files: unknown): RelayFile[] {
         }));
 }
 
-function payloadOf(event: RelayEvent, reference: string, fetchable: boolean): string {
+function renderPayload(
+    event: RelayEvent,
+    reference: string,
+    fetchable: boolean,
+): {
+    payload: string;
+    textOffset: number;
+    textLength: number;
+    cut: boolean;
+    attachmentCount: number;
+} {
     const files = fetchable ? filesOf(event.files) : [];
+    const rawFilesCount = Array.isArray(event.files) ? event.files.length : 0;
+    const rawAttachmentsCount = Array.isArray(event.attachments) ? event.attachments.length : 0;
+    const attachmentCount = Math.max(rawFilesCount, rawAttachmentsCount);
 
     const lines = [
         `event: ${reference}`,
@@ -2117,7 +2148,16 @@ function payloadOf(event: RelayEvent, reference: string, fetchable: boolean): st
                         .join("; ")}`,
                 ]),
     ];
-    const text = String(event.text ?? "").slice(0, 6000);
+    const rawText = String(event.text ?? "");
+    const cut = rawText.length > 6000;
+    const text = rawText.slice(0, 6000);
+    const header = `${lines.join("\n")}\n\n`;
 
-    return `${lines.join("\n")}\n\n${text === "" ? "(no text)" : text}`;
+    return {
+        payload: `${header}${text === "" ? "(no text)" : text}`,
+        textOffset: header.length,
+        textLength: text.length,
+        cut,
+        attachmentCount,
+    };
 }

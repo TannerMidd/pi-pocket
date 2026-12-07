@@ -1249,6 +1249,9 @@ export type RequestRef = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    omittedContext?: true;
+    /** Set while a queued message is held or moving through an Interrupt task before re-admission. */
+    requeuing?: true;
 };
 
 /** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */
@@ -1256,6 +1259,7 @@ export type RequestRefsState = {
     next: number;
     lastAnsweredEntryId?: number;
     droppedActiveCount?: number;
+    droppedActiveOwnerCount?: number;
     items: RequestRef[];
 };
 
@@ -1289,6 +1293,7 @@ export type ResolvedMessage = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    omittedContext?: true;
     /** Internal opaque source identity for cross-sender deduplication (never rendered in envelopes). */
     origin?: string;
     /** Source-local ref before target-local aliasing (never rendered in envelopes). */
@@ -1328,6 +1333,16 @@ export type DelegationState = {
     calls: Record<string, DelegationCallRecord>;
     /** Evicted call keys that must fail closed rather than dispatch altered retries. */
     retiredCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredCalls`: any uncached `<taskId>:<callId>` at or
+     * below this floor fails closed in O(1) storage.
+     */
+    retiredTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) call key overflowed `retiredCalls`: uncached opaque keys fail
+     * closed because prior dispatch can no longer be ruled out.
+     */
+    retiredOpaqueOverflow?: true;
 };
 
 /**

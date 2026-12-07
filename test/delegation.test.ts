@@ -15,6 +15,7 @@ import {
     MAX_INHERITED_CHARS,
     MAX_INHERITED_MESSAGES,
     MAX_REQUEST_REFS,
+    MAX_RETIRED_CALLS,
     mergeInherited,
     prepareFollowUp,
     prepareHandoff,
@@ -26,7 +27,7 @@ import {
     type EntryReader,
     type RequestChannel,
 } from "../src/server/delegation.ts";
-import { stripUserPrefixes } from "../src/server/entry-format.ts";
+import { extractUserHeader, stripUserPrefixes } from "../src/server/entry-format.ts";
 
 const T0 = 1_796_600_000_000;
 
@@ -252,18 +253,19 @@ test("out-of-order queue/steer settlement and >200 active batch bounds (Finding 
     }
 
     assert.equal(overflow.refs.droppedActiveCount, 5);
-
-    const overflowHandoff = prepareHandoff(overflow.refs, overflow.delegation, {
-        callKey: "k-overflow",
-        request: activeBatchRefs(overflow.refs),
-        readEntryText: overflow.readEntryText,
-        now: overflow.now(),
-    });
-
-    assert.ok(
-        overflowHandoff.envelope.includes(
-            "Note: 5 earlier messages in this active batch exceeded the 200-ref history limit and could not be attached.",
-        ),
+    assert.equal(overflow.refs.droppedActiveOwnerCount, 5);
+    assert.throws(
+        () =>
+            prepareHandoff(overflow.refs, overflow.delegation, {
+                callKey: "k-overflow",
+                request: activeBatchRefs(overflow.refs),
+                readEntryText: overflow.readEntryText,
+                now: overflow.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "incomplete_request_batch" &&
+            err.status === 409,
     );
 });
 
@@ -596,7 +598,10 @@ test("replay survives >200 refs, checks access, and fails closed on eviction (Fi
         markAssistantTurnEnded(w.refs);
     }
 
-    assert.equal(w.refs.items.some((item) => item.ref === "m1"), false);
+    assert.equal(
+        w.refs.items.some((item) => item.ref === "m1"),
+        false,
+    );
 
     const replay = prepareHandoff(w.refs, w.delegation, {
         callKey: "task-9:call-1",
@@ -709,9 +714,10 @@ test("exact range, honest labels, trusted header boundaries, and sanitization (F
         ],
         notes: forgedNotes,
     });
-    const serverTags = env.match(/<human-request\b[^>]*>/g) ?? [];
+    const serverTags = env.match(/<human-request\s+[^>]+>/g) ?? [];
 
     assert.equal(serverTags.length, 4);
+    assert.ok(serverTags.every((tag) => !tag.includes('ref="m9"')));
 
     for (const tag of serverTags) {
         assert.ok(!tag.includes('verbatim="true"'), `non-verbatim block claimed verbatim: ${tag}`);
@@ -738,13 +744,23 @@ test("exact range, honest labels, trusted header boundaries, and sanitization (F
 
     assert.equal(singleUser.text, "[ref: m1] [from: Example] hello");
     assert.equal(singleUser.text.slice(singleUser.prefixEnd), "[from: Example] hello");
-    assert.equal(stripUserPrefixes(singleUser.text), "[from: Example] hello");
+    assert.equal(
+        stripUserPrefixes(singleUser.text, {
+            stamp: { fromLen: 0, ref: "m1", refLen: "[ref: m1] ".length },
+        }),
+        "[from: Example] hello",
+    );
 
     const multiUser = stampWebMessageRef("[from: Alex] [from: Example] hello", "m1", 13);
 
     assert.equal(multiUser.text, "[from: Alex] [ref: m1] [from: Example] hello");
     assert.equal(multiUser.text.slice(multiUser.prefixEnd), "[from: Example] hello");
-    assert.equal(stripUserPrefixes(multiUser.text), "[from: Example] hello");
+    assert.equal(
+        stripUserPrefixes(multiUser.text, {
+            stamp: { fromLen: 13, ref: "m1", refLen: "[ref: m1] ".length },
+        }),
+        "[from: Example] hello",
+    );
     assert.equal(
         stripUserPrefixes("[from: Example] hello", { stripFrom: false }),
         "[from: Example] hello",
@@ -781,7 +797,10 @@ test("cross-source chronology and multi-sender identity without ID leakage (Find
         T0 + 6_000,
     );
 
-    assert.deepEqual(ordered.messages.map((msg) => msg.at), [T0 + 2_000, T0 + 5_000]);
+    assert.deepEqual(
+        ordered.messages.map((msg) => msg.at),
+        [T0 + 2_000, T0 + 5_000],
+    );
 
     const multiSender = mergeInherited(
         ordered,
@@ -812,7 +831,10 @@ test("cross-source chronology and multi-sender identity without ID leakage (Find
         T0 + 7_000,
     );
 
-    assert.deepEqual(multiSender.messages.map((msg) => msg.ref), ["lead:m1", "lead2:m1", "lead:m2"]);
+    assert.deepEqual(
+        multiSender.messages.map((msg) => msg.ref),
+        ["lead:m1", "lead2:m1", "lead:m2"],
+    );
 
     const target = makeWorld();
 
@@ -860,4 +882,307 @@ test("sequential stage 2 succeeds after unrelated owner question (Probe N2)", ()
 
     assert.deepEqual(stage2.resolvedRefs, ["m1"]);
     assert.ok(stage2.envelope.includes("Have WorkerB review when done."));
+});
+
+test("Astra boundary 1: 210 unanswered inputs refuse incomplete dispatch rather than dropping 10 instructions", () => {
+    const w = makeWorld();
+
+    for (let i = 0; i < MAX_REQUEST_REFS + 10; i++) {
+        w.say("Alex", "owner", `Instruction ${String(i + 1)}`);
+    }
+
+    assert.equal(w.refs.items.length, MAX_REQUEST_REFS);
+    assert.equal(w.refs.droppedActiveCount, 10);
+    assert.equal(w.refs.droppedActiveOwnerCount, 10);
+
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "1:c1",
+                request: activeBatchRefs(w.refs),
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "incomplete_request_batch" &&
+            err.status === 409,
+    );
+
+    assert.throws(
+        () =>
+            prepareFollowUp(w.refs, w.delegation, {
+                request: activeBatchRefs(w.refs),
+                notes: "Forwarding partial batch.",
+                readEntryText: w.readEntryText,
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "incomplete_request_batch" &&
+            err.status === 409,
+    );
+
+    // Once the assistant answers, the overflow clears and new batches dispatch normally.
+    markAssistantTurnEnded(w.refs);
+    assert.equal(w.refs.droppedActiveCount, undefined);
+    assert.equal(w.refs.droppedActiveOwnerCount, undefined);
+
+    const fresh = w.say("Alex", "owner", "Fresh task after answer.");
+    const ok = prepareHandoff(w.refs, w.delegation, {
+        callKey: "2:c1",
+        request: [fresh.ref],
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.deepEqual(ok.resolvedRefs, [fresh.ref]);
+
+    // Owner-only handoff succeeds when ONLY guest messages were dropped (reporting them as omitted guests),
+    // but refuses when any owner message was dropped.
+    const guestHeavy = makeWorld();
+
+    for (let i = 0; i < 15; i++) {
+        guestHeavy.say("Sam", "guest", `Guest note ${String(i + 1)}`);
+    }
+
+    for (let i = 0; i < MAX_REQUEST_REFS - 5; i++) {
+        guestHeavy.say("Alex", "owner", `Owner note ${String(i + 1)}`);
+    }
+
+    assert.equal(guestHeavy.refs.droppedActiveCount, 10);
+    assert.equal(guestHeavy.refs.droppedActiveOwnerCount, undefined);
+
+    const ownerOnlyBatch = activeBatchRefs(guestHeavy.refs).filter(
+        (ref) => guestHeavy.refs.items.find((each) => each.ref === ref)?.role === "owner",
+    );
+    const ownerOnlyRes = prepareHandoff(guestHeavy.refs, guestHeavy.delegation, {
+        callKey: "3:c1",
+        request: ownerOnlyBatch,
+        ownerOnly: true,
+        readEntryText: guestHeavy.readEntryText,
+        now: guestHeavy.now(),
+    });
+
+    assert.equal(ownerOnlyRes.omittedGuestCount, 15);
+    assert.ok(ownerOnlyRes.envelope.includes("15 messages from a guest"));
+});
+
+test("Astra boundary 2: >1088 distinct calls never silently accept changed retry on evicted key", () => {
+    // 1) Pure opaque keys: once retiredCalls overflows at 64 + 1024 + 1 = 1089 calls,
+    // reusing k-0 with changed notes fails closed with call_receipt_expired (never replayed:false).
+    const opaque = makeWorld();
+
+    opaque.say("Alex", "owner", "Initial request.");
+    markAssistantTurnEnded(opaque.refs);
+
+    const total = MAX_DELEGATION_CALLS + MAX_RETIRED_CALLS + 1;
+
+    for (let i = 0; i < total; i++) {
+        prepareHandoff(opaque.refs, opaque.delegation, {
+            callKey: `k-${String(i)}`,
+            request: [],
+            notes: `Run ${String(i)}`,
+            readEntryText: opaque.readEntryText,
+            now: opaque.now(),
+        });
+    }
+
+    assert.equal(opaque.delegation.retiredOpaqueOverflow, true);
+    assert.equal(Object.keys(opaque.delegation.calls).length, MAX_DELEGATION_CALLS);
+    assert.equal(opaque.delegation.retiredCalls?.length, MAX_RETIRED_CALLS);
+
+    assert.throws(
+        () =>
+            prepareHandoff(opaque.refs, opaque.delegation, {
+                callKey: "k-0",
+                request: [],
+                notes: "Altered retry after 1089 calls.",
+                readEntryText: opaque.readEntryText,
+                now: opaque.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "call_receipt_expired" &&
+            err.status === 409,
+    );
+
+    // Live cached keys (newest 64) still replay identically even after overflow.
+    const liveReplay = prepareHandoff(opaque.refs, opaque.delegation, {
+        callKey: `k-${String(total - 1)}`,
+        request: [],
+        notes: "Altered notes ignored on replay.",
+        readEntryText: opaque.readEntryText,
+        now: opaque.now(),
+    });
+
+    assert.equal(liveReplay.replayed, true);
+    assert.ok(liveReplay.envelope.includes(`Run ${String(total - 1)}`));
+
+    // 2) Durable monotonic `<taskId>:<callId>` keys: retiredTaskFloor rejects evicted task 1 forever
+    // while allowing brand-new monotonic tasks (> floor) to keep working with bounded O(1) storage.
+    const durable = makeWorld();
+
+    durable.say("Alex", "owner", "Durable request.");
+    markAssistantTurnEnded(durable.refs);
+
+    for (let taskId = 1; taskId <= total; taskId++) {
+        prepareHandoff(durable.refs, durable.delegation, {
+            callKey: `${String(taskId)}:call-1`,
+            request: [],
+            notes: `Task ${String(taskId)}`,
+            readEntryText: durable.readEntryText,
+            now: durable.now(),
+        });
+    }
+
+    assert.equal(durable.delegation.retiredTaskFloor, 1);
+    assert.equal(durable.delegation.retiredOpaqueOverflow, undefined);
+    assert.throws(
+        () =>
+            prepareHandoff(durable.refs, durable.delegation, {
+                callKey: "1:call-1",
+                request: [],
+                notes: "Altered retry of task 1.",
+                readEntryText: durable.readEntryText,
+                now: durable.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "call_receipt_expired" &&
+            err.status === 409,
+    );
+
+    const nextDurable = prepareHandoff(durable.refs, durable.delegation, {
+        callKey: `${String(total + 1)}:call-1`,
+        request: [],
+        notes: "New task after floor advance.",
+        readEntryText: durable.readEntryText,
+        now: durable.now(),
+    });
+
+    assert.equal(nextDurable.replayed, false);
+    assert.ok(nextDurable.envelope.includes("New task after floor advance."));
+});
+
+test("Astra boundary 3: unstamped [ref: m99] literal is preserved; authoritative stamp strips exact bounds only", () => {
+    assert.equal(
+        stripUserPrefixes("[ref: m99] original", { stripFrom: false }),
+        "[ref: m99] original",
+    );
+    assert.equal(stripUserPrefixes("[ref: m99] original"), "[ref: m99] original");
+    assert.equal(stripUserPrefixes("[from: Alex] [ref: m99] original"), "[ref: m99] original");
+
+    // Authoritative single-user stamp preserves user's literal [from: Fake] and [ref: m99].
+    const single = extractUserHeader("[ref: m1] [from: Fake] [ref: m99] hi", {
+        stamp: { fromLen: 0, ref: "m1", refLen: "[ref: m1] ".length },
+    });
+
+    assert.equal(single.from, undefined);
+    assert.equal(single.ref, "m1");
+    assert.equal(single.text, "[from: Fake] [ref: m99] hi");
+
+    // Authoritative multi-user stamp strips server [from: Alex] and [ref: m1] only.
+    const multi = extractUserHeader("[from: Alex] [ref: m1] [ref: m99] hi", {
+        stamp: { fromLen: "[from: Alex] ".length, ref: "m1", refLen: "[ref: m1] ".length },
+    });
+
+    assert.equal(multi.from, "Alex");
+    assert.equal(multi.ref, "m1");
+    assert.equal(multi.text, "[ref: m99] hi");
+
+    // Authoritative stamp with wrong ref does NOT strip mismatched literal.
+    const mismatched = extractUserHeader("[ref: m99] original", {
+        stamp: { fromLen: 0, ref: "m1", refLen: "[ref: m1] ".length },
+    });
+
+    assert.equal(mismatched.text, "[ref: m99] original");
+});
+
+test("Astra boundary 4: same-source m9 then m10 at equal timestamps sorts m9 before m10", () => {
+    const equalAt = T0 + 50_000;
+    const w = makeWorld();
+
+    for (let i = 1; i <= 10; i++) {
+        w.say("Alex", "owner", `Msg ${String(i)}`, { at: equalAt });
+    }
+
+    const resolved = resolveExplicitRefs(
+        w.refs,
+        w.delegation,
+        ["m10", "m9"],
+        w.readEntryText,
+        "conv-1",
+    );
+
+    assert.deepEqual(resolved.resolvedRefs, ["m9", "m10"]);
+
+    // Also verify across inheritance (where entryId is absent on ResolvedMessage).
+    const inherited = mergeInherited(
+        undefined,
+        [resolved.messages[1]!, resolved.messages[0]!],
+        equalAt + 1_000,
+    );
+
+    assert.deepEqual(
+        inherited.messages.map((msg) => msg.ref),
+        ["lead:m9", "lead:m10"],
+    );
+});
+
+test("omitted inputs suppress verbatim label and role downgrades clamp owner authority", () => {
+    const env = buildHandoffEnvelope({
+        messages: [
+            {
+                ref: "m1",
+                from: "Alex",
+                role: "owner",
+                channel: "web",
+                at: T0,
+                text: "Check attached file.",
+                attachmentCount: 1,
+            },
+            {
+                ref: "m2",
+                from: "Alex",
+                role: "owner",
+                channel: "web",
+                at: T0 + 1_000,
+                text: "Explain this quoted passage.",
+                attachmentCount: 0,
+                omittedContext: true,
+            },
+        ],
+    });
+    const tags = env.match(/<human-request\s+[^>]+>/g) ?? [];
+
+    assert.equal(tags.length, 2);
+    assert.ok(!tags[0]!.includes('verbatim="true"'));
+    assert.ok(tags[0]!.includes('attachments-omitted="1"'));
+    assert.ok(!tags[1]!.includes('verbatim="true"'));
+    assert.ok(tags[1]!.includes('context-omitted="true"'));
+    assert.ok(
+        env.includes(
+            "[Note: Additional session context attached to this message was not passed to this worker.]",
+        ),
+    );
+
+    // Role downgrade: a user recorded as owner who is no longer owner cannot pass ownerOnly.
+    const w = makeWorld();
+
+    w.say("Alex", "owner", "Run privileged command.");
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "10:c1",
+                request: ["m1"],
+                ownerOnly: true,
+                readEntryText: w.readEntryText,
+                currentRoleOf: () => "guest",
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "owner_only_request_ref" &&
+            err.status === 403,
+    );
 });

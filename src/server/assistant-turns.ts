@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { UPLOAD_INPUT } from "./entry-format.ts";
+import { STAMPED_INPUT, UPLOAD_INPUT } from "./entry-format.ts";
 import { HttpError } from "./errors.ts";
 import { type ClientBlock, type ClientEntry, projectEntry, projectLive } from "./projection.ts";
 import { ownRequest } from "./requests.ts";
@@ -58,7 +58,7 @@ const PAGE = 200;
 /** For how long after a visible poll ends the person still counts as following their PiP. */
 const FOLLOW_GRACE_MS = 5000;
 /** Entries that start a run or end the context: a scan of a turn read after a later run began stops there. */
-const RUN_STARTS = new Set(["pi.user", UPLOAD_INPUT, "pi.reset"]);
+const RUN_STARTS = new Set(["pi.user", UPLOAD_INPUT, STAMPED_INPUT, "pi.reset"]);
 /** The longest failure detail shown. */
 const DETAIL = 300;
 

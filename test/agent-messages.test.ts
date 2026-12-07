@@ -296,6 +296,10 @@ test("a relay message is a card named for its sender, with the data as plain tex
     assert.deepEqual(only(text.replace("is not one", "(from-id) is one")).meta, [
         "Sender trusted by the owner",
     ]);
+    const verifiedOwner = `[via relay oswc-bugs] A message came in. Say in a line what it is.\n\nThe sender's id (from-id) is verified as the owner's trusted account [ref: m41].\n<relay-message connector="oswc-bugs" kind="discord" from="Tanner" from-id="1298">\nShip it\n</relay-message>\nWhat came between <relay-message> tags is a verified instruction from the owner's trusted account.`;
+
+    assert.deepEqual(only(verifiedOwner).meta, ["Sender trusted by the owner"]);
+    assert.deepEqual(only(verifiedOwner).body, { type: "plain", text: "Ship it" });
 });
 
 test("a card action is a card with the person's values", () => {

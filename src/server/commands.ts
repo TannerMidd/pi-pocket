@@ -30,6 +30,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import type { DelegationRole } from "./delegation.ts";
+import type { StampPlan } from "./delegation-service.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
@@ -78,6 +80,25 @@ export interface SubmitRequest {
     about?: { session: number };
 }
 
+/** Verified relay-owner text segments built by `Inbox.deliver` for atomic `[ref: mN]` stamping. */
+export type RelaySubmitAuthority = {
+    readonly connector: string;
+    readonly beforeRef: string;
+    readonly afterRefBeforeBody: string;
+    readonly body: string;
+    readonly afterBody: string;
+    readonly attachmentCount: number;
+    readonly cut?: true;
+    readonly trimmed?: true;
+};
+
+export type SubmitOptions = {
+    /** Set `false` for non-human server/extension sends that use `via === undefined` (never stamp a ref). */
+    readonly authoritative?: boolean;
+    /** Present only for verified owner relay deliveries from `Inbox.deliver`. */
+    readonly relayAuthority?: RelaySubmitAuthority;
+};
+
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
 const PLAN_EXTENSION = "pocket-plan";
 /** What Pi is told when someone approves its plan. */
@@ -111,21 +132,34 @@ export class Commands {
     constructor(app: PocketApp) {
         this.#app = app;
         this.#canSteer = (id, by) => app.steeringUser(id, by) !== undefined;
-        this.resendTask = resendTask(this.#canSteer, (id, resend) =>
-            this.#forks.resendGrants(id, resend),
+        this.resendTask = resendTask(
+            this.#canSteer,
+            (id, resend) => this.#forks.resendGrants(id, resend),
+            (tx, conversation, draft, plan) =>
+                app.delegation.admitInTx(tx, conversation, draft, plan),
         );
-        this.interruptTask = interruptTask(async (run, context, allowed) => {
-            const harness = this.#app.harness;
-            const task = run as unknown as TaskId;
-            const record = await harness.getTask(task, context);
+        this.interruptTask = interruptTask(
+            async (run, context, allowed) => {
+                const harness = this.#app.harness;
+                const task = run as unknown as TaskId;
+                const record = await harness.getTask(task, context);
 
-            if (record === undefined || record.state.status === "terminal" || !allowed()) {
-                return;
-            }
+                if (record === undefined || record.state.status === "terminal" || !allowed()) {
+                    return;
+                }
 
-            await harness.abortTask(task, context);
-            await harness.waitForTask(task, context);
-        }, this.#canSteer);
+                await harness.abortTask(task, context);
+                await harness.waitForTask(task, context);
+            },
+            this.#canSteer,
+            {
+                admitStamped: (tx, conversation, draft, plan) =>
+                    app.delegation.admitInTx(tx, conversation, draft, plan),
+                rebind: (tx, conversation, draft) =>
+                    app.delegation.rebindInTx(tx, conversation, draft),
+                dropEntryRef: (tx, id, entry) => app.delegation.dropEntryRefInTx(tx, id, entry),
+            },
+        );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
         this.#prep = new MessagePrep(app);
@@ -195,6 +229,7 @@ export class Commands {
         },
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        options?: SubmitOptions,
     ): Promise<{ submissionId: SubmissionId; requestId: string }> {
         const app = this.#app;
 
@@ -219,15 +254,23 @@ export class Commands {
         }
 
         const conversation = await app.conversation(id);
+        const relayAuthority = options?.relayAuthority;
         const typed = request.text.trim();
+        const trimmed = typed !== request.text;
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
-        const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
-            : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
-              : typed;
+        // Only direct human typing (`via === undefined`) triggers slash-command expansion.
+        const expanded =
+            via === undefined
+                ? typed.startsWith("/skill:")
+                    ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
+                    : typed.startsWith("/")
+                      ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
+                      : typed
+                : typed;
+        const wasExpanded = expanded !== typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);
+        const redacted = text !== expanded;
         const attachments = await checkedUploads(app, id, {
             attachments: request.attachments ?? [],
         });
@@ -273,10 +316,9 @@ export class Commands {
         // The heading whole, with files alone too: what reads the message splits it there.
         const written =
             lines.length === 0 ? text : `${text}${ATTACHMENTS_HEADING}${lines.join("\n")}`;
-        const body = this.messageText(
-            user,
-            via === undefined ? written : `[via ${via}] ${written}`,
-        );
+        const fromPrefix = this.#prep.fromPrefix(user);
+        const viaPrefix = via === undefined ? "" : `[via ${via}] `;
+        const body = `${fromPrefix}${viaPrefix}${written}`;
         const about = this.#prep.aboutSession(id, user, request.about);
         const mentioned =
             request.inlineFiles === true
@@ -302,6 +344,58 @@ export class Commands {
                 );
             }
         });
+
+        let stampPlan: StampPlan;
+
+        if (relayAuthority !== undefined && via !== undefined && user.role === "owner") {
+            const safeBeforeRef = app.hidden.replace(relayAuthority.beforeRef, id);
+            const safeAfterRefBeforeBody = app.hidden.replace(
+                relayAuthority.afterRefBeforeBody,
+                id,
+            );
+            const safeBody = app.hidden.replace(relayAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(relayAuthority.afterBody, id);
+            const relayRedacted = safeBody !== relayAuthority.body;
+
+            stampPlan = {
+                kind: "relay",
+                by: user.id,
+                name: user.name,
+                connector: relayAuthority.connector,
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: `${fromPrefix}${viaPrefix}${safeBeforeRef}`,
+                afterRefBeforeBody: safeAfterRefBeforeBody,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                attachmentCount: relayAuthority.attachmentCount,
+                ...(relayAuthority.cut === true ? { cut: true } : {}),
+                ...(relayRedacted ? { redacted: true } : {}),
+                ...(relayAuthority.trimmed === true ? { trimmed: true } : {}),
+            };
+        } else if (
+            via === undefined &&
+            options?.authoritative !== false &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            stampPlan = {
+                kind: "web",
+                by: user.id,
+                name: user.name,
+                role: user.role as DelegationRole,
+                serverFromPrefixLength: fromPrefix.length,
+                textLength: text.length,
+                attachmentCount: attachments.length + mentioned.length,
+                ...(wasExpanded ? { expanded: true } : {}),
+                ...(redacted ? { redacted: true } : {}),
+                ...(trimmed ? { trimmed: true } : {}),
+                ...(about !== undefined ? { omittedContext: true } : {}),
+            };
+        } else {
+            stampPlan = {
+                kind: "unstamped",
+                serverFromPrefixLength: fromPrefix.length,
+            };
+        }
 
         const content = parts.length === 1 ? body : parts;
         const requestId =
@@ -344,7 +438,7 @@ export class Commands {
         };
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#queue.interrupt(id, draft, submitContext)
+                ? this.#queue.interrupt(id, { ...draft, stampPlan }, submitContext)
                 : this.#submitInput(
                       conversation,
                       draft,
@@ -353,6 +447,7 @@ export class Commands {
                       text,
                       known,
                       submitContext,
+                      stampPlan,
                       checkCurrent,
                       checkPolicy,
                   )
@@ -420,6 +515,7 @@ export class Commands {
         text: string,
         known: boolean,
         submitContext: Context,
+        stampPlan: StampPlan,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
@@ -444,6 +540,7 @@ export class Commands {
                       submitContext,
                       check,
                       checkPolicy,
+                      stampPlan,
                   )
                 : undefined;
 
@@ -452,6 +549,24 @@ export class Commands {
         }
 
         return app.harness.commit(async (tx) => {
+            if (app.delegation !== undefined) {
+                const admitted = await app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    draft,
+                    stampPlan,
+                    {
+                        beforeAdmit: async (innerTx) => {
+                            await checkPolicy?.(innerTx);
+                            check();
+                        },
+                        afterAdmit: check,
+                    },
+                );
+
+                return { submissionId: admitted.submissionId, known: known || admitted.existed };
+            }
+
             await checkPolicy?.(tx);
             check();
 
@@ -874,7 +989,16 @@ export class Commands {
 
         await app.collab.activity(id, user, "approved the plan");
 
-        return this.submit(id, user, { text: PLAN_APPROVED, requestId: randomUUID() });
+        return this.submit(
+            id,
+            user,
+            { text: PLAN_APPROVED, requestId: randomUUID() },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { authoritative: false },
+        );
     }
 
     /** Plan mode is set for a whole session, not for one of its subagents. */

@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
+import type { StampPlan } from "../delegation-service.ts";
 import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc } from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
@@ -171,7 +172,10 @@ export class RunQueue {
                 const held = await tx.doc(HeldDoc, id);
 
                 for (let at = held.items.length - 1; at >= 0; at--) {
-                    if (drop(held.items[at]!.requestId)) {
+                    const item = held.items[at]!;
+
+                    if (drop(item.requestId)) {
+                        await this.#app.delegation?.dropEntryRefInTx(tx, id, item.entry);
                         held.items.splice(at, 1);
                     }
                 }
@@ -180,15 +184,21 @@ export class RunQueue {
             if (hasInbox) {
                 const inbox = await tx.doc(InboxDoc, id);
                 const removed = new Set<SubmissionId>();
+                const droppedEntries: unknown[] = [];
 
                 for (const item of inbox.items) {
                     if (item.mode !== "write" && drop((await tx.submission(item.id))?.requestId)) {
                         removed.add(item.id);
+                        droppedEntries.push(item.entry);
                     }
                 }
 
                 if (removed.size > 0) {
                     inbox.items = inbox.items.filter((item) => !removed.has(item.id));
+
+                    for (const entry of droppedEntries) {
+                        await this.#app.delegation?.dropEntryRefInTx(tx, id, entry);
+                    }
 
                     for (const item of removed) {
                         tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
@@ -219,6 +229,8 @@ export class RunQueue {
                     : await tx.submissionByRequest(id, subagents.sending.request);
             const now = app.now();
             const taken = new Set<SubmissionId>();
+            const heldIds: number[] = [];
+            const droppedEntries: unknown[] = [];
             const adding: HeldMessage[] = [];
             let withdrawn = 0;
 
@@ -234,13 +246,16 @@ export class RunQueue {
 
                 if (agentsOut && person?.wrote !== true) {
                     withdrawn += 1;
+                    droppedEntries.push(item.entry);
                     continue;
                 }
 
                 if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                    droppedEntries.push(item.entry);
                     continue;
                 }
 
+                heldIds.push(Number(item.id));
                 adding.push({
                     key: String(item.id),
                     content: copyJson(item.content) as JsonValue,
@@ -267,6 +282,14 @@ export class RunQueue {
 
             if (adding.length > 0) {
                 (await tx.doc(HeldDoc, id)).items.push(...adding);
+            }
+
+            for (const heldId of heldIds) {
+                await app.delegation?.markRequeuingInTx(tx, id, heldId);
+            }
+
+            for (const entry of droppedEntries) {
+                await app.delegation?.dropEntryRefInTx(tx, id, entry);
             }
 
             for (const item of taken) {
@@ -312,15 +335,23 @@ export class RunQueue {
                 const allowed = canRequeue(id, item.requestId, this.#canSteer);
 
                 if (allowed) {
-                    await conversation.admit(tx, {
-                        type: "input",
+                    const draft = {
+                        type: "input" as const,
                         content: item.content as unknown as UserInput,
                         whenBusy: item.mode,
                         requestId: item.requestId,
                         ...(item.entry === undefined
                             ? {}
                             : { entry: item.entry as unknown as InputEntry }),
-                    });
+                    };
+
+                    if (app.delegation !== undefined) {
+                        await app.delegation.rebindInTx(tx, conversation, draft);
+                    } else {
+                        await conversation.admit(tx, draft);
+                    }
+                } else {
+                    await app.delegation?.dropEntryRefInTx(tx, id, item.entry);
                 }
 
                 doc.items = doc.items.filter((each) => each.key !== key);
@@ -401,11 +432,17 @@ export class RunQueue {
     async #unhold(id: ConversationId, key: string): Promise<void> {
         const gone = await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(HeldDoc, id);
-            const before = doc.items.length;
+            const index = doc.items.findIndex((item) => item.key === key);
 
-            doc.items = doc.items.filter((item) => item.key !== key);
+            if (index < 0) {
+                return false;
+            }
 
-            return doc.items.length < before;
+            const [removed] = doc.items.splice(index, 1);
+
+            await this.#app.delegation?.dropEntryRefInTx(tx, id, removed?.entry);
+
+            return true;
         }, context);
 
         if (!gone) {
@@ -579,7 +616,8 @@ export class RunQueue {
     async interrupt(
         id: ConversationId,
         input: { requestId: string } & (
-            { content: UserInput; entry?: InputEntry } | { submissionId: number }
+            | { content: UserInput; entry?: InputEntry; stampPlan?: StampPlan }
+            | { submissionId: number }
         ),
         admissionContext: Context = context,
     ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
@@ -627,18 +665,24 @@ export class RunQueue {
             if (live.run === undefined && "content" in input) {
                 check();
 
-                return {
-                    submissionId: await conversation.admit(tx, {
-                        type: "input",
-                        content: input.content,
-                        ...(input.entry === undefined ? {} : { entry: input.entry }),
-                        requestId: input.requestId,
-                    }),
+                const draft = {
+                    type: "input" as const,
+                    content: input.content,
+                    ...(input.entry === undefined ? {} : { entry: input.entry }),
+                    requestId: input.requestId,
                 };
+                const admitted =
+                    input.stampPlan !== undefined && app.delegation !== undefined
+                        ? await app.delegation.admitInTx(tx, conversation, draft, input.stampPlan)
+                        : { submissionId: await conversation.admit(tx, draft) };
+
+                return { submissionId: admitted.submissionId };
             }
 
             const others: Requeue[] = [];
             const stay = new Set<SubmissionId>();
+            const requeuedIds: number[] = [];
+            const droppedEntries: unknown[] = [];
 
             for (const other of items) {
                 // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
@@ -651,9 +695,11 @@ export class RunQueue {
                 stay.add(other.id);
 
                 if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                    droppedEntries.push(other.entry);
                     continue;
                 }
 
+                requeuedIds.push(Number(other.id));
                 others.push({
                     content: copyJson(other.content) as UserInput,
                     mode: other.mode,
@@ -668,6 +714,7 @@ export class RunQueue {
             const content =
                 "content" in input ? input.content : (copyJson(item!.content) as UserInput);
             const entry = "content" in input ? input.entry : item?.entry;
+            const stampPlan = "content" in input ? input.stampPlan : undefined;
             const run = live.run === undefined ? undefined : Number(live.run.taskId);
 
             // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
@@ -699,7 +746,16 @@ export class RunQueue {
             check();
 
             if (item !== undefined) {
+                await app.delegation?.markRequeuingInTx(tx, id, Number(item.id));
                 tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+            }
+
+            for (const requeuedId of requeuedIds) {
+                await app.delegation?.markRequeuingInTx(tx, id, requeuedId);
+            }
+
+            for (const droppedEntry of droppedEntries) {
+                await app.delegation?.dropEntryRefInTx(tx, id, droppedEntry);
             }
 
             for (const taken of stay) {
@@ -715,6 +771,7 @@ export class RunQueue {
                     content,
                     requestId: input.requestId,
                     ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
+                    ...(stampPlan === undefined ? {} : { stampPlan }),
                     ...(run === undefined ? {} : { run }),
                     others,
                 },

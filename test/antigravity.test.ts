@@ -27,6 +27,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -213,7 +214,7 @@ async function userTexts(id: ConversationId): Promise<string> {
     );
 
     return page.items
-        .filter((entry) => entry.kind === "pi.user")
+        .filter((entry) => isUserEntryKind(entry.kind))
         .map((entry) => JSON.stringify(entry.model))
         .join("\n");
 }

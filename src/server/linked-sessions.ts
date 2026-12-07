@@ -40,7 +40,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
-import { UPLOAD_INPUT } from "./entry-format.ts";
+import { STAMPED_INPUT, UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
@@ -288,7 +288,7 @@ function trim(map: Map<string, { at: number }>, now: number): void {
 }
 
 /** Entries that hold a message to Pi. */
-const INPUTS = new Set(["pi.user", UPLOAD_INPUT]);
+const INPUTS = new Set(["pi.user", UPLOAD_INPUT, STAMPED_INPUT]);
 
 /** A run as its transcript shows it: its newest input, and its newest assistant message with how that ended. */
 type RunEntries = { input?: number; answer?: number; stopReason?: string };

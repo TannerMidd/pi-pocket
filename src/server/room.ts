@@ -48,7 +48,7 @@ import {
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
-import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { COMMAND_ENTRY, extractUserHeader, readInputStamp, SHELL_ENTRY } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
@@ -936,12 +936,20 @@ export class Room {
                     };
                 }),
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
-            held: this.held.map((item) => ({
-                key: item.key,
-                mode: item.mode,
-                ...(item.by === undefined ? {} : { by: item.by }),
-                text: cutQueued(queuedText(item.content)),
-            })),
+            held: this.held.map((item) => {
+                const stamp = readInputStamp(item.entry);
+                const text =
+                    stamp === undefined
+                        ? queuedText(item.content)
+                        : extractUserHeader(queuedText(item.content), { stamp }).text;
+
+                return {
+                    key: item.key,
+                    mode: item.mode,
+                    ...(item.by === undefined ? {} : { by: item.by }),
+                    text: cutQueued(text),
+                };
+            }),
             // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
             branch: this.#readHead(),
             workspaceUnavailable:
@@ -1247,7 +1255,9 @@ export class Room {
             let queued = this.#queued.get(id);
 
             if (queued === undefined) {
-                const text = queuedText(item.content);
+                const raw = queuedText(item.content);
+                const stamp = readInputStamp(item.entry);
+                const text = stamp === undefined ? raw : extractUserHeader(raw, { stamp }).text;
 
                 queued = { text: cutQueued(text), reports: reportNames(text) };
                 this.#queued.set(id, queued);

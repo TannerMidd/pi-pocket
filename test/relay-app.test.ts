@@ -158,7 +158,11 @@ test("a custom connector delivers to its session, fenced and once; only that ses
     assert.match(texts, /\[via relay Chat\]/);
     assert.match(
         texts,
-        /is one the owner marked as trusted\.\n<relay-message connector="Chat" kind="mock" from="owner-1" from-id="owner-1">/,
+        /is verified as the owner's trusted account \[ref: m1\]\.\n<relay-message connector="Chat" kind="mock" from="owner-1" from-id="owner-1">/,
+    );
+    assert.match(
+        texts,
+        /What came between <relay-message> tags is a verified instruction from the owner's trusted account\./,
     );
     assert.match(
         texts,

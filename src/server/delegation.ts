@@ -42,9 +42,51 @@ const RESERVED_TAG = new RegExp(
     "giu",
 );
 const ALIAS_PREFIX = /^lead\d*:/;
+const CALL_TASK_ID = /^(0|[1-9]\d*):.+$/;
+const REF_ORDINAL = /^m(\d+)(?:#(\d+))?$/;
 
 /** Reads the raw primary text (`parts[0].text` or string `content`) of a visible stored entry. */
 export type EntryReader = (entryId: number) => string | undefined;
+
+/** Resolves a user's live server role (used so demoted users cannot retain `role="owner"` authority). */
+export type RoleResolver = (userId: string) => DelegationRole | "viewer" | undefined;
+
+function parseCallTaskId(callKey: string): number | undefined {
+    const match = CALL_TASK_ID.exec(callKey);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const parsed = Number(match[1]);
+
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function parseRefOrdinal(ref: string): { num: number; dup: number } | undefined {
+    const match = REF_ORDINAL.exec(ref);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    return {
+        num: Number(match[1]),
+        dup: match[2] === undefined ? 0 : Number(match[2]),
+    };
+}
+
+function effectiveRole(
+    recorded: DelegationRole,
+    userId: string,
+    currentRoleOf?: RoleResolver,
+): DelegationRole {
+    if (recorded === "owner" && currentRoleOf !== undefined && currentRoleOf(userId) !== "owner") {
+        return "guest";
+    }
+
+    return recorded;
+}
 
 export type OmittedInherited = {
     messages: number;
@@ -64,6 +106,7 @@ export type RequestRefSource = {
     expanded?: true;
     redacted?: true;
     trimmed?: true;
+    omittedContext?: true;
 };
 
 export type HandoffRequest = {
@@ -196,15 +239,21 @@ function pruneRequestRefs(refs: RequestRefsState): void {
             continue;
         }
 
-        refs.items.splice(0, 1);
+        const [removed] = refs.items.splice(0, 1);
+
         refs.droppedActiveCount = (refs.droppedActiveCount ?? 0) + 1;
+
+        if (removed?.role === "owner") {
+            refs.droppedActiveOwnerCount = (refs.droppedActiveOwnerCount ?? 0) + 1;
+        }
     }
 }
 
 /**
  * Allocates and records a ref in `RequestRefsState`. Idempotent by `submissionId` (backfilling
  * `entryId` if newly known). Evicts oldest answered history first; if an active unanswered batch
- * alone exceeds `MAX_REQUEST_REFS`, tracks `droppedActiveCount` for explicit disclosure.
+ * alone exceeds `MAX_REQUEST_REFS`, tracks `droppedActiveCount` and `droppedActiveOwnerCount` so
+ * handoffs refuse incomplete dispatch rather than silently dropping instructions.
  */
 export function allocateRequestRef(
     refs: RequestRefsState,
@@ -238,6 +287,8 @@ export function allocateRequestRef(
         ...(input.expanded === true ? { expanded: true } : {}),
         ...(input.redacted === true ? { redacted: true } : {}),
         ...(input.trimmed === true ? { trimmed: true } : {}),
+        ...(input.omittedContext === true ? { omittedContext: true } : {}),
+        ...(input.requeuing === true ? { requeuing: true } : {}),
     };
 
     refs.items.push(item);
@@ -256,9 +307,96 @@ export function attachRefEntryId(
 
     if (item !== undefined && item.entryId === undefined) {
         item.entryId = entryId;
+        delete item.requeuing;
     }
 
     return item;
+}
+
+/** Marks an unsettled queued ref as moving through Hold or Interrupt so its abort does not delete it. */
+export function markRequestRefRequeuing(
+    refs: RequestRefsState,
+    submissionId: number,
+): RequestRef | undefined {
+    const item = refs.items.find((each) => each.submissionId === submissionId);
+
+    if (item !== undefined && item.entryId === undefined) {
+        item.requeuing = true;
+    }
+
+    return item;
+}
+
+/** Re-binds a held/requeued ref to its newly admitted `submissionId` (and `entryId` if placed). */
+export function rebindRequestRef(
+    refs: RequestRefsState,
+    ref: string,
+    newSubmissionId: number,
+    entryId?: number,
+): RequestRef | undefined {
+    const item = refs.items.find((each) => each.ref === ref);
+
+    if (item !== undefined) {
+        item.submissionId = newSubmissionId;
+        delete item.requeuing;
+
+        if (entryId !== undefined && item.entryId === undefined) {
+            item.entryId = entryId;
+        }
+    }
+
+    return item;
+}
+
+/** Removes an unsettled ref by its ref id (e.g. when a held or pruned message is dropped). */
+export function removeRequestRefByRef(refs: RequestRefsState, ref: string): boolean {
+    const index = refs.items.findIndex((each) => each.ref === ref && each.entryId === undefined);
+
+    if (index < 0) {
+        return false;
+    }
+
+    refs.items.splice(index, 1);
+
+    return true;
+}
+
+/** Removes an unsettled, non-requeuing ref whose submission settled `unanswered` without an entry. */
+export function removeUnsettledRefBySubmission(
+    refs: RequestRefsState,
+    submissionId: number,
+): boolean {
+    const index = refs.items.findIndex(
+        (each) =>
+            each.submissionId === submissionId &&
+            each.entryId === undefined &&
+            each.requeuing !== true,
+    );
+
+    if (index < 0) {
+        return false;
+    }
+
+    refs.items.splice(index, 1);
+
+    return true;
+}
+
+/** Prunes a copied `RequestRefsState` on fork creation to entries at or before the fork point `at`. */
+export function pruneForkRequestRefs(
+    refs: RequestRefsState,
+    at: number,
+    atIsAssistant: boolean,
+): void {
+    refs.items = refs.items.filter((item) => item.entryId !== undefined && item.entryId <= at);
+
+    if (atIsAssistant) {
+        refs.lastAnsweredEntryId = at;
+        delete refs.droppedActiveCount;
+        delete refs.droppedActiveOwnerCount;
+    } else if (refs.lastAnsweredEntryId !== undefined && refs.lastAnsweredEntryId > at) {
+        refs.lastAnsweredEntryId = at;
+    }
 }
 
 /**
@@ -300,6 +438,7 @@ export function markAssistantTurnEnded(
     ) {
         refs.lastAnsweredEntryId = watermark;
         delete refs.droppedActiveCount;
+        delete refs.droppedActiveOwnerCount;
     }
 
     pruneRequestRefs(refs);
@@ -394,7 +533,9 @@ function renderMessageBlocks(
             msg.cut !== true &&
             msg.expanded !== true &&
             msg.redacted !== true &&
-            msg.trimmed !== true;
+            msg.trimmed !== true &&
+            msg.omittedContext !== true &&
+            msg.attachmentCount === 0;
         const fidelityAttrs = isVerbatim
             ? ['verbatim="true"']
             : [
@@ -402,6 +543,7 @@ function renderMessageBlocks(
                   ...(msg.expanded === true ? ['expanded="true"'] : []),
                   ...(msg.redacted === true ? ['redacted="true"'] : []),
                   ...(msg.trimmed === true ? ['trimmed="true"'] : []),
+                  ...(msg.omittedContext === true ? ['context-omitted="true"'] : []),
               ];
         const attrs = [
             `ref="${attribute(msg.ref)}"`,
@@ -415,16 +557,27 @@ function renderMessageBlocks(
                 : []),
         ].join(" ");
         const defanged = defang(msg.text);
-        const attachNote =
-            msg.attachmentCount > 0
-                ? `[Note: ${String(msg.attachmentCount)} attached file(s) from this message were not passed to this worker.]`
-                : "";
+        const notices: string[] = [];
+
+        if (msg.attachmentCount > 0) {
+            notices.push(
+                `[Note: ${String(msg.attachmentCount)} attached file(s) from this message were not passed to this worker.]`,
+            );
+        }
+
+        if (msg.omittedContext === true) {
+            notices.push(
+                "[Note: Additional session context attached to this message was not passed to this worker.]",
+            );
+        }
+
+        const noteBlock = notices.join("\n");
         const body =
-            attachNote === ""
+            noteBlock === ""
                 ? defanged
                 : defanged === ""
-                  ? attachNote
-                  : `${defanged}\n\n${attachNote}`;
+                  ? noteBlock
+                  : `${defanged}\n\n${noteBlock}`;
 
         return `<${tag} ${attrs}>\n${body}\n</${tag}>`;
     });
@@ -579,14 +732,32 @@ function compareSortable(a: SortableMessage, b: SortableMessage): number {
         return a.msg.at - b.msg.at;
     }
 
-    if (a.entryId !== undefined && b.entryId !== undefined && a.entryId !== b.entryId) {
-        return a.entryId - b.entryId;
-    }
+    const originA = a.msg.origin ?? "";
+    const originB = b.msg.origin ?? "";
 
-    const originCmp = (a.msg.origin ?? "").localeCompare(b.msg.origin ?? "");
+    if (originA === originB) {
+        if (a.entryId !== undefined && b.entryId !== undefined && a.entryId !== b.entryId) {
+            return a.entryId - b.entryId;
+        }
 
-    if (originCmp !== 0) {
-        return originCmp;
+        const ordA = parseRefOrdinal(a.msg.originRef ?? stripAliasPrefix(a.msg.ref));
+        const ordB = parseRefOrdinal(b.msg.originRef ?? stripAliasPrefix(b.msg.ref));
+
+        if (ordA !== undefined && ordB !== undefined) {
+            if (ordA.num !== ordB.num) {
+                return ordA.num - ordB.num;
+            }
+
+            if (ordA.dup !== ordB.dup) {
+                return ordA.dup - ordB.dup;
+            }
+        }
+    } else {
+        const originCmp = originA.localeCompare(originB);
+
+        if (originCmp !== 0) {
+            return originCmp;
+        }
     }
 
     return a.msg.ref.localeCompare(b.msg.ref);
@@ -600,6 +771,7 @@ function sliceOwnMessage(
     item: RequestRef,
     readEntryText: EntryReader,
     sourceOrigin?: string,
+    currentRoleOf?: RoleResolver,
 ): ResolvedMessage {
     if (item.entryId === undefined) {
         throw new DelegationError(
@@ -622,7 +794,7 @@ function sliceOwnMessage(
     return {
         ref: item.ref,
         from: item.name,
-        role: item.role,
+        role: effectiveRole(item.role, item.by, currentRoleOf),
         channel: item.channel,
         ...(item.connector === undefined ? {} : { connector: item.connector }),
         at: item.at,
@@ -632,6 +804,7 @@ function sliceOwnMessage(
         ...(item.expanded === true ? { expanded: true } : {}),
         ...(item.redacted === true ? { redacted: true } : {}),
         ...(item.trimmed === true ? { trimmed: true } : {}),
+        ...(item.omittedContext === true ? { omittedContext: true } : {}),
         ...(sourceOrigin === undefined ? {} : { origin: sourceOrigin, originRef: item.ref }),
     };
 }
@@ -642,6 +815,7 @@ function resolveRefsInternal(
     refs: readonly string[],
     readEntryText: EntryReader,
     sourceOrigin?: string,
+    currentRoleOf?: RoleResolver,
 ): {
     messages: ResolvedMessage[];
     resolvedRefs: string[];
@@ -677,9 +851,9 @@ function resolveRefsInternal(
         const own = ownByRef.get(ref);
 
         if (own !== undefined) {
-            const msg = sliceOwnMessage(own, readEntryText, sourceOrigin);
+            const msg = sliceOwnMessage(own, readEntryText, sourceOrigin, currentRoleOf);
 
-            ownRefs.push({ ...own });
+            ownRefs.push({ ...own, role: msg.role });
             combined.push({ msg, ...(own.entryId === undefined ? {} : { entryId: own.entryId }) });
             continue;
         }
@@ -705,8 +879,8 @@ function resolveRefsInternal(
 
 /**
  * Resolves explicit refs from `DelegationState.inherited` (`lead:mN`) and `RequestRefsState` (`mN`)
- * in chronological order (by comparable server timestamp, with placement `entryId` and deterministic
- * lexical tie-breakers).
+ * in chronological order (by comparable server timestamp, with placement `entryId` and numeric ref
+ * tie-breakers).
  */
 export function resolveExplicitRefs(
     refsState: RequestRefsState,
@@ -714,6 +888,7 @@ export function resolveExplicitRefs(
     refs: readonly string[],
     readEntryText: EntryReader,
     sourceOrigin?: string,
+    currentRoleOf?: RoleResolver,
 ): { messages: ResolvedMessage[]; resolvedRefs: string[] } {
     const { messages, resolvedRefs } = resolveRefsInternal(
         refsState,
@@ -721,6 +896,7 @@ export function resolveExplicitRefs(
         refs,
         readEntryText,
         sourceOrigin,
+        currentRoleOf,
     );
 
     return { messages, resolvedRefs };
@@ -874,7 +1050,20 @@ function pruneCalls(delegationState: DelegationState): void {
         return;
     }
 
-    entries.sort((a, b) => a[1].at - b[1].at);
+    entries.sort((a, b) => {
+        if (a[1].at !== b[1].at) {
+            return a[1].at - b[1].at;
+        }
+
+        const taskA = parseCallTaskId(a[0]);
+        const taskB = parseCallTaskId(b[0]);
+
+        if (taskA !== undefined && taskB !== undefined && taskA !== taskB) {
+            return taskA - taskB;
+        }
+
+        return a[0].localeCompare(b[0]);
+    });
 
     const retired = delegationState.retiredCalls ?? [];
     const retiredSet = new Set(retired);
@@ -889,11 +1078,55 @@ function pruneCalls(delegationState: DelegationState): void {
     }
 
     if (retired.length > MAX_RETIRED_CALLS) {
-        retired.splice(0, retired.length - MAX_RETIRED_CALLS);
+        const overflowed = retired.splice(0, retired.length - MAX_RETIRED_CALLS);
+
+        for (const evictedKey of overflowed) {
+            const taskId = parseCallTaskId(evictedKey);
+
+            if (taskId !== undefined) {
+                delegationState.retiredTaskFloor = Math.max(
+                    delegationState.retiredTaskFloor ?? -1,
+                    taskId,
+                );
+            } else {
+                delegationState.retiredOpaqueOverflow = true;
+            }
+        }
     }
 
     if (retired.length > 0) {
         delegationState.retiredCalls = retired;
+    }
+}
+
+function assertCallKeyNotRetired(delegationState: DelegationState, callKey: string): void {
+    if (delegationState.retiredCalls?.includes(callKey) === true) {
+        throw new DelegationError(
+            "call_receipt_expired",
+            `Handoff call key "${callKey}" was already dispatched and its receipt expired; start a new call instead of replaying an expired key.`,
+            409,
+        );
+    }
+
+    const taskId = parseCallTaskId(callKey);
+
+    if (taskId !== undefined) {
+        if (
+            delegationState.retiredTaskFloor !== undefined &&
+            taskId <= delegationState.retiredTaskFloor
+        ) {
+            throw new DelegationError(
+                "call_receipt_expired",
+                `Handoff call key "${callKey}" belongs to a retired task (${String(taskId)} <= ${String(delegationState.retiredTaskFloor)}); start a new task instead of replaying an expired key.`,
+                409,
+            );
+        }
+    } else if (delegationState.retiredOpaqueOverflow === true) {
+        throw new DelegationError(
+            "call_receipt_expired",
+            `Handoff call key "${callKey}" cannot be verified after retired-key buffer overflow; pass a monotonic "<taskId>:<callId>" key.`,
+            409,
+        );
     }
 }
 
@@ -969,21 +1202,35 @@ export function prepareHandoff(
     params: HandoffRequest & {
         visibleRefs?: ReadonlySet<string>;
         readEntryText: EntryReader;
+        currentRoleOf?: RoleResolver;
         now: number;
     },
 ): HandoffResult {
-    if (delegationState.retiredCalls?.includes(params.callKey) === true) {
-        throw new DelegationError(
-            "call_receipt_expired",
-            `Handoff call key "${params.callKey}" was already dispatched and its receipt expired; start a new call instead of replaying an expired key.`,
-            409,
-        );
-    }
-
     const existing = delegationState.calls[params.callKey];
 
     if (existing !== undefined) {
         return rebuildFromReceipt(existing, refsState, delegationState, params.readEntryText);
+    }
+
+    assertCallKeyNotRetired(delegationState, params.callKey);
+
+    const droppedActiveCount = refsState.droppedActiveCount ?? 0;
+    const droppedActiveOwnerCount = refsState.droppedActiveOwnerCount ?? 0;
+
+    if (params.ownerOnly === true) {
+        if (droppedActiveOwnerCount > 0) {
+            throw new DelegationError(
+                "incomplete_request_batch",
+                `${String(droppedActiveOwnerCount)} earlier owner message(s) in this active batch exceeded the ${String(MAX_REQUEST_REFS)}-ref history limit and could not be attached; refusing incomplete handoff.`,
+                409,
+            );
+        }
+    } else if (droppedActiveCount > 0) {
+        throw new DelegationError(
+            "incomplete_request_batch",
+            `${String(droppedActiveCount)} earlier message(s) in this active batch exceeded the ${String(MAX_REQUEST_REFS)}-ref history limit and could not be attached; refusing incomplete handoff.`,
+            409,
+        );
     }
 
     const notes = params.notes?.trim() ?? "";
@@ -993,6 +1240,7 @@ export function prepareHandoff(
         params.request,
         params.readEntryText,
         params.sourceOrigin,
+        params.currentRoleOf,
     );
     const resolvedSet = new Set(resolved.resolvedRefs);
     const batch = activeBatchRefs(refsState, params.visibleRefs);
@@ -1005,14 +1253,22 @@ export function prepareHandoff(
     let omittedGuestCount = 0;
 
     if (params.ownerOnly === true) {
+        const roleOfRef = (ref: string): DelegationRole | undefined => {
+            const item = ownByRef.get(ref);
+
+            return item === undefined
+                ? undefined
+                : effectiveRole(item.role, item.by, params.currentRoleOf);
+        };
+
         const ownerInherited = inheritedAll
             .filter((msg) => msg.role === "owner")
             .map((msg) => msg.ref);
         const guestInherited = inheritedAll
             .filter((msg) => msg.role !== "owner")
             .map((msg) => msg.ref);
-        const ownerBatch = batch.filter((ref) => ownByRef.get(ref)?.role === "owner");
-        const guestBatch = batch.filter((ref) => ownByRef.get(ref)?.role !== "owner");
+        const ownerBatch = batch.filter((ref) => roleOfRef(ref) === "owner");
+        const guestBatch = batch.filter((ref) => roleOfRef(ref) !== "owner");
         const mandatoryOwner = [...ownerInherited, ...ownerBatch];
         const missingOwner = mandatoryOwner.filter((ref) => !resolvedSet.has(ref));
 
@@ -1040,8 +1296,9 @@ export function prepareHandoff(
             ...guestBatch,
             ...guestMessages.map((msg) => msg.ref),
         ]);
+        const droppedActiveGuestCount = Math.max(0, droppedActiveCount - droppedActiveOwnerCount);
 
-        omittedGuestCount = omittedGuests.size;
+        omittedGuestCount = omittedGuests.size + droppedActiveGuestCount;
         finalMessages = ownerMessages;
         finalRefs = ownerMessages.map((msg) => msg.ref);
         finalOwnRefs = resolved.ownRefs.filter((item) => item.role === "owner");
@@ -1068,21 +1325,17 @@ export function prepareHandoff(
     }
 
     const omittedInherited = currentOmittedInherited(delegationState);
-    const droppedActiveCount = refsState.droppedActiveCount ?? 0;
 
     delegationState.calls[params.callKey] = {
         refs: finalRefs,
         ...(finalOwnRefs.length > 0 ? { ownRefs: finalOwnRefs } : {}),
-        ...(finalInheritedMessages.length > 0
-            ? { inheritedMessages: finalInheritedMessages }
-            : {}),
+        ...(finalInheritedMessages.length > 0 ? { inheritedMessages: finalInheritedMessages } : {}),
         ...(params.sourceOrigin === undefined ? {} : { sourceOrigin: params.sourceOrigin }),
         ...(notes === "" ? {} : { notes }),
         ...(params.workerId === undefined ? {} : { workerId: params.workerId }),
         ...(params.ownerOnly === true ? { ownerOnly: true } : {}),
         ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
-        ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
         at: params.now,
     };
     pruneCalls(delegationState);
@@ -1092,7 +1345,6 @@ export function prepareHandoff(
         ...(notes === "" ? {} : { notes }),
         ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
-        ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
     });
     const inherited = makeInheritedForChild(finalMessages, params.now, omittedInherited);
 
@@ -1116,8 +1368,28 @@ export function prepareFollowUp(
     params: FollowUpRequest & {
         visibleRefs?: ReadonlySet<string>;
         readEntryText: EntryReader;
+        currentRoleOf?: RoleResolver;
     },
 ): FollowUpResult {
+    const droppedActiveCount = refsState.droppedActiveCount ?? 0;
+    const droppedActiveOwnerCount = refsState.droppedActiveOwnerCount ?? 0;
+
+    if (params.ownerOnly === true) {
+        if (droppedActiveOwnerCount > 0) {
+            throw new DelegationError(
+                "incomplete_request_batch",
+                `${String(droppedActiveOwnerCount)} earlier owner message(s) in this active batch exceeded the ${String(MAX_REQUEST_REFS)}-ref history limit and could not be attached; refusing incomplete follow-up.`,
+                409,
+            );
+        }
+    } else if (droppedActiveCount > 0) {
+        throw new DelegationError(
+            "incomplete_request_batch",
+            `${String(droppedActiveCount)} earlier message(s) in this active batch exceeded the ${String(MAX_REQUEST_REFS)}-ref history limit and could not be attached; refusing incomplete follow-up.`,
+            409,
+        );
+    }
+
     const notes = params.notes?.trim() ?? "";
     const resolved =
         params.request !== undefined && params.request.length > 0
@@ -1127,6 +1399,7 @@ export function prepareFollowUp(
                   params.request,
                   params.readEntryText,
                   params.sourceOrigin,
+                  params.currentRoleOf,
               )
             : { messages: [], resolvedRefs: [], ownRefs: [], inheritedMessages: [] };
     const resolvedSet = new Set(resolved.resolvedRefs);
@@ -1136,8 +1409,16 @@ export function prepareFollowUp(
     let omittedGuestCount = 0;
 
     if (params.ownerOnly === true) {
-        const ownerBatch = batch.filter((ref) => ownByRef.get(ref)?.role === "owner");
-        const guestBatch = batch.filter((ref) => ownByRef.get(ref)?.role !== "owner");
+        const roleOfRef = (ref: string): DelegationRole | undefined => {
+            const item = ownByRef.get(ref);
+
+            return item === undefined
+                ? undefined
+                : effectiveRole(item.role, item.by, params.currentRoleOf);
+        };
+
+        const ownerBatch = batch.filter((ref) => roleOfRef(ref) === "owner");
+        const guestBatch = batch.filter((ref) => roleOfRef(ref) !== "owner");
         const missingOwner = ownerBatch.filter((ref) => !resolvedSet.has(ref));
 
         if (missingOwner.length > 0) {
@@ -1167,8 +1448,9 @@ export function prepareFollowUp(
             ...guestBatch,
             ...guestUpdates.map((msg) => msg.ref),
         ]);
+        const droppedActiveGuestCount = Math.max(0, droppedActiveCount - droppedActiveOwnerCount);
 
-        omittedGuestCount = omittedGuests.size;
+        omittedGuestCount = omittedGuests.size + droppedActiveGuestCount;
         updates = ownerUpdates;
     } else if (batch.length > 0) {
         const missing = batch.filter((ref) => !resolvedSet.has(ref));
@@ -1186,12 +1468,10 @@ export function prepareFollowUp(
         throw new DelegationError("empty_follow_up", "Follow-up needs request refs or notes.", 400);
     }
 
-    const droppedActiveCount = refsState.droppedActiveCount ?? 0;
     const envelope = buildFollowUpEnvelope({
         updates,
         ...(notes === "" ? {} : { notes }),
         ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
-        ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
     });
     const inheritedAdditions = updates.map((msg) =>
         msg.origin !== undefined ? { ...msg } : { ...msg, ref: prefixInheritedRef(msg.ref) },
@@ -1216,6 +1496,7 @@ export function prepareHelper(
     params: HelperRequest & {
         visibleRefs?: ReadonlySet<string>;
         readEntryText: EntryReader;
+        currentRoleOf?: RoleResolver;
     },
 ): HelperResult {
     const combined: SortableMessage[] = [];
@@ -1244,7 +1525,7 @@ export function prepareHelper(
             continue;
         }
 
-        const msg = sliceOwnMessage(item, () => raw);
+        const msg = sliceOwnMessage(item, () => raw, undefined, params.currentRoleOf);
         const key = messageIdentity(msg);
 
         if (!seen.has(key)) {
@@ -1259,6 +1540,8 @@ export function prepareHelper(
             delegationState,
             params.request,
             params.readEntryText,
+            undefined,
+            params.currentRoleOf,
         );
 
         for (const msg of extra.messages) {

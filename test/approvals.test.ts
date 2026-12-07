@@ -13,6 +13,7 @@ import {
     offerSubagents,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -196,7 +197,8 @@ test("who asked is fixed when the call asks, a subagent works for whoever its pa
             context,
         );
         const alexs = page.items.find(
-            (entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("tidy up"),
+            (entry) =>
+                isUserEntryKind(entry.kind) && JSON.stringify(entry.model).includes("tidy up"),
         )!;
         const { id: retry } = await app.commands.resend(id, bea, { entryId: Number(alexs.id) });
 

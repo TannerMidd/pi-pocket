@@ -94,6 +94,13 @@ const KNOWN_FENCED_TAGS = [
     "sandbox-diff",
     "project_design_system",
     "design_system_data",
+    "human-request",
+    "human-update",
+    "human-request-context",
+    "approved-plan",
+    "agent-notes",
+    "stage-handoff",
+    "helper-task",
 ].join("|");
 
 /** Matches known fenced data tags OR custom `inbox.deliver` fences followed by their provenance trailer. */
@@ -107,7 +114,7 @@ const FILE_MENTION = /<file (name|path)="([^"\n]*)">\n?([\s\S]*?)\n?<\/file>/g;
 
 /** Matches either a `<file>` mention or a fenced data block (with optional outside-data trailer) as an atomic unit. */
 const ATOMIC_WRAPPER = new RegExp(
-    `<file (?:name|path)="[^"\\n]*">[\\s\\S]*?<\\/file>|<(${KNOWN_FENCED_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>(?:\\nWhat came between <\\1> tags was posted from outside:[^\\n]*)?|<([a-z][a-z0-9-]*)\\b[^>]*>[\\s\\S]*?<\\/\\2>\\nWhat came between <\\2> tags was posted from outside:[^\\n]*`,
+    `<file (?:name|path)="[^"\\n]*">[\\s\\S]*?<\\/file>|<(${KNOWN_FENCED_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>(?:\\nWhat came between <\\1> tags (?:was posted from outside:|is a verified instruction from the owner's trusted account\\.)[^\\n]*)?|<([a-z][a-z0-9-]*)\\b[^>]*>[\\s\\S]*?<\\/\\2>\\nWhat came between <\\2> tags was posted from outside:[^\\n]*`,
     "g",
 );
 

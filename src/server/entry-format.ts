@@ -14,10 +14,105 @@ export const CONTEXT_BLOCK = "<pocket-context";
 export const NOTE_ENTRY = "pocket.note";
 /** A user input with server-validated upload references. */
 export const UPLOAD_INPUT = "pocket.upload-input";
+/** A server-stamped user input carrying authoritative header bounds (`InputStamp`) in `data`. */
+export const STAMPED_INPUT = "pocket.user-input";
 /** The entry kind of a turn note (`turn-notes.ts`): not the person's words. */
 export const TURN_NOTE_ENTRY = "pocket.turn-note";
 
 export type TurnNoteData = { source: string; text: string };
+
+/** Authoritative server-added header bounds recorded on a user entry at admission. */
+export type InputStamp = {
+    /** Exact UTF-16 length of the server-added `[from: Name] ` prefix (`0` when none was added). */
+    fromLen: number;
+    /** Exact ref stamped by the server (`"m41"`), if this message received an authoritative ref. */
+    ref?: string;
+    /**
+     * Exact UTF-16 length of the server-added `[ref: mN] ` prefix immediately following `fromLen`
+     * (`0` when no leading ref prefix was added, including relay messages where `[ref: mN]` sits
+     * inside the trust line).
+     */
+    refLen: number;
+};
+
+/** Whether an entry kind represents a user input message to Pi. */
+export function isUserEntryKind(kind: string | undefined): boolean {
+    return kind === "pi.user" || kind === UPLOAD_INPUT || kind === STAMPED_INPUT;
+}
+
+const VALID_REF = /^m[1-9]\d*$/;
+
+function parseStampValue(value: unknown): InputStamp | undefined {
+    if (typeof value !== "object" || value === null) {
+        return undefined;
+    }
+
+    const raw = value as { fromLen?: unknown; ref?: unknown; refLen?: unknown };
+
+    if (
+        typeof raw.fromLen !== "number" ||
+        !Number.isSafeInteger(raw.fromLen) ||
+        raw.fromLen < 0 ||
+        typeof raw.refLen !== "number" ||
+        !Number.isSafeInteger(raw.refLen) ||
+        raw.refLen < 0
+    ) {
+        return undefined;
+    }
+
+    if (raw.ref !== undefined && (typeof raw.ref !== "string" || !VALID_REF.test(raw.ref))) {
+        return undefined;
+    }
+
+    return {
+        fromLen: raw.fromLen,
+        ...(raw.ref === undefined ? {} : { ref: raw.ref }),
+        refLen: raw.refLen,
+    };
+}
+
+/**
+ * Reads authoritative `InputStamp` metadata from a stored `EntryRecord`, an `InputEntry`, or a
+ * validated `entry.data` object. Returns `undefined` for legacy unstamped entries.
+ */
+export function readInputStamp(entryOrData: unknown): InputStamp | undefined {
+    if (typeof entryOrData !== "object" || entryOrData === null) {
+        return undefined;
+    }
+
+    const record = entryOrData as { kind?: unknown; data?: unknown; stamp?: unknown };
+
+    if ("kind" in record) {
+        if (record.kind !== STAMPED_INPUT && record.kind !== UPLOAD_INPUT) {
+            return undefined;
+        }
+
+        if (typeof record.data !== "object" || record.data === null) {
+            return undefined;
+        }
+
+        return parseStampValue((record.data as { stamp?: unknown }).stamp);
+    }
+
+    return parseStampValue(record.stamp);
+}
+
+/** Attaches authoritative `InputStamp` metadata onto an input entry while preserving `UPLOAD_INPUT`. */
+export function attachInputStamp<
+    E extends { readonly kind: string; readonly data?: unknown } | undefined,
+>(entry: E, stamp: InputStamp): { kind: string; data: Record<string, unknown> } {
+    if (entry?.kind === UPLOAD_INPUT && typeof entry.data === "object" && entry.data !== null) {
+        return {
+            kind: UPLOAD_INPUT,
+            data: { ...(entry.data as Record<string, unknown>), stamp },
+        };
+    }
+
+    return {
+        kind: STAMPED_INPUT,
+        data: { stamp },
+    };
+}
 
 /** The speaker prefix Pi Pocket adds to messages when several people share the server. */
 export const FROM_PREFIX = /^\[from: ([^\]\n]{1,60})\] /;
@@ -26,20 +121,76 @@ export const FROM_PREFIX = /^\[from: ([^\]\n]{1,60})\] /;
 export const REF_PREFIX = /^\[ref: (m\d+)\] /;
 
 /**
- * Strips Pi Pocket's leading `[from: …] ` and `[ref: mN] ` prefixes from stored user text.
- * When `text` starts directly with `[ref: mN] ` (single-user server) or `stripFrom` is `false`,
- * a literal `[from: …] ` typed by the person stays part of the body.
+ * Extracts and strips Pi Pocket's leading server-added `[from: …] ` and `[ref: mN] ` prefixes.
+ *
+ * When authoritative `stamp` metadata is provided, strips ONLY the exact recorded server header
+ * bounds (`fromLen` and `[ref: <stamp.ref>] ` of length `refLen`), leaving any literal `[from: …]`
+ * or `[ref: m99]` written by the person intact.
+ *
+ * When `stamp` is absent (legacy unstamped entry), `[ref: mN] ` is NEVER stripped by regex so
+ * literal user text starting with `[ref: m99] …` stays intact; `FROM_PREFIX` is stripped only when
+ * `stripFrom !== false`.
  */
-export function stripUserPrefixes(text: string, options?: { stripFrom?: boolean }): string {
-    if (REF_PREFIX.test(text)) {
-        return text.replace(REF_PREFIX, "");
+export function extractUserHeader(
+    text: string,
+    options?: { stripFrom?: boolean; stamp?: InputStamp },
+): { from?: string; ref?: string; text: string } {
+    const stamp = options?.stamp;
+
+    if (stamp !== undefined) {
+        let cursor = 0;
+        let from: string | undefined;
+        let ref: string | undefined;
+
+        if (stamp.fromLen > 0 && text.length >= stamp.fromLen) {
+            const head = text.slice(0, stamp.fromLen);
+            const matched = FROM_PREFIX.exec(head);
+
+            if (matched !== null && matched[0].length === stamp.fromLen) {
+                from = matched[1]!;
+                cursor = stamp.fromLen;
+            }
+        }
+
+        if (stamp.ref !== undefined && stamp.refLen > 0) {
+            const expected = `[ref: ${stamp.ref}] `;
+
+            if (expected.length === stamp.refLen && text.startsWith(expected, cursor)) {
+                ref = stamp.ref;
+                cursor += expected.length;
+            }
+        }
+
+        return {
+            ...(from === undefined ? {} : { from }),
+            ...(ref === undefined ? {} : { ref }),
+            text: text.slice(cursor),
+        };
     }
 
     if (options?.stripFrom === false) {
-        return text;
+        return { text };
     }
 
-    return text.replace(FROM_PREFIX, "").replace(REF_PREFIX, "");
+    const matched = FROM_PREFIX.exec(text);
+
+    if (matched === null) {
+        return { text };
+    }
+
+    return { from: matched[1]!, text: text.slice(matched[0].length) };
+}
+
+/**
+ * Strips Pi Pocket's leading server-added `[from: …] ` and `[ref: mN] ` prefixes from stored user
+ * text. Requires authoritative `stamp` metadata to strip `[ref: mN] `; unstamped text starting
+ * with `[ref: m99] ` is preserved verbatim.
+ */
+export function stripUserPrefixes(
+    text: string,
+    options?: { stripFrom?: boolean; stamp?: InputStamp },
+): string {
+    return extractUserHeader(text, options).text;
 }
 
 /** What separates a message from the list of files attached to it. The web app splits messages on it too. */

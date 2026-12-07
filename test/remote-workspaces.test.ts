@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
     cleanUp,
@@ -216,7 +217,7 @@ test("only the owner can start, move, or link a session to a workspace URI", asy
         );
         await assert.rejects(app.commands.fork(shared, user, {}), /owner/);
         const page = await (await app.conversation(shared)).entries({}, 9, undefined, context);
-        const entryId = Number(page.items.find((entry) => entry.kind === "pi.user")!.id);
+        const entryId = Number(page.items.find((entry) => isUserEntryKind(entry.kind))!.id);
 
         await assert.rejects(app.commands.resend(shared, user, { entryId }), /owner/);
         assert.equal(app.sessions().length, count);

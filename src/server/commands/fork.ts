@@ -16,6 +16,8 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
+import { type DelegationRole, pruneForkRequestRefs } from "../delegation.ts";
+import type { StampPlan } from "../delegation-service.ts";
 import {
     AuthorsDoc,
     ChatDoc,
@@ -24,13 +26,17 @@ import {
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    RequestRefsDoc,
     SessionsDoc,
 } from "../docs.ts";
 import {
     ATTACHMENTS_HEADING,
-    FROM_PREFIX,
+    CONTEXT_BLOCK,
+    extractUserHeader,
+    FILE_BLOCK,
+    isUserEntryKind,
+    readInputStamp,
     splitAttachments,
-    UPLOAD_INPUT,
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
@@ -97,9 +103,12 @@ export class Forks {
         this.#requireForkable(id, user);
 
         if (request.entryId === undefined) {
+            const latest = await this.#latestReply(id);
+
             return {
                 id: await this.#branch(id, user, {
-                    at: await this.#latestReply(id),
+                    at: latest,
+                    atIsAssistant: latest !== undefined,
                     label: "fork",
                     worktree: request.worktree === true,
                 }),
@@ -126,6 +135,7 @@ export class Forks {
         return {
             id: await this.#branch(id, user, {
                 at: entryId,
+                atIsAssistant: true,
                 label: "fork",
                 worktree: request.worktree === true,
             }),
@@ -145,14 +155,15 @@ export class Forks {
 
         this.#requireForkable(id, user);
         const entryId = entryIdOf(request.entryId);
-        const edited = optionalText(request.text, "text")?.trim();
+        const rawEdited = optionalText(request.text, "text");
+        const edited = rawEdited?.trim();
         const asked = request.model as { provider?: unknown; modelId?: unknown } | undefined;
 
         checkModel(asked);
 
         const entry = await app.transcripts.visibleEntry(id, entryId);
 
-        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
+        if (entry === undefined || !isUserEntryKind(entry.kind)) {
             throw new HttpError(404, "No such message to Pi");
         }
 
@@ -175,8 +186,10 @@ export class Forks {
         }
 
         const original = userContent(entry.model?.[0]);
+        const originalStamp = readInputStamp(entry);
+        const strippedOriginal = extractUserHeader(original.text, { stamp: originalStamp }).text;
         // Who sent it comes first, then the heading, whole or (from before 0.14.0) without its blank line.
-        const [written, files] = splitAttachments(original.text.replace(FROM_PREFIX, ""));
+        const [written, files] = splitAttachments(strippedOriginal);
         // An edit that changes nothing is the same as sending the message again.
         const edit =
             edited !== undefined && edited !== written.trim()
@@ -190,14 +203,35 @@ export class Forks {
         // Sent again, edited or not, the message is from whoever sent it again, with the original's files attached: what
         // Pi does next is on them.
         const body = edit ?? written.trim();
-        const text = this.#prep.messageText(
-            user,
-            files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`,
+        const fromPrefix = this.#prep.fromPrefix(user);
+        const text = `${fromPrefix}${files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`}`;
+        const authoredId = (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[
+            String(entryId)
+        ];
+        const author = authoredId ?? user.id;
+        const originalRef = (await app.harness.snapshot(RequestRefsDoc, id, context))?.items.find(
+            (item) => item.entryId === entryId,
         );
-        const author =
-            (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[String(entryId)] ??
-            user.id;
         const images = model.input.includes("image") ? original.images : [];
+        const droppedImages = !model.input.includes("image") ? original.images.length : 0;
+        const rawParts = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
+        const strippedExtraParts = Array.isArray(rawParts)
+            ? (rawParts as { type?: unknown; text?: unknown }[]).filter(
+                  (part, index) =>
+                      index > 0 &&
+                      part?.type === "text" &&
+                      typeof part.text === "string" &&
+                      (part.text.startsWith(FILE_BLOCK) || part.text.startsWith(CONTEXT_BLOCK)),
+              )
+            : [];
+        const strippedFiles = strippedExtraParts.filter((part) =>
+            String(part.text).startsWith(FILE_BLOCK),
+        ).length;
+        const strippedContext = strippedExtraParts.some((part) =>
+            String(part.text).startsWith(CONTEXT_BLOCK),
+        );
+        const fileLineCount =
+            files === undefined ? 0 : files.split("\n").filter((line) => line.trim() !== "").length;
         const allows = await this.#approvedUploads(id);
         const contentByRef: Record<string, UploadContent> = {};
 
@@ -210,11 +244,45 @@ export class Forks {
         }
 
         const refs = Object.keys(contentByRef);
+        const isAuthoritative =
+            (user.role === "owner" || user.role === "guest") &&
+            (edit !== undefined ||
+                originalRef !== undefined ||
+                (authoredId !== undefined && !written.trim().startsWith("[via ")));
+        const trimmed =
+            edit !== undefined
+                ? rawEdited !== undefined && edited !== rawEdited
+                : written.trim() !== written || originalRef?.trimmed === true;
+        const redacted = edit !== undefined ? edit !== edited : originalRef?.redacted === true;
+        const expanded = edit === undefined && originalRef?.expanded === true;
+        const cut = edit === undefined && originalRef?.cut === true;
+        const omittedContext =
+            strippedContext || (edit === undefined && originalRef?.omittedContext === true);
+        const attachmentCount =
+            Math.max(refs.length, fileLineCount) +
+            (edit === undefined ? strippedFiles + droppedImages : droppedImages);
+        const stampPlan: StampPlan = isAuthoritative
+            ? {
+                  kind: "web",
+                  by: user.id,
+                  name: user.name,
+                  role: user.role as DelegationRole,
+                  serverFromPrefixLength: fromPrefix.length,
+                  textLength: body.length,
+                  attachmentCount,
+                  ...(cut ? { cut: true } : {}),
+                  ...(expanded ? { expanded: true } : {}),
+                  ...(redacted ? { redacted: true } : {}),
+                  ...(trimmed ? { trimmed: true } : {}),
+                  ...(omittedContext ? { omittedContext: true } : {}),
+              }
+            : { kind: "unstamped", serverFromPrefixLength: fromPrefix.length };
         const resend: Resend = {
             text,
             ...(refs.length === 0 ? {} : { uploads: refs, uploadsApproved: true, contentByRef }),
             by: user.id,
             ...(images.length === 0 ? {} : { images: { entry: entryId as unknown as EntryId } }),
+            stampPlan,
         };
 
         const previous = (
@@ -232,6 +300,7 @@ export class Forks {
         const label = edit !== undefined ? "edit" : asked !== undefined ? model.name : "retry";
         const forked = await this.#branch(id, user, {
             at: previous?.id as unknown as number | undefined,
+            atIsAssistant: previous?.kind === "pi.assistant",
             label,
             agent,
             worktree: request.worktree === true,
@@ -241,9 +310,29 @@ export class Forks {
         const grants = await this.resendGrants(forked, resend);
         const submissionId = await app.harness.commit(async (tx) => {
             const fork = (await tx.doc(SessionsDoc)).items[String(forked)];
+            const draft = resendDraft(resend, images, grants, fork);
+
+            if (app.delegation !== undefined) {
+                const admitted = await app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    draft,
+                    stampPlan,
+                    {
+                        beforeAdmit: () => {
+                            this.#queue.requireRequester(forked, user.id);
+                        },
+                        afterAdmit: () => {
+                            this.#queue.requireRequester(forked, user.id);
+                        },
+                    },
+                );
+
+                return admitted.submissionId;
+            }
 
             this.#queue.requireRequester(forked, user.id);
-            const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
+            const placed = await conversation.admit(tx, draft);
 
             this.#queue.requireRequester(forked, user.id);
 
@@ -326,6 +415,7 @@ export class Forks {
         user: User,
         branch: {
             at: number | undefined;
+            atIsAssistant?: boolean;
             label: string;
             agent?: AgentChange;
             worktree: boolean;
@@ -450,6 +540,7 @@ export class Forks {
         user: User,
         fork: {
             at: number | undefined;
+            atIsAssistant?: boolean;
             title: string;
             sourceTitle: string;
             agent?: AgentChange;
@@ -536,6 +627,11 @@ export class Forks {
                     delete authors.entries[entryId];
                 }
             }
+
+            // Prune copied RequestRefsDoc to entries at or before the fork point.
+            const requestRefs = await tx.doc(RequestRefsDoc, forked);
+
+            pruneForkRequestRefs(requestRefs, at, fork.atIsAssistant === true);
         };
 
         const ownership = { kind: "ownerless" } as const;

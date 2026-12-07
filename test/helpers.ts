@@ -38,7 +38,12 @@ mkdirSync(home);
 
 export type App = Awaited<ReturnType<typeof PocketApp.open>>;
 
-/** The text of the newest message a model request carries, and who sent it. */
+/**
+ * The text of the newest message a model request carries, and who sent it.
+ * Strips the server's `[ref: mN] ` tag (keeping any `[from: …] ` prefix) so scripted faux models
+ * can route and echo messages by their human wording; tests checking raw model requests read
+ * `request.messages` directly.
+ */
 export function lastText(context: { messages: readonly { role: string; content: unknown }[] }): {
     role: string;
     text: string;
@@ -48,10 +53,11 @@ export function lastText(context: { messages: readonly { role: string; content: 
         typeof last.content === "string"
             ? [{ type: "text", text: last.content }]
             : (last.content as { type: string; text?: string }[]);
+    const raw = content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join("");
 
     return {
         role: last.role,
-        text: content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join(""),
+        text: raw.replace(/^(\[from: [^\]\n]{1,60}\] )?\[ref: m\d+\] /, "$1"),
     };
 }
 
