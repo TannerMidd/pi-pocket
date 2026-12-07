@@ -1221,3 +1221,127 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
 });
+
+/** Real Pi Pocket steering roles (`config.ts`: viewers never steer). */
+export type DelegationRole = "owner" | "guest";
+
+/** Where a referenced human request came from. Step 1 writes only `"web"` and `"relay"`. */
+export type RequestChannel = "web" | "relay" | "schedule" | "watch" | "webhook";
+
+/**
+ * Zero-copy pointer to one authoritative person message in this conversation (`delegation.ts`).
+ * Never copies message body text into `RequestRefsDoc`: text is sliced from the immutable entry.
+ */
+export type RequestRef = {
+    ref: string;
+    submissionId: number;
+    entryId?: number;
+    by: string;
+    name: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    textStart: number;
+    textEnd: number;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+};
+
+/** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */
+export type RequestRefsState = {
+    next: number;
+    lastAnsweredEntryId?: number;
+    droppedActiveCount?: number;
+    items: RequestRef[];
+};
+
+/**
+ * Index of human-authored messages in a conversation (`delegation.ts`), with character offsets
+ * into the immutable stored entries. `fork: "current"` copies the ref index on fork; entries past
+ * the fork point are filtered when reading through `Transcripts.visibleEntry`. Stored data: never
+ * rename the kind or change these settings.
+ */
+export const RequestRefsDoc = defineDoc<RequestRefsState>({
+    kind: "pocket.request-refs",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ next: 1, items: [] }),
+});
+
+/** Resolved verbatim message read from a stored entry or inherited from a lead session. */
+export type ResolvedMessage = {
+    ref: string;
+    from: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    text: string;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    /** Internal opaque source identity for cross-sender deduplication (never rendered in envelopes). */
+    origin?: string;
+    /** Source-local ref before target-local aliasing (never rendered in envelopes). */
+    originRef?: string;
+};
+
+/** Read-only provenance passed from a lead session to a delegated worker session. */
+export type InheritedProvenance = {
+    messages: ResolvedMessage[];
+    at: number;
+    omitted?: number;
+    omittedChars?: number;
+    /** Maps internal opaque source identities to non-colliding local aliases (`lead`, `lead2`, …). */
+    sourceAliases?: Record<string, string>;
+};
+
+/** Stored replay receipt for a handoff call keyed by `${taskId}:${callId}`. */
+export type DelegationCallRecord = {
+    refs: string[];
+    /** Zero-copy ref pointers captured at dispatch so replay survives >200 newer messages. */
+    ownRefs?: RequestRef[];
+    /** Inherited messages captured at dispatch so replay stays stable if inherited rotates. */
+    inheritedMessages?: ResolvedMessage[];
+    sourceOrigin?: string;
+    notes?: string;
+    workerId?: string;
+    ownerOnly?: true;
+    omittedGuestCount?: number;
+    omittedInherited?: { messages: number; chars: number };
+    droppedActiveCount?: number;
+    at: number;
+};
+
+/** Per-conversation delegation provenance and call receipts (`delegation.ts`). */
+export type DelegationState = {
+    inherited?: InheritedProvenance;
+    calls: Record<string, DelegationCallRecord>;
+    /** Evicted call keys that must fail closed rather than dispatch altered retries. */
+    retiredCalls?: string[];
+};
+
+/**
+ * Per-conversation delegation state (`delegation.ts`): inherited request provenance on delegated
+ * sessions and idempotent handoff call receipts (extended additively in step 2). `fork: "initial"`:
+ * a fork starts with no handoff or plan state. Stored data: never rename the kind or change these
+ * settings.
+ */
+export const DelegationDoc = defineDoc<DelegationState>({
+    kind: "pocket.delegation",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ calls: {} }),
+});

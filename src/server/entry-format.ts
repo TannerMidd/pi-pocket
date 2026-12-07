@@ -22,6 +22,26 @@ export type TurnNoteData = { source: string; text: string };
 /** The speaker prefix Pi Pocket adds to messages when several people share the server. */
 export const FROM_PREFIX = /^\[from: ([^\]\n]{1,60})\] /;
 
+/** The message ref prefix Pi Pocket adds to authoritative human messages. */
+export const REF_PREFIX = /^\[ref: (m\d+)\] /;
+
+/**
+ * Strips Pi Pocket's leading `[from: …] ` and `[ref: mN] ` prefixes from stored user text.
+ * When `text` starts directly with `[ref: mN] ` (single-user server) or `stripFrom` is `false`,
+ * a literal `[from: …] ` typed by the person stays part of the body.
+ */
+export function stripUserPrefixes(text: string, options?: { stripFrom?: boolean }): string {
+    if (REF_PREFIX.test(text)) {
+        return text.replace(REF_PREFIX, "");
+    }
+
+    if (options?.stripFrom === false) {
+        return text;
+    }
+
+    return text.replace(FROM_PREFIX, "").replace(REF_PREFIX, "");
+}
+
 /** What separates a message from the list of files attached to it. The web app splits messages on it too. */
 export const ATTACHMENTS_HEADING = "\n\nAttached files (saved on the server):\n";
 
