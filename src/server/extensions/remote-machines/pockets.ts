@@ -3,21 +3,25 @@
  * address.
  */
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, lstatSync, readFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+    checkDisplayName,
+    FORBIDDEN_TEXT,
+    MAX_NAME_LENGTH,
+    readPrivateJsonSync,
+    SerialQueue,
+    writePrivateFile,
+} from "./store.ts";
+
+export { MAX_NAME_LENGTH };
 
 /** Maximum number of listed Pi Pocket addresses. */
 export const MAX_POCKETS = 50;
 /** Maximum character length of a submitted or stored address. */
 export const MAX_ADDRESS_LENGTH = 2048;
-/** Maximum Unicode code point length of a Pi Pocket name. */
-export const MAX_NAME_LENGTH = 60;
 /** Shape of a stored Pi Pocket identifier: 12 lowercase hex characters. */
 export const POCKET_ID = /^[a-f0-9]{12}$/;
 
-/** Control, line/paragraph separator, and bidirectional control characters (peers rule 43). */
-const FORBIDDEN_TEXT = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
 /** Dotted-quad IPv4 loopback (`127.0.0.0/8`), matching WHATWG URL's normalized hostname. */
 const IPV4_LOOPBACK =
     /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
@@ -52,17 +56,6 @@ export class PocketListError extends Error {
         this.name = "PocketListError";
         this.status = status;
     }
-}
-
-/**
- * The changes under way, by file, for the whole process: a module that loads again makes a new `PocketList` while a
- * request of the old one can still write, and both must take their turn at the one file.
- */
-function queues(): Map<string, Promise<void>> {
-    const key = Symbol.for("pocket-remote.pockets.writes");
-    const scope = globalThis as Record<symbol, unknown>;
-
-    return (scope[key] ??= new Map<string, Promise<void>>()) as Map<string, Promise<void>>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -140,32 +133,11 @@ export function parsePocketAddress(text: unknown): string {
  * characters (peers rule 43) and names longer than 60 characters.
  */
 export function pocketName(value: unknown, address: string): string {
-    if (value !== undefined && value !== null && typeof value !== "string") {
-        throw new PocketListError(400, "Name must be text.");
+    try {
+        return checkDisplayName(value, new URL(address).host);
+    } catch (error) {
+        throw new PocketListError(400, error instanceof Error ? error.message : String(error));
     }
-
-    const raw = value ?? "";
-
-    if (FORBIDDEN_TEXT.test(raw)) {
-        throw new PocketListError(
-            400,
-            "Name must be on one line without control or direction characters.",
-        );
-    }
-
-    const trimmed = raw.trim();
-
-    if (trimmed === "") {
-        const host = new URL(address).host;
-
-        return [...host].slice(0, MAX_NAME_LENGTH).join("");
-    }
-
-    if ([...trimmed].length > MAX_NAME_LENGTH) {
-        throw new PocketListError(400, `Name must be 1 to ${MAX_NAME_LENGTH} characters.`);
-    }
-
-    return trimmed;
 }
 
 /** True when `address` uses plain `http:` to a non-loopback host. */
@@ -206,26 +178,26 @@ function toEntry(stored: StoredPocket): PocketEntry {
  * before the next save replaces it.
  */
 export class PocketList {
-    readonly #folder: string;
     readonly #file: string;
     readonly #damagedFile: string;
+    readonly #queue: SerialQueue;
 
     constructor(folder: string) {
-        this.#folder = folder;
         this.#file = join(folder, "pockets.json");
         this.#damagedFile = join(folder, "pockets.json.damaged");
+        this.#queue = new SerialQueue(this.#file);
     }
 
     /** List all valid stored Pi Pockets. */
     async list(): Promise<PocketEntry[]> {
-        await (queues().get(this.#file) ?? Promise.resolve());
+        await this.#queue.drain();
 
         return this.#read().pockets.map(toEntry);
     }
 
     /** Add a Pi Pocket address and return its public entry. */
     add(input: { name?: unknown; url: unknown }): Promise<PocketEntry> {
-        return this.#enqueue(async () => {
+        return this.#queue.enqueue(async () => {
             const url = parsePocketAddress(input.url);
             const name = pocketName(input.name, url);
             const { pockets, damaged } = this.#read();
@@ -263,7 +235,7 @@ export class PocketList {
 
     /** Remove a listed Pi Pocket by id. */
     remove(id: string): Promise<void> {
-        return this.#enqueue(async () => {
+        return this.#queue.enqueue(async () => {
             if (!POCKET_ID.test(id)) {
                 throw new PocketListError(400, "Invalid Pi Pocket id.");
             }
@@ -279,51 +251,18 @@ export class PocketList {
         });
     }
 
-    /** One change at a time for each file, also from another list of the same file (the module loaded again). */
-    #enqueue<T>(work: () => Promise<T>): Promise<T> {
-        const all = queues();
-        const next = (all.get(this.#file) ?? Promise.resolve()).then(work);
-        const settled = next.then(
-            () => {},
-            () => {},
-        );
-
-        all.set(this.#file, settled);
-        void settled.then(() => {
-            if (all.get(this.#file) === settled) {
-                all.delete(this.#file);
-            }
-        });
-
-        return next;
-    }
-
     #read(): { pockets: StoredPocket[]; damaged: boolean } {
-        let stat;
+        const result = readPrivateJsonSync(this.#file);
 
-        try {
-            stat = lstatSync(this.#file);
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-                return { pockets: [], damaged: false };
-            }
+        if (result.kind === "missing") {
+            return { pockets: [], damaged: false };
+        }
 
+        if (result.kind === "damaged") {
             return { pockets: [], damaged: true };
         }
 
-        if (!stat.isFile()) {
-            return { pockets: [], damaged: true };
-        }
-
-        let parsed: unknown;
-
-        try {
-            const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(this.#file));
-
-            parsed = JSON.parse(text) as unknown;
-        } catch {
-            return { pockets: [], damaged: true };
-        }
+        const parsed = result.data;
 
         if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.pockets)) {
             return { pockets: [], damaged: true };
@@ -367,43 +306,11 @@ export class PocketList {
     }
 
     async #save(pockets: StoredPocket[], preserveDamaged: boolean): Promise<void> {
-        await mkdir(this.#folder, { recursive: true, mode: 0o700 });
-
-        if (process.platform !== "win32") {
-            await chmod(this.#folder, 0o700);
-        }
-
-        if (preserveDamaged) {
-            try {
-                const stat = lstatSync(this.#file);
-
-                if (stat.isFile()) {
-                    await copyFile(this.#file, this.#damagedFile, fsConstants.COPYFILE_EXCL);
-
-                    if (process.platform !== "win32") {
-                        await chmod(this.#damagedFile, 0o600);
-                    }
-                }
-            } catch {
-                // Already preserved once, or the damaged file is no longer a regular file.
-            }
-        }
-
         const payload: StoredFile = { version: 1, pockets };
-        const temporary = `${this.#file}.${randomBytes(4).toString("hex")}.tmp`;
 
-        try {
-            await writeFile(temporary, `${JSON.stringify(payload, null, 4)}\n`, { mode: 0o600 });
-
-            if (process.platform !== "win32") {
-                await chmod(temporary, 0o600);
-            }
-
-            await rename(temporary, this.#file);
-        } catch (error) {
-            await unlink(temporary).catch(() => {});
-
-            throw error;
-        }
+        await writePrivateFile(this.#file, `${JSON.stringify(payload, null, 4)}\n`, {
+            preserveDamaged,
+            damagedFile: this.#damagedFile,
+        });
     }
 }

@@ -4,17 +4,7 @@
  * This is the only module under `src/` that imports `@earendil-works/pi-env`; callers use
  * `ExecutionEnv`, `MachineConnections`, and the re-exported error classes.
  */
-import { randomBytes } from "node:crypto";
-import {
-    chmodSync,
-    existsSync,
-    mkdirSync,
-    readFileSync,
-    renameSync,
-    rmSync,
-    writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
     acceptHostKey,
@@ -46,6 +36,7 @@ import {
     validateAlias,
     validateMachine,
 } from "./ssh-config.ts";
+import { writePrivateFileSync } from "./store.ts";
 
 export {
     HostKeyChangedError,
@@ -61,9 +52,18 @@ export {
     type SshTarget,
 };
 
+/** Stored platform metadata that can pre-seed `slot.remote` to avoid redundant platform probes. */
+export interface KnownRemotePlatform {
+    readonly platform: "linux" | "darwin" | "win32" | "android" | "windows";
+    readonly arch: "x64" | "arm64";
+    readonly home: string;
+    readonly shell?: "cmd" | "powershell";
+}
+
 /** A managed machine entry stored in `MachineConnections`. */
 export interface ManagedMachineEntry extends ManagedMachine {
     readonly mode?: "managed";
+    readonly platform?: KnownRemotePlatform;
 }
 
 /** An opt-in "My SSH config" machine entry stored in `MachineConnections`. */
@@ -72,6 +72,7 @@ export interface UserConfigMachineEntry {
     readonly id: string;
     /** Host alias in the included user SSH config; defaults to `id`. */
     readonly alias?: string;
+    readonly platform?: KnownRemotePlatform;
 }
 
 export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
@@ -91,36 +92,61 @@ export interface MachineConnectionsOptions {
     readonly onLog?: (machineId: string, text: string) => void;
 }
 
-function writeAtomicPrivateFile(filePath: string, content: string): void {
-    const dir = dirname(filePath);
+/** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s (rule 27). */
+const DETECT_START_TIMEOUT_MS = 18_000;
 
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+function globToRegExp(pattern: string): RegExp {
+    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    const regexBody = escaped.replaceAll("*", ".*").replaceAll("?", ".");
 
-    if (process.platform !== "win32") {
-        chmodSync(dir, 0o700);
-    }
-
-    const tmpPath = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-
-    writeFileSync(tmpPath, content, { mode: 0o600, flag: "wx" });
-
-    try {
-        renameSync(tmpPath, filePath);
-    } catch (error) {
-        rmSync(tmpPath, { force: true });
-
-        throw error;
-    }
+    return new RegExp(`^${regexBody}$`);
 }
 
-function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
+function matchesKnownHostPatternList(patternList: string, alias: string): boolean {
+    let matched = false;
+
+    for (const rawPattern of patternList.split(",")) {
+        if (rawPattern === "") {
+            continue;
+        }
+
+        if (rawPattern.startsWith("!")) {
+            const negated = rawPattern.slice(1);
+
+            if (negated !== "" && globToRegExp(negated).test(alias)) {
+                return false;
+            }
+
+            continue;
+        }
+
+        if (globToRegExp(rawPattern).test(alias)) {
+            matched = true;
+        }
+    }
+
+    return matched;
+}
+
+/**
+ * Whether `knownHostsFile` trusts a host key or `@cert-authority` certificate for `alias`.
+ *
+ * Ignores comments, blank lines, and `@revoked` entries. Never spawns a subprocess.
+ */
+export function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
     if (!existsSync(knownHostsFile)) {
         return false;
     }
 
-    const lines = readFileSync(knownHostsFile, "utf8").split(/\r?\n/);
+    let text: string;
 
-    for (const raw of lines) {
+    try {
+        text = readFileSync(knownHostsFile, "utf8");
+    } catch {
+        return false;
+    }
+
+    for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim();
 
         if (line === "" || line.startsWith("#")) {
@@ -128,13 +154,74 @@ function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
         }
 
         const parts = line.split(/\s+/);
+        const first = parts[0];
 
-        if (parts[0] === alias && parts.length >= 3) {
+        if (first === undefined) {
+            continue;
+        }
+
+        if (first === "@cert-authority") {
+            const patternList = parts[1];
+
+            if (
+                patternList !== undefined &&
+                parts.length >= 4 &&
+                matchesKnownHostPatternList(patternList, alias)
+            ) {
+                return true;
+            }
+
+            continue;
+        }
+
+        if (first.startsWith("@")) {
+            // Skip `@revoked` and any unknown markers.
+            continue;
+        }
+
+        if (parts.length >= 3 && matchesKnownHostPatternList(first, alias)) {
             return true;
         }
     }
 
     return false;
+}
+
+function toRemotePlatform(known: KnownRemotePlatform): RemotePlatform {
+    return {
+        platform: known.platform === "win32" ? "windows" : known.platform,
+        arch: known.arch,
+        home: known.home,
+        ...(known.shell === undefined ? {} : { shell: known.shell }),
+        warnings: [],
+    };
+}
+
+function sameConnectionConfig(a: MachineEntry, b: MachineEntry): boolean {
+    const modeA = a.mode ?? "managed";
+    const modeB = b.mode ?? "managed";
+
+    if (modeA !== modeB) {
+        return false;
+    }
+
+    if (modeA === "user-config" && modeB === "user-config") {
+        const ua = a as UserConfigMachineEntry;
+        const ub = b as UserConfigMachineEntry;
+
+        return (ua.alias ?? ua.id) === (ub.alias ?? ub.id);
+    }
+
+    const ma = a as ManagedMachineEntry;
+    const mb = b as ManagedMachineEntry;
+
+    return (
+        ma.host === mb.host &&
+        ma.user === mb.user &&
+        ma.port === mb.port &&
+        ma.identityFile === mb.identityFile &&
+        ma.proxyJump === mb.proxyJump
+    );
 }
 
 function quotePosix(text: string): string {
@@ -157,24 +244,53 @@ function launchDaemonCommand(remote: RemotePlatform, file: string): string {
     return quotePosix(file);
 }
 
+function detectPlatformBounded(target: SshTarget, timeoutMs: number): Promise<RemotePlatform> {
+    return new Promise<RemotePlatform>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            reject(
+                new SshError(
+                    `ssh ${target.host} did not finish connecting within ${timeoutMs / 1000} s`,
+                    null,
+                    "",
+                ),
+            );
+        }, timeoutMs);
+
+        timer.unref();
+
+        detectPlatform(target).then(
+            (remote) => {
+                clearTimeout(timer);
+                resolve(remote);
+            },
+            (error) => {
+                clearTimeout(timer);
+                reject(error);
+            },
+        );
+    });
+}
+
 interface ConnectionSlot {
     connection: Connection;
     remote?: RemotePlatform;
-    lastHostKeyError?: HostKeyUnknownError | HostKeyChangedError;
 }
 
 /**
  * Manages the configured set of remote machines: writes the generated `-F` config files
  * atomically (0600 in a 0700 folder), enforces rule 7 path restrictions and jump host-key
- * preconditions, diagnoses per-hop host-key errors, and owns one lazy `Connection` per machine.
+ * preconditions, diagnoses per-hop host-key errors, enforces rule 4 (no retry after a changed
+ * host key), and owns one lazy `Connection` per machine.
  */
 export class MachineConnections {
     readonly configFile: string;
     readonly userModeConfigFile: string;
     readonly knownHostsFile: string;
-    readonly #entries = new Map<string, MachineEntry>();
-    readonly #managed: ManagedMachine[] = [];
+    readonly #userConfigFile: string;
+    #entries = new Map<string, MachineEntry>();
+    #managed: ManagedMachine[] = [];
     readonly #slots = new Map<string, ConnectionSlot>();
+    readonly #hostKeyErrors = new Map<string, HostKeyUnknownError | HostKeyChangedError>();
     readonly #ssh?: string;
     readonly #onLog?: (machineId: string, text: string) => void;
 
@@ -182,46 +298,115 @@ export class MachineConnections {
         this.configFile = options.configFile;
         this.userModeConfigFile = options.userModeConfigFile ?? `${options.configFile}.user`;
         this.knownHostsFile = options.knownHostsFile;
+        this.#userConfigFile = options.userConfigFile ?? "~/.ssh/config";
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
 
-        let hasUserConfigMachine = false;
+        const { entries, managed, hasUserConfigMachine } = this.#validateEntries(options.machines);
 
-        for (const entry of options.machines) {
-            if (!MACHINE_ID.test(entry.id)) {
-                throw new Error(`Invalid id: ${JSON.stringify(entry.id)}`);
+        this.#entries = entries;
+        this.#managed = managed;
+        this.#writeConfigs(hasUserConfigMachine);
+    }
+
+    /**
+     * Reconfigure the machine list in place: close connections for machines that were removed,
+     * disabled, or whose connection config (or any jump hop's config) changed, while keeping
+     * unchanged connections alive.
+     */
+    reconfigure(machines: readonly MachineEntry[], disabledIds?: ReadonlySet<string>): void {
+        const { entries, managed, hasUserConfigMachine } = this.#validateEntries(machines);
+        const configChanged = new Set<string>();
+        const mustClose = new Set<string>();
+
+        for (const [oldId, oldEntry] of this.#entries) {
+            const nextEntry = entries.get(oldId);
+
+            if (nextEntry === undefined) {
+                configChanged.add(oldId);
+                mustClose.add(oldId);
+                continue;
             }
 
-            if (this.#entries.has(entry.id)) {
-                throw new Error(`Duplicate machine id: ${JSON.stringify(entry.id)}`);
+            if (!sameConnectionConfig(oldEntry, nextEntry)) {
+                configChanged.add(oldId);
+                mustClose.add(oldId);
             }
 
-            if (entry.mode === "user-config") {
-                if (entry.alias !== undefined) {
-                    validateAlias(entry.alias);
+            if (disabledIds?.has(oldId)) {
+                mustClose.add(oldId);
+            }
+        }
+
+        // Propagate closures to any machine whose old or new jump route contains a closed/changed hop.
+        for (const slotId of [...this.#slots.keys()]) {
+            let shouldClose = mustClose.has(slotId);
+
+            if (!shouldClose && this.#entries.has(slotId)) {
+                try {
+                    if (this.routeOf(slotId).some((hop) => mustClose.has(hop))) {
+                        shouldClose = true;
+                    }
+                } catch {
+                    shouldClose = true;
                 }
+            }
 
-                hasUserConfigMachine = true;
-                this.#entries.set(entry.id, entry);
-            } else {
-                const validated = validateMachine(entry);
+            if (!shouldClose && entries.has(slotId)) {
+                const nextEntry = entries.get(slotId)!;
 
-                this.#managed.push(validated);
-                this.#entries.set(entry.id, validated);
+                if (nextEntry.mode !== "user-config") {
+                    try {
+                        if (computeRouteOf(managed, slotId).some((hop) => mustClose.has(hop))) {
+                            shouldClose = true;
+                        }
+                    } catch {
+                        shouldClose = true;
+                    }
+                }
+            }
+
+            if (shouldClose) {
+                this.close(slotId);
             }
         }
 
-        writeAtomicPrivateFile(
-            this.configFile,
-            renderManagedConfig(this.#managed, { knownHostsFile: this.knownHostsFile }),
-        );
-
-        if (hasUserConfigMachine && jumpAllowed(this.userModeConfigFile)) {
-            writeAtomicPrivateFile(
-                this.userModeConfigFile,
-                renderUserConfig({ userConfigFile: options.userConfigFile ?? "~/.ssh/config" }),
-            );
+        for (const id of configChanged) {
+            this.#hostKeyErrors.delete(id);
         }
+
+        this.#entries = entries;
+        this.#managed = managed;
+
+        if (entries.size > 0 || existsSync(this.configFile)) {
+            this.#writeConfigs(hasUserConfigMachine);
+        }
+    }
+
+    /** Whether `id` is currently configured in this `MachineConnections` instance. */
+    hasMachine(id: string): boolean {
+        return this.#entries.has(id);
+    }
+
+    /** Whether `id` itself has an accepted host key or `@cert-authority` match in `knownHostsFile`. */
+    hasAcceptedKey(id: string): boolean {
+        this.#requireEntry(id);
+
+        return hasAcceptedKey(this.knownHostsFile, hostKeyAlias(id));
+    }
+
+    /**
+     * Return the first hop in `routeOf(id)` (outermost jump first, then `id`) lacking an accepted
+     * host key in `knownHostsFile`, or `undefined` when every hop is trusted.
+     */
+    missingAcceptedKeyHop(id: string): string | undefined {
+        for (const hopId of this.routeOf(id)) {
+            if (!hasAcceptedKey(this.knownHostsFile, hostKeyAlias(hopId))) {
+                return hopId;
+            }
+        }
+
+        return undefined;
     }
 
     /** Hops from the outermost jump host to `id`. */
@@ -275,9 +460,15 @@ export class MachineConnections {
         return this.#slots.get(id)?.remote;
     }
 
-    /** The last typed host-key error seen when starting the lazy connection for `id`. */
+    /** The last typed host-key error seen for `id` (or a `HostKeyChangedError` on any hop in its route). */
     lastHostKeyError(id: string): HostKeyUnknownError | HostKeyChangedError | undefined {
-        return this.#slots.get(id)?.lastHostKeyError;
+        const direct = this.#hostKeyErrors.get(id);
+
+        if (direct !== undefined) {
+            return direct;
+        }
+
+        return this.#changedHostKeyErrorForRoute(id);
     }
 
     /** Return a lazy `ExecutionEnv` for `id` rooted at `remotePath`; refuses unsafe jump paths immediately. */
@@ -305,18 +496,20 @@ export class MachineConnections {
         }
     }
 
-    /** Accept scanned host-key lines for `id` into `knownHostsFile`. */
+    /** Accept scanned host-key lines for `id` into `knownHostsFile` and clear recorded errors on its routes. */
     async acceptHostKey(id: string, lines: readonly string[]): Promise<void> {
         const target = this.target(id);
 
         await acceptHostKey(target, lines);
+        this.#clearHostKeyErrorsForHop(id);
     }
 
-    /** Forget every trusted host key for `id` in `knownHostsFile`. */
+    /** Forget every trusted host key for `id` in `knownHostsFile` and clear recorded errors on its routes. */
     async forgetHostKey(id: string): Promise<void> {
         const target = this.target(id);
 
         await forgetHostKey(target);
+        this.#clearHostKeyErrorsForHop(id);
     }
 
     /** Detect the remote platform for `id`; checks jump keys first and diagnoses failing hops. */
@@ -326,9 +519,24 @@ export class MachineConnections {
         this.#assertJumpKeysAccepted(id);
 
         try {
-            return await detectPlatform(target);
+            const remote = await detectPlatform(target);
+
+            this.#hostKeyErrors.delete(id);
+
+            return remote;
         } catch (error) {
-            return await this.#diagnoseJumpFailure(id, error);
+            try {
+                return await this.#diagnoseJumpFailure(id, error);
+            } catch (diagnosed) {
+                if (
+                    diagnosed instanceof HostKeyUnknownError ||
+                    diagnosed instanceof HostKeyChangedError
+                ) {
+                    this.#hostKeyErrors.set(id, diagnosed);
+                }
+
+                throw diagnosed;
+            }
         }
     }
 
@@ -350,6 +558,60 @@ export class MachineConnections {
         }
 
         this.#slots.clear();
+        this.#hostKeyErrors.clear();
+    }
+
+    #validateEntries(machines: readonly MachineEntry[]): {
+        entries: Map<string, MachineEntry>;
+        managed: ManagedMachine[];
+        hasUserConfigMachine: boolean;
+    } {
+        const entries = new Map<string, MachineEntry>();
+        const managed: ManagedMachine[] = [];
+        let hasUserConfigMachine = false;
+
+        for (const entry of machines) {
+            if (!MACHINE_ID.test(entry.id)) {
+                throw new Error(`Invalid id: ${JSON.stringify(entry.id)}`);
+            }
+
+            if (entries.has(entry.id)) {
+                throw new Error(`Duplicate machine id: ${JSON.stringify(entry.id)}`);
+            }
+
+            if (entry.mode === "user-config") {
+                if (entry.alias !== undefined) {
+                    validateAlias(entry.alias);
+                }
+
+                hasUserConfigMachine = true;
+                entries.set(entry.id, entry);
+            } else {
+                const validated = validateMachine(entry);
+
+                managed.push(validated);
+                entries.set(entry.id, {
+                    ...validated,
+                    ...(entry.platform === undefined ? {} : { platform: entry.platform }),
+                });
+            }
+        }
+
+        return { entries, managed, hasUserConfigMachine };
+    }
+
+    #writeConfigs(hasUserConfigMachine: boolean): void {
+        writePrivateFileSync(
+            this.configFile,
+            renderManagedConfig(this.#managed, { knownHostsFile: this.knownHostsFile }),
+        );
+
+        if (hasUserConfigMachine && jumpAllowed(this.userModeConfigFile)) {
+            writePrivateFileSync(
+                this.userModeConfigFile,
+                renderUserConfig({ userConfigFile: this.#userConfigFile }),
+            );
+        }
     }
 
     #requireEntry(id: string): MachineEntry {
@@ -360,6 +622,42 @@ export class MachineConnections {
         }
 
         return entry;
+    }
+
+    #changedHostKeyErrorForRoute(id: string): HostKeyChangedError | undefined {
+        const direct = this.#hostKeyErrors.get(id);
+
+        if (direct instanceof HostKeyChangedError) {
+            return direct;
+        }
+
+        if (!this.#entries.has(id)) {
+            return undefined;
+        }
+
+        for (const hopId of this.routeOf(id)) {
+            const hopError = this.#hostKeyErrors.get(hopId);
+
+            if (hopError instanceof HostKeyChangedError) {
+                return hopError;
+            }
+        }
+
+        return undefined;
+    }
+
+    #clearHostKeyErrorsForHop(hopId: string): void {
+        this.#hostKeyErrors.delete(hopId);
+
+        for (const machineId of this.#entries.keys()) {
+            try {
+                if (this.routeOf(machineId).includes(hopId)) {
+                    this.#hostKeyErrors.delete(machineId);
+                }
+            } catch {
+                // Ignore any machine whose route cannot be computed.
+            }
+        }
     }
 
     #assertJumpKeysAccepted(id: string): void {
@@ -387,6 +685,8 @@ export class MachineConnections {
                     await detectPlatform(this.target(hopId));
                 } catch (hopError) {
                     if (hopError instanceof HostKeyChangedError) {
+                        this.#hostKeyErrors.set(hopId, hopError);
+
                         throw new HostKeyChangedError(
                             `The host key of jump host ${hopId} changed (while connecting to ${id}); remove the old key to continue`,
                         );
@@ -414,6 +714,16 @@ export class MachineConnections {
         const slot: ConnectionSlot = {
             connection: new Connection({
                 command: async () => {
+                    // Rule 4: never spawn another ssh process after a changed host key until the
+                    // owner forgets or accepts the key for this machine or the failing hop.
+                    const changed = this.#changedHostKeyErrorForRoute(id);
+
+                    if (changed !== undefined) {
+                        this.#hostKeyErrors.set(id, changed);
+
+                        throw changed;
+                    }
+
                     const target = this.target(id);
 
                     try {
@@ -423,7 +733,7 @@ export class MachineConnections {
                             error instanceof HostKeyUnknownError ||
                             error instanceof HostKeyChangedError
                         ) {
-                            slot.lastHostKeyError = error;
+                            this.#hostKeyErrors.set(id, error);
                         }
 
                         throw error;
@@ -431,13 +741,22 @@ export class MachineConnections {
 
                     try {
                         if (slot.remote === undefined) {
-                            const detected = await detectPlatform(target);
+                            const entry = this.#requireEntry(id);
 
-                            for (const warning of detected.warnings) {
-                                this.#onLog?.(id, `${warning}\n`);
+                            if (entry.platform !== undefined) {
+                                slot.remote = toRemotePlatform(entry.platform);
+                            } else {
+                                const detected = await detectPlatformBounded(
+                                    target,
+                                    DETECT_START_TIMEOUT_MS,
+                                );
+
+                                for (const warning of detected.warnings) {
+                                    this.#onLog?.(id, `${warning}\n`);
+                                }
+
+                                slot.remote = detected;
                             }
-
-                            slot.remote = detected;
                         }
 
                         const file = await deployDaemon(
@@ -446,7 +765,7 @@ export class MachineConnections {
                             packagedDaemon(slot.remote),
                         );
 
-                        slot.lastHostKeyError = undefined;
+                        this.#hostKeyErrors.delete(id);
 
                         return [
                             target.ssh ?? "ssh",
@@ -461,7 +780,7 @@ export class MachineConnections {
                                 diagnosed instanceof HostKeyUnknownError ||
                                 diagnosed instanceof HostKeyChangedError
                             ) {
-                                slot.lastHostKeyError = diagnosed;
+                                this.#hostKeyErrors.set(id, diagnosed);
                             }
 
                             throw diagnosed;
