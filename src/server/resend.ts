@@ -4,6 +4,7 @@
  * request id per fork, it goes out once either way.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
     type ConversationId,
@@ -13,7 +14,7 @@ import {
     type Tx,
     type UserInput,
 } from "@earendil-works/pi-durable";
-import { InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
+import { HeldDoc, InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
 import { CONTEXT_BLOCK, FILE_BLOCK } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ownRequest, requestPerson } from "./requests.ts";
@@ -180,8 +181,42 @@ export type Interrupt = {
     run?: number;
     /** Workspace captured for any model-only image in this handoff. Older tasks may omit it. */
     expectedCwd?: string;
+    /** Present when the interrupt itself came from the queue, not the composer. */
+    queuedMode?: Requeue["mode"];
     others?: Requeue[];
 };
+
+async function holdRefusedImages(
+    tx: Tx,
+    id: ConversationId,
+    refused: Requeue[],
+    canSteer: CanSteer,
+    now: number,
+) {
+    const held = await tx.doc(HeldDoc, id);
+
+    for (const item of refused) {
+        const { requestId } = item;
+
+        if (
+            held.items.some((existing) => existing.requestId === requestId) ||
+            (await tx.submissionByRequest(id, requestId)) !== undefined ||
+            !canRequeue(id, requestId, canSteer)
+        ) {
+            continue;
+        }
+
+        const writer = requestPerson(requestId);
+
+        held.items.push({
+            ...item,
+            key: requestId,
+            content: item.content as JsonValue,
+            ...(writer?.wrote === true ? { by: writer.userId } : {}),
+            heldAt: now,
+        });
+    }
+}
 
 /** Stops run `run` (a task id) and waits for its end; nothing when it has ended or is not known. */
 export type StopRun = (run: number, context: Context, allowed: () => boolean) => Promise<void>;
@@ -207,6 +242,7 @@ export const interruptTask = (
                 const { content, requestId, entry, run, others, expectedCwd } = task.input;
                 const id = runtime.conversationId;
                 const allowed = () => canRequeue(id, requestId, canSteer);
+                const refused: Requeue[] = [];
                 let sent = false;
                 let imageRefusal: string | undefined;
 
@@ -252,6 +288,15 @@ export const interruptTask = (
 
                         if (isModelOnlyUpload(entry) && error instanceof HttpError) {
                             imageRefusal = error.message;
+
+                            if (task.input.queuedMode !== undefined) {
+                                refused.push({
+                                    content,
+                                    entry,
+                                    requestId,
+                                    mode: task.input.queuedMode,
+                                });
+                            }
                         }
 
                         runtime.report(
@@ -270,6 +315,13 @@ export const interruptTask = (
                                 isModelOnlyUpload(other.entry) &&
                                 canRequeue(id, other.requestId, canSteer)
                             ) {
+                                if (
+                                    (await tx.submissionByRequest(id, other.requestId)) !==
+                                    undefined
+                                ) {
+                                    return;
+                                }
+
                                 await requireModelImages(tx, id, expectedCwd);
                             }
 
@@ -288,6 +340,10 @@ export const interruptTask = (
                             throw error;
                         }
 
+                        if (isModelOnlyUpload(other.entry) && error instanceof HttpError) {
+                            refused.push(other);
+                        }
+
                         runtime.report(
                             new Error(`A queued message was not queued again: ${describe(error)}`),
                         );
@@ -296,6 +352,11 @@ export const interruptTask = (
 
                 // A message that was not sent leaves no receipt: a retry of its request makes a new handoff.
                 await runtime.commit(async (tx) => {
+                    // Commit the holds with task completion so replay cannot resurrect a later edit or drop.
+                    if (refused.length > 0) {
+                        await holdRefusedImages(tx, id, refused, canSteer, runtime.now());
+                    }
+
                     delete (await tx.doc(InterruptsDoc, id)).pending[requestId];
 
                     return imageRefusal === undefined

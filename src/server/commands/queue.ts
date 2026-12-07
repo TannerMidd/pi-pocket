@@ -746,6 +746,9 @@ export class RunQueue {
                     ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
                     ...(run === undefined ? {} : { run }),
                     ...(imageCwd === undefined ? {} : { expectedCwd: imageCwd }),
+                    ...(item === undefined || !isModelOnlyUpload(item.entry)
+                        ? {}
+                        : { queuedMode: item.mode }),
                     others,
                 },
                 { ownership: { kind: "conversation" }, background: true, conversationId: id },

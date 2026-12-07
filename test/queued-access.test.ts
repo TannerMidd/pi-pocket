@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, InboxDoc, type Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
-import { HeldDoc } from "../src/server/docs.ts";
+import { HeldDoc, type HeldMessage, InterruptsDoc } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { interruptTask, resendTask } from "../src/server/resend.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
@@ -159,103 +159,191 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
 });
 
 for (const switchToText of [true, false]) {
-    test(`interrupt checks images after stopping with a ${switchToText ? "text-only" : "vision"} model`, async () => {
-        const cwd = "ssh://fixture/project";
-        const main = "u:current:interrupt";
-        const queued = "u:current:image";
-        const plain = "u:current:text";
-        const image = {
-            content: [{ type: "image" as const, mimeType: "image/png", data: "AA==" }],
-            ...uploadInput(["1/photo.png"], { modelOnly: true }),
-        };
-        const input = {
-            ...image,
-            requestId: main,
-            run: 10,
-            expectedCwd: cwd,
-            others: [{ ...held(queued), ...image }, held(plain)],
-        };
-        const interrupts = { pending: { [main]: input.run } };
-        const checks: { tx: Tx; cwd?: string }[] = [];
-        const admitted: { tx: Tx; requestId: string }[] = [];
-        const reports: string[] = [];
-        let lastTransition: unknown;
-        let active: Tx | undefined;
-        let stopped = false;
-        let acceptsImages = true;
-        const runtime = {
-            conversationId: id,
-            report: (error: Error) => reports.push(error.message),
-            commit: async (fn: (tx: Tx) => unknown) => {
-                active = {
-                    submissionByRequest: () => undefined,
-                    doc: () => interrupts,
-                } as unknown as Tx;
+    for (const mainKind of ["text", "promoted", "direct"] as const) {
+        for (const knownQueued of [false, true]) {
+            test(`interrupt checks ${mainKind} main and ${knownQueued ? "known" : "new"} queued images with a ${switchToText ? "text-only" : "vision"} model`, async () => {
+                const cwd = "ssh://fixture/project";
+                const main = "u:current:interrupt";
+                const queued = "u:current:image";
+                const plain = "u:current:text";
+                const image = {
+                    content: [{ type: "image" as const, mimeType: "image/png", data: "AA==" }],
+                    ...uploadInput(["1/photo.png"], { modelOnly: true }),
+                };
+                const input = {
+                    ...(mainKind === "text" ? { content: "interrupt" } : image),
+                    ...(mainKind === "promoted" ? { queuedMode: "steer" as const } : {}),
+                    requestId: main,
+                    run: 10,
+                    expectedCwd: cwd,
+                    others: [{ ...held(queued), ...image }, held(plain)],
+                };
+                const interrupts = { pending: { [main]: input.run } };
+                const heldDoc: { items: HeldMessage[] } = { items: [] };
+                const known = new Set(knownQueued ? [queued] : []);
+                const checks: { tx: Tx; cwd?: string }[] = [];
+                const admitted: { tx: Tx; requestId: string }[] = [];
+                const reports: string[] = [];
+                let lastTransition: unknown;
+                let active: Tx | undefined;
+                let stopped = false;
+                let acceptsImages = true;
+                const runtime = {
+                    conversationId: id,
+                    now: () => 1234,
+                    report: (error: Error) => reports.push(error.message),
+                    commit: async (fn: (tx: Tx) => unknown) => {
+                        active = {
+                            submissionByRequest: (_id: ConversationId, request: string) =>
+                                known.has(request) ? { id: 99 } : undefined,
+                            doc: (token: unknown) =>
+                                token === InterruptsDoc
+                                    ? interrupts
+                                    : token === HeldDoc
+                                      ? heldDoc
+                                      : assert.fail("unexpected document"),
+                        } as unknown as Tx;
+                        const before = structuredClone(heldDoc.items);
 
-                try {
-                    lastTransition = await fn(active);
+                        try {
+                            lastTransition = await fn(active);
 
-                    return lastTransition;
-                } finally {
-                    active = undefined;
+                            if (
+                                (lastTransition as { status?: string } | undefined)?.status !==
+                                "terminal"
+                            ) {
+                                assert.deepEqual(
+                                    heldDoc.items,
+                                    before,
+                                    "hold only in the terminal commit",
+                                );
+                            }
+
+                            return lastTransition;
+                        } finally {
+                            active = undefined;
+                        }
+                    },
+                    conversation: () => ({
+                        admit: (tx: Tx, draft: { requestId: string }) => {
+                            assert.equal(tx, active);
+
+                            if (known.has(draft.requestId)) {
+                                return;
+                            }
+
+                            known.add(draft.requestId);
+                            admitted.push({ tx, requestId: draft.requestId });
+                        },
+                    }),
+                };
+                const task = interruptTask(
+                    async () => {
+                        assert.equal(stopped, false, "a retry cannot stop a newer run");
+                        stopped = true;
+                        acceptsImages = !switchToText;
+                    },
+                    canSteer,
+                    async (tx, target, expectedCwd) => {
+                        assert.ok(stopped);
+                        assert.equal(target, id);
+                        assert.equal(tx, active);
+                        checks.push({ tx, cwd: expectedCwd });
+
+                        if (!acceptsImages) {
+                            throw new HttpError(409, "text-only model");
+                        }
+                    },
+                );
+                const checkCount = Number(mainKind !== "text") + Number(!knownQueued);
+                const expectedHeld = switchToText
+                    ? [
+                          ...(mainKind === "promoted"
+                              ? [
+                                    {
+                                        ...image,
+                                        requestId: main,
+                                        mode: "steer",
+                                        key: main,
+                                        by: requester.id,
+                                        heldAt: 1234,
+                                    },
+                                ]
+                              : []),
+                          ...(!knownQueued
+                              ? [
+                                    {
+                                        ...input.others[0],
+                                        key: queued,
+                                        by: requester.id,
+                                        heldAt: 1234,
+                                    },
+                                ]
+                              : []),
+                      ]
+                    : [];
+
+                await task.definition.phases.send(
+                    { input } as never,
+                    runtime as never,
+                    BACKGROUND_CONTEXT,
+                );
+                assert.deepEqual(
+                    checks.map((check) => check.cwd),
+                    Array(checkCount).fill(cwd),
+                );
+                assert.deepEqual(lastTransition, {
+                    status: "terminal",
+                    outcome:
+                        switchToText && mainKind !== "text"
+                            ? { status: "failed", error: { message: "text-only model" } }
+                            : { status: "completed", result: null },
+                });
+                assert.deepEqual(
+                    admitted.map((item) => item.requestId),
+                    [
+                        ...(!switchToText || mainKind === "text" ? [main] : []),
+                        ...(!switchToText && !knownQueued ? [queued] : []),
+                        plain,
+                    ],
+                );
+                assert.deepEqual(interrupts.pending, {});
+                assert.deepEqual(heldDoc.items, expectedHeld);
+                assert.equal(reports.length, switchToText ? checkCount : 0);
+
+                for (const report of reports) {
+                    assert.match(report, /text-only model/);
                 }
-            },
-            conversation: () => ({
-                admit: (tx: Tx, draft: { requestId: string }) => {
-                    assert.equal(tx, active);
-                    admitted.push({ tx, requestId: draft.requestId });
-                },
-            }),
-        };
-        const task = interruptTask(
-            async () => {
-                stopped = true;
-                acceptsImages = !switchToText;
-            },
-            canSteer,
-            async (tx, target, expectedCwd) => {
-                assert.ok(stopped);
-                assert.equal(target, id);
-                assert.equal(tx, active);
-                checks.push({ tx, cwd: expectedCwd });
 
-                if (!acceptsImages) {
-                    throw new HttpError(409, "text-only model");
+                if (checks.length === 2) {
+                    assert.notEqual(checks[0]!.tx, checks[1]!.tx);
                 }
-            },
-        );
 
-        await task.definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
-        assert.equal(checks.length, 2);
-        assert.deepEqual(
-            checks.map((check) => check.cwd),
-            [cwd, cwd],
-        );
-        assert.deepEqual(lastTransition, {
-            status: "terminal",
-            outcome: switchToText
-                ? { status: "failed", error: { message: "text-only model" } }
-                : { status: "completed", result: null },
-        });
-        assert.notEqual(checks[0]!.tx, checks[1]!.tx);
-        assert.deepEqual(
-            admitted.map((item) => item.requestId),
-            switchToText ? [plain] : [main, queued, plain],
-        );
-        assert.deepEqual(interrupts.pending, {});
+                if (!switchToText) {
+                    for (const check of checks) {
+                        assert.ok(admitted.some((item) => item.tx === check.tx));
+                    }
+                }
 
-        if (switchToText) {
-            assert.equal(reports.length, 2);
+                if (mainKind === "text") {
+                    const delivered = admitted.length;
 
-            for (const report of reports) {
-                assert.match(report, /text-only model/);
-            }
-        } else {
-            assert.deepEqual(reports, []);
-            assert.equal(checks[0]!.tx, admitted[0]!.tx);
-            assert.equal(checks[1]!.tx, admitted[1]!.tx);
+                    await task.definition.phases.send(
+                        { input } as never,
+                        runtime as never,
+                        BACKGROUND_CONTEXT,
+                    );
+                    assert.equal(admitted.length, delivered);
+                    assert.deepEqual(heldDoc.items, expectedHeld, "no duplicate hold after replay");
+                    assert.equal(reports.length, switchToText ? checkCount * 2 : 0);
+
+                    for (const report of reports) {
+                        assert.match(report, /text-only model/);
+                    }
+                }
+            });
         }
-    });
+    }
 }
 
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {
