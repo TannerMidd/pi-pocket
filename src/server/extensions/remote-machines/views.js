@@ -1305,8 +1305,6 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
             },
             (error) => {
                 if (controller.signal.aborted || isAbortError(error)) {
-                    setLoading(false);
-
                     return;
                 }
 
@@ -1344,22 +1342,28 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
         return `${parent.replace(/\/+$/, "")}/${childName}`;
     }
 
+    function navigate(next) {
+        loadAbortRef.current?.abort();
+        setLoading(true);
+        setData(null);
+        setTypedPath(next);
+        setRequestedPath(next);
+        setReloadCount((n) => n + 1);
+    }
+
     function handleGoPath(event) {
         event.preventDefault();
         const next = typedPath.trim();
 
-        if (next === "") {
-            return;
+        if (!loading && next !== "") {
+            navigate(next);
         }
-
-        setRequestedPath(next);
-        setReloadCount((n) => n + 1);
     }
 
     async function handleStartHere() {
         const target = typedPath.trim() || currentPath;
 
-        if (target === "" || starting) {
+        if (loading || target === "" || starting) {
             return;
         }
 
@@ -1403,7 +1407,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
                         disabled=${loading || !data?.parent}
                         onClick=${() => {
                             if (data?.parent) {
-                                setRequestedPath(data.parent);
+                                navigate(data.parent);
                             }
                         }}
                     >
@@ -1413,7 +1417,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
                         type="button"
                         class="button"
                         disabled=${loading}
-                        onClick=${() => setReloadCount((n) => n + 1)}
+                        onClick=${() => navigate(currentPath)}
                     >
                         Refresh
                     </button>
@@ -1448,10 +1452,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
                                           <button
                                               type="button"
                                               class="button rm-folder-btn"
-                                              onClick=${() =>
-                                                  setRequestedPath(
-                                                      joinChild(currentPath, folder.name),
-                                                  )}
+                                              onClick=${() => navigate(joinChild(currentPath, folder.name))}
                                           >
                                               <span class="mono rm-wrap">${folder.name}</span>
                                           </button>
@@ -1472,6 +1473,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
                         autocorrect="off"
                         spellcheck=${false}
                         placeholder="/srv/app"
+                        disabled=${loading}
                         value=${typedPath}
                         onInput=${(event) => setTypedPath(event.currentTarget.value)}
                     />
@@ -1487,7 +1489,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
             <button
                 type="button"
                 class="button primary"
-                disabled=${starting || (typedPath.trim() === "" && currentPath === "")}
+                disabled=${loading || starting || (typedPath.trim() === "" && currentPath === "")}
                 onClick=${() => void handleStartHere()}
             >
                 ${starting ? "Starting…" : "Start here"}

@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createRemoteMachinesRuntime } from "../src/server/extensions/remote-machines.ts";
+import { formatAddress } from "../src/server/extensions/remote-machines/address.ts";
 import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
 import { createRemotePromptSection } from "../src/server/extensions/remote-machines/prompt.ts";
 import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
@@ -220,6 +221,35 @@ test(
         }
     },
 );
+
+test("total instruction budget keeps the nearest files and displays the parent first", async () => {
+    const outer = join(root, "budget");
+    const parent = join(outer, "parent");
+    const child = join(parent, "child");
+
+    mkdirSync(child, { recursive: true });
+    writeFileSync(join(outer, "AGENTS.md"), "OUTER_RULE");
+    writeFileSync(join(parent, "AGENTS.md"), "PARENT_RULE".padStart(32 * 1024, "p"));
+    writeFileSync(join(child, "AGENTS.md"), "CHILD_RULE".padStart(32 * 1024, "c"));
+
+    const prompt = createRemotePromptSection({
+        registry: {
+            getSync: () => ({ enabled: true, name: "Box", id: "box", platform: { home: outer } }),
+        },
+        provider: { env: () => new NodeExecutionEnv({ cwd: child }) },
+        cleanText: (text: string) => text,
+        redact: (text: string) => text,
+    } as never);
+    const rendered = await prompt.section.render(
+        { agent: { cwd: formatAddress("box", child) } } as never,
+        BACKGROUND_CONTEXT,
+    );
+
+    assert.ok(typeof rendered === "string");
+    assert.doesNotMatch(rendered, /OUTER_RULE/);
+    assert.match(rendered, /PARENT_RULE[\s\S]*CHILD_RULE/);
+    assert.match(rendered, /truncated at 64 KB total limit/);
+});
 
 test(
     "disabled machine renders no remote_machine section and starts zero ssh processes",

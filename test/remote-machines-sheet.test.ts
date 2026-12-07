@@ -440,6 +440,47 @@ function findButtons(tree: ResolvedChild[], label?: string): ResolvedNode[] {
 const moduleUrl = new URL("../src/server/extensions/remote-machines/index.js", import.meta.url)
     .href;
 
+test("Start here waits for child navigation and uses the resolved folder", async () => {
+    const { FolderPickerView } = await import(new URL("./views.js", moduleUrl).href);
+    const harness = createPocketHarness(() => ({}));
+    const starts: string[] = [];
+    const child = Promise.withResolvers<{ path: string; folders: never[] }>();
+    const props = {
+        pocket: harness.pocket,
+        machine: { id: "dev", name: "Dev", platform: { home: "/home/dev" } },
+        api: {
+            listFolders: async (_id: string, path: string) =>
+                path === "/home/dev" ? { path, folders: [{ name: "project" }] } : child.promise,
+            startSession: async (_id: string, path: string) => {
+                starts.push(path);
+
+                return { id: 1 };
+            },
+        },
+    };
+
+    try {
+        const parent = await harness.flush(FolderPickerView, props);
+
+        (findButtons(parent, "project")[0]!.props.onClick as () => void)();
+
+        const pending = findButtons(harness.render(FolderPickerView, props), "Start here")[0]!;
+
+        assert.equal(pending.props.disabled, true);
+        (pending.props.onClick as () => void)();
+        assert.deepEqual(starts, []);
+        child.resolve({ path: "/projects/canonical", folders: [] });
+
+        const ready = findButtons(await harness.flush(FolderPickerView, props), "Start here")[0]!;
+
+        assert.equal(ready.props.disabled, false);
+        (ready.props.onClick as () => void)();
+        assert.deepEqual(starts, ["/projects/canonical"]);
+    } finally {
+        harness.disposeAll();
+    }
+});
+
 test("contract: registers sheet, menu, launcher, style, and loads nothing until sheet opens", async () => {
     const mod = (await import(moduleUrl)) as {
         pocketApi: number;

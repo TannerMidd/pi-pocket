@@ -598,6 +598,9 @@ export function registerMachineRoutes(
                         }
 
                         runtime.invalidateKnownHosts();
+                    }
+
+                    if (targetChanged || existing.user !== next.user) {
                         next = await runtime.registry.clearPlatform(id);
                     }
 

@@ -260,9 +260,6 @@ async function loadRemoteProjectContext(
             });
         }
 
-        // Match local loader order: outermost ancestor first, closest folder last.
-        nearestFirst.reverse();
-
         const files: LoadedFile[] = [];
         let remainingTotal = MAX_REMOTE_TOTAL_BYTES;
         let totalTruncated = false;
@@ -296,7 +293,8 @@ async function loadRemoteProjectContext(
 
         return {
             at: Date.now(),
-            files,
+            // Spend the budget nearest first, but display parent instructions before child instructions.
+            files: files.reverse(),
             totalTruncated,
         };
     } catch (error) {

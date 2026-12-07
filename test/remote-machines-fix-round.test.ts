@@ -282,6 +282,50 @@ function createRouteHarness(
     };
 }
 
+test("changing the login account clears cached platform, home and shell but preserves host trust", async () => {
+    const harness = createRouteHarness("account-switch");
+
+    try {
+        const added = await harness.call("POST", "machines", {
+            id: "box",
+            name: "Box",
+            host: "192.0.2.10",
+            user: "alice",
+        });
+
+        assert.equal(added.status, 200);
+        const cached = await harness.runtime.registry.setPlatform("box", {
+            platform: "win32",
+            arch: "x64",
+            home: "C:\\Users\\alice",
+            shell: "powershell",
+        });
+        const connections = harness.runtime.connections();
+
+        assert.ok(connections);
+        await connections.acceptHostKey("box", [`${hostKeyAlias("box")} ssh-ed25519 ${KEY_A}`]);
+        const trusted = readFileSync(harness.runtime.knownHostsFile, "utf8");
+        const renamed = await harness.call("PUT", "machines/box", { name: "Renamed Box" });
+
+        assert.equal(renamed.status, 200);
+        assert.deepEqual((await harness.runtime.registry.get("box"))?.platform, cached.platform);
+
+        const switched = await harness.call("PUT", "machines/box", { user: "bob" });
+
+        assert.equal(switched.status, 200);
+        assert.equal((switched.data as { platform?: unknown }).platform, undefined);
+        const stored = await harness.runtime.registry.get("box");
+
+        assert.equal(stored?.user, "bob");
+        assert.equal(stored?.platform, undefined);
+        assert.equal(stored?.testedAt, undefined);
+        assert.equal(harness.runtime.hasAcceptedKey("box"), true);
+        assert.equal(readFileSync(harness.runtime.knownHostsFile, "utf8"), trusted);
+    } finally {
+        harness.close();
+    }
+});
+
 test("Item 1: idempotent acceptHostKey preserves changed-key latch, scan still works for destination, only forget clears latch", async () => {
     const dir = makeTestDir("item1-direct");
     const knownHostsFile = join(dir, "known_hosts");
