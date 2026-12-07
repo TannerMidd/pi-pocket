@@ -74,6 +74,7 @@ const ORDER = [
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
+    "remote-machines.ts",
     "hush.ts",
     "pippen-voice.ts",
 ];
@@ -95,6 +96,7 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "remote-machines.ts",
     "hush.ts",
     "pippen-voice.ts",
     "antigravity.ts",
@@ -131,6 +133,7 @@ const TITLES: Record<string, string> = {
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
+    "remote-machines.ts": "Remote machines",
     "hush.ts": "Hush",
     "pippen-voice.ts": "Pippen voice",
 };
