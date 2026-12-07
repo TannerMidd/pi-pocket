@@ -1407,6 +1407,12 @@ export type PeerQueuedItem = {
     /** B-formatted, machine-marked, defanged peer message text. */
     content: string;
     queuedAtMs: number;
+    /**
+     * Exact active `GenerationTask` id verified as exclusively belonging to this same live pinned
+     * link at steer admission. Only consumed at that exact task's verified safe post-tool boundary;
+     * otherwise falls back safely to the normal serialized peer queue after the run ends.
+     */
+    targetRunTaskId?: number;
 };
 
 /**

@@ -35,6 +35,7 @@ import {
     type EntryId,
     GenerationTask,
     hook,
+    hookTask,
     ToolTask,
     Harness,
     type HarnessSettings,
@@ -68,6 +69,7 @@ import {
     createNodePeerTransport,
     createPeerPrincipal,
     createPeerQueueTask,
+    createPeerSteerTask,
     evaluatePeerSessionAccess,
     hasPeerScope,
     isPeerPrincipalId,
@@ -86,6 +88,7 @@ import {
     type PeerPublicIdentity,
     type PeerQueueLimits,
     type PeerQueueTask,
+    type PeerSteerTask,
     type PeerRelayLimits,
     PeerService,
     type PeerServiceTimer,
@@ -602,6 +605,8 @@ export class PocketApp {
     #peerMutations: PeerMutationDelivery | undefined;
     /** Durable background courier draining conversation-scoped `PeerQueueDoc` one peer link at a time. */
     readonly peerQueueTask: PeerQueueTask;
+    /** Durable `afterTools` task delivering exact-task-scoped same-link peer steers at safe tool boundaries. */
+    readonly peerSteerTask: PeerSteerTask;
     /** Conversations currently holding queued peer inputs in `PeerQueueDoc`. */
     readonly #peerQueued = new Set<ConversationId>();
     /** Active B-side peer lifecycle cleanup promises tracked for flush and clean shutdown. */
@@ -909,6 +914,7 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.peerQueueTask = createPeerQueueTask(this);
+        this.peerSteerTask = createPeerSteerTask(this);
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -1335,9 +1341,11 @@ export class PocketApp {
                     this.commands.followTask,
                     this.extensionCommands.task,
                     this.peerQueueTask,
+                    this.peerSteerTask,
                 ],
                 // Core security hooks: isolate untrusted workspaces before tool execution, enforce peer
                 // payer isolation / live authorization / spend limits before provider requests/tools,
+                // deliver verified exact-task same-link peer steers at safe post-tool boundaries,
                 // and hide secrets on results.
                 hooks: [
                     hook(GenerationTask, {
@@ -1349,6 +1357,37 @@ export class PocketApp {
                             );
 
                             return undefined;
+                        },
+                        afterTools: async (_assistant, _results, api, hookContext) => {
+                            if (!this.peersEnabled || !this.hasPeerQueued(api.conversationId)) {
+                                return undefined;
+                            }
+
+                            const targetTaskId = Number(api.taskId);
+                            const peerQueue = await api.snapshot(
+                                PeerQueueDoc,
+                                api.conversationId,
+                                hookContext,
+                            );
+
+                            if (
+                                peerQueue === undefined ||
+                                !peerQueue.items.some(
+                                    (item) =>
+                                        item.mode === "steer" &&
+                                        item.targetRunTaskId === targetTaskId,
+                                )
+                            ) {
+                                return undefined;
+                            }
+
+                            return {
+                                tasks: [
+                                    hookTask(this.peerSteerTask, {
+                                        generationTaskId: targetTaskId,
+                                    }),
+                                ],
+                            };
                         },
                     }),
                     hook(ToolTask, {
@@ -3712,10 +3751,19 @@ export class PocketApp {
         }
 
         const principal = createPeerPrincipal(link);
-        const scope: PeerRequestOp = requiredScope ?? this.attribution.peerScopeOf(id) ?? "message";
+        const scopes: readonly PeerRequestOp[] =
+            requiredScope !== undefined
+                ? [requiredScope]
+                : (() => {
+                      const activeScopes = this.attribution.peerScopesOf(id);
 
-        if (!hasPeerScope(principal, scope)) {
-            return false;
+                      return activeScopes.length > 0 ? activeScopes : ["message"];
+                  })();
+
+        for (const scope of scopes) {
+            if (!hasPeerScope(principal, scope)) {
+                return false;
+            }
         }
 
         const root = this.rootOf(id);
@@ -3726,7 +3774,7 @@ export class PocketApp {
         }
 
         if (
-            scope === "start" &&
+            scopes.includes("start") &&
             (subject.peerOrigin?.linkId !== principal.linkId ||
                 subject.peerOrigin?.principalId !== principal.id)
         ) {

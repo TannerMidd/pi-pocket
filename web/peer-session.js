@@ -81,15 +81,42 @@ function entryRoleLabel(entry) {
 
 function PlainEntry({ entry }) {
     const tools = Array.isArray(entry.tools) ? entry.tools : [];
+    const isToolSummary = entry.kind === "tool_summary";
+    const toolIsError = isToolSummary && entry.isError === true;
+    const toolName =
+        isToolSummary && typeof entry.name === "string" && entry.name !== "" ? entry.name : "tool";
+    const toolSummary =
+        isToolSummary && typeof entry.summary === "string" && entry.summary !== ""
+            ? entry.summary
+            : toolIsError
+              ? "Tool call failed."
+              : "Tool call completed.";
 
     return html`<article
-        class=${`peer-entry peer-entry-${entry.kind ?? "notice"}`}
+        class=${`peer-entry peer-entry-${entry.kind ?? "notice"}${toolIsError ? " peer-entry-error" : ""}`}
         data-peer-entry-id=${entry.id}
+        data-peer-tool-status=${isToolSummary ? (toolIsError ? "error" : "ok") : undefined}
     >
         <header class="peer-entry-head small muted">
             <span class="peer-entry-role">${entryRoleLabel(entry)}</span>
             ${entry.at ? html`<span title=${formatWhen(entry.at)}>${timeAgo(entry.at)}</span>` : null}
         </header>
+        ${
+            isToolSummary &&
+            html`<div class="peer-tool-summary">
+                <span class="peer-tool-name mono">${toolName}</span>
+                <span class="peer-tool-summary-text">${toolSummary}</span>
+                ${
+                    toolIsError
+                        ? html`<span class="peer-pill state-failed" aria-label="Tool call failed">
+                              Failed
+                          </span>`
+                        : html`<span class="peer-pill state-ready" aria-label="Tool call completed">
+                              Completed
+                          </span>`
+                }
+            </div>`
+        }
         ${
             typeof entry.text === "string" &&
             entry.text !== "" &&

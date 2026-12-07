@@ -58,7 +58,12 @@ export class Attribution {
     /** Active peer run authority derived directly from `LiveDoc.run.inputs` so a later write cannot hijack it. */
     readonly #activePeerRun = new Map<
         ConversationId,
-        { principalId: string; peerOp: PeerRequestOp; entry?: number }
+        {
+            principalId: string;
+            peerOp: PeerRequestOp;
+            peerOps: readonly PeerRequestOp[];
+            entry?: number;
+        }
     >();
     /** Who sent each submission, for queued messages. Filled from commits, or looked up once when missing. */
     readonly #submitters = new Map<number, string>();
@@ -323,21 +328,37 @@ export class Attribution {
             return;
         }
 
+        let peerPrincipal: string | undefined;
+        let latestOp: PeerRequestOp | undefined;
+        let latestEntry: number | undefined;
+        const ops = new Set<PeerRequestOp>();
+
         for (let at = inputs.length - 1; at >= 0; at--) {
             const subNum = Number(inputs[at]);
             const person = requestPerson(this.#requestIds.get(subNum));
 
             if (person?.peer === true) {
-                const entry = this.#submissionEntries.get(subNum);
+                if (peerPrincipal === undefined) {
+                    peerPrincipal = person.userId;
+                    latestOp = person.peerOp;
+                    latestEntry = this.#submissionEntries.get(subNum);
+                }
 
-                this.#activePeerRun.set(id, {
-                    principalId: person.userId,
-                    peerOp: person.peerOp,
-                    ...(entry === undefined ? {} : { entry }),
-                });
-
-                return;
+                if (person.userId === peerPrincipal) {
+                    ops.add(person.peerOp);
+                }
             }
+        }
+
+        if (peerPrincipal !== undefined && latestOp !== undefined) {
+            this.#activePeerRun.set(id, {
+                principalId: peerPrincipal,
+                peerOp: latestOp,
+                peerOps: [...ops],
+                ...(latestEntry === undefined ? {} : { entry: latestEntry }),
+            });
+
+            return;
         }
 
         this.#activePeerRun.delete(id);
@@ -436,6 +457,19 @@ export class Attribution {
         }
 
         return this.#lastPeerScope.get(id);
+    }
+
+    /** All peer ops (`start` / `message`) present in the active peer run (or newest tracked peer scope). */
+    peerScopesOf(id: ConversationId): readonly PeerRequestOp[] {
+        const active = this.#activePeerRun.get(id);
+
+        if (active !== undefined) {
+            return active.peerOps;
+        }
+
+        const last = this.#lastPeerScope.get(id);
+
+        return last === undefined ? [] : [last];
     }
 
     /** Entry number of the message that set `requesterOf(id)`, or undefined when none is tracked. */

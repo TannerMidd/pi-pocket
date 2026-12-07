@@ -25000,6 +25000,10 @@ button.live-why.open {
     border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 
+.peer-entry-error {
+    border-color: color-mix(in srgb, var(--err) 55%, var(--line));
+}
+
 .peer-entry-head {
     display: flex;
     align-items: center;
@@ -25012,6 +25016,26 @@ button.live-why.open {
     word-break: break-word;
     overflow-wrap: anywhere;
     line-height: 1.5;
+}
+
+.peer-tool-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.peer-tool-name {
+    font-weight: 600;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}
+
+.peer-tool-summary-text {
+    font-size: 0.88rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
 }
 
 .peer-tool-row {

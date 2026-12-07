@@ -9,13 +9,16 @@
 //   read view with zero executable peer HTML/script, safe Open on <machine> link, follow-up message
 //   & live update, single-origin browser invariant, offline/error non-blocking local responsiveness,
 //   mobile 390x844 layout, B revoke stop-runs choice, and guest/viewer/sign-out auth isolation.
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { type ConversationId, ToolResultEntry } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -623,6 +626,136 @@ test(
             reconcileKeys[0],
             reconcileKeys[1],
             "Explicit retry MUST reuse the exact same operationKey",
+        );
+
+        // 8c. Projected `tool_summary` entries (success & failure) render escaped direct `name`,
+        //     normalized `summary`, accessible failure semantics, zero XSS, and zero raw tool output.
+        const bSessions = (await b.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT))?.items;
+        const relayedPeerSessionEntry = Object.entries(bSessions ?? {}).find(
+            ([, meta]) => meta.peerOrigin !== undefined,
+        );
+        const relayedPeerSessionId =
+            relayedPeerSessionEntry === undefined
+                ? undefined
+                : (Number(relayedPeerSessionEntry[0]) as unknown as ConversationId);
+
+        assert.ok(relayedPeerSessionId !== undefined, "B must have the peer-origin session");
+
+        await b.app.harness.commit(async (tx) => {
+            await tx.appendEntry(ToolResultEntry, relayedPeerSessionId, {
+                data: { diagnostics: [] },
+                model: [
+                    {
+                        role: "toolResult",
+                        toolCallId: "tc-ok-1",
+                        toolName: '<img src=x onerror="window.__toolXss=1">ok_tool',
+                        content: [{ type: "text", text: "RAW_TOOL_STDOUT_SECRET_OK_NEVER_SHOWN" }],
+                        details: { secret: "RAW_TOOL_DETAILS_SECRET_OK_NEVER_SHOWN" },
+                        isError: false,
+                        timestamp: Date.now(),
+                    },
+                ],
+            });
+            await tx.appendEntry(ToolResultEntry, relayedPeerSessionId, {
+                data: { diagnostics: [] },
+                model: [
+                    {
+                        role: "toolResult",
+                        toolCallId: "tc-err-1",
+                        toolName: "<script>window.__toolXss=2</script>bad_tool",
+                        content: [{ type: "text", text: "RAW_TOOL_STDERR_SECRET_ERR_NEVER_SHOWN" }],
+                        details: { secret: "RAW_TOOL_DETAILS_SECRET_ERR_NEVER_SHOWN" },
+                        isError: true,
+                        timestamp: Date.now(),
+                    },
+                ],
+            });
+        }, BACKGROUND_CONTEXT);
+
+        await clickButtonIn(pA, ".peer-topbar-actions", "Refresh");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pA,
+                    `return JSON.stringify(document.querySelectorAll('.peer-transcript .peer-entry-tool_summary').length >= 2)`,
+                ),
+            "relayed projected tool_summary entries rendered",
+            15_000,
+        );
+
+        const toolSummaryCheck = await inPage<{
+            toolXss: unknown;
+            imgCount: number;
+            scriptCount: number;
+            iframeCount: number;
+            okName: string | null;
+            okSummary: string | null;
+            okPillText: string | null;
+            okPillAria: string | null;
+            okHasErrorClass: boolean;
+            errName: string | null;
+            errSummary: string | null;
+            errPillText: string | null;
+            errPillAria: string | null;
+            errHasErrorClass: boolean;
+            rawLeak: boolean;
+        }>(
+            pA,
+            `const transcript = document.querySelector(".peer-transcript");
+             const okCard = transcript.querySelector('.peer-entry-tool_summary[data-peer-tool-status="ok"]');
+             const errCard = transcript.querySelector('.peer-entry-tool_summary[data-peer-tool-status="error"]');
+             const okPill = okCard?.querySelector(".peer-pill");
+             const errPill = errCard?.querySelector(".peer-pill");
+             const htmlAndText = document.body.innerHTML + "\\n" + document.body.textContent;
+             return JSON.stringify({
+                 toolXss: window.__toolXss ?? null,
+                 imgCount: transcript.querySelectorAll("img").length,
+                 scriptCount: transcript.querySelectorAll("script").length,
+                 iframeCount: transcript.querySelectorAll("iframe").length,
+                 okName: okCard?.querySelector(".peer-tool-name")?.textContent ?? null,
+                 okSummary: okCard?.querySelector(".peer-tool-summary-text")?.textContent ?? null,
+                 okPillText: okPill?.textContent?.trim() ?? null,
+                 okPillAria: okPill?.getAttribute("aria-label") ?? null,
+                 okHasErrorClass: okCard?.classList.contains("peer-entry-error") ?? false,
+                 errName: errCard?.querySelector(".peer-tool-name")?.textContent ?? null,
+                 errSummary: errCard?.querySelector(".peer-tool-summary-text")?.textContent ?? null,
+                 errPillText: errPill?.textContent?.trim() ?? null,
+                 errPillAria: errPill?.getAttribute("aria-label") ?? null,
+                 errHasErrorClass: errCard?.classList.contains("peer-entry-error") ?? false,
+                 rawLeak:
+                     htmlAndText.includes("RAW_TOOL_STDOUT_SECRET_OK_NEVER_SHOWN") ||
+                     htmlAndText.includes("RAW_TOOL_DETAILS_SECRET_OK_NEVER_SHOWN") ||
+                     htmlAndText.includes("RAW_TOOL_STDERR_SECRET_ERR_NEVER_SHOWN") ||
+                     htmlAndText.includes("RAW_TOOL_DETAILS_SECRET_ERR_NEVER_SHOWN"),
+             });`,
+        );
+
+        assert.equal(toolSummaryCheck.toolXss, null, "Malicious tool names must NEVER execute");
+        assert.equal(toolSummaryCheck.imgCount, 0, "No <img> parsed from tool_summary");
+        assert.equal(toolSummaryCheck.scriptCount, 0, "No <script> parsed from tool_summary");
+        assert.equal(toolSummaryCheck.iframeCount, 0, "No <iframe> parsed from tool_summary");
+        assert.equal(
+            toolSummaryCheck.okName,
+            '<img src=x onerror="window.__toolXss=1">ok_tool',
+            "Success tool_summary must render escaped tool name as plain text",
+        );
+        assert.equal(toolSummaryCheck.okSummary, "Tool call completed.");
+        assert.equal(toolSummaryCheck.okPillText, "Completed");
+        assert.equal(toolSummaryCheck.okPillAria, "Tool call completed");
+        assert.equal(toolSummaryCheck.okHasErrorClass, false);
+        assert.equal(
+            toolSummaryCheck.errName,
+            "<script>window.__toolXss=2</script>bad_tool",
+            "Failure tool_summary must render escaped tool name as plain text",
+        );
+        assert.equal(toolSummaryCheck.errSummary, "Tool call failed.");
+        assert.equal(toolSummaryCheck.errPillText, "Failed");
+        assert.equal(toolSummaryCheck.errPillAria, "Tool call failed");
+        assert.equal(toolSummaryCheck.errHasErrorClass, true);
+        assert.equal(
+            toolSummaryCheck.rawLeak,
+            false,
+            "Raw tool output and tool details must NEVER appear in A's DOM",
         );
 
         // 9. Verify per-peer section in session list, Priority tab, and Peek tiles!

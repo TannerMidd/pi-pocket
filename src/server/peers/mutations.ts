@@ -66,7 +66,11 @@ import {
 } from "./admission.ts";
 import { type PeerPrincipal, resolveCanonicalPeerLocalDir } from "./fence.ts";
 import { type Clock, isLowerHex32, PeerProtocolError } from "./limits.ts";
-import { enqueuePeerInputInTx, isPeerQueueCourierWorking } from "./queue.ts";
+import {
+    enqueuePeerInputInTx,
+    isPeerQueueCourierWorking,
+    verifyExclusivePeerRunInTx,
+} from "./queue.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -506,6 +510,23 @@ export class PeerMutationDelivery {
             const peerQueue = await tx.doc(PeerQueueDoc, cid);
             const existing = await tx.submissionByRequest(cid, requestId);
             const courierAlive = await isPeerQueueCourierWorking(tx, peerQueue.courier);
+            const verifiedActiveRun =
+                existing === undefined && request.payload.mode === "steer" && live.run !== undefined
+                    ? await verifyExclusivePeerRunInTx(tx, this.#app, cid, live.run, {
+                          expected: {
+                              linkId: ctx.principal.linkId,
+                              principalId: ctx.effectivePayer,
+                              callerPeerId: ctx.principal.peerId,
+                          },
+                      })
+                    : undefined;
+            const targetRunTaskId =
+                verifiedActiveRun !== undefined &&
+                verifiedActiveRun.ops.every((op) =>
+                    this.#app.canPeerRunConversation(cid, ctx.effectivePayer, op),
+                )
+                    ? verifiedActiveRun.taskId
+                    : undefined;
             let submissionId: SubmissionId;
 
             if (existing !== undefined) {
@@ -524,6 +545,9 @@ export class PeerMutationDelivery {
             } else {
                 // Keep queued peer inputs off Pi Durable's shared InboxDoc so followUpMode: "all"
                 // or steeringMode: "all" can never batch different payers into one model request.
+                // Same-link steers targeting an exclusively proven active peer run carry its exact
+                // `targetRunTaskId` for verified post-tool delivery, with safe fallback to the
+                // serialized peer queue if the run ends without a safe tool boundary.
                 submissionId = await enqueuePeerInputInTx(
                     tx,
                     cid,
@@ -537,6 +561,7 @@ export class PeerMutationDelivery {
                         mode: request.payload.mode,
                         content: formatted,
                         queuedAtMs: ctx.effectiveNowMs,
+                        ...(targetRunTaskId === undefined ? {} : { targetRunTaskId }),
                     },
                     courierAlive,
                     this.#app.peerQueueLimits(),

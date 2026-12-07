@@ -17,6 +17,7 @@
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
+    type AfterToolsDecision,
     AgentDoc,
     type ConversationId,
     defineTask,
@@ -30,6 +31,7 @@ import {
     type SubmissionRecord,
     type Task,
     type TaskId,
+    type ToolControl,
     type Tx,
     UserEntry,
 } from "@earendil-works/pi-durable";
@@ -42,7 +44,7 @@ import {
     SpendDoc,
     TurnsDoc,
 } from "../docs.ts";
-import { requestPerson } from "../requests.ts";
+import { type PeerRequestOp, requestPerson } from "../requests.ts";
 import { canRequeue } from "../resend.ts";
 import {
     createPeerPrincipal,
@@ -63,6 +65,26 @@ import {
 const context = BACKGROUND_CONTEXT;
 
 export type PeerQueueTask = Task<null, { phase: "drain" }, null, object>;
+
+export type PeerSteerTaskInput = {
+    readonly generationTaskId: number;
+};
+
+export type PeerSteerTask = Task<
+    PeerSteerTaskInput,
+    { phase: "apply" },
+    AfterToolsDecision,
+    object
+>;
+
+/** Verified live single-link peer run proven from durable submission records. */
+export interface VerifiedActivePeerRun {
+    readonly taskId: number;
+    readonly linkId: string;
+    readonly principalId: string;
+    readonly callerPeerId: PeerId;
+    readonly ops: readonly PeerRequestOp[];
+}
 
 /** Bounded durable peer queue caps per conversation, per link, and per courier batch scan. */
 export interface PeerQueueLimits {
@@ -151,6 +173,136 @@ export async function isPeerRunInTx(tx: Tx, run: LiveState["run"]): Promise<bool
     }
 
     return false;
+}
+
+function safePeerIdsEqual(a: string, b: PeerId): boolean {
+    try {
+        return peerIdsEqual(a as PeerId, b);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Strictly verify inside `tx` that `run` is a live `GenerationTask` whose EVERY active input is a
+ * placed `input` submission in `cid` attributable to ONE single live pinned incoming peer link.
+ * Fails closed on empty inputs, missing/legacy/local/non-input/settled submissions, mixed links,
+ * `afterRun`/`yield` states, stale/terminal/replaced tasks, disabled peers, faulted storage, or
+ * peer identity mismatch. Must be called BEFORE the transaction's first table write.
+ */
+export async function verifyExclusivePeerRunInTx(
+    tx: Tx,
+    app: PocketApp,
+    cid: ConversationId,
+    run: LiveState["run"],
+    options: {
+        readonly expected?: {
+            readonly linkId: string;
+            readonly principalId: string;
+            readonly callerPeerId: string;
+        };
+        readonly requireAfterToolsPhase?: boolean;
+    } = {},
+): Promise<VerifiedActivePeerRun | undefined> {
+    if (
+        run === undefined ||
+        run.inputs.length === 0 ||
+        run.afterRun !== undefined ||
+        run.yield !== undefined
+    ) {
+        return undefined;
+    }
+
+    if (!app.peersEnabled) {
+        return undefined;
+    }
+
+    const service = app.peerService();
+
+    if (service === undefined || service.storageFaulted) {
+        return undefined;
+    }
+
+    const activeTask = await tx.task(run.taskId);
+
+    if (activeTask === undefined || activeTask.kind !== GenerationTask.definition.name) {
+        return undefined;
+    }
+
+    if (options.requireAfterToolsPhase === true) {
+        const checkpoint = activeTask.state.checkpoint as { phase?: unknown } | undefined;
+
+        if (activeTask.state.status !== "waiting" || checkpoint?.phase !== "afterTools") {
+            return undefined;
+        }
+    } else if (activeTask.state.status === "terminal") {
+        return undefined;
+    }
+
+    let activeLinkId: string | undefined;
+    let activePrincipalId: string | undefined;
+    const ops = new Set<PeerRequestOp>();
+
+    for (const submissionId of run.inputs) {
+        const record = await tx.submission(submissionId);
+
+        if (
+            record === undefined ||
+            record.conversationId !== cid ||
+            record.type !== "input" ||
+            record.status !== "placed"
+        ) {
+            return undefined;
+        }
+
+        const person = requestPerson(record.requestId);
+
+        if (person === undefined || person.peer !== true) {
+            return undefined;
+        }
+
+        if (activeLinkId === undefined) {
+            activeLinkId = person.linkId;
+            activePrincipalId = person.userId;
+        } else if (person.linkId !== activeLinkId || person.userId !== activePrincipalId) {
+            return undefined;
+        }
+
+        ops.add(person.peerOp);
+    }
+
+    if (activeLinkId === undefined || activePrincipalId === undefined) {
+        return undefined;
+    }
+
+    if (
+        options.expected !== undefined &&
+        (activeLinkId !== options.expected.linkId ||
+            activePrincipalId !== options.expected.principalId)
+    ) {
+        return undefined;
+    }
+
+    const link = service.getIncomingLink(activeLinkId);
+
+    if (link === undefined) {
+        return undefined;
+    }
+
+    if (
+        options.expected !== undefined &&
+        !safePeerIdsEqual(options.expected.callerPeerId, link.peerId)
+    ) {
+        return undefined;
+    }
+
+    return {
+        taskId: Number(run.taskId),
+        linkId: activeLinkId,
+        principalId: activePrincipalId,
+        callerPeerId: link.peerId,
+        ops: [...ops],
+    };
 }
 
 /** Whether a background `pocket.peer-queue` courier task is still live and able to drain items. */
@@ -421,6 +573,309 @@ export function isPeerQueuedItemAuthorizedInTx(
     }
 
     return true;
+}
+
+function extractToolControl(result: unknown): ToolControl | undefined {
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+        return undefined;
+    }
+
+    const record = result as { kind?: unknown; control?: unknown };
+
+    if (record.kind === "nested") {
+        return undefined;
+    }
+
+    if (
+        record.control === null ||
+        typeof record.control !== "object" ||
+        Array.isArray(record.control)
+    ) {
+        return undefined;
+    }
+
+    return record.control as ToolControl;
+}
+
+/**
+ * Durable child task invoked by `pocket-core`'s `GenerationTask` `afterTools` hook to deliver
+ * exact-task-scoped same-link peer steers at a verified safe post-tool boundary without ever
+ * touching Pi Durable's shared `InboxDoc`.
+ *
+ * Security & safety invariants:
+ * - Never injects if the tool round is terminating, performing a handoff reset, at `maxTurns`,
+ *   racing a queued `InboxDoc` reset or foreign steer, or accompanied by another extension's
+ *   `afterTools` hook (fails closed; steers remain safely in `PeerQueueDoc` for the courier).
+ * - Atomically re-verifies inside `tx` that `live.run.taskId` matches the exact captured
+ *   `generationTaskId` in `afterTools` phase, that EVERY active input in `live.run.inputs` belongs
+ *   to that same live pinned incoming peer link, and that both the active run and each selected
+ *   steer remain authorized under live scope, fence, model, workspace, Take Turns, and spend caps.
+ * - Unauthorized/revoked steers targeting the task are pruned and settled `unanswered (aborted)`;
+ *   eligible steers append `UserEntry`, call `tx.placeSubmission`, and join `live.run.inputs` so
+ *   the next generation task receives them before the active run ends while preserving single-payer
+ *   purity, Stop, revocation, restart recovery, and submission lifecycle.
+ */
+export function createPeerSteerTask(app: PocketApp): PeerSteerTask {
+    return defineTask<PeerSteerTaskInput, { phase: "apply" }, AfterToolsDecision>({
+        name: "pocket.peer-steer",
+        version: 1,
+        initial: () => ({ phase: "apply" }),
+        phases: {
+            apply: async (task, runtime, taskContext) => {
+                const cid = runtime.conversationId;
+                const targetTaskId = task.input.generationTaskId;
+                const noop = () =>
+                    runtime.commit(
+                        () => ({
+                            status: "terminal",
+                            outcome: { status: "completed", result: {} },
+                        }),
+                        taskContext,
+                    );
+
+                if (!Number.isSafeInteger(targetTaskId) || targetTaskId < 1) {
+                    await noop();
+
+                    return;
+                }
+
+                // Off-line boundary checks: fail closed whenever endToolRound will NOT cleanly
+                // hand over this same run to a successor GenerationTask in the current context.
+                const liveSnapshot = await runtime.snapshot(LiveDoc, cid, taskContext);
+
+                if (
+                    liveSnapshot?.run === undefined ||
+                    Number(liveSnapshot.run.taskId) !== targetTaskId ||
+                    liveSnapshot.run.afterRun !== undefined ||
+                    liveSnapshot.run.yield !== undefined
+                ) {
+                    await noop();
+
+                    return;
+                }
+
+                const slots = liveSnapshot.tools ?? [];
+                const toolTaskIds = slots.flatMap((slot) =>
+                    slot.taskId === undefined ? [] : [slot.taskId],
+                );
+                const outcomes =
+                    toolTaskIds.length === 0
+                        ? []
+                        : await runtime.outcomes(toolTaskIds, taskContext);
+                const controls = new Map<TaskId, ToolControl | undefined>();
+
+                toolTaskIds.forEach((id, index) => {
+                    const outcome = outcomes[index];
+
+                    controls.set(
+                        id,
+                        outcome?.status === "completed"
+                            ? extractToolControl(outcome.result)
+                            : undefined,
+                    );
+                });
+
+                const ordered = slots.map((slot) =>
+                    slot.taskId === undefined ? undefined : controls.get(slot.taskId),
+                );
+                const roundTerminates =
+                    slots.length > 0 && ordered.every((control) => control?.terminate === true);
+                const hasHandoff = ordered.some((control) => control?.handoff !== undefined);
+
+                if (roundTerminates || hasHandoff) {
+                    await noop();
+
+                    return;
+                }
+
+                const agent = await runtime.agent(taskContext);
+
+                if (agent.maxTurns !== undefined && liveSnapshot.run.turns >= agent.maxTurns) {
+                    await noop();
+
+                    return;
+                }
+
+                const hasOtherAfterToolsHook = agent.extensions.some(
+                    (extension) =>
+                        extension.name !== "pocket-core" &&
+                        (extension.hooks ?? []).some(
+                            (entry) =>
+                                entry.task === GenerationTask.definition.name &&
+                                typeof (entry.handlers as { afterTools?: unknown }).afterTools ===
+                                    "function",
+                        ),
+                );
+
+                if (hasOtherAfterToolsHook) {
+                    await noop();
+
+                    return;
+                }
+
+                await runtime.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, cid);
+                    const queue = await tx.doc(PeerQueueDoc, cid);
+                    const inbox = await tx.doc(InboxDoc, cid);
+                    const agentDoc = await tx.doc(AgentDoc, cid);
+                    const turns = await tx.doc(TurnsDoc, cid);
+                    const sessions = await tx.doc(SessionsDoc);
+                    const deleted = await tx.doc(DeletedDoc);
+                    const spendDoc = await tx.doc(SpendDoc);
+
+                    if (
+                        live.run === undefined ||
+                        Number(live.run.taskId) !== targetTaskId ||
+                        live.run.afterRun !== undefined ||
+                        live.run.yield !== undefined
+                    ) {
+                        return { status: "terminal", outcome: { status: "completed", result: {} } };
+                    }
+
+                    if (agentDoc.maxTurns !== undefined && live.run.turns >= agentDoc.maxTurns) {
+                        return { status: "terminal", outcome: { status: "completed", result: {} } };
+                    }
+
+                    const hasInboxHazard = inbox.items.some(
+                        (item) =>
+                            item.mode === "steer" ||
+                            (item.mode === "write" && item.entry.head === "self"),
+                    );
+
+                    if (hasInboxHazard) {
+                        return { status: "terminal", outcome: { status: "completed", result: {} } };
+                    }
+
+                    const candidateIndexes: number[] = [];
+
+                    for (let index = 0; index < queue.items.length; index += 1) {
+                        const item = queue.items[index]!;
+
+                        if (item.mode === "steer" && item.targetRunTaskId === targetTaskId) {
+                            candidateIndexes.push(index);
+                        }
+                    }
+
+                    if (candidateIndexes.length === 0) {
+                        return { status: "terminal", outcome: { status: "completed", result: {} } };
+                    }
+
+                    // All table reads must precede the commit's first table write.
+                    const verifiedRun = await verifyExclusivePeerRunInTx(tx, app, cid, live.run, {
+                        requireAfterToolsPhase: true,
+                    });
+                    const records = new Map<number, SubmissionRecord | undefined>();
+
+                    for (const index of candidateIndexes) {
+                        const item = queue.items[index]!;
+
+                        records.set(
+                            item.submissionId,
+                            await tx.submission(item.submissionId as unknown as SubmissionId),
+                        );
+                    }
+
+                    const availableModels = app.models
+                        .getAvailableSnapshot()
+                        .map((model) => `${model.provider}/${model.id}`);
+                    const state: PeerQueueAuthState = {
+                        sessions: sessions.items,
+                        deleted: deleted.items,
+                        agent: agentDoc,
+                        turns,
+                        spendDoc,
+                        availableModels,
+                    };
+                    const activeRunAuthorized =
+                        verifiedRun !== undefined &&
+                        verifiedRun.ops.every((op) =>
+                            app.canPeerRunConversation(cid, verifiedRun.principalId, op),
+                        ) &&
+                        app.spend.heldBack(cid, verifiedRun.principalId) === undefined;
+                    const modes = readQueueModes(app);
+                    const removedIndexes: number[] = [];
+                    const dropped: SubmissionId[] = [];
+                    const selected: PeerQueuedItem[] = [];
+
+                    for (const index of candidateIndexes) {
+                        const item = queue.items[index]!;
+                        const record = records.get(item.submissionId);
+
+                        if (record === undefined || record.status !== "queued") {
+                            removedIndexes.push(index);
+                            continue;
+                        }
+
+                        if (!isPeerQueuedItemAuthorizedInTx(app, cid, item, state)) {
+                            removedIndexes.push(index);
+                            dropped.push(item.submissionId as unknown as SubmissionId);
+                            continue;
+                        }
+
+                        const matchesActiveRun =
+                            activeRunAuthorized &&
+                            item.op === "message" &&
+                            item.linkId === verifiedRun.linkId &&
+                            item.principalId === verifiedRun.principalId &&
+                            safePeerIdsEqual(item.callerPeerId, verifiedRun.callerPeerId);
+
+                        if (!matchesActiveRun) {
+                            // Fail closed: never inject into a non-matching/ineligible run; leave
+                            // valid items in the ordinary peer queue without stale task targeting.
+                            delete item.targetRunTaskId;
+                            continue;
+                        }
+
+                        if (modes.steeringMode === "all" || selected.length === 0) {
+                            selected.push(item);
+                            removedIndexes.push(index);
+                        } else {
+                            // Under one-at-a-time steering, remaining steers fall back safely to
+                            // the normal peer queue once this task hands over.
+                            delete item.targetRunTaskId;
+                        }
+                    }
+
+                    for (const subId of dropped) {
+                        tx.settleSubmission(subId, { status: "unanswered", reason: "aborted" });
+                    }
+
+                    if (selected.length > 0) {
+                        const now = app.now();
+
+                        for (const item of selected) {
+                            const entry = await tx.appendEntry(UserEntry, cid, {
+                                model: [{ role: "user", content: item.content, timestamp: now }],
+                            });
+                            const subId = item.submissionId as unknown as SubmissionId;
+
+                            tx.placeSubmission(subId, entry.id);
+                            live.run.inputs.push(subId);
+                        }
+
+                        const meta = sessions.items[String(cid)];
+
+                        if (meta !== undefined) {
+                            meta.updatedAt = now;
+                        }
+                    }
+
+                    removedIndexes.sort((a, b) => b - a);
+
+                    for (const index of removedIndexes) {
+                        queue.items.splice(index, 1);
+                    }
+
+                    return { status: "terminal", outcome: { status: "completed", result: {} } };
+                }, taskContext);
+            },
+        },
+        abort: (_task, runtime, taskContext) =>
+            runtime.commit(
+                () => ({ status: "terminal", outcome: { status: "aborted" } }),
+                taskContext,
+            ),
+    });
 }
 
 /**

@@ -51,6 +51,7 @@ export {
 } from "./mutations.ts";
 export {
     createPeerQueueTask,
+    createPeerSteerTask,
     DEFAULT_PEER_QUEUE_LIMITS,
     enqueuePeerInputInTx,
     isPeerQueueCourierWorking,
@@ -59,9 +60,13 @@ export {
     type PeerQueueAuthState,
     type PeerQueueLimits,
     type PeerQueueTask,
+    type PeerSteerTask,
+    type PeerSteerTaskInput,
     promoteSurvivingInbox,
     pruneInvalidPeerQueues,
     resolvePeerQueueLimits,
+    type VerifiedActivePeerRun,
+    verifyExclusivePeerRunInTx,
 } from "./queue.ts";
 export {
     PeerAuditLog,
