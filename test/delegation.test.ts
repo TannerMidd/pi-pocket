@@ -10,6 +10,7 @@ import {
     initialDelegationState,
     initialRequestRefsState,
     markAssistantTurnEnded,
+    markRequestRefRequeuing,
     MAX_DELEGATION_CALLS,
     MAX_HELPER_CONTEXT_CHARS,
     MAX_INHERITED_CHARS,
@@ -20,6 +21,8 @@ import {
     prepareFollowUp,
     prepareHandoff,
     prepareHelper,
+    rebindRequestRef,
+    removeRequestRefByRef,
     removeUnsettledRefBySubmission,
     resolveExplicitRefs,
     sanitizeAgentText,
@@ -1392,4 +1395,166 @@ test("Astra 1B #5: historical attribution is preserved on replay while fresh dis
 
     assert.ok(workerNonOwnerOnly.envelope.includes('role="guest"'));
     assert.ok(!workerNonOwnerOnly.envelope.includes('role="owner"'));
+});
+
+test("Astra 1C #1: droppedActive preserves overflow markers across Hold -> Send held requeue/rebind and clears on genuine discard", () => {
+    const w = makeWorld();
+
+    // First message settles and is answered.
+    const answeredSub = 1;
+    const answeredEntry = 100;
+    const m1 = allocateRequestRef(w.refs, {
+        submissionId: answeredSub,
+        entryId: answeredEntry,
+        by: "owner-1",
+        name: "Tanner",
+        role: "owner",
+        channel: "web",
+        at: w.now(),
+        textStart: 0,
+        textEnd: 5,
+        attachmentCount: 0,
+    });
+
+    w.entries.set(answeredEntry, "first");
+    markAssistantTurnEnded(w.refs, { answeredThroughEntryId: answeredEntry });
+    assert.equal(m1.ref, "m1");
+
+    // 210 queued active inputs arrive while busy -> 10 oldest move into droppedActive.
+    const queued: { ref: string; subId: number }[] = [];
+
+    for (let i = 0; i < 210; i++) {
+        const subId = 10 + i;
+        const item = allocateRequestRef(w.refs, {
+            submissionId: subId,
+            by: "owner-1",
+            name: "Tanner",
+            role: "owner",
+            channel: "web",
+            at: w.now(),
+            textStart: 0,
+            textEnd: 4,
+            attachmentCount: 0,
+        });
+
+        queued.push({ ref: item.ref, subId });
+    }
+
+    assert.equal(w.refs.items.length, 200);
+    assert.equal(w.refs.droppedActiveCount, 10);
+    assert.equal(w.refs.droppedActive?.length, 10);
+
+    // Hold: mark every queued submission requeuing, then abort the original submissions.
+    for (const q of queued) {
+        markRequestRefRequeuing(w.refs, q.subId);
+    }
+
+    for (const q of queued) {
+        removeUnsettledRefBySubmission(w.refs, q.subId);
+    }
+
+    assert.equal(w.refs.items.length, 200);
+    assert.equal(w.refs.droppedActiveCount, 10);
+
+    // Send held: rebind all 210 refs to new submission IDs and place entries.
+    for (let i = 0; i < queued.length; i++) {
+        const newSub = 1_000 + i;
+        const entryId = 2_000 + i;
+
+        w.entries.set(entryId, `msg${String(i)}`);
+        rebindRequestRef(w.refs, queued[i]!.ref, newSub, entryId);
+    }
+
+    assert.equal(w.refs.droppedActiveCount, 10);
+
+    // Attempting handoff with the 200 retained refs MUST fail closed because 10 dropped active refs exist.
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "99:c1",
+                request: w.refs.items.map((item) => item.ref),
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "incomplete_request_batch" &&
+            err.status === 409,
+    );
+
+    // Genuine discard of an unsettled dropped ref removes that marker cleanly.
+    const w2 = makeWorld();
+    const droppedRefs: string[] = [];
+
+    for (let i = 0; i < 205; i++) {
+        const item = allocateRequestRef(w2.refs, {
+            submissionId: 500 + i,
+            by: "owner-1",
+            name: "Tanner",
+            role: "owner",
+            channel: "web",
+            at: w2.now(),
+            textStart: 0,
+            textEnd: 3,
+            attachmentCount: 0,
+        });
+
+        if (i < 5) {
+            droppedRefs.push(item.ref);
+        }
+    }
+
+    assert.equal(w2.refs.droppedActiveCount, 5);
+
+    for (const ref of droppedRefs) {
+        assert.equal(removeRequestRefByRef(w2.refs, ref), true);
+    }
+
+    assert.equal(w2.refs.droppedActiveCount, undefined);
+    assert.equal(w2.refs.droppedActive, undefined);
+});
+
+test("Astra 1C #5: helper size-limit omissions and single-message inherited character cuts surface in result and card disclosures", async () => {
+    const w = makeWorld();
+    const exactCap = "a".repeat(MAX_HELPER_CONTEXT_CHARS);
+
+    w.say("Tanner", "owner", exactCap);
+    w.say("Tanner", "owner", "noteB");
+
+    const helperExact = prepareHelper(w.refs, w.delegation, {
+        task: "Check helper",
+        readEntryText: w.readEntryText,
+    });
+
+    assert.equal(helperExact.contextRefs.length, 1);
+    assert.deepEqual(helperExact.omittedContext, { messages: 1, chars: 5 });
+    assert.ok(
+        helperExact.envelope.includes("5 characters of context left out across 1 later message."),
+    );
+
+    const helperZero = prepareHelper(w.refs, w.delegation, {
+        task: "Zero context",
+        maxContextChars: 0,
+        readEntryText: w.readEntryText,
+    });
+
+    assert.equal(helperZero.contextMessages.length, 0);
+    assert.deepEqual(helperZero.omittedContext, {
+        messages: 2,
+        chars: MAX_HELPER_CONTEXT_CHARS + 5,
+    });
+
+    // Verify web/agent-card.js disclosureLines handles both character-only inherited cuts and helper omissions.
+    const { readFileSync } = await import("node:fs");
+    const { dirname, join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const cardPath = join(dirname(dirname(fileURLToPath(import.meta.url))), "web", "agent-card.js");
+    const cardSrc = readFileSync(cardPath, "utf8");
+
+    assert.ok(cardSrc.includes("omittedInheritedChars"));
+    assert.ok(cardSrc.includes("omittedContextCount"));
+    assert.ok(cardSrc.includes("omittedContextChars"));
+    assert.ok(
+        cardSrc.includes("delegation.requests.length > 0 || disclosures.length > 0 || !isHelper"),
+    );
 });

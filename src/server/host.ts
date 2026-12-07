@@ -125,6 +125,7 @@ export interface LinkedSessionsApi {
         address: string;
         answers?: boolean;
         worktree?: { path: string; branch: string };
+        delegation?: Record<string, unknown>;
     }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
@@ -143,7 +144,12 @@ export interface LinkedSessionsApi {
             interrupt?: boolean;
         },
         key: string,
-    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
+    ): Promise<{
+        answers?: boolean;
+        busy?: boolean;
+        queued?: number;
+        delegation?: Record<string, unknown>;
+    }>;
     /**
      * Stop the run of the linked session at address `to`, as the session that started it (no other may), with an
      * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
@@ -907,6 +913,10 @@ export interface PocketHost {
         | "prepareHandoff"
         | "prepareFollowUp"
         | "prepareHelper"
+        | "finalizeHandoffForDestination"
+        | "finalizeFollowUpForDestination"
+        | "finalizeHelperForDestination"
+        | "redactCard"
         | "setInherited"
         | "appendInherited"
         | "listRefs"

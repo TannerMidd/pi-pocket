@@ -29,7 +29,12 @@ import type {
     LinkedSessionsApi,
 } from "./host.ts";
 import type { RequestActor } from "./extension-request.ts";
-import type { InheritedProvenance, ResolvedMessage } from "./delegation.ts";
+import {
+    type HandoffResult,
+    type InheritedProvenance,
+    redactInheritedProvenance,
+    type ResolvedMessage,
+} from "./delegation.ts";
 import {
     type BackgroundTask,
     DelegationDoc,
@@ -1901,6 +1906,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         app.requireSteer(user);
 
         let deliveredMessage: string;
+        let rawHandoff: HandoffResult | undefined;
         let childInherited: InheritedProvenance | undefined;
         let deliveryDelegation: DeliveryDelegation | undefined;
         let defaultTitleSource: string;
@@ -1925,39 +1931,18 @@ export class LinkedSessions implements LinkedSessionsApi {
                 await this.#maySend(source, user, actor);
             }
 
-            const handoff = await app.delegation.prepareHandoff(source, {
+            rawHandoff = await app.delegation.prepareHandoff(source, {
                 callKey: key,
                 request: request.request ?? [],
                 ...(request.notes === undefined ? {} : { notes: request.notes }),
             });
 
-            deliveredMessage = handoff.envelope;
-            childInherited = handoff.inherited;
+            deliveredMessage = rawHandoff.envelope;
+            childInherited = rawHandoff.inherited;
             defaultTitleSource =
-                handoff.notes?.split("\n")[0] ??
-                handoff.messages[0]?.text.split("\n")[0] ??
+                rawHandoff.notes?.split("\n")[0] ??
+                rawHandoff.messages[0]?.text.split("\n")[0] ??
                 "Linked session";
-            deliveryDelegation = {
-                preformatted: true,
-                hasHumanRequest: handoff.messages.length > 0,
-                card: {
-                    kind: "handoff",
-                    requests: toCardRequests(handoff.messages),
-                    ...(handoff.notes === undefined ? {} : { notes: handoff.notes }),
-                    ...(handoff.omittedGuestCount > 0
-                        ? { omittedGuestCount: handoff.omittedGuestCount }
-                        : {}),
-                    ...(handoff.omittedInherited === undefined
-                        ? {}
-                        : {
-                              omittedInheritedCount: handoff.omittedInherited.messages,
-                              omittedInheritedChars: handoff.omittedInherited.chars,
-                          }),
-                    ...(handoff.droppedActiveCount === undefined
-                        ? {}
-                        : { droppedActiveCount: handoff.droppedActiveCount }),
-                },
-            };
         } else {
             const rawMessage = request.message ?? "";
 
@@ -2014,6 +1999,45 @@ export class LinkedSessions implements LinkedSessionsApi {
         const session = created.session;
         const address = created.address ?? (await this.#address(source, Number(session), actor));
         const worktree = app.sessionMeta(session)?.worktree;
+        let originDelegation: DelegationCardData | undefined;
+
+        if (rawHandoff !== undefined) {
+            const finalized = app.delegation.finalizeHandoffForDestination(session, rawHandoff);
+
+            deliveredMessage = finalized.envelope;
+
+            if (finalized !== rawHandoff && finalized.inherited !== undefined) {
+                await app.delegation.setInherited(session, finalized.inherited);
+            }
+
+            const cardBase: Omit<DelegationCardData, "sender"> = {
+                kind: "handoff",
+                requests: toCardRequests(finalized.messages),
+                ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
+                ...(finalized.omittedGuestCount > 0
+                    ? { omittedGuestCount: finalized.omittedGuestCount }
+                    : {}),
+                ...(finalized.omittedInherited === undefined
+                    ? {}
+                    : {
+                          omittedInheritedCount: finalized.omittedInherited.messages,
+                          omittedInheritedChars: finalized.omittedInherited.chars,
+                      }),
+                ...(finalized.droppedActiveCount === undefined
+                    ? {}
+                    : { droppedActiveCount: finalized.droppedActiveCount }),
+            };
+
+            deliveryDelegation = {
+                preformatted: true,
+                hasHumanRequest: finalized.messages.length > 0,
+                card: cardBase,
+            };
+            originDelegation = app.delegation.redactCard(source, {
+                ...cardBase,
+                sender: { kind: "linked", address },
+            });
+        }
 
         await this.#deliver(
             source,
@@ -2042,6 +2066,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(worktree === undefined
                 ? {}
                 : { worktree: { path: worktree.path, branch: worktree.branch } }),
+            ...(originDelegation === undefined
+                ? {}
+                : { delegation: originDelegation as unknown as Record<string, unknown> }),
         };
     }
 
@@ -2312,7 +2339,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                         childPeers.peers[replyTo] = Number(source);
 
                         if (childInherited !== undefined) {
-                            (await tx.doc(DelegationDoc, child.id)).inherited = childInherited;
+                            (await tx.doc(DelegationDoc, child.id)).inherited =
+                                redactInheritedProvenance(childInherited, (value) =>
+                                    app.hidden.replace(value, child.id),
+                                );
                         }
 
                         if (actor !== undefined) {
@@ -2444,32 +2474,39 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined;
         let deliveredMessage = request.message ?? "";
         let deliveryDelegation: DeliveryDelegation | undefined;
+        let originDelegation: DelegationCardData | undefined;
 
         if (useProvenance && !alreadySentOnTarget) {
-            const followUp = await app.delegation.prepareFollowUp(source, {
+            const rawFollowUp = await app.delegation.prepareFollowUp(source, {
                 ...(request.request === undefined ? {} : { request: request.request }),
                 ...(request.notes === undefined ? {} : { notes: request.notes }),
             });
+            const followUp = app.delegation.finalizeFollowUpForDestination(id, rawFollowUp);
+            const cardBase: Omit<DelegationCardData, "sender"> = {
+                kind: "followUp",
+                requests: toCardRequests(followUp.updates),
+                ...(followUp.notes === undefined ? {} : { notes: followUp.notes }),
+                ...(followUp.omittedGuestCount > 0
+                    ? { omittedGuestCount: followUp.omittedGuestCount }
+                    : {}),
+                ...(followUp.droppedActiveCount === undefined
+                    ? {}
+                    : { droppedActiveCount: followUp.droppedActiveCount }),
+            };
 
             deliveredMessage = followUp.envelope;
             deliveryDelegation = {
                 preformatted: true,
                 hasHumanRequest: followUp.updates.length > 0,
-                card: {
-                    kind: "followUp",
-                    requests: toCardRequests(followUp.updates),
-                    ...(followUp.notes === undefined ? {} : { notes: followUp.notes }),
-                    ...(followUp.omittedGuestCount > 0
-                        ? { omittedGuestCount: followUp.omittedGuestCount }
-                        : {}),
-                    ...(followUp.droppedActiveCount === undefined
-                        ? {}
-                        : { droppedActiveCount: followUp.droppedActiveCount }),
-                },
+                card: cardBase,
                 ...(followUp.inheritedAdditions.length > 0
                     ? { inheritedAdditions: followUp.inheritedAdditions }
                     : {}),
             };
+            originDelegation = app.delegation.redactCard(source, {
+                ...cardBase,
+                sender: { kind: "linked", address: request.to },
+            });
         }
 
         // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
@@ -2596,7 +2633,13 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }, context);
 
-        return { answers: this.#leads(source, id), ...sent };
+        return {
+            answers: this.#leads(source, id),
+            ...sent,
+            ...(originDelegation === undefined
+                ? {}
+                : { delegation: originDelegation as unknown as Record<string, unknown> }),
+        };
     }
 
     /** How many messages wait in `id`'s queue before the one sent as `requestId`: 0 when it is first, or has gone in. */

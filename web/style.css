@@ -2338,6 +2338,19 @@ kbd {
     margin-bottom: 0;
 }
 
+.step-delegation {
+    margin-top: 6px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.folded-delegations {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+}
+
 .acard-code {
     margin: 0;
     padding: 8px 10px;

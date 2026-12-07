@@ -15,7 +15,7 @@ import type {
     RequestRefsState,
     ResolvedMessage,
 } from "./docs.ts";
-import type { DelegationCardRequest } from "./entry-format.ts";
+import type { DelegationCardData, DelegationCardRequest } from "./entry-format.ts";
 import { attribute, defang, INVISIBLE_CLASS } from "./fence.ts";
 
 export type {
@@ -122,6 +122,8 @@ export type HandoffRequest = {
     workerId?: string;
     /** Opaque internal source identity for cross-sender aliasing (never rendered in envelopes). */
     sourceOrigin?: string;
+    /** Optional validation hook run before persisting the call receipt (e.g. Antigravity secret refusal). */
+    beforePersist?: (result: HandoffResult) => void;
 };
 
 export type HandoffResult = {
@@ -168,6 +170,7 @@ export type HelperResult = {
     contextRefs: string[];
     omittedGuestCount: number;
     omittedInherited?: OmittedInherited;
+    omittedContext?: OmittedInherited;
     droppedActiveCount?: number;
 };
 
@@ -189,6 +192,212 @@ export function toCardRequests(messages: readonly ResolvedMessage[]): Delegation
         ...(msg.normalized === true ? { normalized: true } : {}),
         ...(msg.omittedContext === true ? { omittedContext: true } : {}),
     }));
+}
+
+/** Applies a destination hidden-value replacer to resolved messages, setting `redacted: true` on any altered body. */
+export function redactResolvedMessages(
+    messages: readonly ResolvedMessage[],
+    replace: (text: string) => string,
+): { messages: ResolvedMessage[]; changed: boolean } {
+    let changed = false;
+    const next = messages.map((msg) => {
+        const safeText = replace(msg.text);
+
+        if (safeText === msg.text) {
+            return msg;
+        }
+
+        changed = true;
+
+        return { ...msg, text: safeText, redacted: true as const };
+    });
+
+    return changed
+        ? { messages: next, changed: true }
+        : { messages: [...messages], changed: false };
+}
+
+/** Applies a destination hidden-value replacer to inherited provenance, setting `redacted: true` on any altered body. */
+export function redactInheritedProvenance(
+    inherited: InheritedProvenance,
+    replace: (text: string) => string,
+): InheritedProvenance {
+    const { messages, changed } = redactResolvedMessages(inherited.messages, replace);
+
+    return changed ? { ...inherited, messages } : inherited;
+}
+
+/** Applies a destination hidden-value replacer to server-authored card metadata, setting `redacted: true` on any altered request text. */
+export function redactDelegationCard(
+    card: DelegationCardData,
+    replace: (text: string) => string,
+): DelegationCardData {
+    let changed = false;
+    const requests = card.requests.map((item) => {
+        const safeText = replace(item.text);
+
+        if (safeText === item.text) {
+            return item;
+        }
+
+        changed = true;
+
+        return { ...item, text: safeText, redacted: true as const };
+    });
+    const safeNotes = card.notes === undefined ? undefined : replace(card.notes);
+    const safeTask = card.task === undefined ? undefined : replace(card.task);
+
+    if (safeNotes !== card.notes || safeTask !== card.task) {
+        changed = true;
+    }
+
+    if (!changed) {
+        return card;
+    }
+
+    return {
+        ...card,
+        requests,
+        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+        ...(safeTask === undefined ? {} : { task: safeTask }),
+    };
+}
+
+/** Derives a single destination-checked handoff envelope, messages, notes, and inherited copy after applying destination redaction. */
+export function finalizeHandoffForDestination(
+    result: HandoffResult,
+    replace: (text: string) => string,
+): HandoffResult {
+    const { messages, changed: msgChanged } = redactResolvedMessages(result.messages, replace);
+    const safeNotes = result.notes === undefined ? undefined : replace(result.notes);
+    const notesChanged = safeNotes !== result.notes;
+
+    if (!msgChanged && !notesChanged) {
+        return result;
+    }
+
+    const envelope = buildHandoffEnvelope({
+        messages,
+        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+        ...(result.omittedGuestCount > 0 ? { omittedGuestCount: result.omittedGuestCount } : {}),
+        ...(result.omittedInherited === undefined
+            ? {}
+            : { omittedInherited: result.omittedInherited }),
+        ...(result.droppedActiveCount === undefined
+            ? {}
+            : { droppedActiveCount: result.droppedActiveCount }),
+    });
+    const inherited =
+        result.inherited === undefined
+            ? undefined
+            : redactInheritedProvenance(result.inherited, replace);
+
+    return {
+        ...result,
+        envelope,
+        messages,
+        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+        ...(inherited === undefined ? {} : { inherited }),
+    };
+}
+
+/** Derives a single destination-checked follow-up envelope, updates, notes, and inherited additions after applying destination redaction. */
+export function finalizeFollowUpForDestination(
+    result: FollowUpResult,
+    replace: (text: string) => string,
+): FollowUpResult {
+    const { messages: updates, changed: msgChanged } = redactResolvedMessages(
+        result.updates,
+        replace,
+    );
+    const safeNotes = result.notes === undefined ? undefined : replace(result.notes);
+    const notesChanged = safeNotes !== result.notes;
+
+    if (!msgChanged && !notesChanged) {
+        return result;
+    }
+
+    const envelope = buildFollowUpEnvelope({
+        updates,
+        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+        ...(result.omittedGuestCount > 0 ? { omittedGuestCount: result.omittedGuestCount } : {}),
+        ...(result.droppedActiveCount === undefined
+            ? {}
+            : { droppedActiveCount: result.droppedActiveCount }),
+    });
+    const { messages: inheritedAdditions } = redactResolvedMessages(
+        result.inheritedAdditions,
+        replace,
+    );
+
+    return {
+        ...result,
+        envelope,
+        updates,
+        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+        inheritedAdditions,
+    };
+}
+
+/** Derives a single destination-checked helper envelope, context messages, and task after applying destination redaction. */
+export function finalizeHelperForDestination(
+    result: HelperResult,
+    replace: (text: string) => string,
+): HelperResult {
+    const { messages: contextMessages, changed: msgChanged } = redactResolvedMessages(
+        result.contextMessages,
+        replace,
+    );
+    const safeTask = replace(result.task);
+    const taskChanged = safeTask !== result.task;
+
+    if (!msgChanged && !taskChanged) {
+        return result;
+    }
+
+    const sections: string[] = [];
+
+    if (contextMessages.length > 0) {
+        sections.push(
+            "Background context only (NOT your task): the person's overarching request is below. Execute ONLY <helper-task>, staying consistent with the person's intent and limits.",
+        );
+        sections.push(...renderMessageBlocks("human-request-context", contextMessages));
+    }
+
+    if (
+        result.omittedContext !== undefined &&
+        result.omittedContext.messages > 0 &&
+        !contextMessages.some((msg) => msg.cut === true)
+    ) {
+        const count = result.omittedContext.messages;
+        const word = count === 1 ? "message" : "messages";
+
+        sections.push(
+            `[Note: ${String(result.omittedContext.chars)} characters of context left out across ${String(count)} later ${word}.]`,
+        );
+    }
+
+    sections.push(
+        ...disclosureNotes({
+            ...(result.omittedGuestCount > 0
+                ? { omittedGuestCount: result.omittedGuestCount }
+                : {}),
+            ...(result.omittedInherited === undefined
+                ? {}
+                : { omittedInherited: result.omittedInherited }),
+            ...(result.droppedActiveCount === undefined
+                ? {}
+                : { droppedActiveCount: result.droppedActiveCount }),
+        }),
+    );
+    sections.push(`<helper-task>\n${sanitizeAgentText(safeTask)}\n</helper-task>`);
+
+    return {
+        ...result,
+        envelope: sections.join("\n\n"),
+        task: safeTask,
+        contextMessages,
+    };
 }
 
 export class DelegationError extends Error {
@@ -307,16 +516,26 @@ function pruneRequestRefs(refs: RequestRefsState): void {
         const [removed] = refs.items.splice(0, 1);
 
         if (removed !== undefined) {
-            const tracked = (refs.droppedActive ??= []);
+            if (refs.droppedActive === undefined) {
+                refs.droppedActive = [];
+            }
+
+            const tracked = refs.droppedActive;
 
             if (tracked.length < MAX_DROPPED_ACTIVE) {
                 tracked.push({
                     submissionId: removed.submissionId,
                     role: removed.role,
+                    ref: removed.ref,
                     ...(removed.entryId === undefined ? {} : { entryId: removed.entryId }),
+                    ...(removed.requeuing === true ? { requeuing: true } : {}),
                 });
             } else {
-                const overflow = (refs.droppedActiveOverflow ??= { count: 0, ownerCount: 0 });
+                if (refs.droppedActiveOverflow === undefined) {
+                    refs.droppedActiveOverflow = { count: 0, ownerCount: 0 };
+                }
+
+                const overflow = refs.droppedActiveOverflow;
 
                 overflow.count += 1;
 
@@ -396,12 +615,13 @@ export function attachRefEntryId(
 
     if (dropped !== undefined && dropped.entryId === undefined) {
         dropped.entryId = entryId;
+        delete dropped.requeuing;
     }
 
     return item;
 }
 
-/** Marks an unsettled queued ref as moving through Hold or Interrupt so its abort does not delete it. */
+/** Marks an unsettled queued ref (or tracked dropped active ref) as moving through Hold or Interrupt so its abort does not delete it. */
 export function markRequestRefRequeuing(
     refs: RequestRefsState,
     submissionId: number,
@@ -410,12 +630,20 @@ export function markRequestRefRequeuing(
 
     if (item !== undefined && item.entryId === undefined) {
         item.requeuing = true;
+
+        return item;
     }
 
-    return item;
+    const dropped = refs.droppedActive?.find((each) => each.submissionId === submissionId);
+
+    if (dropped !== undefined && dropped.entryId === undefined) {
+        dropped.requeuing = true;
+    }
+
+    return undefined;
 }
 
-/** Re-binds a held/requeued ref to its newly admitted `submissionId` (and `entryId` if placed). */
+/** Re-binds a held/requeued ref (or tracked dropped active ref) to its newly admitted `submissionId` (and `entryId` if placed). */
 export function rebindRequestRef(
     refs: RequestRefsState,
     ref: string,
@@ -431,22 +659,48 @@ export function rebindRequestRef(
         if (entryId !== undefined && item.entryId === undefined) {
             item.entryId = entryId;
         }
+
+        return item;
     }
 
-    return item;
+    const dropped = refs.droppedActive?.find((each) => each.ref === ref);
+
+    if (dropped !== undefined) {
+        dropped.submissionId = newSubmissionId;
+        delete dropped.requeuing;
+
+        if (entryId !== undefined && dropped.entryId === undefined) {
+            dropped.entryId = entryId;
+        }
+    }
+
+    return undefined;
 }
 
-/** Removes an unsettled ref by its ref id (e.g. when a held or pruned message is dropped). */
+/** Removes an unsettled ref (or tracked dropped active ref) by its ref id (e.g. when a held or pruned message is dropped). */
 export function removeRequestRefByRef(refs: RequestRefsState, ref: string): boolean {
     const index = refs.items.findIndex((each) => each.ref === ref && each.entryId === undefined);
 
-    if (index < 0) {
-        return false;
+    if (index >= 0) {
+        refs.items.splice(index, 1);
+
+        return true;
     }
 
-    refs.items.splice(index, 1);
+    if (refs.droppedActive !== undefined) {
+        const droppedIndex = refs.droppedActive.findIndex(
+            (each) => each.ref === ref && each.entryId === undefined,
+        );
 
-    return true;
+        if (droppedIndex >= 0) {
+            refs.droppedActive.splice(droppedIndex, 1);
+            syncDroppedCounts(refs);
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /** Removes an unsettled, non-requeuing ref whose submission settled `unanswered` without an entry. */
@@ -469,7 +723,10 @@ export function removeUnsettledRefBySubmission(
 
     if (refs.droppedActive !== undefined) {
         const droppedIndex = refs.droppedActive.findIndex(
-            (each) => each.submissionId === submissionId && each.entryId === undefined,
+            (each) =>
+                each.submissionId === submissionId &&
+                each.entryId === undefined &&
+                each.requeuing !== true,
         );
 
         if (droppedIndex >= 0) {
@@ -780,7 +1037,12 @@ function formatHelperEnvelope(params: {
     omittedGuestCount?: number;
     omittedInherited?: OmittedInherited;
     droppedActiveCount?: number;
-}): { envelope: string; deliveredRefs: string[]; deliveredMessages: ResolvedMessage[] } {
+}): {
+    envelope: string;
+    deliveredRefs: string[];
+    deliveredMessages: ResolvedMessage[];
+    omittedContext?: OmittedInherited;
+} {
     const task = params.task.trim();
 
     if (task === "") {
@@ -792,6 +1054,7 @@ function formatHelperEnvelope(params: {
     const capped: ResolvedMessage[] = [];
     let remaining = maxChars;
     let trailingOmission = "";
+    let omittedContext: OmittedInherited | undefined;
 
     for (let i = 0; i < params.contextMessages.length; i++) {
         const msg = params.contextMessages[i]!;
@@ -813,12 +1076,14 @@ function formatHelperEnvelope(params: {
             const suffix = `… [${String(omitted)} characters of context left out${extra}]`;
 
             capped.push({ ...msg, text: `${msg.text.slice(0, remaining)}${suffix}`, cut: true });
+            omittedContext = { messages: later.length, chars: omitted };
         } else {
             const omitted = msg.text.length + laterChars;
             const count = later.length + 1;
             const word = count === 1 ? "message" : "messages";
 
             trailingOmission = `[Note: ${String(omitted)} characters of context left out across ${String(count)} later ${word}.]`;
+            omittedContext = { messages: count, chars: omitted };
         }
 
         break;
@@ -844,6 +1109,7 @@ function formatHelperEnvelope(params: {
         envelope: sections.join("\n\n"),
         deliveredRefs: capped.map((msg) => msg.ref),
         deliveredMessages: capped,
+        ...(omittedContext === undefined ? {} : { omittedContext }),
     };
 }
 
@@ -1494,6 +1760,25 @@ export function prepareHandoff(
     }
 
     const omittedInherited = currentOmittedInherited(delegationState);
+    const envelope = buildHandoffEnvelope({
+        messages: finalMessages,
+        ...(notes === "" ? {} : { notes }),
+        ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
+        ...(omittedInherited === undefined ? {} : { omittedInherited }),
+    });
+    const inherited = makeInheritedForChild(finalMessages, params.now, omittedInherited);
+    const result: HandoffResult = {
+        envelope,
+        messages: finalMessages,
+        ...(notes === "" ? {} : { notes }),
+        ...(inherited === undefined ? {} : { inherited }),
+        resolvedRefs: finalRefs,
+        omittedGuestCount,
+        ...(omittedInherited === undefined ? {} : { omittedInherited }),
+        replayed: false,
+    };
+
+    params.beforePersist?.(result);
 
     delegationState.calls[params.callKey] = {
         refs: finalRefs,
@@ -1509,24 +1794,7 @@ export function prepareHandoff(
     };
     pruneCalls(delegationState);
 
-    const envelope = buildHandoffEnvelope({
-        messages: finalMessages,
-        ...(notes === "" ? {} : { notes }),
-        ...(omittedGuestCount > 0 ? { omittedGuestCount } : {}),
-        ...(omittedInherited === undefined ? {} : { omittedInherited }),
-    });
-    const inherited = makeInheritedForChild(finalMessages, params.now, omittedInherited);
-
-    return {
-        envelope,
-        messages: finalMessages,
-        ...(notes === "" ? {} : { notes }),
-        ...(inherited === undefined ? {} : { inherited }),
-        resolvedRefs: finalRefs,
-        omittedGuestCount,
-        ...(omittedInherited === undefined ? {} : { omittedInherited }),
-        replayed: false,
-    };
+    return result;
 }
 
 /**
@@ -1748,7 +2016,7 @@ export function prepareHelper(
 
     const omittedInherited = currentOmittedInherited(delegationState);
     const droppedActiveCount = refsState.droppedActiveCount ?? 0;
-    const { envelope, deliveredRefs, deliveredMessages } = formatHelperEnvelope({
+    const { envelope, deliveredRefs, deliveredMessages, omittedContext } = formatHelperEnvelope({
         task: params.task,
         contextMessages,
         ...(params.maxContextChars === undefined
@@ -1766,6 +2034,7 @@ export function prepareHelper(
         contextRefs: deliveredRefs,
         omittedGuestCount,
         ...(omittedInherited === undefined ? {} : { omittedInherited }),
+        ...(omittedContext === undefined ? {} : { omittedContext }),
         ...(droppedActiveCount > 0 ? { droppedActiveCount } : {}),
     };
 }

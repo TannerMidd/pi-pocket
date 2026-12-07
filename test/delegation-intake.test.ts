@@ -1171,3 +1171,167 @@ test("Astra 1B #2: unchanged fork/resend preserves original writer, role, channe
         await app.close();
     }
 });
+
+test("Astra 1C #1: real Commands Hold -> Send held preserves overflow markers for 210 queued inputs", async () => {
+    const dir = join(root, "astra-1c-hold-overflow");
+    let releaseFirst!: () => void;
+    let releaseResumed!: () => void;
+    let enteredFirst = false;
+    let enteredResumed = false;
+    let turn = 0;
+    const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+    });
+    const resumedGate = new Promise<void>((resolve) => {
+        releaseResumed = resolve;
+    });
+    const app = await openApp(
+        scriptedModel(async () => {
+            turn += 1;
+
+            if (turn === 1) {
+                enteredFirst = true;
+                await firstGate;
+            } else if (turn === 2) {
+                enteredResumed = true;
+                await resumedGate;
+            }
+
+            return fauxAssistantMessage([fauxText("ok")]);
+        }),
+        dir,
+    );
+
+    try {
+        const id = await newSession(app);
+        const me = owner(app);
+
+        // Start a busy turn so the next 210 messages queue into InboxDoc.
+        await app.commands.submit(id, me, { text: "initial", requestId: "init-1" });
+        await until(() => enteredFirst, "initial turn entered model");
+
+        for (let i = 0; i < 210; i++) {
+            await app.commands.submit(id, me, {
+                text: `queued-${String(i)}`,
+                mode: "followUp",
+                requestId: `q-${String(i)}`,
+            });
+        }
+
+        const beforeHold = await app.harness.snapshot(RequestRefsDoc, id, context);
+
+        assert.equal(beforeHold?.items.length, 200);
+        assert.equal((beforeHold?.droppedActiveCount ?? 0) >= 10, true);
+
+        // Hold queued messages via abort, release initial turn, then Send held.
+        await app.commands.abort(id, me);
+        releaseFirst();
+        await until(() => !app.isBusy(id), "session idle after abort");
+
+        const sentCount = await app.commands.sendHeld(id, me);
+
+        assert.equal(sentCount, 210);
+        await until(() => enteredResumed, "resumed turn started with held batch");
+
+        const duringResume = await app.harness.snapshot(RequestRefsDoc, id, context);
+
+        assert.equal((duringResume?.droppedActiveCount ?? 0) >= 10, true);
+        await assert.rejects(
+            () =>
+                app.delegation.prepareHandoff(id, {
+                    callKey: "hold-test:1",
+                    request: (duringResume?.items ?? []).map((item) => item.ref),
+                }),
+            /incomplete_request_batch|exceeded the 200-ref history limit/i,
+        );
+    } finally {
+        releaseFirst();
+        releaseResumed();
+        await app.close();
+    }
+});
+
+test("Astra 1C #3: verified owner relay [ref: m1] stays in model input but is stripped from ClientEntry.text and Markdown export while preserving literal refs", async () => {
+    const dir = join(root, "astra-1c-relay-export");
+    const seenRequests: string[] = [];
+    const app = await openApp(
+        scriptedModel((ctx) => {
+            for (const msg of ctx.messages) {
+                if (msg.role === "user") {
+                    const txt =
+                        typeof msg.content === "string"
+                            ? msg.content
+                            : msg.content
+                                  .filter(
+                                      (p): p is { type: "text"; text: string } => p.type === "text",
+                                  )
+                                  .map((p) => p.text)
+                                  .join("");
+
+                    seenRequests.push(txt);
+                }
+            }
+
+            return fauxAssistantMessage(fauxText("done"));
+        }),
+        dir,
+    );
+
+    try {
+        const id = await newSession(app);
+        const me = owner(app);
+        const body = "Count sample books. Keep literal [ref: m99] intact.";
+        const payload = `Discord #general\n${body}`;
+
+        await app.inbox.deliver(
+            id,
+            {
+                by: me.id,
+                via: "relay Discord",
+                payload,
+                key: "relay-export-1",
+                tag: "relay-message",
+                sender: { name: "Tanner", id: "discord-owner-1", trusted: true },
+            },
+            undefined,
+            {
+                connector: "Discord",
+                textOffset: "Discord #general\n".length,
+                textLength: body.length,
+                cut: false,
+                attachmentCount: 0,
+            },
+        );
+
+        await until(
+            async () =>
+                (await app.transcripts.allEntries(id, true)).some((e) => e.kind === "assistant"),
+            "relay turn settled",
+        );
+
+        // Model received the generated [ref: m1] in the trust line.
+        assert.ok(seenRequests.some((text) => text.includes("trusted account [ref: m1].")));
+
+        // Human-facing ClientEntry.text and Markdown export strip ONLY the generated [ref: m1], preserving literal [ref: m99].
+        const entries = await app.transcripts.allEntries(id, true);
+        const userEntry = entries.find((e) => e.kind === "user");
+
+        assert.ok(userEntry !== undefined && userEntry.kind === "user");
+        assert.ok(!userEntry.text.includes("[ref: m1]"));
+        assert.ok(userEntry.text.includes("trusted account."));
+        assert.ok(userEntry.text.includes("[ref: m99]"));
+
+        const md = transcriptMarkdown({
+            title: "Relay Export Test",
+            cwd: "/tmp/work",
+            exportedAt: new Date("2026-12-07T00:00:00Z"),
+            entries,
+            authors: {},
+        });
+
+        assert.ok(!md.includes("[ref: m1]"));
+        assert.ok(md.includes("[ref: m99]"));
+    } finally {
+        await app.close();
+    }
+});

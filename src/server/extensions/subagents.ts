@@ -2003,7 +2003,11 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
         execute: async (args, api, context) => {
             const { action, name, message, followUp } = args;
             const requestedBy = host.requesterOf(api.conversationId);
-            const reply = (text: string, conversationId?: ConversationId) => ({
+            const reply = (
+                text: string,
+                conversationId?: ConversationId,
+                delegation?: DelegationCardData,
+            ) => ({
                 output: [{ type: "text" as const, text }],
                 ...(conversationId === undefined || name === undefined
                     ? {}
@@ -2013,6 +2017,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                               name,
                               conversationId,
                               ...(message === undefined ? {} : { message }),
+                              ...(delegation === undefined ? {} : { delegation }),
                           },
                       }),
             });
@@ -2311,13 +2316,19 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("A subagent needs someone who can steer here.");
             }
 
-            const helper =
+            const rawHelper =
                 typeof host.delegation?.prepareHelper === "function"
                     ? await host.delegation.prepareHelper(api.conversationId, {
                           task: message,
                           ...(Array.isArray(args.request) ? { request: args.request } : {}),
                       })
                     : undefined;
+            const helper =
+                rawHelper === undefined
+                    ? undefined
+                    : typeof host.delegation?.finalizeHelperForDestination === "function"
+                      ? host.delegation.finalizeHelperForDestination(api.conversationId, rawHelper)
+                      : rawHelper;
             const deliveredMessage = helper?.envelope ?? message;
             const helperCard: DelegationCardData | undefined =
                 helper === undefined
@@ -2335,6 +2346,12 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                               : {
                                     omittedInheritedCount: helper.omittedInherited.messages,
                                     omittedInheritedChars: helper.omittedInherited.chars,
+                                }),
+                          ...(helper.omittedContext === undefined
+                              ? {}
+                              : {
+                                    omittedContextCount: helper.omittedContext.messages,
+                                    omittedContextChars: helper.omittedContext.chars,
                                 }),
                           ...(helper.droppedActiveCount === undefined
                               ? {}
@@ -2474,7 +2491,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                 name
             ];
 
-            return reply(result, current?.conversationId);
+            return reply(result, current?.conversationId, helperCard);
         },
     });
 

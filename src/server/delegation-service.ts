@@ -28,6 +28,9 @@ import {
     allocateRequestRef,
     attachRefEntryId,
     type DelegationRole,
+    finalizeFollowUpForDestination,
+    finalizeHandoffForDestination,
+    finalizeHelperForDestination,
     type FollowUpRequest,
     type FollowUpResult,
     type HandoffRequest,
@@ -43,6 +46,9 @@ import {
     prepareHelper,
     rawEntryText,
     rebindRequestRef,
+    redactDelegationCard,
+    redactInheritedProvenance,
+    redactResolvedMessages,
     removeRequestRefByRef,
     removeUnsettledRefBySubmission,
     type RequestRefSource,
@@ -469,10 +475,12 @@ export class Delegation {
             const textStart =
                 plan.beforeRef.length + refToken.length + plan.afterRefBeforeBody.length;
             const textEnd = textStart + plan.body.length;
+            const leadingSpace = plan.beforeRef.endsWith(" ") && plan.beforeRef.length > 0;
             const stamp: InputStamp = {
                 fromLen: plan.serverFromPrefixLength,
                 ref: allocatedRef,
-                refLen: 0,
+                refStart: leadingSpace ? plan.beforeRef.length - 1 : plan.beforeRef.length,
+                refLen: leadingSpace ? refToken.length + 1 : refToken.length,
             };
 
             stampedDraft = {
@@ -498,18 +506,24 @@ export class Delegation {
         }
 
         if (hooks?.delegationCard !== undefined) {
+            const safeCard = this.redactCard(id, hooks.delegationCard);
+
             stampedDraft = {
                 ...stampedDraft,
-                entry: attachDelegationCard(stampedDraft.entry, hooks.delegationCard) as InputEntry,
+                entry: attachDelegationCard(stampedDraft.entry, safeCard) as InputEntry,
             };
         }
 
         if (hooks?.inheritedAdditions !== undefined && hooks.inheritedAdditions.length > 0) {
             const delegationDoc = await tx.doc(DelegationDoc, id);
+            const { messages: safeAdditions } = redactResolvedMessages(
+                hooks.inheritedAdditions,
+                (value) => this.#app.hidden.replace(value, id),
+            );
 
             delegationDoc.inherited = mergeInherited(
                 delegationDoc.inherited,
-                hooks.inheritedAdditions,
+                safeAdditions,
                 this.#app.now(),
             );
         }
@@ -814,6 +828,13 @@ export class Delegation {
 
     /** Prepares a Step 1 handoff envelope + child provenance, durably saving its call receipt. */
     async prepareHandoff(id: ConversationId, request: HandoffRequest): Promise<HandoffResult> {
+        // Redact source-hidden values from agent notes before persisting receipts unless the caller
+        // enforces its own fail-closed pre-persist check (such as Antigravity's refuseSecrets).
+        const safeNotes =
+            request.notes === undefined || request.beforePersist !== undefined
+                ? request.notes
+                : this.#app.hidden.replace(request.notes, id);
+
         return this.#app.harness.commit(async (tx) => {
             const refsDoc = await tx.doc(RequestRefsDoc, id);
             const delegationDoc = await tx.doc(DelegationDoc, id);
@@ -833,6 +854,7 @@ export class Delegation {
                 JSON.stringify(
                     prepareHandoff(refsDoc, delegationDoc, {
                         ...request,
+                        ...(safeNotes === undefined ? {} : { notes: safeNotes }),
                         sourceOrigin: request.sourceOrigin ?? String(id),
                         visibleRefs,
                         readEntryText: (entryId) => entryTexts.get(entryId),
@@ -885,16 +907,51 @@ export class Delegation {
         }, context);
     }
 
-    /** Stores initial inherited provenance on a newly delegated worker session. */
+    /** Applies a destination conversation's hidden-value policy to a prepared handoff (envelope, messages, notes, inherited). */
+    finalizeHandoffForDestination(targetId: ConversationId, result: HandoffResult): HandoffResult {
+        return finalizeHandoffForDestination(result, (value) =>
+            this.#app.hidden.replace(value, targetId),
+        );
+    }
+
+    /** Applies a destination conversation's hidden-value policy to a prepared follow-up (envelope, updates, notes, inherited). */
+    finalizeFollowUpForDestination(
+        targetId: ConversationId,
+        result: FollowUpResult,
+    ): FollowUpResult {
+        return finalizeFollowUpForDestination(result, (value) =>
+            this.#app.hidden.replace(value, targetId),
+        );
+    }
+
+    /** Applies a conversation's hidden-value policy to a prepared helper (envelope, context messages, task). */
+    finalizeHelperForDestination(targetId: ConversationId, result: HelperResult): HelperResult {
+        return finalizeHelperForDestination(result, (value) =>
+            this.#app.hidden.replace(value, targetId),
+        );
+    }
+
+    /** Applies a conversation's hidden-value policy to server-authored card metadata. */
+    redactCard(conversationId: ConversationId, card: DelegationCardData): DelegationCardData {
+        return redactDelegationCard(card, (value) =>
+            this.#app.hidden.replace(value, conversationId),
+        );
+    }
+
+    /** Stores initial inherited provenance on a newly delegated worker session, redacted for the target. */
     async setInherited(targetId: ConversationId, inherited: InheritedProvenance): Promise<void> {
+        const safeInherited = redactInheritedProvenance(inherited, (value) =>
+            this.#app.hidden.replace(value, targetId),
+        );
+
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(DelegationDoc, targetId);
 
-            doc.inherited = inherited;
+            doc.inherited = safeInherited;
         }, context);
     }
 
-    /** Appends follow-up human updates onto a delegated worker's inherited provenance. */
+    /** Appends follow-up human updates onto a delegated worker's inherited provenance, redacted for the target. */
     async appendInherited(
         targetId: ConversationId,
         additions: readonly ResolvedMessage[],
@@ -903,10 +960,14 @@ export class Delegation {
             return;
         }
 
+        const { messages: safeAdditions } = redactResolvedMessages(additions, (value) =>
+            this.#app.hidden.replace(value, targetId),
+        );
+
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(DelegationDoc, targetId);
 
-            doc.inherited = mergeInherited(doc.inherited, additions, this.#app.now());
+            doc.inherited = mergeInherited(doc.inherited, safeAdditions, this.#app.now());
         }, context);
     }
 

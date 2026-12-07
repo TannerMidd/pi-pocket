@@ -428,7 +428,33 @@ function projectBlocks(content: unknown, full = false): ClientBlock[] {
     return blocks;
 }
 
-function projectDetails(details: unknown, full: boolean): unknown {
+const DELEGATION_RESULT_TOOLS = new Set([
+    "team",
+    "antigravity",
+    "session_start",
+    "session_send",
+    "subagent",
+]);
+
+function clipDelegationCard(card: DelegationCardData, full: boolean): DelegationCardData {
+    if (full) {
+        return card;
+    }
+
+    const requests = card.requests.map((item) => ({
+        ...item,
+        text: clip(item.text, OUTPUT_LIMIT).text,
+    }));
+
+    return {
+        ...card,
+        requests,
+        ...(card.notes === undefined ? {} : { notes: clip(card.notes, OUTPUT_LIMIT).text }),
+        ...(card.task === undefined ? {} : { task: clip(card.task, OUTPUT_LIMIT).text }),
+    };
+}
+
+function projectDetails(details: unknown, full: boolean, toolName?: string): unknown {
     if (details === undefined || details === null) {
         return undefined;
     }
@@ -443,6 +469,29 @@ function projectDetails(details: unknown, full: boolean): unknown {
         const { patch: _patch, ...rest } = record;
 
         return full ? rest : { ...rest, diff: clip(record.diff, 20000).text };
+    }
+
+    if ("delegation" in record) {
+        const { delegation: rawDelegation, ...rest } = record;
+        const verified =
+            toolName !== undefined && DELEGATION_RESULT_TOOLS.has(toolName)
+                ? readDelegationCard({ delegation: rawDelegation })
+                : undefined;
+
+        if (verified !== undefined) {
+            return {
+                ...rest,
+                delegation: clipDelegationCard(verified, full),
+            };
+        }
+
+        if (Object.keys(rest).length === 0) {
+            return undefined;
+        }
+
+        const restJson = JSON.stringify(rest);
+
+        return full || restJson.length < 4000 ? rest : undefined;
     }
 
     const json = JSON.stringify(details);
@@ -611,14 +660,15 @@ export function projectEntry(
             const { text, clipped } = full
                 ? { text: textOfContent(message?.content), clipped: undefined }
                 : clip(textOfContent(message?.content), OUTPUT_LIMIT);
-            const details = projectDetails(message?.details, full);
+            const toolName = String(message?.toolName ?? "?");
+            const details = projectDetails(message?.details, full, toolName);
             const images = countImages(message?.content);
 
             return {
                 id,
                 kind: "toolResult",
                 callId: String(message?.toolCallId ?? ""),
-                name: String(message?.toolName ?? "?"),
+                name: toolName,
                 text,
                 isError: message?.isError === true,
                 ...(details === undefined ? {} : { details }),

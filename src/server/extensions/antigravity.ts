@@ -25,6 +25,7 @@ import {
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { arr, bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
     type ConversationId,
@@ -33,6 +34,8 @@ import {
     section,
 } from "@earendil-works/pi-durable";
 import { type BackgroundTask, type ByteRange, duration, outcome } from "../background.ts";
+import { toCardRequests } from "../delegation.ts";
+import type { DelegationCardData } from "../entry-format.ts";
 import { defang, quoted } from "../fence.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
@@ -2341,7 +2344,10 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         // the background task this call reserved by its key and never starts it twice.
         replay: "safe",
         execute: async (args, api, context) => {
-            const reply = (said: string) => ({ output: [{ type: "text" as const, text: said }] });
+            const reply = (said: string, details?: { [key: string]: JsonValue }) => ({
+                output: [{ type: "text" as const, text: said }],
+                ...(details === undefined ? {} : { details }),
+            });
             const conversationId = api.conversationId;
             const requester = host.requesterOf(conversationId);
             const role =
@@ -2417,11 +2423,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     throw new Error(`Notes can have ${MAX_TASK} characters at most.`);
                 }
 
+                if (rawNotes !== "") {
+                    refuseSecrets(rawNotes, "handoff notes");
+                }
+
                 const handoff = await host.delegation.prepareHandoff(conversationId, {
                     callKey: `${String(api.taskId)}:${api.callId}`,
                     request: args.request,
                     ...(rawNotes === "" ? {} : { notes: rawNotes }),
                     ownerOnly: true,
+                    beforePersist: (draft) => {
+                        refuseSecrets(draft.envelope, "handoff request or notes");
+                    },
                 });
                 const task = handoff.envelope;
                 const approvalSummary =
@@ -2433,6 +2446,27 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     ].join(" — ") || task;
 
                 refuseSecrets(task, "handoff request or notes");
+                const originDelegation: DelegationCardData = host.delegation.redactCard(
+                    conversationId,
+                    {
+                        kind: "handoff",
+                        sender: { kind: "antigravity" },
+                        requests: toCardRequests(handoff.messages),
+                        ...(handoff.notes === undefined ? {} : { notes: handoff.notes }),
+                        ...(handoff.omittedGuestCount > 0
+                            ? { omittedGuestCount: handoff.omittedGuestCount }
+                            : {}),
+                        ...(handoff.omittedInherited === undefined
+                            ? {}
+                            : {
+                                  omittedInheritedCount: handoff.omittedInherited.messages,
+                                  omittedInheritedChars: handoff.omittedInherited.chars,
+                              }),
+                        ...(handoff.droppedActiveCount === undefined
+                            ? {}
+                            : { droppedActiveCount: handoff.droppedActiveCount }),
+                    },
+                );
 
                 const resume = args.resume?.trim() ?? "";
                 let conversation: string | undefined;
@@ -2613,17 +2647,20 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 if (item.status === "starting") {
                     return reply(
                         `A restart cut off the start of Antigravity run ${item.id}. It is not started again. Check with list.`,
+                        { delegation: originDelegation as unknown as JsonValue },
                     );
                 }
 
                 if (item.status !== "running") {
                     return reply(
                         `Antigravity run ${item.id} started and has since ${outcome(item)}. Read it with action output.`,
+                        { delegation: originDelegation as unknown as JsonValue },
                     );
                 }
 
                 return reply(
                     `Started Antigravity run ${item.id} in ${folder}${conversation === undefined ? "" : `, continuing conversation ${conversation}`}. You get a message that starts with [background] when it ends. Read its parsed summary with action output, id ${item.id}.`,
+                    { delegation: originDelegation as unknown as JsonValue },
                 );
             }
 
@@ -2668,6 +2705,21 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 const message = followUp.envelope;
 
                 refuseSecrets(message, "steering update");
+                const steerDelegation: DelegationCardData = host.delegation.redactCard(
+                    conversationId,
+                    {
+                        kind: "followUp",
+                        sender: { kind: "antigravity", address: item.id },
+                        requests: toCardRequests(followUp.updates),
+                        ...(followUp.notes === undefined ? {} : { notes: followUp.notes }),
+                        ...(followUp.omittedGuestCount > 0
+                            ? { omittedGuestCount: followUp.omittedGuestCount }
+                            : {}),
+                        ...(followUp.droppedActiveCount === undefined
+                            ? {}
+                            : { droppedActiveCount: followUp.droppedActiveCount }),
+                    },
+                );
 
                 const cwd = host.cwdOf(conversationId);
                 const judged = await host.guard.judge(
@@ -2734,6 +2786,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ].join("\n"),
                         context,
                     ),
+                    { delegation: steerDelegation as unknown as JsonValue },
                 );
             }
 

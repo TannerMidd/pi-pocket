@@ -1228,9 +1228,10 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 let address: string;
                 let answers: boolean | undefined;
                 let worktree: { path: string; branch: string } | undefined;
+                let delegation: Record<string, unknown> | undefined;
 
                 try {
-                    ({ address, answers, worktree } = await linked.start(
+                    ({ address, answers, worktree, delegation } = await linked.start(
                         api.conversationId,
                         {
                             title: args.title,
@@ -1271,17 +1272,22 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         ? `Started linked session ${address} and sent its first message.`
                         : `Started linked session ${address} in a git worktree of its own (branch ${worktree.branch}, folder ${worktree.path}) and sent its first message.`;
 
+                const startDetails: { [key: string]: JsonValue } = {
+                    address,
+                    ...(delegation === undefined ? {} : { delegation: delegation as JsonValue }),
+                };
+
                 // A server older than the switch says nothing of it: its answers come back.
                 if (answers === false) {
                     return reply(
                         `${started} Its final answer does not come to you by itself, because you turned the answers off: its first message asks it to send the answer, when you asked for one. Do not poll.`,
-                        { address },
+                        startDetails,
                     );
                 }
 
                 return reply(
                     `${started} Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
-                    { address },
+                    startDetails,
                 );
             }
 
@@ -1300,7 +1306,14 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             }
 
             // A server older than this module says nothing of whether the answer comes back, or of its queue.
-            let taken: { answers?: boolean; busy?: boolean; queued?: number } | undefined;
+            let taken:
+                | {
+                      answers?: boolean;
+                      busy?: boolean;
+                      queued?: number;
+                      delegation?: Record<string, unknown>;
+                  }
+                | undefined;
 
             try {
                 taken = await linked.send(
@@ -1380,10 +1393,16 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                       ? ` It works now: your message is number ${String((taken.queued ?? 0) + 1)} in its queue and lands ${args.steer === false ? "when its run ends" : "after its current tool call"}.`
                       : " It was idle: your message started it.";
 
+            const sendDetails =
+                taken?.delegation === undefined
+                    ? undefined
+                    : { delegation: taken.delegation as JsonValue };
+
             return reply(
                 answers === false
                     ? `Message taken by ${args.to}.${where} It did not start from you, so its answer comes only if it sends one: the message asks it to, when you asked for one. Do not poll.`
                     : `Message taken by ${args.to}.${where} Its answer comes by itself when its run ends: do not poll.`,
+                sendDetails,
             );
         },
     });

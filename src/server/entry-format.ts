@@ -28,9 +28,13 @@ export type InputStamp = {
     /** Exact ref stamped by the server (`"m41"`), if this message received an authoritative ref. */
     ref?: string;
     /**
-     * Exact UTF-16 length of the server-added `[ref: mN] ` prefix immediately following `fromLen`
-     * (`0` when no leading ref prefix was added, including relay messages where `[ref: mN]` sits
-     * inside the trust line).
+     * Exact UTF-16 offset of the generated ref span when embedded inside a server trust line
+     * (such as a verified owner relay message). Absent when `[ref: mN] ` immediately follows `fromLen`.
+     */
+    refStart?: number;
+    /**
+     * Exact UTF-16 length of the server-added ref span: `[ref: mN] ` right after `fromLen` when
+     * `refStart` is absent, or the generated span at `refStart` (e.g. `" [ref: mN]"`) when set.
      */
     refLen: number;
 };
@@ -61,7 +65,7 @@ export type DelegationCardRequest = {
 export type DelegationCardData = {
     kind: "handoff" | "followUp" | "helper";
     sender: {
-        kind: "linked" | "pip" | "subagent";
+        kind: "linked" | "pip" | "subagent" | "antigravity";
         address?: string;
         name?: string;
     };
@@ -71,6 +75,8 @@ export type DelegationCardData = {
     omittedGuestCount?: number;
     omittedInheritedCount?: number;
     omittedInheritedChars?: number;
+    omittedContextCount?: number;
+    omittedContextChars?: number;
     droppedActiveCount?: number;
 };
 
@@ -86,7 +92,12 @@ function parseStampValue(value: unknown): InputStamp | undefined {
         return undefined;
     }
 
-    const raw = value as { fromLen?: unknown; ref?: unknown; refLen?: unknown };
+    const raw = value as {
+        fromLen?: unknown;
+        ref?: unknown;
+        refStart?: unknown;
+        refLen?: unknown;
+    };
 
     if (
         typeof raw.fromLen !== "number" ||
@@ -103,9 +114,19 @@ function parseStampValue(value: unknown): InputStamp | undefined {
         return undefined;
     }
 
+    if (
+        raw.refStart !== undefined &&
+        (typeof raw.refStart !== "number" ||
+            !Number.isSafeInteger(raw.refStart) ||
+            raw.refStart < 0)
+    ) {
+        return undefined;
+    }
+
     return {
         fromLen: raw.fromLen,
         ...(raw.ref === undefined ? {} : { ref: raw.ref }),
+        ...(raw.refStart === undefined ? {} : { refStart: raw.refStart }),
         refLen: raw.refLen,
     };
 }
@@ -159,7 +180,7 @@ export function attachInputStamp<
 }
 
 const VALID_CARD_KINDS = new Set(["handoff", "followUp", "helper"]);
-const VALID_SENDER_KINDS = new Set(["linked", "pip", "subagent"]);
+const VALID_SENDER_KINDS = new Set(["linked", "pip", "subagent", "antigravity"]);
 const VALID_CARD_ROLES = new Set(["owner", "guest"]);
 const VALID_CARD_CHANNELS = new Set(["web", "relay", "schedule", "watch", "webhook"]);
 
@@ -256,6 +277,12 @@ function parseDelegationCard(value: unknown): DelegationCardData | undefined {
         ...(typeof raw.omittedInheritedChars === "number" && raw.omittedInheritedChars > 0
             ? { omittedInheritedChars: raw.omittedInheritedChars }
             : {}),
+        ...(typeof raw.omittedContextCount === "number" && raw.omittedContextCount > 0
+            ? { omittedContextCount: raw.omittedContextCount }
+            : {}),
+        ...(typeof raw.omittedContextChars === "number" && raw.omittedContextChars > 0
+            ? { omittedContextChars: raw.omittedContextChars }
+            : {}),
         ...(typeof raw.droppedActiveCount === "number" && raw.droppedActiveCount > 0
             ? { droppedActiveCount: raw.droppedActiveCount }
             : {}),
@@ -346,11 +373,32 @@ export function extractUserHeader(
         }
 
         if (stamp.ref !== undefined && stamp.refLen > 0) {
-            const expected = `[ref: ${stamp.ref}] `;
+            if (stamp.refStart !== undefined) {
+                const start = stamp.refStart;
+                const end = start + stamp.refLen;
+                const span = text.slice(start, end);
+                const token = `[ref: ${stamp.ref}]`;
 
-            if (expected.length === stamp.refLen && text.startsWith(expected, cursor)) {
-                ref = stamp.ref;
-                cursor += expected.length;
+                if (
+                    start >= cursor &&
+                    end <= text.length &&
+                    (span === ` ${token}` || span === token || span === `${token} `)
+                ) {
+                    ref = stamp.ref;
+
+                    return {
+                        ...(from === undefined ? {} : { from }),
+                        ref,
+                        text: `${text.slice(cursor, start)}${text.slice(end)}`,
+                    };
+                }
+            } else {
+                const expected = `[ref: ${stamp.ref}] `;
+
+                if (expected.length === stamp.refLen && text.startsWith(expected, cursor)) {
+                    ref = stamp.ref;
+                    cursor += expected.length;
+                }
             }
         }
 

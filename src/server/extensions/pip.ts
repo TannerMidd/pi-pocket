@@ -6,6 +6,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { arr, bool, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
     CompactionTask,
@@ -41,7 +42,10 @@ import { endedText } from "../watches.ts";
 import { describeMoment, describeRepeat, WHEN_HELP } from "../when.ts";
 import { literal } from "../tool-schema.ts";
 
-const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
+const reply = (text: string, details?: { [key: string]: JsonValue }) => ({
+    output: [{ type: "text" as const, text }],
+    ...(details === undefined ? {} : { details }),
+});
 
 /** How many of a query's matches the classifier ranks; the rest keep today's order behind them. */
 const RANKED = 8;
@@ -518,28 +522,36 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 return reply(`Started session ${link}.`);
             }
 
+            const targetId = id as unknown as ConversationId;
+            const finalized = host.delegation.finalizeHandoffForDestination(targetId, handoff);
+
+            if (finalized !== handoff && finalized.inherited !== undefined) {
+                await host.delegation.setInherited(targetId, finalized.inherited);
+            }
+
             const delegationCard: DelegationCardData = {
                 kind: "handoff",
                 sender: { kind: "pip", name: PIP_NAME },
-                requests: toCardRequests(handoff.messages),
-                ...(handoff.notes === undefined ? {} : { notes: handoff.notes }),
-                ...(handoff.omittedGuestCount > 0
-                    ? { omittedGuestCount: handoff.omittedGuestCount }
+                requests: toCardRequests(finalized.messages),
+                ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
+                ...(finalized.omittedGuestCount > 0
+                    ? { omittedGuestCount: finalized.omittedGuestCount }
                     : {}),
-                ...(handoff.omittedInherited === undefined
+                ...(finalized.omittedInherited === undefined
                     ? {}
                     : {
-                          omittedInheritedCount: handoff.omittedInherited.messages,
-                          omittedInheritedChars: handoff.omittedInherited.chars,
+                          omittedInheritedCount: finalized.omittedInherited.messages,
+                          omittedInheritedChars: finalized.omittedInherited.chars,
                       }),
-                ...(handoff.droppedActiveCount === undefined
+                ...(finalized.droppedActiveCount === undefined
                     ? {}
-                    : { droppedActiveCount: handoff.droppedActiveCount }),
+                    : { droppedActiveCount: finalized.droppedActiveCount }),
             };
+            const originCard = host.delegation.redactCard(api.conversationId, delegationCard);
             const sent = await host.pip.send(
                 api.conversationId,
                 id,
-                handoff.envelope,
+                finalized.envelope,
                 false,
                 key(api),
                 {
@@ -550,13 +562,16 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             );
 
             if (args.report === false) {
-                return reply(`Started session ${link} and sent the message.`);
+                return reply(`Started session ${link} and sent the message.`, {
+                    delegation: originCard as unknown as JsonValue,
+                });
             }
 
             await host.pip.follow(api.conversationId, id, sent.requestId, key(api));
 
             return reply(
                 `Started session ${link} and sent the message; a report comes back when Pi answers.`,
+                { delegation: originCard as unknown as JsonValue },
             );
         },
     });
@@ -595,13 +610,18 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             }
 
             let requestId = await api.memo<string>("pip.send.requestId", context);
+            let originCard = await api.memo<DelegationCardData>("pip.send.delegation", context);
 
             if (requestId === undefined) {
-                const followUp = await host.delegation.prepareFollowUp(api.conversationId, {
+                const rawFollowUp = await host.delegation.prepareFollowUp(api.conversationId, {
                     ...(args.request === undefined ? {} : { request: args.request }),
                     ...(args.notes === undefined ? {} : { notes: args.notes }),
                     ownerOnly: true,
                 });
+                const followUp = host.delegation.finalizeFollowUpForDestination(
+                    args.session as unknown as ConversationId,
+                    rawFollowUp,
+                );
                 const delegationCard: DelegationCardData = {
                     kind: "followUp",
                     sender: { kind: "pip", name: PIP_NAME },
@@ -614,6 +634,13 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                         ? {}
                         : { droppedActiveCount: followUp.droppedActiveCount }),
                 };
+
+                originCard = await api.memo(
+                    "pip.send.delegation",
+                    host.delegation.redactCard(api.conversationId, delegationCard),
+                    context,
+                );
+
                 const sent = await host.pip.send(
                     api.conversationId,
                     args.session,
@@ -632,15 +659,24 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 requestId = await api.memo("pip.send.requestId", sent.requestId, context);
             }
 
+            const sendDetails =
+                originCard === undefined
+                    ? undefined
+                    : { delegation: originCard as unknown as JsonValue };
+
             if (args.report !== false) {
                 await host.pip.follow(api.conversationId, args.session, requestId, key(api));
 
                 return reply(
                     `Sent to /s/${String(args.session)}; a report comes back when Pi answers.${await now(api, args.session)}`,
+                    sendDetails,
                 );
             }
 
-            return reply(`Sent to /s/${String(args.session)}.${await now(api, args.session)}`);
+            return reply(
+                `Sent to /s/${String(args.session)}.${await now(api, args.session)}`,
+                sendDetails,
+            );
         },
     });
 

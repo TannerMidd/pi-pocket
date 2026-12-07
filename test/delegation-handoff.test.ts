@@ -1343,3 +1343,154 @@ test("Astra 1B #6 & HTTP card API: literal [from: Example] survives transcript/q
         await app.close();
     }
 });
+
+test("Astra 1C #2 & #6: destination hidden-value redaction protects cards/inherited/second-hop and origin handoff rows expose verified two-part metadata", async () => {
+    const dir = join(root, "astra-1c-redaction-origin");
+    const sentinel = "SYNTH-DEST-TOKEN-9941";
+    const noteSentinel = "SYNTH-NOTE-SECRET-7723";
+    let leadStep = 0;
+    const observed: { text: string }[] = [];
+    const app = await openApp(
+        scriptedModel((ctx) => {
+            const text = lastText(ctx).text;
+
+            observed.push({ text });
+
+            if (text.includes("Launch worker for audit")) {
+                leadStep += 1;
+
+                if (leadStep === 1) {
+                    return fauxAssistantMessage(
+                        [
+                            fauxToolCall("team", {
+                                action: "start",
+                                title: "AuditWorker",
+                                request: ["m1"],
+                                notes: `Check folder src/ with ${noteSentinel}`,
+                            }),
+                        ],
+                        { stopReason: "toolUse" },
+                    );
+                }
+            }
+
+            return fauxAssistantMessage(fauxText("done"));
+        }),
+        dir,
+    );
+
+    try {
+        const leadId = await newSession(app);
+        const me = owner(app);
+
+        await loadTools(app, leadId, "team");
+
+        // Admit human message containing synthetic sentinel BEFORE hiding it globally (simulating
+        // a hidden value registered after source admission or scoped to the receiving session).
+        await app.commands.submit(leadId, me, {
+            text: `Launch worker for audit with ${sentinel}`,
+            requestId: "r-origin-1",
+        });
+
+        // Register synthetic hidden values globally so notes (source) and request (destination) must both redact.
+        const unhideNote = app.hidden.add({
+            value: noteSentinel,
+            label: "secret NOTE",
+            conversationId: Number(leadId),
+        });
+        const unhideDest = app.hidden.add({
+            value: sentinel,
+            label: "secret DEST",
+        });
+
+        try {
+            await until(
+                async () =>
+                    (await app.transcripts.allEntries(leadId, true)).some(
+                        (e) => e.kind === "toolResult" && e.name === "team",
+                    ),
+                "team start completed",
+            );
+
+            // 1) Origin toolResult exposes verified details.delegation with resolved request + notes, and NO unredacted sentinels.
+            const leadEntries = await app.transcripts.allEntries(leadId, true);
+            const teamResult = leadEntries.find(
+                (e) => e.kind === "toolResult" && e.name === "team",
+            );
+
+            assert.ok(teamResult !== undefined && teamResult.kind === "toolResult");
+            const originCard = (
+                teamResult.details as {
+                    delegation?: {
+                        requests?: { text: string; redacted?: boolean }[];
+                        notes?: string;
+                    };
+                }
+            )?.delegation;
+
+            assert.ok(originCard !== undefined);
+            assert.equal(originCard.requests?.length, 1);
+            assert.equal(originCard.requests![0]!.text.includes(sentinel), false);
+            assert.equal(originCard.requests![0]!.text.includes("[secret DEST]"), true);
+            assert.equal(originCard.requests![0]!.redacted, true);
+            assert.equal(originCard.notes?.includes(noteSentinel), false);
+            assert.equal(originCard.notes?.includes("[secret NOTE]"), true);
+
+            // 2) Stored DelegationDoc.calls on lead never persisted the unredacted note sentinel.
+            const leadDoc = await app.harness.snapshot(DelegationDoc, leadId, context);
+
+            assert.equal(JSON.stringify(leadDoc).includes(noteSentinel), false);
+
+            // 3) Target linked worker received redacted model envelope (redacted="true", NOT verbatim="true"),
+            // redacted entry.data.delegation card, and redacted DelegationDoc.inherited.
+            const peers = await app.linkedSessions.list(leadId);
+
+            assert.equal(peers.length, 1);
+            const allSessions = app.sessions(me);
+            const workerSession = allSessions.find((s) => s.title === "AuditWorker");
+
+            assert.ok(workerSession !== undefined);
+            const workerId = workerSession.id as unknown as ConversationId;
+
+            await until(
+                async () =>
+                    (await app.transcripts.allEntries(workerId, true)).some(
+                        (e) => e.kind === "user",
+                    ),
+                "worker user entry settled",
+            );
+
+            const workerEntries = await app.transcripts.allEntries(workerId, true);
+            const workerUser = workerEntries.find((e) => e.kind === "user");
+
+            assert.ok(workerUser !== undefined && workerUser.kind === "user");
+            assert.equal(workerUser.text.includes(sentinel), false);
+            assert.ok(workerUser.text.includes('redacted="true"'));
+            assert.ok(!workerUser.text.includes('verbatim="true"'));
+            assert.equal(workerUser.delegation?.requests[0]?.text.includes(sentinel), false);
+            assert.equal(workerUser.delegation?.requests[0]?.redacted, true);
+
+            const workerDoc = await app.harness.snapshot(DelegationDoc, workerId, context);
+
+            assert.equal(JSON.stringify(workerDoc?.inherited).includes(sentinel), false);
+            assert.equal(workerDoc?.inherited?.messages[0]?.redacted, true);
+
+            // 4) Unhiding the sentinel now and doing a second hop from worker must STILL not leak it.
+            unhideDest();
+            const secondHop = await app.delegation.prepareHandoff(workerId, {
+                callKey: "hop2:1",
+                request: ["lead:m1"],
+                notes: "Second hop check",
+            });
+
+            assert.equal(secondHop.envelope.includes(sentinel), false);
+            assert.ok(secondHop.envelope.includes("[secret DEST]"));
+            assert.ok(secondHop.envelope.includes('redacted="true"'));
+        } finally {
+            unhideNote();
+            unhideDest();
+        }
+    } finally {
+        await app.close();
+    }
+});

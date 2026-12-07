@@ -1260,6 +1260,10 @@ export type DroppedActiveRef = {
     submissionId: number;
     role: DelegationRole;
     entryId?: number;
+    /** Original ref id (`mN`) so Hold/Interrupt requeue, rebind, and genuine discard track this marker. */
+    ref?: string;
+    /** Set while a dropped queued ref is moving through Hold or Interrupt before re-admission. */
+    requeuing?: true;
 };
 
 /** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */

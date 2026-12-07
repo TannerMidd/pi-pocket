@@ -84,7 +84,7 @@ function fidelityBadges(item) {
     return badges;
 }
 
-function disclosureLines(delegation) {
+export function disclosureLines(delegation) {
     const lines = [];
 
     if ((delegation.omittedGuestCount ?? 0) > 0) {
@@ -95,11 +95,37 @@ function disclosureLines(delegation) {
         );
     }
 
-    if ((delegation.omittedInheritedCount ?? 0) > 0) {
-        const count = delegation.omittedInheritedCount;
+    const inheritedCount = delegation.omittedInheritedCount ?? 0;
+    const inheritedChars = delegation.omittedInheritedChars ?? 0;
 
+    if (inheritedCount > 0 && inheritedChars > 0) {
         lines.push(
-            `${count} earlier inherited ${count === 1 ? "message" : "messages"} could not be retained due to size limits.`,
+            `${inheritedCount} earlier inherited ${inheritedCount === 1 ? "message" : "messages"} (${inheritedChars} characters) could not be retained due to size limits.`,
+        );
+    } else if (inheritedCount > 0) {
+        lines.push(
+            `${inheritedCount} earlier inherited ${inheritedCount === 1 ? "message" : "messages"} could not be retained due to size limits.`,
+        );
+    } else if (inheritedChars > 0) {
+        lines.push(
+            `${inheritedChars} characters of inherited request text were left out due to size limits.`,
+        );
+    }
+
+    const contextCount = delegation.omittedContextCount ?? 0;
+    const contextChars = delegation.omittedContextChars ?? 0;
+
+    if (contextCount > 0 && contextChars > 0) {
+        lines.push(
+            `${contextChars} characters of helper context were left out across ${contextCount} ${contextCount === 1 ? "message" : "messages"}.`,
+        );
+    } else if (contextCount > 0) {
+        lines.push(
+            `${contextCount} ${contextCount === 1 ? "message" : "messages"} of helper context could not be included due to size limits.`,
+        );
+    } else if (contextChars > 0) {
+        lines.push(
+            `${contextChars} characters of helper context were left out due to size limits.`,
         );
     }
 
@@ -114,7 +140,7 @@ function disclosureLines(delegation) {
     return lines;
 }
 
-function DelegationBody({ delegation }) {
+export function DelegationBody({ delegation }) {
     const isHelper = delegation.kind === "helper";
     const isFollowUp = delegation.kind === "followUp";
     const requestHeading = isHelper
@@ -125,15 +151,18 @@ function DelegationBody({ delegation }) {
     const notesHeading = isHelper ? "Helper task" : "Notes the agent added";
     const notesText = isHelper ? delegation.task : delegation.notes;
     const disclosures = disclosureLines(delegation);
+    const showRequestSection =
+        delegation.requests.length > 0 || disclosures.length > 0 || !isHelper;
 
     return html`<div class="acard-delegation" data-part="acard-delegation">
         ${
-            (delegation.requests.length > 0 || !isHelper) &&
+            showRequestSection &&
             html`<section class="acard-section acard-request" data-part="acard-request">
                 <div class="acard-section-label">${requestHeading}</div>
                 ${
                     delegation.requests.length === 0
-                        ? html`<p class="acard-empty-request">
+                        ? !isHelper &&
+                          html`<p class="acard-empty-request">
                               No request from a person is attached. This text is from an agent.
                           </p>`
                         : delegation.requests.map((item) => {

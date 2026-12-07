@@ -9,6 +9,7 @@ import { describeCall, describersRevision } from "./calls.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
+import { DelegationBody } from "./agent-card.js";
 import { SurfaceCard } from "./surfaces.js";
 import { actions, attempt, notify, openSheet, store } from "./store.js";
 import { openSubagent, stateOf } from "./subagents.js";
@@ -731,7 +732,14 @@ function ToolStep({
         status === "done" && !result?.isError && agyViewer()
             ? agyRunOfCall(call, resultText)
             : undefined;
-    const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
+    const delegation =
+        !result?.isError &&
+        details?.delegation &&
+        typeof details.delegation === "object" &&
+        Array.isArray(details.delegation.requests)
+            ? details.delegation
+            : null;
+    const extras = imagesUnder || artifact || watch || lesson || answers || agyRun || delegation;
 
     return html`<div
         class=${`step ${open ? "open" : ""} ${settled ? "settled" : ""}`}
@@ -836,6 +844,12 @@ function ToolStep({
                     >
                         ${call.args?.action === "start" ? "Watch run" : "Open run"} ${agyRun} →
                     </button>`
+                }
+                ${
+                    delegation &&
+                    html`<div class="step-delegation" data-part="step-delegation">
+                        <${DelegationBody} delegation=${delegation} />
+                    </div>`
                 }
                 ${
                     watch &&
@@ -1011,6 +1025,29 @@ export function ActivityGroup({
               });
     const lessons = lessonAt.map((each) => each.lesson);
     const lessonBadge = prefs().foldedLessons === "badge";
+    const foldedDelegations =
+        open || lone
+            ? []
+            : item.steps.flatMap((step) => {
+                  if (step.block.type !== "toolCall") {
+                      return [];
+                  }
+
+                  const stepResult = results.get(step.block.id);
+
+                  if (stepResult?.isError) {
+                      return [];
+                  }
+
+                  const card = stepResult?.details?.delegation;
+
+                  return card &&
+                      typeof card === "object" &&
+                      Array.isArray(card.requests) &&
+                      card.kind !== "helper"
+                      ? [{ id: step.block.id, delegation: card }]
+                      : [];
+              });
     const first = all[0];
     let start = first.entry?.at === undefined ? undefined : fromServer(first.entry.at);
 
@@ -1111,6 +1148,17 @@ export function ActivityGroup({
             lessons.length > 0 &&
             !lessonBadge &&
             html`<${FoldedLessons} lessonIds=${lessons} conversationId=${conversationId} />`
+        }
+        ${
+            foldedDelegations.length > 0 &&
+            html`<div class="folded-delegations" data-part="folded-delegations">
+                ${foldedDelegations.map(
+                    ({ id: callId, delegation }) =>
+                        html`<div class="step-delegation" key=${callId} data-part="step-delegation">
+                            <${DelegationBody} delegation=${delegation} />
+                        </div>`,
+                )}
+            </div>`
         }
         ${
             open &&
