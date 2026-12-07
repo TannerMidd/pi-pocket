@@ -59,6 +59,7 @@ import {
     mergeInherited,
     parseAppPlanDecision,
     PENDING_WORKER_PREFIX,
+    PLAN_TTL_MS,
     type PlanSlotInput,
     type PlanStatus,
     prepareFollowUp,
@@ -1947,6 +1948,80 @@ export class Delegation {
         }
     }
 
+    /**
+     * Verifies inside an existing Pi Durable transaction (`tx`) that a planned handoff reservation's
+     * plan is still `approved` and unexpired. Throws `DelegationError` (`plan_expired` or
+     * `plan_inactive`) without mutating so the caller's transaction rolls back cleanly.
+     */
+    async assertPlannedHandoffStillActiveInTx(
+        tx: Tx,
+        leadId: ConversationId,
+        callKey: string,
+        expectedPlanId?: string,
+    ): Promise<void> {
+        const doc = await tx.doc(DelegationDoc, leadId);
+        const call = doc.calls[callKey];
+        const planId = call?.planId ?? expectedPlanId;
+
+        if (planId === undefined) {
+            return;
+        }
+
+        const plan = doc.plans?.[planId];
+
+        if (plan === undefined || plan.status !== "approved") {
+            if (plan?.status === "expired") {
+                throw new DelegationError(
+                    "plan_expired",
+                    `Approved plan "${planId}" expired before the worker could start.`,
+                    409,
+                );
+            }
+
+            throw new DelegationError(
+                "plan_inactive",
+                `Plan "${planId}" is ${plan?.status ?? "missing"} and can no longer launch unstarted workers.`,
+                409,
+            );
+        }
+
+        const approvedAt = plan.decidedAt ?? plan.proposedAt;
+
+        if (this.#app.now() > approvedAt + PLAN_TTL_MS) {
+            throw new DelegationError(
+                "plan_expired",
+                `Approved plan "${planId}" expired before the worker could start.`,
+                409,
+            );
+        }
+
+        if (call === undefined) {
+            throw new DelegationError(
+                "plan_inactive",
+                `Planned handoff reservation for plan "${planId}" is no longer active.`,
+                409,
+            );
+        }
+    }
+
+    /**
+     * Atomically verifies plan eligibility (for planned handoffs) and binds `pending:<callKey>` to
+     * `realWorkerId` inside the worker's first-message admission transaction.
+     */
+    async assertAndBindHandoffInTx(
+        tx: Tx,
+        leadId: ConversationId,
+        callKey: string,
+        realWorkerId: string,
+        expectedPlanId?: string,
+    ): Promise<void> {
+        await this.assertPlannedHandoffStillActiveInTx(tx, leadId, callKey, expectedPlanId);
+
+        const doc = await tx.doc(DelegationDoc, leadId);
+
+        bindHandoffWorker(doc, callKey, realWorkerId);
+    }
+
     /** Binds a provisional `pending:<callKey>` handoff reservation to its real `workerId`. */
     async bindHandoffWorker(
         leadId: ConversationId,
@@ -1957,9 +2032,12 @@ export class Delegation {
 
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(DelegationDoc, leadId);
-            const pendingTarget = doc.handoffs?.[`${PENDING_WORKER_PREFIX}${callKey}`]?.target;
+            const targetKind =
+                doc.handoffs?.[`${PENDING_WORKER_PREFIX}${callKey}`]?.target ??
+                doc.handoffs?.[realWorkerId]?.target ??
+                doc.calls[callKey]?.target;
 
-            if (pendingTarget === "antigravity") {
+            if (targetKind === "antigravity") {
                 track = false;
             }
 
@@ -1968,6 +2046,12 @@ export class Delegation {
 
         if (track) {
             this.trackWorker(leadId, realWorkerId);
+
+            const workerConvId = Number(realWorkerId);
+
+            if (Number.isSafeInteger(workerConvId) && workerConvId > 0) {
+                this.scheduleSettledCheck(workerConvId as unknown as ConversationId);
+            }
         }
     }
 
@@ -2168,6 +2252,15 @@ export class Delegation {
 
                 await this.#app.harness.commit(async (tx) => {
                     if (!this.#app.isSettledIdle(workerId)) {
+                        return;
+                    }
+
+                    // Confirm durably inside the commit that no run or queued input is active on the worker,
+                    // preventing premature settlement if an admission publication has not reached memory yet.
+                    const live = await tx.doc(LiveDoc, workerId);
+                    const inbox = await tx.doc(InboxDoc, workerId);
+
+                    if (live.run !== undefined || inbox.items.length > 0) {
                         return;
                     }
 

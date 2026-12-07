@@ -584,7 +584,15 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                             : { title: derivedTitle }),
                         worktree: effectiveWorktree,
                         model: effectiveModel,
-                        ...(hasPlan ? { approvedByPlan: true } : {}),
+                        ...(hasPlan
+                            ? {
+                                  approvedByPlan: true,
+                                  plannedCallKey: callKey,
+                                  ...(handoff?.approvedPlan === undefined
+                                      ? {}
+                                      : { expectedPlanId: handoff.approvedPlan.planId }),
+                              }
+                            : {}),
                         ...(handoff?.notes === undefined
                             ? args.notes === undefined
                                 ? {}
@@ -658,6 +666,12 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                         started: true,
                         delegationCard,
                         notesForModelCheck: args.notes ?? "",
+                        handoffGuard: {
+                            callKey,
+                            ...(handoff.approvedPlan === undefined
+                                ? {}
+                                : { planId: handoff.approvedPlan.planId }),
+                        },
                     },
                 );
 
@@ -678,11 +692,9 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             } catch (error) {
                 if (handoff !== undefined) {
                     await host.delegation
-                        .releaseFailedHandoff(
-                            api.conversationId,
-                            callKey,
-                            handoff.replayed ? { onlyProvisional: true } : undefined,
-                        )
+                        .releaseFailedHandoff(api.conversationId, callKey, {
+                            onlyProvisional: true,
+                        })
                         .catch(() => {});
                 }
 

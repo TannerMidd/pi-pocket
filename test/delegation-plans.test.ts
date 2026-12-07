@@ -4252,6 +4252,931 @@ test("Astra Step 2 upgrade note: legacy webhook without instructionsBy delivers 
     }
 });
 
+test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility inside create and admission transactions across async prep", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-greptile-p1-cancel-"));
+    let clock = T0;
+    const app = await openApp(scriptedModel(), dir, () => clock);
+
+    try {
+        const me = owner(app);
+
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+        await app.setExtensionEnabled(me, "pip.ts", true);
+
+        const lead = await newSession(app);
+
+        await app.commands.submit(lead, me, {
+            text: "Start planned work and test cancellation during async prep.",
+            requestId: reqId("gp1"),
+        });
+        await until(() => !app.isBusy(lead), "lead request settled");
+
+        // 1A) Team: cancel while paused inside async session/worktree creation (`commands.inPlace`)
+        //     -> `#create` tx refuses with `plan_inactive`, creates no child session, and releases reservation.
+        const { plan: pTeamPrep } = await app.delegation.proposePlan(lead, {
+            callKey: "200:team-prep",
+            summary: "Team cancel during inPlace prep.",
+            slots: [{ slot: "worker-a", target: "team", title: "Worker A", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(lead, me, pTeamPrep.id, {
+            decision: "approve",
+            planHash: pTeamPrep.planHash,
+        });
+        await until(() => !app.isBusy(lead), "pTeamPrep approved");
+
+        const sessionsBeforePrep = Object.keys(app.sessionCatalogue()).length;
+        const origInPlace = app.commands.inPlace.bind(app.commands);
+        let pausedInPlace = false;
+
+        app.commands.inPlace = (async (cwd, isolated, label, create) => {
+            if (!pausedInPlace) {
+                pausedInPlace = true;
+                await app.delegation.decidePlanFromWeb(lead, me, pTeamPrep.id, {
+                    decision: "cancel",
+                });
+            }
+
+            return origInPlace(cwd, isolated, label, create);
+        }) as typeof app.commands.inPlace;
+
+        try {
+            await assert.rejects(
+                () =>
+                    app.linkedSessions.start(
+                        lead,
+                        { plan: pTeamPrep.id, slot: "worker-a", title: "Worker A" },
+                        "team-cancel-during-prep",
+                    ),
+                (err: unknown) => err instanceof DelegationError && err.code === "plan_inactive",
+            );
+        } finally {
+            app.commands.inPlace = origInPlace;
+        }
+
+        await until(() => !app.isBusy(lead), "pTeamPrep cancel wake settled");
+        assert.equal(pausedInPlace, true);
+        assert.equal(
+            Object.keys(app.sessionCatalogue()).length,
+            sessionsBeforePrep,
+            "cancelling during inPlace prep must not create an orphaned child session",
+        );
+        assert.equal(
+            (await app.delegation.status(lead)).handoffs.length,
+            0,
+            "provisional handoff reservation must be released",
+        );
+
+        // 1B) Team: cancel AFTER `#create` created the child session, right before `#deliver` admits the first message
+        //     -> admission tx refuses with `plan_inactive`, admits ZERO messages to the child, and releases reservation.
+        const { plan: pTeamAdmit } = await app.delegation.proposePlan(lead, {
+            callKey: "201:team-admit",
+            summary: "Team cancel before first admission.",
+            slots: [{ slot: "worker-b", target: "team", title: "Worker B", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(lead, me, pTeamAdmit.id, {
+            decision: "approve",
+            planHash: pTeamAdmit.planHash,
+        });
+        await until(() => !app.isBusy(lead), "pTeamAdmit approved");
+
+        const origFinalize = app.delegation.finalizeHandoffForDestination.bind(app.delegation);
+        let createdTeamChild: number | undefined;
+        let cancelledBeforeTeamAdmit = false;
+
+        app.delegation.finalizeHandoffForDestination = (targetId, result) => {
+            createdTeamChild = Number(targetId);
+
+            return origFinalize(targetId, result);
+        };
+
+        const origSubmit = app.commands.submit.bind(app.commands);
+
+        app.commands.submit = (async (...args: Parameters<typeof origSubmit>) => {
+            const targetId = Number(args[0]);
+
+            if (
+                !cancelledBeforeTeamAdmit &&
+                createdTeamChild !== undefined &&
+                targetId === createdTeamChild
+            ) {
+                cancelledBeforeTeamAdmit = true;
+                app.commands.submit = origSubmit;
+                await app.delegation.decidePlanFromWeb(lead, me, pTeamAdmit.id, {
+                    decision: "cancel",
+                });
+            }
+
+            return origSubmit(...args);
+        }) as typeof app.commands.submit;
+
+        try {
+            await assert.rejects(
+                () =>
+                    app.linkedSessions.start(
+                        lead,
+                        { plan: pTeamAdmit.id, slot: "worker-b", title: "Worker B" },
+                        "team-cancel-before-admit",
+                    ),
+                (err: unknown) => err instanceof DelegationError && err.code === "plan_inactive",
+            );
+        } finally {
+            app.delegation.finalizeHandoffForDestination = origFinalize;
+            app.commands.submit = origSubmit;
+        }
+
+        await until(() => !app.isBusy(lead), "pTeamAdmit cancel wake settled");
+        assert.equal(cancelledBeforeTeamAdmit, true);
+        assert.ok(createdTeamChild !== undefined);
+        assert.equal(
+            app.isBusy(createdTeamChild as unknown as typeof lead),
+            false,
+            "child session must never start active work",
+        );
+        const childEntries = await app.transcripts.allEntries(
+            createdTeamChild as unknown as typeof lead,
+            true,
+        );
+
+        assert.equal(childEntries.length, 0, "zero messages admitted to cancelled Team child");
+        assert.equal(
+            (await app.delegation.status(lead)).handoffs.length,
+            0,
+            "provisional reservation released after admission refusal",
+        );
+
+        // 1C) PiP: cancel during async `pip.start` AND cancel between `pip.start` and `pip.send` admission,
+        //     plus expiry right before `pip.send` admission.
+        const pipId = await app.pip.ensure(me);
+
+        await app.commands.configure(pipId, me, {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await app.commands.submit(pipId, me, {
+            text: "Start PiP planned sessions.",
+            requestId: reqId("gp1-pip"),
+        });
+        await until(() => !app.isBusy(pipId), "PiP initial settled");
+
+        const { plan: pPipPrep } = await app.delegation.proposePlan(pipId, {
+            callKey: "202:pip-prep",
+            summary: "PiP cancel during start prep.",
+            slots: [{ slot: "pip-a", target: "session", title: "PiP A", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(pipId, me, pPipPrep.id, {
+            decision: "approve",
+            planHash: pPipPrep.planHash,
+        });
+        await until(() => !app.isBusy(pipId), "pPipPrep approved");
+
+        const pipPrepared1 = await app.delegation.preparePlannedHandoff(pipId, {
+            callKey: "pip-cancel-prep-call",
+            planId: pPipPrep.id,
+            slot: "pip-a",
+            target: "session",
+        });
+        const sessionsBeforePipPrep = Object.keys(app.sessionCatalogue()).length;
+        const origResolveCwd = app.resolveCwd.bind(app);
+        let pausedPipStart = false;
+
+        app.resolveCwd = (async (cwd: string) => {
+            const resolved = await origResolveCwd(cwd);
+
+            if (!pausedPipStart) {
+                pausedPipStart = true;
+                await app.delegation.decidePlanFromWeb(pipId, me, pPipPrep.id, {
+                    decision: "cancel",
+                });
+            }
+
+            return resolved;
+        }) as typeof app.resolveCwd;
+
+        try {
+            await assert.rejects(
+                () =>
+                    app.pip.start(pipId, {
+                        folder: pipPrepared1.approvedSlot?.folder,
+                        title: "PiP A",
+                        approvedByPlan: true,
+                        plannedCallKey: "pip-cancel-prep-call",
+                        expectedPlanId: pPipPrep.id,
+                    }),
+                (err: unknown) => err instanceof DelegationError && err.code === "plan_inactive",
+            );
+        } finally {
+            app.resolveCwd = origResolveCwd;
+            await app.delegation.releaseFailedHandoff(pipId, "pip-cancel-prep-call", {
+                onlyProvisional: true,
+            });
+        }
+
+        await until(() => !app.isBusy(pipId), "pPipPrep cancel wake settled");
+        assert.equal(pausedPipStart, true);
+        assert.equal(
+            Object.keys(app.sessionCatalogue()).length,
+            sessionsBeforePipPrep,
+            "cancelling during PiP start prep must not create an orphaned session",
+        );
+
+        // PiP: cancel between `pip.start` and `pip.send` admission -> `pip.send` refuses inside admission tx!
+        const { plan: pPipAdmit } = await app.delegation.proposePlan(pipId, {
+            callKey: "203:pip-admit",
+            summary: "PiP cancel before first admission.",
+            slots: [{ slot: "pip-b", target: "session", title: "PiP B", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(pipId, me, pPipAdmit.id, {
+            decision: "approve",
+            planHash: pPipAdmit.planHash,
+        });
+        await until(() => !app.isBusy(pipId), "pPipAdmit approved");
+
+        const pipPrepared2 = await app.delegation.preparePlannedHandoff(pipId, {
+            callKey: "pip-cancel-admit-call",
+            planId: pPipAdmit.id,
+            slot: "pip-b",
+            target: "session",
+        });
+        const pipChildId = await app.pip.start(pipId, {
+            folder: pipPrepared2.approvedSlot?.folder,
+            title: "PiP B",
+            approvedByPlan: true,
+            plannedCallKey: "pip-cancel-admit-call",
+            expectedPlanId: pPipAdmit.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(pipId, me, pPipAdmit.id, { decision: "cancel" });
+        await until(() => !app.isBusy(pipId), "pPipAdmit cancelled before pip.send");
+
+        await assert.rejects(
+            () =>
+                app.pip.send(pipId, Number(pipChildId), pipPrepared2.envelope, false, "pip-b-key", {
+                    started: true,
+                    handoffGuard: { callKey: "pip-cancel-admit-call", planId: pPipAdmit.id },
+                }),
+            (err: unknown) => err instanceof DelegationError && err.code === "plan_inactive",
+        );
+        await app.delegation.releaseFailedHandoff(pipId, "pip-cancel-admit-call", {
+            onlyProvisional: true,
+        });
+
+        const pipChildEntries = await app.transcripts.allEntries(pipChildId, true);
+
+        assert.equal(pipChildEntries.length, 0, "zero messages admitted to cancelled PiP child");
+        assert.equal((await app.delegation.status(pipId)).handoffs.length, 0);
+
+        // PiP: expiry between `pip.start` and `pip.send` admission -> refuses `plan_expired` and persists expiry!
+        const { plan: pPipExp } = await app.delegation.proposePlan(pipId, {
+            callKey: "204:pip-exp",
+            summary: "PiP expiry before first admission.",
+            slots: [{ slot: "pip-c", target: "session", title: "PiP C", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(pipId, me, pPipExp.id, {
+            decision: "approve",
+            planHash: pPipExp.planHash,
+        });
+        await until(() => !app.isBusy(pipId), "pPipExp approved");
+
+        const pipPrepared3 = await app.delegation.preparePlannedHandoff(pipId, {
+            callKey: "pip-exp-admit-call",
+            planId: pPipExp.id,
+            slot: "pip-c",
+            target: "session",
+        });
+        const pipExpChild = await app.pip.start(pipId, {
+            folder: pipPrepared3.approvedSlot?.folder,
+            title: "PiP C",
+            approvedByPlan: true,
+            plannedCallKey: "pip-exp-admit-call",
+            expectedPlanId: pPipExp.id,
+        });
+
+        clock += PLAN_TTL_MS + 10_000;
+
+        await assert.rejects(
+            () =>
+                app.pip.send(
+                    pipId,
+                    Number(pipExpChild),
+                    pipPrepared3.envelope,
+                    false,
+                    "pip-c-key",
+                    {
+                        started: true,
+                        handoffGuard: { callKey: "pip-exp-admit-call", planId: pPipExp.id },
+                    },
+                ),
+            (err: unknown) => err instanceof DelegationError && err.code === "plan_expired",
+        );
+        await app.delegation.releaseFailedHandoff(pipId, "pip-exp-admit-call", {
+            onlyProvisional: true,
+        });
+
+        assert.equal(
+            (await app.delegation.status(pipId)).plans.find((p) => p.id === pPipExp.id)?.status,
+            "expired",
+            "expiry at admission boundary must persist expired status",
+        );
+        assert.equal((await app.transcripts.allEntries(pipExpChild, true)).length, 0);
+    } finally {
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Greptile P1 #2: reply-bound relay cancel works on approved plans without reviving cancelled plans or breaking unrelated input", async () => {
+    // 1) Pure unit verification of direct reply & explicit command semantics on approved/cancelled plans.
+    const w = makeWorld();
+    const m1 = w.say("Tanner", "owner", "Run two slots via relay.").ref.ref;
+    const { plan: purePlan } = proposePlan(w.refs, w.delegation, {
+        callKey: "300:relay-cancel-pure",
+        summary: "Relay approve then reply-cancel.",
+        slots: [
+            { slot: "a", target: "team", title: "Slot A", request: [m1] },
+            { slot: "b", target: "team", title: "Slot B", request: [m1], dependsOn: ["a"] },
+        ],
+        requestedBy: "user-tanner",
+        visibleRefs: new Set([m1]),
+        readEntryText: w.readEntryText,
+        now: T0 + 1_000,
+    });
+
+    confirmPlanRelay(w.delegation, purePlan.id, {
+        connector: "dc-1",
+        routeRevision: "rev-1",
+        channel: "ch-1",
+        msgId: "plan-msg-1",
+        deliveryMode: "inline",
+        attachmentsConfirmed: true,
+        sentAt: T0 + 1_500,
+    });
+
+    const baseInput = {
+        connector: "dc-1",
+        routeRevision: "rev-1",
+        channel: "ch-1",
+        replyTo: "plan-msg-1",
+        authorId: "owner-ext",
+        authorName: "Tanner",
+        ownerIds: ["owner-ext"],
+        trusted: true,
+        ownerUserId: "user-tanner",
+    };
+
+    const approved = decidePlanFromRelay(w.delegation, {
+        ...baseInput,
+        text: "1",
+        now: T0 + 2_000,
+    });
+
+    assert.equal(approved.handled, true);
+    assert.equal(purePlan.status, "approved");
+
+    // Wrong route revision / untrusted sender / unrelated reply text must NOT cancel the approved plan.
+    assert.equal(
+        decidePlanFromRelay(w.delegation, {
+            ...baseInput,
+            routeRevision: "rev-stale",
+            text: "cancel",
+            now: T0 + 2_100,
+        }).handled,
+        false,
+    );
+    assert.equal(
+        decidePlanFromRelay(w.delegation, {
+            ...baseInput,
+            trusted: false,
+            text: "cancel",
+            now: T0 + 2_200,
+        }).handled,
+        false,
+    );
+    assert.equal(
+        decidePlanFromRelay(w.delegation, {
+            ...baseInput,
+            text: "2 things to look into later",
+            now: T0 + 2_300,
+        }).handled,
+        false,
+    );
+    assert.equal(purePlan.status, "approved");
+
+    // Direct reply `cancel` (bound to plan-msg-1) cancels the approved plan cleanly!
+    const cancelled = decidePlanFromRelay(w.delegation, {
+        ...baseInput,
+        text: "cancel",
+        now: T0 + 3_000,
+    });
+
+    assert.equal(cancelled.handled, true);
+    assert.equal("decision" in cancelled && cancelled.decision, "cancel");
+    assert.equal(purePlan.status, "cancelled");
+
+    // Neither direct reply `1`/`approve` nor explicit `p1 approve` can revive a cancelled plan!
+    assert.equal(
+        decidePlanFromRelay(w.delegation, {
+            ...baseInput,
+            text: "1",
+            now: T0 + 4_000,
+        }).handled,
+        false,
+    );
+    assert.equal(
+        decidePlanFromRelay(w.delegation, {
+            ...baseInput,
+            replyTo: undefined,
+            text: `${purePlan.id} approve`,
+            now: T0 + 4_100,
+        }).handled,
+        false,
+    );
+    assert.equal(purePlan.status, "cancelled");
+
+    // 2) Full simulated Relay integration: approve via direct reply "1", then cancel via direct reply "2"
+    //    to the same plan message -> remaining unstarted slot is blocked, replay stays idempotent, and "1" does not revive!
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-greptile-p1-relay-"));
+    const app = await openApp(scriptedModel(), dir);
+
+    try {
+        const me = owner(app);
+        const lead = await newSession(app);
+
+        await app.commands.submit(lead, me, {
+            text: "Coordinate two relay-confirmed slots.",
+            requestId: reqId("gp2"),
+        });
+        await until(() => !app.isBusy(lead), "lead settled");
+
+        const relayDir = join(dir, "relay");
+
+        mkdirSync(relayDir, { recursive: true });
+
+        const dcConn = makeFakeRelayConnector("discord", {
+            files: { max: 4, maxBytes: 1_000_000 },
+            confirmAttachment: true,
+        });
+        const relay = new Relay({
+            folder: relayDir,
+            log: () => {},
+            inbox: () => app.inbox,
+            delegation: () => app.delegation,
+            onStatus: () => {},
+            hide: () => () => {},
+        });
+
+        relay.register(dcConn.connector);
+        const dc = await relay.put({
+            id: "dc-gp2",
+            kind: "discord",
+            name: "Discord GP2",
+            target: Number(lead),
+            by: me.id,
+            enabled: true,
+            instructions: "",
+            ownerIds: ["dc-owner"],
+            mentionOnly: false,
+            perHour: 30,
+            perAuthor: 10,
+            values: {},
+            createdAt: 1,
+            updatedAt: 1,
+        });
+
+        try {
+            const { plan } = await app.delegation.proposePlan(lead, {
+                callKey: "301:relay-live",
+                summary: "Approve then direct-reply cancel.",
+                slots: [
+                    { slot: "first", target: "team", title: "First", request: ["m1"] },
+                    {
+                        slot: "second",
+                        target: "team",
+                        title: "Second",
+                        request: ["m1"],
+                        dependsOn: ["first"],
+                    },
+                ],
+                requestedBy: me.id,
+            });
+
+            await app.delegation.confirmPlanRelay(lead, plan.id, {
+                connector: dc.id,
+                routeRevision: dc.revision!,
+                channel: "ch-gp2",
+                msgId: "dc-plan-msg-1",
+                deliveryMode: "inline",
+                attachmentsConfirmed: true,
+            });
+
+            // Approve by direct reply "1"
+            dcConn.push([
+                {
+                    id: "ev-approve-1",
+                    channel: "ch-gp2",
+                    replyTo: "dc-plan-msg-1",
+                    author: { id: "dc-owner", name: "Owner" },
+                    text: "1",
+                    at: Date.now(),
+                },
+            ]);
+            await until(
+                async () =>
+                    (await app.delegation.status(lead)).plans.find((p) => p.id === plan.id)
+                        ?.status === "approved",
+                "direct reply 1 approved plan",
+            );
+            await until(() => !app.isBusy(lead), "approve wake settled");
+
+            // Cancel approved plan by direct reply "2" to the exact same plan message!
+            dcConn.push([
+                {
+                    id: "ev-cancel-2",
+                    channel: "ch-gp2",
+                    replyTo: "dc-plan-msg-1",
+                    author: { id: "dc-owner", name: "Owner" },
+                    text: "2",
+                    at: Date.now(),
+                },
+            ]);
+            await until(
+                async () =>
+                    (await app.delegation.status(lead)).plans.find((p) => p.id === plan.id)
+                        ?.status === "cancelled",
+                "direct reply 2 cancelled approved plan",
+            );
+            await until(() => !app.isBusy(lead), "cancel wake settled");
+
+            // Unstarted slot MUST be refused now.
+            await assert.rejects(
+                () =>
+                    app.delegation.preparePlannedHandoff(lead, {
+                        callKey: "blocked-after-relay-cancel",
+                        planId: plan.id,
+                        slot: "first",
+                        target: "team",
+                    }),
+                (err: unknown) => err instanceof DelegationError && err.code === "plan_inactive",
+            );
+
+            // Replaying original approve eventId keeps plan cancelled; a fresh "1" reply also never revives it.
+            const replayedApprove = await app.delegation.decidePlanFromRelay(lead, {
+                connector: dc.id,
+                routeRevision: dc.revision!,
+                channel: "ch-gp2",
+                replyTo: "dc-plan-msg-1",
+                eventId: `${dc.revision!}/ev-approve-1`,
+                text: "1",
+                authorId: "dc-owner",
+                authorName: "Owner",
+                ownerIds: ["dc-owner"],
+                trusted: true,
+                ownerUserId: me.id,
+            });
+
+            assert.equal(replayedApprove.handled, true);
+            assert.equal(
+                (await app.delegation.status(lead)).plans.find((p) => p.id === plan.id)?.status,
+                "cancelled",
+            );
+
+            const reviveAttempt = await app.delegation.decidePlanFromRelay(lead, {
+                connector: dc.id,
+                routeRevision: dc.revision!,
+                channel: "ch-gp2",
+                replyTo: "dc-plan-msg-1",
+                eventId: `${dc.revision!}/ev-revive-3`,
+                text: "approve",
+                authorId: "dc-owner",
+                authorName: "Owner",
+                ownerIds: ["dc-owner"],
+                trusted: true,
+                ownerUserId: me.id,
+            });
+
+            assert.equal(reviveAttempt.handled, false);
+            assert.equal(
+                (await app.delegation.status(lead)).plans.find((p) => p.id === plan.id)?.status,
+                "cancelled",
+            );
+        } finally {
+            await relay.stop();
+        }
+    } finally {
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Greptile P1 #3: binding an already-finished Team or PiP worker settles immediately to unblock dependsOn while still-busy controls stay running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-greptile-p1-bind-settle-"));
+    let releaseBusyGate: (() => void) | undefined;
+    const busyGate = new Promise<void>((resolve) => {
+        releaseBusyGate = resolve;
+    });
+    let busyReachedModel: (() => void) | undefined;
+    const busyStarted = new Promise<void>((resolve) => {
+        busyReachedModel = resolve;
+    });
+
+    const app = await openApp(
+        scriptedModel(async (request) => {
+            const { text } = lastText(request);
+
+            if (text.includes("HOLD_BUSY_CONTROL")) {
+                busyReachedModel?.();
+                await busyGate;
+            }
+
+            return fauxAssistantMessage([fauxText(`done: ${text.slice(0, 40)}`)]);
+        }),
+        dir,
+    );
+
+    try {
+        const me = owner(app);
+
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+        await app.setExtensionEnabled(me, "pip.ts", true);
+
+        // 1) Team path: worker finishes BEFORE `bindHandoffWorker` -> binding triggers settlement & unblocks dependsOn stage!
+        const lead = await newSession(app);
+
+        await app.commands.submit(lead, me, {
+            text: "Two-stage Team plan with pre-finished worker.",
+            requestId: reqId("gp3"),
+        });
+        await until(() => !app.isBusy(lead), "lead settled");
+
+        const { plan: teamPlan } = await app.delegation.proposePlan(lead, {
+            callKey: "400:team-bind-settle",
+            summary: "Team pre-finished bind settlement.",
+            slots: [
+                { slot: "stage1", target: "team", title: "Stage 1", request: ["m1"] },
+                {
+                    slot: "stage2",
+                    target: "team",
+                    title: "Stage 2",
+                    request: ["m1"],
+                    dependsOn: ["stage1"],
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(lead, me, teamPlan.id, {
+            decision: "approve",
+            planHash: teamPlan.planHash,
+        });
+        await until(() => !app.isBusy(lead), "teamPlan approved");
+
+        const finishedTeamWorker = await newSession(app);
+
+        await app.commands.submit(finishedTeamWorker, me, {
+            text: "Quick work that ends before bind.",
+            requestId: reqId("gp3-w1"),
+        });
+        await until(
+            () => app.isSettledIdle(finishedTeamWorker),
+            "team worker already finished before bind",
+        );
+
+        await app.delegation.preparePlannedHandoff(lead, {
+            callKey: "team-stage1-predone",
+            planId: teamPlan.id,
+            slot: "stage1",
+            target: "team",
+        });
+
+        // Before bind completes & settles, stage2 is blocked.
+        await assert.rejects(
+            () =>
+                app.delegation.preparePlannedHandoff(lead, {
+                    callKey: "team-stage2-too-early",
+                    planId: teamPlan.id,
+                    slot: "stage2",
+                    target: "team",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "dependency_not_finished",
+        );
+
+        // Bind the already-finished worker -> must settle without any further worker events and unblock stage2!
+        await app.delegation.bindHandoffWorker(
+            lead,
+            "team-stage1-predone",
+            String(finishedTeamWorker),
+        );
+        await until(async () => {
+            const st = await app.delegation.status(lead);
+            const p = st.plans.find((each) => each.id === teamPlan.id);
+
+            return p?.slots.find((s) => s.slot === "stage1")?.status === "finished";
+        }, "already-finished Team worker settled immediately after bind");
+
+        const stage2Prepared = await app.delegation.preparePlannedHandoff(lead, {
+            callKey: "team-stage2-unblocked",
+            planId: teamPlan.id,
+            slot: "stage2",
+            target: "team",
+            handoff: "Stage 1 report ready.",
+        });
+
+        assert.equal(stage2Prepared.approvedPlan?.slot, "stage2");
+        await app.delegation.releaseFailedHandoff(lead, "team-stage2-unblocked", {
+            onlyProvisional: true,
+        });
+
+        // 2) PiP path: worker finishes BEFORE `bindHandoffWorker` -> settles and unblocks dependsOn stage!
+        const pipId = await app.pip.ensure(me);
+
+        await app.commands.configure(pipId, me, {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await app.commands.submit(pipId, me, {
+            text: "Two-stage PiP plan with pre-finished worker.",
+            requestId: reqId("gp3-pip"),
+        });
+        await until(() => !app.isBusy(pipId), "PiP settled");
+
+        const { plan: pipPlan } = await app.delegation.proposePlan(pipId, {
+            callKey: "401:pip-bind-settle",
+            summary: "PiP pre-finished bind settlement.",
+            slots: [
+                { slot: "p-stage1", target: "session", title: "PiP Stage 1", request: ["m1"] },
+                {
+                    slot: "p-stage2",
+                    target: "session",
+                    title: "PiP Stage 2",
+                    request: ["m1"],
+                    dependsOn: ["p-stage1"],
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        await app.delegation.decidePlanFromWeb(pipId, me, pipPlan.id, {
+            decision: "approve",
+            planHash: pipPlan.planHash,
+        });
+        await until(() => !app.isBusy(pipId), "pipPlan approved");
+
+        const finishedPipWorker = await newSession(app);
+
+        await app.commands.submit(finishedPipWorker, me, {
+            text: "PiP worker finishes before bind.",
+            requestId: reqId("gp3-pw1"),
+        });
+        await until(
+            () => app.isSettledIdle(finishedPipWorker),
+            "PiP worker already finished before bind",
+        );
+
+        await app.delegation.preparePlannedHandoff(pipId, {
+            callKey: "pip-stage1-predone",
+            planId: pipPlan.id,
+            slot: "p-stage1",
+            target: "session",
+        });
+        await app.delegation.bindHandoffWorker(
+            pipId,
+            "pip-stage1-predone",
+            String(finishedPipWorker),
+        );
+        await until(async () => {
+            const st = await app.delegation.status(pipId);
+            const p = st.plans.find((each) => each.id === pipPlan.id);
+
+            return p?.slots.find((s) => s.slot === "p-stage1")?.status === "finished";
+        }, "already-finished PiP worker settled immediately after bind");
+
+        const pipStage2 = await app.delegation.preparePlannedHandoff(pipId, {
+            callKey: "pip-stage2-unblocked",
+            planId: pipPlan.id,
+            slot: "p-stage2",
+            target: "session",
+        });
+
+        assert.equal(pipStage2.approvedPlan?.slot, "p-stage2");
+        await app.delegation.releaseFailedHandoff(pipId, "pip-stage2-unblocked", {
+            onlyProvisional: true,
+        });
+
+        // 3) Still-busy controls:
+        //    3A) Worker with active run stays `running` after `bindHandoffWorker` until its run finishes.
+        const busyWorker = await newSession(app);
+
+        await app.commands.submit(busyWorker, me, {
+            text: "HOLD_BUSY_CONTROL",
+            requestId: reqId("gp3-busy"),
+        });
+        await busyStarted;
+
+        await app.delegation.prepareHandoff(lead, {
+            callKey: "team-busy-control",
+            request: ["m1"],
+            target: "team",
+            notes: "Control: active turn.",
+        });
+        await app.delegation.bindHandoffWorker(lead, "team-busy-control", String(busyWorker));
+
+        // Flush scheduled `setImmediate` checks deterministically without sleeps.
+        for (let i = 0; i < 4; i += 1) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        assert.equal(
+            (await app.delegation.status(lead)).handoffs.find(
+                (h) => h.workerId === String(busyWorker),
+            )?.status,
+            "running",
+            "still-busy worker must stay running after bindHandoffWorker",
+        );
+
+        releaseBusyGate?.();
+        await until(async () => {
+            const h = (await app.delegation.status(lead)).handoffs.find(
+                (each) => each.workerId === String(busyWorker),
+            );
+
+            return h?.status === "finished";
+        }, "busy control settles once its turn completes");
+
+        //    3B) Worker with active background work stays `running` after `bindHandoffWorker` until cleared.
+        const bgWorker = await newSession(app);
+
+        await app.harness.commit(async (tx) => {
+            const bgDoc = await tx.doc(BackgroundDoc, bgWorker);
+
+            bgDoc.items["bg-job-1"] = {
+                id: "bg-job-1",
+                taskId: 1 as never,
+                command: "echo working",
+                cwd: dir,
+                status: "running",
+                startedAt: Date.now(),
+                pid: 999999,
+                notify: true,
+                read: 0,
+            };
+        }, context);
+        await until(() => !app.isSettledIdle(bgWorker), "bgWorker marked non-settled by bg job");
+
+        await app.delegation.prepareHandoff(lead, {
+            callKey: "team-bg-control",
+            request: ["m1"],
+            target: "team",
+            notes: "Control: active background task.",
+        });
+        await app.delegation.bindHandoffWorker(lead, "team-bg-control", String(bgWorker));
+
+        for (let i = 0; i < 4; i += 1) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        assert.equal(
+            (await app.delegation.status(lead)).handoffs.find(
+                (h) => h.workerId === String(bgWorker),
+            )?.status,
+            "running",
+            "worker with running background job must stay running after bindHandoffWorker",
+        );
+
+        await app.harness.commit(async (tx) => {
+            const bgDoc = await tx.doc(BackgroundDoc, bgWorker);
+
+            bgDoc.items["bg-job-1"] = {
+                ...bgDoc.items["bg-job-1"]!,
+                status: "exited",
+                code: 0,
+                endedAt: Date.now(),
+            };
+            delete bgDoc.items["bg-job-1"]!.untold;
+        }, context);
+        await until(async () => {
+            const h = (await app.delegation.status(lead)).handoffs.find(
+                (each) => each.workerId === String(bgWorker),
+            );
+
+            return h?.status === "finished";
+        }, "bg control settles once background job is done and told");
+    } finally {
+        releaseBusyGate?.();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("Step 2 cleanup", () => {
     cleanUp();
 });

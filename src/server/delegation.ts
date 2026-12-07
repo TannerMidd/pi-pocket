@@ -4321,7 +4321,9 @@ export function decidePlanFromRelay(
 
     const matched = Object.values(plans).find(
         (plan) =>
-            plan.status === "pending" &&
+            (decision === "cancel"
+                ? plan.status === "pending" || plan.status === "approved"
+                : plan.status === "pending") &&
             plan.relay !== undefined &&
             plan.relay.msgId === input.replyTo &&
             relayRouteMatches(plan.relay, input),

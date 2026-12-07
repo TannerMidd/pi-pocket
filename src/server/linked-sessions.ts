@@ -47,7 +47,7 @@ import {
     SessionsDoc,
     TurnsDoc,
 } from "./docs.ts";
-import { toCardRequests } from "./delegation.ts";
+import { DelegationError, toCardRequests } from "./delegation.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { type DelegationCardData, STAMPED_INPUT, UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
@@ -2031,21 +2031,6 @@ export class LinkedSessions implements LinkedSessionsApi {
                 .slice(0, MAX_TITLE) || "Linked session";
 
         let approved: StartSettings | undefined;
-
-        if (actor !== undefined) {
-            const agent = (await app.agentState(source)) ?? {};
-
-            actor.checkSource(agent);
-
-            const selected = this.#selection(agent, effectiveRequest, true);
-
-            approved = {
-                cwd: await this.#directory(source, user, agent, effectiveRequest.cwd),
-                model: selected.model,
-                thinkingLevel: selected.thinking,
-            };
-        }
-
         let created: {
             session: ConversationId;
             address?: string;
@@ -2056,8 +2041,35 @@ export class LinkedSessions implements LinkedSessionsApi {
         let address: string;
         let worktree: { path: string; branch: string } | undefined;
         let originDelegation: DelegationCardData | undefined;
+        const plannedGuard =
+            rawHandoff?.approvedPlan === undefined
+                ? undefined
+                : { callKey: key, planId: rawHandoff.approvedPlan.planId };
+        const handoffGuard =
+            rawHandoff === undefined
+                ? undefined
+                : {
+                      callKey: key,
+                      ...(rawHandoff.approvedPlan === undefined
+                          ? {}
+                          : { planId: rawHandoff.approvedPlan.planId }),
+                  };
 
         try {
+            if (actor !== undefined) {
+                const agent = (await app.agentState(source)) ?? {};
+
+                actor.checkSource(agent);
+
+                const selected = this.#selection(agent, effectiveRequest, true);
+
+                approved = {
+                    cwd: await this.#directory(source, user, agent, effectiveRequest.cwd),
+                    model: selected.model,
+                    thinkingLevel: selected.thinking,
+                };
+            }
+
             created =
                 previous?.conversationId === undefined
                     ? await this.#create(
@@ -2068,6 +2080,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                           actor,
                           approved,
                           childInherited,
+                          plannedGuard,
                       )
                     : {
                           session: previous.conversationId as unknown as ConversationId,
@@ -2152,6 +2165,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
                 created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
                 deliveryDelegation,
+                handoffGuard,
             );
 
             if (rawHandoff !== undefined) {
@@ -2159,12 +2173,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
         } catch (error) {
             if (rawHandoff !== undefined) {
+                if (error instanceof DelegationError && error.code === "plan_expired") {
+                    await app.delegation.expirePlans(source).catch(() => {});
+                }
+
                 await app.delegation
-                    .releaseFailedHandoff(
-                        source,
-                        key,
-                        rawHandoff.replayed ? { onlyProvisional: true } : undefined,
-                    )
+                    .releaseFailedHandoff(source, key, { onlyProvisional: true })
                     .catch(() => {});
             }
 
@@ -2305,6 +2319,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         actor?: RequestActor,
         approved?: StartSettings,
         childInherited?: InheritedProvenance,
+        plannedGuard?: { callKey: string; planId: string },
     ): Promise<{
         session: ConversationId;
         address?: string;
@@ -2412,6 +2427,15 @@ export class LinkedSessions implements LinkedSessionsApi {
                                 session: receipt.conversationId as unknown as ConversationId,
                                 fresh: false,
                             };
+                        }
+
+                        if (plannedGuard !== undefined) {
+                            await app.delegation.assertPlannedHandoffStillActiveInTx(
+                                tx,
+                                source,
+                                plannedGuard.callKey,
+                                plannedGuard.planId,
+                            );
                         }
 
                         const sessions = await tx.doc(SessionsDoc);
@@ -3169,6 +3193,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         note?: string,
         fast?: { skipExistingCheck?: boolean; replyTo?: string },
         delegation?: DeliveryDelegation,
+        handoffGuard?: { callKey: string; planId?: string },
     ): Promise<void> {
         const app = this.#app;
 
@@ -3282,13 +3307,25 @@ export class LinkedSessions implements LinkedSessionsApi {
                         app.spend.check(current, source);
                     }
                 },
-                actor === undefined
+                actor === undefined || handoffGuard !== undefined
                     ? async (tx) => {
-                          if (ended === undefined) {
-                              await this.#requireAgentTurn(source, user, tx);
+                          if (actor === undefined) {
+                              if (ended === undefined) {
+                                  await this.#requireAgentTurn(source, user, tx);
+                              }
+
+                              await app.requireDriver(target, user, tx);
                           }
 
-                          await app.requireDriver(target, user, tx);
+                          if (handoffGuard !== undefined) {
+                              await app.delegation.assertAndBindHandoffInTx(
+                                  tx,
+                                  source,
+                                  handoffGuard.callKey,
+                                  String(target),
+                                  handoffGuard.planId,
+                              );
+                          }
                       }
                     : undefined,
                 delegationCard === undefined && delegation?.inheritedAdditions === undefined
