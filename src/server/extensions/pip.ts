@@ -21,7 +21,7 @@ import type { PrWatch, RepoEvent, Schedule } from "../docs.ts";
 import { classifierFor, type ClassifyRequest } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { ClassifierScoreAnswer } from "@earendil-works/pi-ai";
-import { quoted } from "../fence.ts";
+import { folderForModel, quoted } from "../fence.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { withoutInline } from "./artifacts.ts";
 import {
@@ -209,7 +209,7 @@ function sessionLine(
     return [
         `#${String(session.id)} ${quoted(session.title)}`,
         session.state,
-        snippet(session.folder, 300) +
+        (session.folder.startsWith("“") ? session.folder : snippet(session.folder, 300)) +
             (session.branch === undefined ? "" : ` ⎇ ${snippet(session.branch, 120)}`),
         session.model === undefined ? undefined : snippet(session.model, 120),
         session.subagents === undefined || session.subagents === ""
@@ -362,7 +362,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
 
             if (found.folders.length > 0) {
                 lines.push(
-                    `Folders in use: ${found.folders.map((folder) => snippet(folder, 300)).join(", ")}`,
+                    `Folders in use: ${found.folders.map((folder) => (folder.startsWith("“") ? folder : snippet(folder, 300))).join(", ")}`,
                 );
             }
 
@@ -909,7 +909,7 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 // The date only, so the prompt stays cache-friendly through the day.
                 const today = new Date().toLocaleDateString("en-CA", { timeZone: zone });
 
-                return `Today: ${today}\nTime zone: ${zone}\nPi Pocket's default folder: ${input.agent.cwd ?? "unknown"}`;
+                return `Today: ${today}\nTime zone: ${zone}\nPi Pocket's default folder: ${input.agent.cwd === undefined ? "unknown" : folderForModel(input.agent.cwd)}`;
             }),
         ],
     });

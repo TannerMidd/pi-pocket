@@ -702,7 +702,7 @@ test("rule 23: spillPath /etc/passwd is never opened locally and subsequent read
     }
 });
 
-test("rule 23: canonicalPath returning hostile schemes, traversal, or 1 MB string is refused by resolveCwd", async () => {
+test("rule 23: canonicalPath returning hostile schemes, relative or ..-traversal paths, or 1 MB string is refused by resolveCwd", async () => {
     const harness = await openHostileApp("canonical-hostile", { behavior: "normal" });
 
     try {
@@ -716,6 +716,7 @@ test("rule 23: canonicalPath returning hostile schemes, traversal, or 1 MB strin
             "gondolin://x/y",
             "ssh://other/x",
             "../../x",
+            "/a/../../etc/passwd",
             `/${"a".repeat(100 * 1024)}`,
         ];
 
@@ -733,7 +734,8 @@ test("rule 23: canonicalPath returning hostile schemes, traversal, or 1 MB strin
                     error.message === INVALID_REMOTE_PATH_MESSAGE &&
                     !error.message.includes("gondolin://") &&
                     !error.message.includes("ssh://other") &&
-                    !error.message.includes("../../"),
+                    !error.message.includes("..") &&
+                    !error.message.includes("/etc/passwd"),
                 `expected resolveCwd to refuse ${badPath.slice(0, 40)}`,
             );
         }

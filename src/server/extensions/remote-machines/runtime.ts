@@ -22,14 +22,16 @@ import {
 } from "@earendil-works/pi-durable/env";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../../errors.ts";
+import { INVISIBLE_CLASS } from "../../fence.ts";
 import type { PocketHost, WebSession, WorkspaceProvider } from "../../host.ts";
-import { displayPath, formatAddress, MAX_REMOTE_PATH_LENGTH, parseAddress } from "./address.ts";
+import { displayPath, formatAddress, parseAddress } from "./address.ts";
 import { type AuditActor, AuditLog, ToolExecTracker, wrapAuditEnv } from "./audit.ts";
 import {
     HostKeyChangedError,
     hostKeyAlias,
     KnownHostsCache,
     MachineConnections,
+    type MachineConnectionsDeps,
     type MachineEntry,
 } from "./connections.ts";
 import {
@@ -41,10 +43,15 @@ import {
 } from "./registry.ts";
 import { jumpAllowed, routeOf } from "./ssh-config.ts";
 import { detectSshVersion, type SshVersionInfo } from "./ssh-tools.ts";
+import { SerialQueue } from "./store.ts";
 import { cleanRemoteText, createRedactor } from "./text.ts";
 
-/** Control characters and Unicode line/paragraph separators refused in remote paths. */
-const CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
+/** Characters refused in remote canonical paths: `INVISIBLE_CLASS` (controls, bidi, zero-width, etc.) and Unicode line/paragraph separators. */
+const DISALLOWED_PATH_CHARS = new RegExp(`[${INVISIBLE_CLASS}\\u2028\\u2029<>]`, "u");
+/** Run of two or more ASCII spaces refused in remote canonical paths (R1). */
+const MULTI_SPACE = /  /;
+/** Maximum length of a remote canonical session folder path (matches `describeWorkspace` cap, R1). */
+const MAX_REMOTE_SESSION_PATH_LENGTH = 1_024;
 /** Windows drive absolute path (`C:/...` or `C:\...`). */
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 /** Minimum interval between `lstatSync` checks on `machines.json` on hot paths (F3). */
@@ -71,6 +78,8 @@ export interface RemoteMachinesOptions {
     readonly now?: () => number;
     /** Optional `ExecutionEnv` factory override. */
     readonly envOverride?: (id: string, remotePath: string) => ExecutionEnv;
+    /** Optional mocked SSH helper overrides for `MachineConnections` (local unit tests). */
+    readonly connectionDeps?: Partial<MachineConnectionsDeps>;
 }
 
 /** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
@@ -86,6 +95,15 @@ export interface RemoteMachinesRuntime {
     readonly userKnownHostsFile: string | undefined;
     readonly provider: WorkspaceProvider;
     connections(): MachineConnections | undefined;
+    /** Return the current cached machines keyed by id after a single file-stamp check. */
+    machinesSnapshot(): ReadonlyMap<string, StoredMachine>;
+    /**
+     * Serialize short local trust-commit and route-defining settings mutations (`accept`,
+     * `ca/accept`, `add`, `edit`, `forget`, `remove`) on a dedicated queue distinct from
+     * `machines.json` and `known_hosts` queues so callers never deadlock or hold a lock across
+     * SSH/scanning work (R4 / rule 3).
+     */
+    withTrustLock<T>(work: () => Promise<T>): Promise<T>;
     hasAcceptedKey(id: string): boolean;
     hasCertAuthority(id: string): boolean;
     invalidateKnownHosts(): void;
@@ -136,8 +154,9 @@ export function validateAndFormatRemotePath(
     if (
         typeof realPath !== "string" ||
         realPath.length === 0 ||
-        realPath.length > MAX_REMOTE_PATH_LENGTH ||
-        CONTROL_CHARS.test(realPath)
+        realPath.length > MAX_REMOTE_SESSION_PATH_LENGTH ||
+        DISALLOWED_PATH_CHARS.test(realPath) ||
+        MULTI_SPACE.test(realPath)
     ) {
         throw new HttpError(400, INVALID_REMOTE_PATH_MESSAGE);
     }
@@ -146,6 +165,13 @@ export function validateAndFormatRemotePath(
     const isWindows = WINDOWS_DRIVE_PATH.test(realPath);
 
     if (!isPosix && !(storedPlatform === "win32" && isWindows)) {
+        throw new HttpError(400, INVALID_REMOTE_PATH_MESSAGE);
+    }
+
+    // A legitimate canonical path after `realpath` never contains a `..` segment (R6).
+    const segments = realPath.split(/[\\/]/);
+
+    if (segments.includes("..")) {
         throw new HttpError(400, INVALID_REMOTE_PATH_MESSAGE);
     }
 
@@ -339,6 +365,7 @@ export function createRemoteMachinesRuntime(
     });
     const execTracker = new ToolExecTracker(audit);
     const knownHostsCache = new KnownHostsCache(knownHostsFile);
+    const trustQueue = new SerialQueue(`${registry.file}#trust-commit`);
     const redact = createRedactor(host);
     const cleanText = (text: string): string => cleanRemoteText(text, redact);
 
@@ -571,6 +598,7 @@ export function createRemoteMachinesRuntime(
         if (connections === undefined) {
             connections = new MachineConnections({
                 machines: entries,
+                disabledIds,
                 configFile,
                 userModeConfigFile,
                 knownHostsFile,
@@ -610,6 +638,7 @@ export function createRemoteMachinesRuntime(
                     ? {}
                     : { userConfigFile: options.userConfigFile }),
                 ...(options?.ssh === undefined ? {} : { ssh: options.ssh }),
+                ...(options?.connectionDeps === undefined ? {} : { deps: options.connectionDeps }),
             });
         } else {
             connections.reconfigure(entries, disabledIds);
@@ -966,6 +995,12 @@ export function createRemoteMachinesRuntime(
 
             return connections;
         },
+        machinesSnapshot: () => {
+            syncIfChanged(true);
+
+            return new Map(machinesById);
+        },
+        withTrustLock: <T>(work: () => Promise<T>): Promise<T> => trustQueue.enqueue(work),
         hasAcceptedKey: hasAcceptedKeyForId,
         hasCertAuthority: hasCertAuthorityForId,
         invalidateKnownHosts,

@@ -3,6 +3,7 @@
  * inside may end the fence early: every `<` with a `/` soon after it loses its `<` (whatever lies between: spaces,
  * invisible characters, JSON's `\n`), and attribute values lose what would end them.
  */
+import { workspaceScheme } from "./paths.ts";
 import { snippet } from "./projection.ts";
 
 /**
@@ -46,4 +47,19 @@ export function clip(text: string, max: number): string {
     const trimmed = text.trim();
 
     return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+/**
+ * A session's working folder as text a model reads: plain for a local folder (preserving local prompt caches), and
+ * `quoted(text, 300)` for a workspace address (`ssh://…`, `gondolin://…`) so outside paths stay data inside quotes
+ * they cannot close.
+ */
+export function folderForModel(cwd: string, display?: string): string {
+    const shown = display ?? cwd;
+
+    if (workspaceScheme(cwd) === undefined) {
+        return shown;
+    }
+
+    return quoted(shown, 300);
 }

@@ -67,11 +67,12 @@ const OPENSSH_VERSION_PATTERN = /OpenSSH(?:_for_Windows)?_(\d+)\.(\d+)(?:p(\d+))
 const DEFAULT_IDENTITY_FILE =
     /^~\/\.ssh\/id_(rsa|dsa|ecdsa|ecdsa_sk|ed25519|ed25519_sk|xmss|mldsa44_ed25519)$/;
 
-function runProcess(
+export function runProcess(
     program: string,
     args: readonly string[],
     options: {
         readonly timeoutMs: number;
+        readonly maxOutput?: number;
         readonly stdin?: string;
         readonly signal?: AbortSignal;
     },
@@ -142,11 +143,37 @@ function runProcess(
         timer.unref();
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
+        let bytes = 0;
+
+        const collect = (chunk: string): boolean => {
+            if (settled) {
+                return false;
+            }
+
+            bytes += Buffer.byteLength(chunk);
+
+            if (options.maxOutput !== undefined && bytes > options.maxOutput) {
+                child.kill("SIGKILL");
+                settled = true;
+                clearTimeout(timer);
+                options.signal?.removeEventListener("abort", onAbort);
+                reject(new Error("SSH inspection output exceeds the size limit."));
+
+                return false;
+            }
+
+            return true;
+        };
+
         child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-            stdout += chunk;
+            if (collect(chunk)) {
+                stdout += chunk;
+            }
         });
         child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-            stderr += chunk;
+            if (collect(chunk)) {
+                stderr += chunk;
+            }
         });
         child.stdin?.on("error", () => {});
 

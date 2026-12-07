@@ -6,8 +6,11 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { HttpError } from "../../errors.ts";
 import {
     acceptHostKey,
     Connection,
@@ -23,7 +26,6 @@ import {
     type RemoteInfo,
     type RemotePlatform,
     type RequestOptions,
-    scanHostKey,
     sshArguments,
     SshError,
     type SshTarget,
@@ -35,6 +37,7 @@ import {
     jumpAllowed,
     MACHINE_ID,
     type ManagedMachine,
+    PRE_AUTH_SCAN_OPTIONS,
     renderManagedConfig,
     renderUserConfig,
     routeOf as computeRouteOf,
@@ -42,7 +45,7 @@ import {
     validateAlias,
     validateMachine,
 } from "./ssh-config.ts";
-import { SSH_KEY_BASE64_PATTERN, SSH_KEY_TYPE_PATTERN } from "./ssh-tools.ts";
+import { runProcess, SSH_KEY_BASE64_PATTERN, SSH_KEY_TYPE_PATTERN } from "./ssh-tools.ts";
 import { SerialQueue, writePrivateFile, writePrivateFileSync } from "./store.ts";
 
 export {
@@ -86,8 +89,31 @@ export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
 export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
 
+/** Optional dependency overrides used by local unit tests (production uses `@earendil-works/pi-env`). */
+export interface MachineConnectionsDeps {
+    readonly detectPlatform: (target: SshTarget) => Promise<RemotePlatform>;
+    readonly deployDaemon: (
+        target: SshTarget,
+        remote: RemotePlatform,
+        binary?: string,
+    ) => Promise<string>;
+    readonly acceptHostKey: (target: SshTarget, lines: readonly string[]) => Promise<void>;
+    readonly scanHostKey: (
+        target: SshTarget,
+        signal?: AbortSignal,
+    ) => Promise<{ lines: string[]; fingerprints: string[] }>;
+    readonly createTransport?: (options: {
+        readonly program: string;
+        readonly args: readonly string[];
+        readonly token: string;
+        readonly events: TransportEvents;
+    }) => Transport;
+}
+
 export interface MachineConnectionsOptions {
     readonly machines: readonly MachineEntry[];
+    /** Machine ids currently turned off; refused before spawning any subprocess (R3). */
+    readonly disabledIds?: ReadonlySet<string>;
     /** Generated `-F` config file for managed machines. */
     readonly configFile: string;
     /** App-owned `known_hosts` file for destination and managed-jump keys. */
@@ -98,6 +124,8 @@ export interface MachineConnectionsOptions {
     readonly userModeConfigFile?: string;
     /** Optional `ssh` executable override (for tests). */
     readonly ssh?: string;
+    /** Optional mocked SSH helper overrides (for deterministic local unit tests). */
+    readonly deps?: Partial<MachineConnectionsDeps>;
     readonly onLog?: (machineId: string, text: string) => void;
     readonly onConnect?: (machineId: string) => void;
     readonly onDisconnect?: (machineId: string, reason: DisconnectReason) => void;
@@ -107,6 +135,10 @@ export interface MachineConnectionsOptions {
 
 /** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s (rule 27). */
 const DETECT_START_TIMEOUT_MS = 18_000;
+/** Upper bound on a pre-authentication host-key scan subprocess. */
+const SSH_SCAN_TIMEOUT_MS = 60_000;
+/** Upper bound on `ssh-keygen -lf` fingerprinting of a scanned `known_hosts` file. */
+const SSH_KEYGEN_TIMEOUT_MS = 5_000;
 
 /**
  * Maximum JSON header-announced length accepted in any single `pi-env` frame (1 MiB).
@@ -557,7 +589,113 @@ function launchDaemonCommand(remote: RemotePlatform, file: string): string {
     return quotePosix(file);
 }
 
-function detectPlatformBounded(target: SshTarget, timeoutMs: number): Promise<RemotePlatform> {
+/**
+ * Build OpenSSH arguments for a strictly pre-authentication host-key scan of `target` (rule 3).
+ *
+ * Keeps the same `-F` config file and verified intermediate `ProxyJump` route as normal
+ * connections while adding `-N` and `PRE_AUTH_SCAN_OPTIONS` before `--` (and omitting any remote
+ * command) so the destination probe never offers owner credentials, never signs with keys, and
+ * never starts a remote command before the owner approves the fingerprint.
+ */
+export function scanHostKeyArguments(target: SshTarget, scannedKnownHostsFile: string): string[] {
+    const { identityFile: _omitted, ...scanTarget } = target;
+    const base = sshArguments(scanTarget, false, scannedKnownHostsFile);
+    const separatorIndex = base.indexOf("--");
+
+    if (separatorIndex === -1) {
+        throw new Error("Unexpected sshArguments format: missing `--` separator.");
+    }
+
+    const preAuthFlags = ["-N", ...PRE_AUTH_SCAN_OPTIONS.flatMap((setting) => ["-o", setting])];
+
+    return [...base.slice(0, separatorIndex), ...preAuthFlags, ...base.slice(separatorIndex)];
+}
+
+/**
+ * Capture the destination host key into a private temporary `known_hosts` file using strictly
+ * pre-authentication OpenSSH options (`scanHostKeyArguments`), without offering owner credentials
+ * or invoking a remote command on the destination.
+ */
+async function runPreAuthScan(
+    target: SshTarget,
+    signal?: AbortSignal,
+): Promise<{ lines: string[]; fingerprints: string[] }> {
+    signal?.throwIfAborted();
+
+    const directory = await mkdtemp(join(tmpdir(), "pocket-hostkey-"));
+
+    try {
+        if (process.platform !== "win32") {
+            await chmod(directory, 0o700);
+        }
+
+        const scanned = join(directory, "known_hosts");
+        const args = scanHostKeyArguments(target, scanned);
+        const scanResult = await runProcess(target.ssh ?? "ssh", args, {
+            timeoutMs: SSH_SCAN_TIMEOUT_MS,
+            maxOutput: 64 * 1024,
+            ...(signal === undefined ? {} : { signal }),
+        });
+
+        if (scanResult.spawnError !== undefined) {
+            throw new SshError(scanResult.spawnError.message, null, "");
+        }
+
+        if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(scanResult.stderr)) {
+            throw new HostKeyChangedError(
+                `The host key of ${target.host} changed; remove the old key to continue`,
+            );
+        }
+
+        const lines = existsSync(scanned)
+            ? (await readFile(scanned, "utf8")).split(/\r?\n/).filter((line) => line.trim() !== "")
+            : [];
+
+        if (lines.length === 0) {
+            if (/Host key verification failed|No .* host key is known/.test(scanResult.stderr)) {
+                throw new HostKeyUnknownError(`The host key of ${target.host} is not trusted yet`);
+            }
+
+            if (scanResult.code === null) {
+                throw new SshError(
+                    `ssh ${target.host} did not finish within ${SSH_SCAN_TIMEOUT_MS / 1000} s: ${scanResult.stderr.trim()}`,
+                    null,
+                    scanResult.stderr,
+                );
+            }
+
+            throw new Error(`No host key received from ${target.host}`);
+        }
+
+        const keygenResult = await runProcess("ssh-keygen", ["-E", "sha256", "-lf", scanned], {
+            maxOutput: 64 * 1024,
+            timeoutMs: SSH_KEYGEN_TIMEOUT_MS,
+            ...(signal === undefined ? {} : { signal }),
+        });
+
+        if (keygenResult.spawnError !== undefined) {
+            throw keygenResult.spawnError;
+        }
+
+        if (keygenResult.code !== 0) {
+            throw new Error("Could not verify the scanned SSH host key fingerprints.");
+        }
+
+        const fingerprints = keygenResult.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trim() !== "");
+
+        return { lines, fingerprints };
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}
+
+function detectPlatformBoundedWith(
+    detect: (target: SshTarget) => Promise<RemotePlatform>,
+    target: SshTarget,
+    timeoutMs: number,
+): Promise<RemotePlatform> {
     return new Promise<RemotePlatform>((resolve, reject) => {
         const timer = setTimeout(() => {
             reject(
@@ -571,7 +709,7 @@ function detectPlatformBounded(target: SshTarget, timeoutMs: number): Promise<Re
 
         timer.unref();
 
-        detectPlatform(target).then(
+        detect(target).then(
             (remote) => {
                 clearTimeout(timer);
                 resolve(remote);
@@ -610,6 +748,83 @@ function normalizeExpectedPlatform(platform: string): string {
     return platform;
 }
 
+interface ParsedKnownHostEntry {
+    readonly kind: "plain" | "ca";
+    readonly type: string;
+    readonly key: string;
+}
+
+/** Parse all plain and `@cert-authority` entries in `knownHostsText` that match `alias`. */
+function parseKnownHostsForAlias(knownHostsText: string, alias: string): ParsedKnownHostEntry[] {
+    const matches: ParsedKnownHostEntry[] = [];
+
+    for (const rawLine of knownHostsText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+
+        if (line === "" || line.startsWith("#")) {
+            continue;
+        }
+
+        const parts = line.split(/\s+/);
+
+        if (parts[0] === "@cert-authority") {
+            const patterns = (parts[1] ?? "").split(",");
+            const type = parts[2] ?? "";
+            const key = parts[3] ?? "";
+
+            if (patterns.includes(alias) && type !== "" && key !== "") {
+                matches.push({ kind: "ca", type, key });
+            }
+
+            continue;
+        }
+
+        if (parts[0]?.startsWith("@")) {
+            continue;
+        }
+
+        const patterns = (parts[0] ?? "").split(",");
+        const type = parts[1] ?? "";
+        const key = parts[2] ?? "";
+
+        if (patterns.includes(alias) && type !== "" && key !== "") {
+            matches.push({ kind: "plain", type, key });
+        }
+    }
+
+    return matches;
+}
+
+/** Parse scanned host-key lines (`<host/alias> <type> <base64> [comment]`) into `(type, key)` pairs. */
+function parseScannedKeyLines(
+    lines: readonly string[],
+): { readonly type: string; readonly key: string }[] {
+    const parsed: { readonly type: string; readonly key: string }[] = [];
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+
+        if (line === "" || line.startsWith("#")) {
+            continue;
+        }
+
+        const parts = line.split(/\s+/);
+
+        if (parts.length < 3 || parts[0]!.startsWith("@")) {
+            continue;
+        }
+
+        const type = parts[1]!;
+        const key = parts[2]!;
+
+        if (type !== "" && key !== "") {
+            parsed.push({ type, key });
+        }
+    }
+
+    return parsed;
+}
+
 /**
  * Manages the configured set of remote machines: writes the generated `-F` config files
  * atomically (0600 in a 0700 folder), enforces rule 7 path restrictions and jump host-key
@@ -623,10 +838,22 @@ export class MachineConnections {
     readonly #userConfigFile: string;
     readonly #knownHosts: KnownHostsCache;
     readonly #knownHostsQueue: SerialQueue;
+    readonly #deps: MachineConnectionsDeps;
     #entries = new Map<string, MachineEntry>();
     #managed: ManagedMachine[] = [];
+    #disabledIds = new Set<string>();
+    #globalEpoch = 0;
+    readonly #entryRevision = new Map<string, number>();
+    readonly #trustRevision = new Map<string, number>();
     readonly #slots = new Map<string, ConnectionSlot>();
-    readonly #hostKeyErrors = new Map<string, HostKeyUnknownError | HostKeyChangedError>();
+    /**
+     * Changed-key latches keyed ONLY by the affected machine id whose pin in `known_hosts`
+     * changed. Dependent destinations inherit the block dynamically through `#changedHostKeyErrorForRoute`.
+     * Cleared only by `forgetHostKey(affectedId)`, config change/removal of `affectedId`, or full `close()`.
+     */
+    readonly #changedHostKeys = new Map<string, HostKeyChangedError>();
+    /** Transient untrusted-key errors per machine (cleared on fresh key acceptance or successful connect). */
+    readonly #unknownHostKeys = new Map<string, HostKeyUnknownError>();
     readonly #reportedKeyChanged = new Set<string>();
     readonly #deployedDaemons = new Map<string, string>();
     readonly #verifiedPlatforms = new Map<string, string>();
@@ -644,6 +871,15 @@ export class MachineConnections {
         this.#userConfigFile = options.userConfigFile ?? "~/.ssh/config";
         this.#knownHosts = new KnownHostsCache(options.knownHostsFile);
         this.#knownHostsQueue = new SerialQueue(options.knownHostsFile);
+        this.#deps = {
+            detectPlatform: options.deps?.detectPlatform ?? detectPlatform,
+            deployDaemon: options.deps?.deployDaemon ?? deployDaemon,
+            acceptHostKey: options.deps?.acceptHostKey ?? acceptHostKey,
+            scanHostKey: options.deps?.scanHostKey ?? runPreAuthScan,
+            ...(options.deps?.createTransport === undefined
+                ? {}
+                : { createTransport: options.deps.createTransport }),
+        };
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
         this.#onConnect = options.onConnect;
@@ -655,6 +891,7 @@ export class MachineConnections {
 
         this.#entries = entries;
         this.#managed = managed;
+        this.#disabledIds = new Set(options.disabledIds ?? []);
         this.#writeConfigs(hasUserConfigMachine);
     }
 
@@ -726,15 +963,40 @@ export class MachineConnections {
             }
         }
 
+        for (const newId of entries.keys()) {
+            if (!this.#entries.has(newId)) {
+                this.#entryRevision.set(newId, (this.#entryRevision.get(newId) ?? 0) + 1);
+            }
+        }
+
         for (const id of configChanged) {
-            this.#hostKeyErrors.delete(id);
+            this.#entryRevision.set(id, (this.#entryRevision.get(id) ?? 0) + 1);
+            this.#changedHostKeys.delete(id);
+            this.#unknownHostKeys.delete(id);
             this.#reportedKeyChanged.delete(id);
             this.#deployedDaemons.delete(id);
             this.#verifiedPlatforms.delete(id);
         }
 
+        // Clear stale unknown-key errors on machines whose old route passed through a changed hop,
+        // without clearing any dependent's own changed-key latch.
+        if (configChanged.size > 0) {
+            for (const machineId of this.#unknownHostKeys.keys()) {
+                if (this.#entries.has(machineId)) {
+                    try {
+                        if (this.routeOf(machineId).some((hop) => configChanged.has(hop))) {
+                            this.#unknownHostKeys.delete(machineId);
+                        }
+                    } catch {
+                        this.#unknownHostKeys.delete(machineId);
+                    }
+                }
+            }
+        }
+
         this.#entries = entries;
         this.#managed = managed;
+        this.#disabledIds = new Set(disabledIds ?? []);
 
         if (entries.size > 0 || existsSync(this.configFile)) {
             this.#writeConfigs(hasUserConfigMachine);
@@ -751,6 +1013,33 @@ export class MachineConnections {
         this.#requireEntry(id);
 
         return this.#knownHosts.has(hostKeyAlias(id));
+    }
+
+    /**
+     * Whether every scanned key line in `scannedLines` is already present as an accepted plain
+     * host key for `id` (returns `false` if no plain key is accepted or `id` uses a CA).
+     */
+    keyLinesMatchTrusted(id: string, scannedLines: readonly string[]): boolean {
+        this.#requireEntry(id);
+
+        if (!existsSync(this.knownHostsFile)) {
+            return false;
+        }
+
+        const alias = hostKeyAlias(id);
+        const existing = parseKnownHostsForAlias(readFileSync(this.knownHostsFile, "utf8"), alias);
+
+        if (existing.length === 0 || existing.some((entry) => entry.kind === "ca")) {
+            return false;
+        }
+
+        const plainSet = new Set(existing.map((entry) => `${entry.type} ${entry.key}`));
+        const incoming = parseScannedKeyLines(scannedLines);
+
+        return (
+            incoming.length > 0 &&
+            incoming.every((entry) => plainSet.has(`${entry.type} ${entry.key}`))
+        );
     }
 
     /** Force the cached `known_hosts` view to re-read from disk immediately. */
@@ -823,15 +1112,15 @@ export class MachineConnections {
         return this.#slots.get(id)?.remote;
     }
 
-    /** The last typed host-key error seen for `id` (or a `HostKeyChangedError` on any hop in its route). */
+    /** The last typed host-key error seen for `id` (`HostKeyChangedError` on `id` or any hop takes precedence). */
     lastHostKeyError(id: string): HostKeyUnknownError | HostKeyChangedError | undefined {
-        const direct = this.#hostKeyErrors.get(id);
+        const changed = this.#changedHostKeyErrorForRoute(id);
 
-        if (direct !== undefined) {
-            return direct;
+        if (changed !== undefined) {
+            return changed;
         }
 
-        return this.#changedHostKeyErrorForRoute(id);
+        return this.#unknownHostKeys.get(id);
     }
 
     /** Return a lazy `ExecutionEnv` for `id` rooted at `remotePath`; refuses unsafe jump paths immediately. */
@@ -846,44 +1135,112 @@ export class MachineConnections {
         });
     }
 
-    /** Scan the host key for `id`; refuses if any jump hop lacks an accepted key, and diagnoses failing hops. */
+    /**
+     * Scan the host key for `id` strictly before authentication (rule 3).
+     *
+     * Refuses disabled/removed machines or hops, unaccepted jump hops, and changed jump hops.
+     * An owner's explicit scan of a destination whose own key changed is still allowed so the
+     * owner can inspect the new fingerprint (its changed-key latch stays until `forgetHostKey`).
+     */
     async scanHostKey(
         id: string,
         signal?: AbortSignal,
     ): Promise<{ lines: string[]; fingerprints: string[] }> {
         signal?.throwIfAborted();
-        const target = this.target(id);
-
-        this.#assertJumpKeysAccepted(id);
+        const { target, snapshot } = this.#assertScanAllowed(id);
 
         try {
-            return await raceSignal(scanHostKey(target), signal);
+            return await raceSignal(this.#deps.scanHostKey(target, signal), signal);
         } catch (error) {
             if (signal?.aborted) {
                 throw error;
             }
 
-            return await this.#diagnoseJumpFailure(id, error);
+            if (this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertEnabled(id);
+
+                throw error;
+            }
+
+            return await this.#diagnoseJumpFailure(id, error, {
+                forScan: true,
+                snapshot,
+                ...(signal === undefined ? {} : { signal }),
+            });
         }
     }
 
-    /** Accept scanned host-key lines for `id` into `knownHostsFile` and clear recorded errors on its routes. */
+    /**
+     * Accept scanned host-key lines for `id` into `knownHostsFile` (R2 / rule 4).
+     *
+     * Refuses with 409 when `id` already has an accepted key or CA line unless every scanned key
+     * is already trusted. Re-verifies inside the serialized `known_hosts` queue that `id` still
+     * exists and its route snapshot has not changed. Never clears changed-key latches (only
+     * `forgetHostKey` of the affected pin clears changed-key state).
+     */
     async acceptHostKey(id: string, lines: readonly string[]): Promise<void> {
-        const target = this.target(id);
+        const expectedSnapshot = this.#routeSnapshot(id);
+        const alias = hostKeyAlias(id);
+        let wrote = false;
 
         await this.#knownHostsQueue.enqueue(async () => {
-            await acceptHostKey(target, lines);
+            this.#requireEntry(id);
+
+            if (this.#tryRouteSnapshot(id) !== expectedSnapshot) {
+                throw new HttpError(409, "The machine changed since the scan; scan again.");
+            }
+
+            const target = this.target(id);
+
+            if (existsSync(this.knownHostsFile)) {
+                const text = await readFile(this.knownHostsFile, "utf8");
+                const existing = parseKnownHostsForAlias(text, alias);
+
+                if (existing.length > 0) {
+                    const hasCa = existing.some((entry) => entry.kind === "ca");
+                    const plainSet = new Set(
+                        existing
+                            .filter((entry) => entry.kind === "plain")
+                            .map((entry) => `${entry.type} ${entry.key}`),
+                    );
+                    const incoming = parseScannedKeyLines(lines);
+
+                    if (
+                        hasCa ||
+                        incoming.length === 0 ||
+                        !incoming.every((entry) => plainSet.has(`${entry.type} ${entry.key}`))
+                    ) {
+                        throw new HttpError(
+                            409,
+                            "This machine already has an accepted key; forget it first.",
+                        );
+                    }
+
+                    // Identical pin: no-op. Preserve changed-key latches on `id` and dependents.
+                    return;
+                }
+            }
+
+            await this.#deps.acceptHostKey(target, lines);
+            wrote = true;
         });
+
         this.#knownHosts.refresh();
-        this.#clearHostKeyErrorsForHop(id);
+
+        if (wrote) {
+            this.#clearUnknownHostKeyErrorsForHop(id);
+        }
     }
 
     /**
      * Trust an SSH certificate authority public key for `id` by writing one
      * `@cert-authority pocket-<id> <type> <base64>` line into `knownHostsFile` atomically (0600).
+     * Refuses with 409 if `id` already has a different accepted key or CA line (R2 / rule 4).
+     * Re-verifies inside the serialized `known_hosts` queue that `id` still exists and has not
+     * changed, and never clears changed-key latches.
      */
     async acceptCertAuthority(id: string, type: string, key: string): Promise<void> {
-        this.#requireEntry(id);
+        const expectedSnapshot = this.#routeSnapshot(id);
 
         if (!SSH_KEY_TYPE_PATTERN.test(type) || !SSH_KEY_BASE64_PATTERN.test(key)) {
             throw new Error("Invalid SSH certificate authority public key.");
@@ -891,46 +1248,62 @@ export class MachineConnections {
 
         const alias = hostKeyAlias(id);
         const caLine = `@cert-authority ${alias} ${type} ${key}`;
+        let wrote = false;
 
         await this.#knownHostsQueue.enqueue(async () => {
-            const existing = existsSync(this.knownHostsFile)
-                ? (await readFile(this.knownHostsFile, "utf8"))
-                      .split(/\r?\n/)
-                      .filter((line) => line !== "")
-                : [];
-            const alreadyPresent = existing.some((line) => {
-                const parts = line.trim().split(/\s+/);
+            this.#requireEntry(id);
 
-                return (
-                    parts[0] === "@cert-authority" &&
-                    parts[1] === alias &&
-                    parts[2] === type &&
-                    parts[3] === key
-                );
-            });
-
-            if (alreadyPresent) {
-                return;
+            if (this.#tryRouteSnapshot(id) !== expectedSnapshot) {
+                throw new HttpError(409, "The machine changed since the scan; scan again.");
             }
 
+            const rawText = existsSync(this.knownHostsFile)
+                ? await readFile(this.knownHostsFile, "utf8")
+                : "";
+            const existingForAlias = parseKnownHostsForAlias(rawText, alias);
+
+            if (existingForAlias.length > 0) {
+                const allSameCa = existingForAlias.every(
+                    (entry) => entry.kind === "ca" && entry.type === type && entry.key === key,
+                );
+
+                if (allSameCa) {
+                    // Identical CA pin: no-op. Preserve changed-key latches on `id` and dependents.
+                    return;
+                }
+
+                throw new HttpError(
+                    409,
+                    "This machine already has an accepted key; forget it first.",
+                );
+            }
+
+            const existing = rawText.split(/\r?\n/).filter((line) => line !== "");
             const next = [...existing, caLine];
 
             await writePrivateFile(this.knownHostsFile, `${next.join("\n")}\n`);
+            wrote = true;
         });
 
         this.#knownHosts.refresh();
-        this.#clearHostKeyErrorsForHop(id);
+
+        if (wrote) {
+            this.#clearUnknownHostKeyErrorsForHop(id);
+        }
     }
 
     /**
-     * Forget every trusted host key and `@cert-authority` entry for `id` in `knownHostsFile` and
-     * clear recorded errors on its routes.
+     * Forget every trusted host key and `@cert-authority` entry for `id` in `knownHostsFile`,
+     * clearing only `id`'s own changed-key latch (preserving any dependent destination's own
+     * changed-key latch) and clearing transient unknown-key errors on its routes.
      */
     async forgetHostKey(id: string): Promise<void> {
         this.#requireEntry(id);
         const alias = hostKeyAlias(id);
 
         await this.#knownHostsQueue.enqueue(async () => {
+            this.#trustRevision.set(id, (this.#trustRevision.get(id) ?? 0) + 1);
+
             if (!existsSync(this.knownHostsFile)) {
                 return;
             }
@@ -959,34 +1332,33 @@ export class MachineConnections {
         });
 
         this.#knownHosts.refresh();
-        this.#clearHostKeyErrorsForHop(id);
+        this.#changedHostKeys.delete(id);
+        this.#reportedKeyChanged.delete(id);
+        this.#clearUnknownHostKeyErrorsForHop(id);
     }
 
     /**
      * Full end-to-end test for `id`: detect platform, deploy/verify the daemon, and confirm the
-     * daemon answers `hello` (`info`), honoring `signal` and Rule 4.
+     * daemon answers `hello` (`info`), honoring `signal`, Rule 4, and mid-flight route/slot guards.
+     *
+     * Note: route/state checks run before each upstream `@earendil-works/pi-env` helper call and
+     * after each `await`; an individual upstream helper call already in progress is not intercepted
+     * inside `pi-env` itself.
      */
     async testConnection(id: string, signal?: AbortSignal): Promise<RemotePlatform> {
         signal?.throwIfAborted();
-
-        const changed = this.#changedHostKeyErrorForRoute(id);
-
-        if (changed !== undefined) {
-            this.#hostKeyErrors.set(id, changed);
-
-            throw changed;
-        }
-
-        const target = this.target(id);
-
-        this.#assertJumpKeysAccepted(id);
+        const { target, snapshot } = this.#assertConnectAllowed(id);
 
         let detected: RemotePlatform;
 
         try {
-            detected = await raceSignal(detectPlatform(target), signal);
+            detected = await raceSignal(this.#deps.detectPlatform(target), signal);
         } catch (error) {
-            if (error instanceof SshError && error.stderr !== "") {
+            if (
+                error instanceof SshError &&
+                error.stderr !== "" &&
+                this.#tryRouteSnapshot(id) === snapshot
+            ) {
                 this.#onLog?.(id, error.stderr);
             }
 
@@ -994,35 +1366,36 @@ export class MachineConnections {
                 throw error;
             }
 
-            try {
-                return await this.#diagnoseJumpFailure(id, error);
-            } catch (diagnosed) {
-                if (
-                    diagnosed instanceof HostKeyUnknownError ||
-                    diagnosed instanceof HostKeyChangedError
-                ) {
-                    this.#recordHostKeyError(id, diagnosed);
+            if (this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertEnabled(id);
 
-                    if (diagnosed instanceof HostKeyChangedError) {
-                        this.close(id, "closed by the app");
-                    }
-                }
-
-                throw diagnosed;
+                throw error;
             }
+
+            return await this.#diagnoseJumpFailure(id, error, {
+                snapshot,
+                ...(signal === undefined ? {} : { signal }),
+            });
         }
 
         signal?.throwIfAborted();
+        this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
 
         try {
             const deployedPath = await raceSignal(
-                deployDaemon(target, detected, packagedDaemon(detected)),
+                this.#deps.deployDaemon(target, detected, packagedDaemon(detected)),
                 signal,
             );
 
-            this.#recordDaemonDeploy(id, deployedPath);
+            if (this.#tryRouteSnapshot(id) === snapshot) {
+                this.#recordDaemonDeploy(id, deployedPath);
+            }
         } catch (error) {
-            if (error instanceof SshError && error.stderr !== "") {
+            if (
+                error instanceof SshError &&
+                error.stderr !== "" &&
+                this.#tryRouteSnapshot(id) === snapshot
+            ) {
                 this.#onLog?.(id, error.stderr);
             }
 
@@ -1030,63 +1403,69 @@ export class MachineConnections {
                 throw error;
             }
 
-            try {
-                return await this.#diagnoseJumpFailure(id, error);
-            } catch (diagnosed) {
-                if (
-                    diagnosed instanceof HostKeyUnknownError ||
-                    diagnosed instanceof HostKeyChangedError
-                ) {
-                    this.#recordHostKeyError(id, diagnosed);
+            if (this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertEnabled(id);
 
-                    if (diagnosed instanceof HostKeyChangedError) {
-                        this.close(id, "closed by the app");
-                    }
-                }
-
-                throw diagnosed;
+                throw error;
             }
+
+            return await this.#diagnoseJumpFailure(id, error, {
+                snapshot,
+                ...(signal === undefined ? {} : { signal }),
+            });
         }
 
         signal?.throwIfAborted();
+        this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
 
         const slot = this.#getOrCreateSlot(id);
 
         slot.remote = detected;
         const info = await slot.connection.info(signal);
 
+        signal?.throwIfAborted();
+
+        if (this.#slots.get(id) !== slot || this.#isObsoleteOrDisabled(id, snapshot)) {
+            if (this.#slots.get(id) !== slot) {
+                slot.connection.close();
+            }
+
+            this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+            throw new Error(`Connection for remote machine "${id}" was closed or reconfigured.`);
+        }
+
+        this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
         this.#verifyHelloPlatform(id, slot, info);
         this.#markConnected(id, slot);
-        this.#hostKeyErrors.delete(id);
+        this.#unknownHostKeys.delete(id);
 
         return detected;
     }
 
-    /** Detect the remote platform for `id`; checks jump keys first and diagnoses failing hops. */
+    /**
+     * Detect the remote platform for `id`; enforces enabled state, changed-key latches, and jump
+     * key trust before spawning SSH, and diagnoses failing hops.
+     */
     async detectPlatform(id: string): Promise<RemotePlatform> {
-        const target = this.target(id);
-
-        this.#assertJumpKeysAccepted(id);
+        const { target, snapshot } = this.#assertConnectAllowed(id);
 
         try {
-            const remote = await detectPlatform(target);
+            const remote = await this.#deps.detectPlatform(target);
 
-            this.#hostKeyErrors.delete(id);
+            if (this.#tryRouteSnapshot(id) === snapshot) {
+                this.#unknownHostKeys.delete(id);
+            }
 
             return remote;
         } catch (error) {
-            try {
-                return await this.#diagnoseJumpFailure(id, error);
-            } catch (diagnosed) {
-                if (
-                    diagnosed instanceof HostKeyUnknownError ||
-                    diagnosed instanceof HostKeyChangedError
-                ) {
-                    this.#recordHostKeyError(id, diagnosed);
-                }
+            if (this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertEnabled(id);
 
-                throw diagnosed;
+                throw error;
             }
+
+            return await this.#diagnoseJumpFailure(id, error, { snapshot });
         }
     }
 
@@ -1107,6 +1486,8 @@ export class MachineConnections {
             return;
         }
 
+        this.#globalEpoch += 1;
+
         for (const slot of this.#slots.values()) {
             if (slot.activeTransport !== undefined) {
                 slot.activeTransport.closeReason = reason;
@@ -1116,7 +1497,8 @@ export class MachineConnections {
         }
 
         this.#slots.clear();
-        this.#hostKeyErrors.clear();
+        this.#changedHostKeys.clear();
+        this.#unknownHostKeys.clear();
         this.#reportedKeyChanged.clear();
         this.#deployedDaemons.clear();
         this.#verifiedPlatforms.clear();
@@ -1185,10 +1567,99 @@ export class MachineConnections {
         return entry;
     }
 
-    #changedHostKeyErrorForRoute(id: string): HostKeyChangedError | undefined {
-        const direct = this.#hostKeyErrors.get(id);
+    /** Refuse any process launch when `id` or a hop on its route was removed or turned off (R3 / rule 29). */
+    #assertEnabled(id: string): void {
+        if (!this.#entries.has(id)) {
+            throw new Error(`Remote machine "${id}" was removed or is not configured.`);
+        }
 
-        if (direct instanceof HostKeyChangedError) {
+        if (this.#disabledIds.has(id)) {
+            throw new Error(`Remote machine "${id}" is turned off.`);
+        }
+
+        for (const hopId of this.routeOf(id).slice(0, -1)) {
+            if (!this.#entries.has(hopId)) {
+                throw new Error(`Jump host "${hopId}" for remote machine "${id}" was removed.`);
+            }
+
+            if (this.#disabledIds.has(hopId)) {
+                throw new Error(`Jump host "${hopId}" for remote machine "${id}" is turned off.`);
+            }
+        }
+    }
+
+    /**
+     * Snapshot of every route-defining setting, config revision, and trust revision along
+     * `routeOf(id)` (including the `user-config` alias). Any edit, hop change, removal, forget,
+     * or full close changes this snapshot so in-flight operations detect obsolescence.
+     */
+    #routeSnapshot(id: string): string {
+        const route = this.routeOf(id);
+        const hops = route.map((hopId) => {
+            const entry = this.#requireEntry(hopId);
+            const rev = this.#entryRevision.get(hopId) ?? 0;
+            const trustRev = this.#trustRevision.get(hopId) ?? 0;
+
+            if (entry.mode === "user-config") {
+                return {
+                    id: hopId,
+                    rev,
+                    trustRev,
+                    mode: "user-config" as const,
+                    alias: entry.alias ?? entry.id,
+                };
+            }
+
+            return {
+                id: hopId,
+                rev,
+                trustRev,
+                mode: "managed" as const,
+                host: entry.host,
+                port: entry.port ?? null,
+                user: entry.user ?? null,
+                identityFile: entry.identityFile ?? null,
+                proxyJump: entry.proxyJump ?? null,
+            };
+        });
+
+        return JSON.stringify({ epoch: this.#globalEpoch, hops });
+    }
+
+    #tryRouteSnapshot(id: string): string | undefined {
+        if (!this.#entries.has(id)) {
+            return undefined;
+        }
+
+        try {
+            return this.#routeSnapshot(id);
+        } catch {
+            return undefined;
+        }
+    }
+
+    #isObsoleteOrDisabled(id: string, expectedSnapshot: string): boolean {
+        if (!this.#entries.has(id) || this.#disabledIds.has(id)) {
+            return true;
+        }
+
+        try {
+            for (const hopId of this.routeOf(id)) {
+                if (!this.#entries.has(hopId) || this.#disabledIds.has(hopId)) {
+                    return true;
+                }
+            }
+        } catch {
+            return true;
+        }
+
+        return this.#tryRouteSnapshot(id) !== expectedSnapshot;
+    }
+
+    #changedHostKeyErrorForRoute(id: string): HostKeyChangedError | undefined {
+        const direct = this.#changedHostKeys.get(id);
+
+        if (direct !== undefined) {
             return direct;
         }
 
@@ -1197,9 +1668,9 @@ export class MachineConnections {
         }
 
         for (const hopId of this.routeOf(id)) {
-            const hopError = this.#hostKeyErrors.get(hopId);
+            const hopError = this.#changedHostKeys.get(hopId);
 
-            if (hopError instanceof HostKeyChangedError) {
+            if (hopError !== undefined) {
                 return hopError;
             }
         }
@@ -1207,12 +1678,102 @@ export class MachineConnections {
         return undefined;
     }
 
-    #recordHostKeyError(id: string, error: HostKeyUnknownError | HostKeyChangedError): void {
-        this.#hostKeyErrors.set(id, error);
+    #changedHostKeyErrorForJumps(id: string): HostKeyChangedError | undefined {
+        if (!this.#entries.has(id)) {
+            return undefined;
+        }
 
-        if (error instanceof HostKeyChangedError && !this.#reportedKeyChanged.has(id)) {
-            this.#reportedKeyChanged.add(id);
-            this.#onKeyChangedSeen?.(id, error.message);
+        for (const hopId of this.routeOf(id).slice(0, -1)) {
+            const hopError = this.#changedHostKeys.get(hopId);
+
+            if (hopError !== undefined) {
+                return hopError;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Gate run before every non-scan upstream SSH helper call (`detectPlatform`,
+     * `detectPlatformBounded`, `deployDaemon`, transport `spawn`) and after every `await`.
+     *
+     * Note: an individual upstream `@earendil-works/pi-env` helper call already in progress is not
+     * intercepted mid-call inside `pi-env` itself; it is treated as one already-started operation.
+     */
+    #assertConnectAllowed(
+        id: string,
+        options?: { readonly expectedSnapshot?: string; readonly recordUnknown?: boolean },
+    ): { readonly target: SshTarget; readonly snapshot: string } {
+        this.#assertEnabled(id);
+
+        const changed = this.#changedHostKeyErrorForRoute(id);
+
+        if (changed !== undefined) {
+            throw changed;
+        }
+
+        const target = this.target(id);
+
+        try {
+            this.#assertJumpKeysAccepted(id);
+        } catch (error) {
+            if (options?.recordUnknown === true && error instanceof HostKeyUnknownError) {
+                this.#unknownHostKeys.set(id, error);
+            }
+
+            throw error;
+        }
+
+        const snapshot = this.#routeSnapshot(id);
+
+        if (options?.expectedSnapshot !== undefined && snapshot !== options.expectedSnapshot) {
+            throw new Error(`Remote machine "${id}" configuration changed while connecting.`);
+        }
+
+        return { target, snapshot };
+    }
+
+    #assertScanAllowed(id: string): { readonly target: SshTarget; readonly snapshot: string } {
+        this.#assertEnabled(id);
+
+        const changedJump = this.#changedHostKeyErrorForJumps(id);
+
+        if (changedJump !== undefined) {
+            throw changedJump;
+        }
+
+        const target = this.target(id);
+
+        this.#assertJumpKeysAccepted(id);
+
+        return { target, snapshot: this.#routeSnapshot(id) };
+    }
+
+    #recordChangedHostKey(affectedId: string, error: HostKeyChangedError): void {
+        if (!this.#changedHostKeys.has(affectedId)) {
+            this.#changedHostKeys.set(affectedId, error);
+        }
+
+        if (!this.#reportedKeyChanged.has(affectedId)) {
+            this.#reportedKeyChanged.add(affectedId);
+            this.#onKeyChangedSeen?.(affectedId, error.message);
+        }
+
+        this.close(affectedId, "closed by the app");
+
+        for (const slotId of [...this.#slots.keys()]) {
+            if (slotId === affectedId) {
+                continue;
+            }
+
+            try {
+                if (this.routeOf(slotId).includes(affectedId)) {
+                    this.close(slotId, "closed by the app");
+                }
+            } catch {
+                // Ignore any machine whose route cannot be computed.
+            }
         }
     }
 
@@ -1241,15 +1802,13 @@ export class MachineConnections {
         this.#onDisconnect?.(id, reason);
     }
 
-    #clearHostKeyErrorsForHop(hopId: string): void {
-        this.#hostKeyErrors.delete(hopId);
-        this.#reportedKeyChanged.delete(hopId);
+    #clearUnknownHostKeyErrorsForHop(hopId: string): void {
+        this.#unknownHostKeys.delete(hopId);
 
         for (const machineId of this.#entries.keys()) {
             try {
                 if (this.routeOf(machineId).includes(hopId)) {
-                    this.#hostKeyErrors.delete(machineId);
-                    this.#reportedKeyChanged.delete(machineId);
+                    this.#unknownHostKeys.delete(machineId);
                 }
             } catch {
                 // Ignore any machine whose route cannot be computed.
@@ -1269,7 +1828,19 @@ export class MachineConnections {
         }
     }
 
-    async #diagnoseJumpFailure(id: string, error: unknown): Promise<never> {
+    async #diagnoseJumpFailure(
+        id: string,
+        error: unknown,
+        options: {
+            readonly forScan?: boolean;
+            readonly snapshot: string;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<never> {
+        if (this.#isObsoleteOrDisabled(id, options.snapshot)) {
+            throw error;
+        }
+
         const jumps = this.routeOf(id).slice(0, -1);
         const maybeHostKey =
             error instanceof HostKeyChangedError ||
@@ -1278,23 +1849,112 @@ export class MachineConnections {
 
         if (jumps.length > 0 && maybeHostKey) {
             for (const hopId of jumps) {
-                try {
-                    await detectPlatform(this.target(hopId));
-                } catch (hopError) {
-                    if (hopError instanceof HostKeyChangedError) {
-                        this.#recordHostKeyError(hopId, hopError);
+                options.signal?.throwIfAborted();
 
-                        throw new HostKeyChangedError(
-                            `The host key of jump host ${hopId} changed (while connecting to ${id}); remove the old key to continue`,
+                if (this.#isObsoleteOrDisabled(id, options.snapshot)) {
+                    this.#assertEnabled(id);
+
+                    throw error;
+                }
+
+                // Respect existing changed-key latches on this hop (or any outer hop) before probing.
+                const latchedHop = this.#changedHostKeyErrorForRoute(hopId);
+
+                if (latchedHop !== undefined) {
+                    throw latchedHop;
+                }
+
+                if (!this.#knownHosts.has(hostKeyAlias(hopId))) {
+                    const hopUnknown = new HostKeyUnknownError(
+                        `The host key of jump host ${hopId} is not trusted yet (while connecting to ${id})`,
+                    );
+
+                    if (options.forScan !== true) {
+                        this.#unknownHostKeys.set(id, hopUnknown);
+                    }
+
+                    throw hopUnknown;
+                }
+
+                this.#assertJumpKeysAccepted(hopId);
+
+                const hopSnapshot = this.#routeSnapshot(hopId);
+                const hopTarget = this.target(hopId);
+
+                try {
+                    await raceSignal(this.#deps.detectPlatform(hopTarget), options.signal);
+                } catch (hopError) {
+                    if (options.signal?.aborted) {
+                        throw hopError;
+                    }
+
+                    // If the hop changed, was forgotten, or was removed in flight, do not pollute newer state.
+                    if (this.#tryRouteSnapshot(hopId) !== hopSnapshot) {
+                        throw error;
+                    }
+
+                    const hopTrusted = this.#knownHosts.has(hostKeyAlias(hopId));
+
+                    if (
+                        hopTrusted &&
+                        (hopError instanceof HostKeyChangedError ||
+                            hopError instanceof HostKeyUnknownError)
+                    ) {
+                        const changedHop = new HostKeyChangedError(
+                            `The host key of jump host ${hopId} changed (while connecting to ${id}); forget the old key to continue`,
                         );
+
+                        this.#recordChangedHostKey(hopId, changedHop);
+
+                        throw changedHop;
                     }
 
                     if (hopError instanceof HostKeyUnknownError) {
-                        throw new HostKeyUnknownError(
+                        const hopUnknown = new HostKeyUnknownError(
                             `The host key of jump host ${hopId} is not trusted yet (while connecting to ${id})`,
                         );
+
+                        if (
+                            options.forScan !== true &&
+                            this.#tryRouteSnapshot(id) === options.snapshot
+                        ) {
+                            this.#unknownHostKeys.set(id, hopUnknown);
+                        }
+
+                        throw hopUnknown;
                     }
                 }
+            }
+        }
+
+        if (options.forScan !== true && this.#tryRouteSnapshot(id) === options.snapshot) {
+            const idTrusted = this.#knownHosts.has(hostKeyAlias(id));
+
+            if (error instanceof HostKeyChangedError) {
+                if (idTrusted) {
+                    this.#recordChangedHostKey(id, error);
+                }
+
+                throw error;
+            }
+
+            // R2 / rule 4: if `id` already has a trusted key or CA line in our known_hosts and ssh
+            // still failed with HostKeyUnknownError (for example, a different host-key type was
+            // offered), classify and latch it as HostKeyChangedError so no new process starts.
+            if (error instanceof HostKeyUnknownError) {
+                if (idTrusted) {
+                    const changed = new HostKeyChangedError(
+                        `The host key of remote machine "${id}" changed (a different key type was offered); forget the old key to continue`,
+                    );
+
+                    this.#recordChangedHostKey(id, changed);
+
+                    throw changed;
+                }
+
+                this.#unknownHostKeys.set(id, error);
+
+                throw error;
             }
         }
 
@@ -1311,30 +1971,21 @@ export class MachineConnections {
         const slot: ConnectionSlot = {
             connection: new Connection({
                 transport: async (token: string, events: TransportEvents): Promise<Transport> => {
-                    // Rule 4: never spawn another ssh process after a changed host key until the
-                    // owner forgets or accepts the key for this machine or the failing hop.
-                    const changed = this.#changedHostKeyErrorForRoute(id);
-
-                    if (changed !== undefined) {
-                        this.#hostKeyErrors.set(id, changed);
-
-                        throw changed;
-                    }
-
-                    const target = this.target(id);
-
-                    try {
-                        this.#assertJumpKeysAccepted(id);
-                    } catch (error) {
-                        if (
-                            error instanceof HostKeyUnknownError ||
-                            error instanceof HostKeyChangedError
-                        ) {
-                            this.#recordHostKeyError(id, error);
+                    const assertSlotActive = (): void => {
+                        if (this.#slots.get(id) !== slot) {
+                            throw new Error(
+                                `Connection for remote machine "${id}" was closed or reconfigured.`,
+                            );
                         }
+                    };
 
-                        throw error;
-                    }
+                    // R3 / rule 29 + rule 4: verify route is allowed and slot is still current before starting SSH.
+                    this.#assertEnabled(id);
+                    assertSlotActive();
+
+                    const { target, snapshot } = this.#assertConnectAllowed(id, {
+                        recordUnknown: true,
+                    });
 
                     let file: string;
 
@@ -1345,10 +1996,19 @@ export class MachineConnections {
                             if (entry.platform !== undefined) {
                                 slot.remote = toRemotePlatform(entry.platform);
                             } else {
-                                const detected = await detectPlatformBounded(
+                                const detected = await detectPlatformBoundedWith(
+                                    this.#deps.detectPlatform,
                                     target,
                                     DETECT_START_TIMEOUT_MS,
                                 );
+
+                                // Re-check slot and route after preceding await before mutating slot or deploying.
+                                this.#assertEnabled(id);
+                                assertSlotActive();
+                                this.#assertConnectAllowed(id, {
+                                    expectedSnapshot: snapshot,
+                                    recordUnknown: true,
+                                });
 
                                 for (const warning of detected.warnings) {
                                     this.#onLog?.(id, `${warning}\n`);
@@ -1358,27 +2018,52 @@ export class MachineConnections {
                             }
                         }
 
-                        file = await deployDaemon(target, slot.remote, packagedDaemon(slot.remote));
+                        // Re-check slot and route immediately before deployDaemon.
+                        this.#assertEnabled(id);
+                        assertSlotActive();
+                        this.#assertConnectAllowed(id, {
+                            expectedSnapshot: snapshot,
+                            recordUnknown: true,
+                        });
+
+                        file = await this.#deps.deployDaemon(
+                            target,
+                            slot.remote,
+                            packagedDaemon(slot.remote),
+                        );
+
+                        // Re-check slot and route after deployDaemon before recording state or spawning transport.
+                        this.#assertEnabled(id);
+                        assertSlotActive();
+                        this.#assertConnectAllowed(id, {
+                            expectedSnapshot: snapshot,
+                            recordUnknown: true,
+                        });
+
                         this.#recordDaemonDeploy(id, file);
-                        this.#hostKeyErrors.delete(id);
+                        this.#unknownHostKeys.delete(id);
                     } catch (error) {
+                        if (
+                            this.#slots.get(id) !== slot ||
+                            this.#isObsoleteOrDisabled(id, snapshot)
+                        ) {
+                            throw error;
+                        }
+
                         if (error instanceof SshError && error.stderr !== "") {
                             this.#onLog?.(id, error.stderr);
                         }
 
-                        try {
-                            return await this.#diagnoseJumpFailure(id, error);
-                        } catch (diagnosed) {
-                            if (
-                                diagnosed instanceof HostKeyUnknownError ||
-                                diagnosed instanceof HostKeyChangedError
-                            ) {
-                                this.#recordHostKeyError(id, diagnosed);
-                            }
-
-                            throw diagnosed;
-                        }
+                        return await this.#diagnoseJumpFailure(id, error, { snapshot });
                     }
+
+                    // Final guard immediately before spawning the transport subprocess.
+                    this.#assertEnabled(id);
+                    assertSlotActive();
+                    this.#assertConnectAllowed(id, {
+                        expectedSnapshot: snapshot,
+                        recordUnknown: true,
+                    });
 
                     const program = target.ssh ?? "ssh";
                     const args = [
@@ -1395,6 +2080,35 @@ export class MachineConnections {
                     };
 
                     slot.activeTransport = lifecycle;
+
+                    if (this.#deps.createTransport !== undefined) {
+                        const custom = this.#deps.createTransport({
+                            program,
+                            args,
+                            token,
+                            events,
+                        });
+
+                        return {
+                            write: (data: Uint8Array) => {
+                                custom.write(data);
+                            },
+                            close: () => {
+                                const wasReady = lifecycle.ready;
+
+                                lifecycle.ended = true;
+                                custom.close();
+
+                                if (wasReady) {
+                                    this.#emitDisconnect(
+                                        id,
+                                        lifecycle,
+                                        lifecycle.closeReason ?? "lost",
+                                    );
+                                }
+                            },
+                        };
+                    }
 
                     const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
                     const frameGuard = new FrameJsonGuard({
@@ -1553,8 +2267,52 @@ export class MachineConnections {
             slot: ConnectionSlot;
             info: RemoteInfo;
         }> => {
+            this.#assertEnabled(id);
+
+            const changed = this.#changedHostKeyErrorForRoute(id);
+
+            if (changed !== undefined) {
+                throw new RemoteError({ code: "spawn_error", message: changed.message });
+            }
+
+            const snapshot = this.#routeSnapshot(id);
             const slot = this.#getOrCreateSlot(id);
-            const info = await slot.connection.info(signal);
+            let info: RemoteInfo;
+
+            try {
+                info = await slot.connection.info(signal);
+            } catch (error) {
+                // Latching a changed pin also closes the slot. Its generic close error can arrive first.
+                const pinError = this.#changedHostKeyErrorForRoute(id);
+
+                if (pinError !== undefined) {
+                    throw new RemoteError({ code: "spawn_error", message: pinError.message });
+                }
+
+                throw error;
+            }
+
+            if (this.#slots.get(id) !== slot || this.#isObsoleteOrDisabled(id, snapshot)) {
+                if (this.#slots.get(id) !== slot) {
+                    slot.connection.close();
+                }
+
+                this.#assertEnabled(id);
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+
+            const changedAfter = this.#changedHostKeyErrorForRoute(id);
+
+            if (changedAfter !== undefined) {
+                this.close(id, "closed by the app");
+
+                throw new RemoteError({ code: "spawn_error", message: changedAfter.message });
+            }
 
             this.#verifyHelloPlatform(id, slot, info);
             this.#markConnected(id, slot);
@@ -1574,8 +2332,24 @@ export class MachineConnections {
                 json: Record<string, unknown>,
                 options?: RequestOptions,
             ) => {
+                this.#assertEnabled(id);
+
+                const changed = this.#changedHostKeyErrorForRoute(id);
+
+                if (changed !== undefined) {
+                    throw new RemoteError({ code: "spawn_error", message: changed.message });
+                }
+
                 if (options?.session !== undefined) {
-                    const slot = this.#getOrCreateSlot(id);
+                    const slot = this.#slots.get(id);
+
+                    if (slot === undefined) {
+                        throw new RemoteError({
+                            code: "spawn_error",
+                            message: `Connection for remote machine "${id}" is closed.`,
+                            lost: true,
+                        });
+                    }
 
                     return slot.connection.request(op, json, options);
                 }

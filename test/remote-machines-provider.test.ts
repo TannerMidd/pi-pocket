@@ -531,6 +531,64 @@ test(
 
             assert.equal(recovered.ok, true);
             assert.equal(recoveredOut, "recovered\n");
+
+            // R2 / rule 4: offering a different key type (ecdsa after ed25519) is also classified
+            // as HostKeyChangedError, starts no new ssh process on retry, and refuses acceptHostKey
+            // with 409 until forgetHostKey.
+            const khBeforeTypeChange = readFileSync(runtime.knownHostsFile);
+
+            for (const pid of liveRecordedPids(pidFile)) {
+                process.kill(pid, "SIGKILL");
+            }
+
+            await until(
+                () => liveRecordedPids(pidFile).length === 0,
+                "previous ssh process to exit before key type change",
+            );
+            await fixture!.rotateHostKey("ecdsa");
+
+            const typeChangedExec = await app
+                .envFor(sessionId)
+                .exec("echo after-type-change", undefined, context);
+
+            assert.equal(typeChangedExec.ok, false);
+            assert.match(typeChangedExec.error.message, /changed/i);
+
+            const pidCountAfterTypeChange = countRecordedPids(pidFile);
+            const retryAfterTypeChange = await app
+                .envFor(sessionId)
+                .exec("echo retry-after-type-change", undefined, context);
+
+            assert.equal(retryAfterTypeChange.ok, false);
+            assert.match(retryAfterTypeChange.error.message, /changed/i);
+            assert.equal(
+                countRecordedPids(pidFile),
+                pidCountAfterTypeChange,
+                "R2: no new ssh process may start after key-type change",
+            );
+
+            const ecdsaScan = await runtime.connections()!.scanHostKey("box");
+
+            assert.equal(
+                runtime.connections()!.keyLinesMatchTrusted("box", ecdsaScan.lines),
+                false,
+            );
+            await assert.rejects(
+                () => runtime.connections()!.acceptHostKey("box", ecdsaScan.lines),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /forget it first/i.test(error.message),
+            );
+            assert.equal(
+                Buffer.compare(readFileSync(runtime.knownHostsFile), khBeforeTypeChange),
+                0,
+                "R2: known_hosts must remain byte-equal after refused accept",
+            );
+
+            await runtime.connections()!.forgetHostKey("box");
+            await runtime.connections()!.acceptHostKey("box", ecdsaScan.lines);
+            assert.equal(app.workspaceUnavailable(uri), undefined);
         } finally {
             await app.close();
             unregister();

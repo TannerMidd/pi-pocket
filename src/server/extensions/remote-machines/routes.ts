@@ -24,7 +24,7 @@ import {
     type UpdateMachinePatch,
 } from "./registry.ts";
 import { type RemoteMachinesRuntime, validateAndFormatRemotePath } from "./runtime.ts";
-import { jumpAllowed, MACHINE_ID } from "./ssh-config.ts";
+import { jumpAllowed, MACHINE_ID, routeOf as computeRouteOf } from "./ssh-config.ts";
 import {
     fingerprintCheckCommand,
     fingerprintsForKnownHosts,
@@ -101,6 +101,7 @@ interface PendingScan {
     readonly userId: string;
     readonly lines: readonly string[];
     readonly source: "scan" | "known-hosts";
+    readonly stamp: string;
     readonly expiresAt: number;
 }
 
@@ -110,6 +111,7 @@ interface PendingCa {
     readonly type: string;
     readonly key: string;
     readonly fingerprint: string;
+    readonly stamp: string;
     readonly expiresAt: number;
 }
 
@@ -291,6 +293,68 @@ export function registerMachineRoutes(
     const now = options?.now ?? (() => Date.now());
     const pendingScans = new Map<string, PendingScan>();
     const pendingCas = new Map<string, PendingCa>();
+    const mutationRev = new Map<string, number>();
+
+    const bumpMachineRev = (id: string): void => {
+        mutationRev.set(id, (mutationRev.get(id) ?? 0) + 1);
+    };
+
+    const routeForSnapshot = (
+        snapshot: ReadonlyMap<string, StoredMachine>,
+        id: string,
+    ): string[] => {
+        const machine = snapshot.get(id);
+
+        if (machine === undefined) {
+            return [];
+        }
+
+        if (machine.mode === "user-config") {
+            return [machine.id];
+        }
+
+        const managed = [...snapshot.values()].filter((entry) => entry.mode === "managed");
+
+        try {
+            return computeRouteOf(managed, machine.id);
+        } catch {
+            return [machine.id];
+        }
+    };
+
+    /**
+     * Settings stamp for `id` and every hop on its route (R4 / rule 3), including the `user-config`
+     * alias. Capturing this before a scan, known_hosts lookup, or CA review and re-checking it
+     * inside `runtime.withTrustLock` ensures `accept` refuses tokens minted before an edit,
+     * forget, or remove — even under concurrent requests.
+     */
+    const machineStamp = (
+        id: string,
+        snapshot: ReadonlyMap<string, StoredMachine> = runtime.machinesSnapshot(),
+    ): string | undefined => {
+        if (!snapshot.has(id)) {
+            return undefined;
+        }
+
+        const routeIds = routeForSnapshot(snapshot, id);
+        const hops = (routeIds.length > 0 ? routeIds : [id]).map((hopId) => {
+            const hop = snapshot.get(hopId);
+
+            return {
+                id: hopId,
+                rev: mutationRev.get(hopId) ?? 0,
+                mode: hop?.mode ?? null,
+                alias: hop?.mode === "user-config" ? hop.host : null,
+                host: hop?.host ?? null,
+                port: hop?.port ?? null,
+                user: hop?.user ?? null,
+                identityFile: hop?.identityFile ?? null,
+                proxyJump: hop?.proxyJump ?? null,
+            };
+        });
+
+        return JSON.stringify(hops);
+    };
 
     const prunePending = (): void => {
         const current = now();
@@ -308,15 +372,28 @@ export function registerMachineRoutes(
         }
     };
 
-    const clearPendingForMachine = (id: string): void => {
+    const clearPendingForMachine = (
+        id: string,
+        snapshot?: ReadonlyMap<string, StoredMachine>,
+    ): void => {
+        const affected = new Set<string>([id]);
+
+        if (snapshot !== undefined) {
+            for (const machineId of snapshot.keys()) {
+                if (routeForSnapshot(snapshot, machineId).includes(id)) {
+                    affected.add(machineId);
+                }
+            }
+        }
+
         for (const [token, entry] of pendingScans) {
-            if (entry.machineId === id) {
+            if (affected.has(entry.machineId)) {
                 pendingScans.delete(token);
             }
         }
 
         for (const [token, entry] of pendingCas) {
-            if (entry.machineId === id) {
+            if (affected.has(entry.machineId)) {
                 pendingCas.delete(token);
             }
         }
@@ -445,9 +522,15 @@ export function registerMachineRoutes(
             runtime.rememberUser(by);
 
             try {
-                const created = await runtime.registry.add(
-                    request.body as unknown as AddMachineInput,
-                );
+                const created = await runtime.withTrustLock(async () => {
+                    const added = await runtime.registry.add(
+                        request.body as unknown as AddMachineInput,
+                    );
+
+                    bumpMachineRev(added.id);
+
+                    return added;
+                });
 
                 await runtime.audit.record({
                     kind: "add",
@@ -480,34 +563,53 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            const before = await requireMachine(id);
 
             try {
-                let updated = await runtime.registry.update(
-                    id,
-                    request.body as unknown as UpdateMachinePatch,
-                );
+                const { before, updated } = await runtime.withTrustLock(async () => {
+                    const snapshotBefore = runtime.machinesSnapshot();
+                    const existing = snapshotBefore.get(id);
 
-                const targetChanged =
-                    before.host !== updated.host ||
-                    before.port !== updated.port ||
-                    before.proxyJump !== updated.proxyJump ||
-                    before.mode !== updated.mode;
-
-                if (targetChanged) {
-                    const connections = runtime.connections();
-
-                    connections?.close(id, "closed by the app");
-
-                    if (connections !== undefined) {
-                        await connections.forgetHostKey(id);
+                    if (existing === undefined) {
+                        throw web.error(404, `Machine "${id}" not found.`);
                     }
 
-                    runtime.invalidateKnownHosts();
-                    clearPendingForMachine(id);
+                    let next = await runtime.registry.update(
+                        id,
+                        request.body as unknown as UpdateMachinePatch,
+                    );
 
-                    updated = await runtime.registry.clearPlatform(id);
-                }
+                    const targetChanged =
+                        existing.host !== next.host ||
+                        existing.port !== next.port ||
+                        existing.proxyJump !== next.proxyJump ||
+                        existing.mode !== next.mode;
+                    const routeFieldsChanged =
+                        targetChanged ||
+                        existing.user !== next.user ||
+                        existing.identityFile !== next.identityFile;
+
+                    if (targetChanged) {
+                        const connections = runtime.connections();
+
+                        connections?.close(id, "closed by the app");
+
+                        if (connections !== undefined) {
+                            await connections.forgetHostKey(id);
+                        }
+
+                        runtime.invalidateKnownHosts();
+                        next = await runtime.registry.clearPlatform(id);
+                    }
+
+                    if (routeFieldsChanged) {
+                        clearPendingForMachine(id, snapshotBefore);
+                        clearPendingForMachine(id, runtime.machinesSnapshot());
+                    }
+
+                    bumpMachineRev(id);
+
+                    return { before: existing, updated: next };
+                });
 
                 await runtime.audit.record({
                     kind: "edit",
@@ -573,16 +675,17 @@ export function registerMachineRoutes(
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
+            const snapshot = runtime.machinesSnapshot();
 
-            await requireMachine(id);
+            if (!snapshot.has(id)) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
 
-            const allMachines = await runtime.registry.list();
-            const byId = new Map(allMachines.map((m) => [m.id, m]));
-            const routeIds = runtime.routeOf(id);
+            const routeIds = routeForSnapshot(snapshot, id);
 
             for (const hopId of routeIds.slice(0, -1)) {
                 if (!runtime.hasAcceptedKey(hopId)) {
-                    const hop = byId.get(hopId);
+                    const hop = snapshot.get(hopId);
                     const hopName = hop?.name ?? hopId;
 
                     throw web.error(
@@ -595,6 +698,12 @@ export function registerMachineRoutes(
             const connections = runtime.connections();
 
             if (connections === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            const stamp = machineStamp(id, snapshot);
+
+            if (stamp === undefined) {
                 throw web.error(404, `Machine "${id}" not found.`);
             }
 
@@ -618,8 +727,17 @@ export function registerMachineRoutes(
             }
 
             const fingerprints = parseFingerprints(scanned.fingerprints, scanned.lines);
+
+            if (fingerprints.length === 0 || fingerprints.length !== scanned.lines.length) {
+                throw web.error(400, "Could not verify the fingerprint of each scanned host key.");
+            }
+
+            const differs =
+                connections.hasMachine(id) && runtime.hasAcceptedKey(id)
+                    ? !connections.keyLinesMatchTrusted(id, scanned.lines)
+                    : false;
             const route = routeIds.map((hopId) => {
-                const hop = byId.get(hopId);
+                const hop = snapshot.get(hopId);
 
                 return {
                     id: hopId,
@@ -646,6 +764,7 @@ export function registerMachineRoutes(
                 userId: request.user.id,
                 lines: [...scanned.lines],
                 source: "scan",
+                stamp,
                 expiresAt: now() + SCAN_TOKEN_TTL_MS,
             });
 
@@ -654,6 +773,7 @@ export function registerMachineRoutes(
                 fingerprints,
                 route,
                 command,
+                differs,
             };
         },
         { access: "owner" },
@@ -665,7 +785,10 @@ export function registerMachineRoutes(
         "machines/:id/accept",
         async (request) => {
             const id = requireMachineId(request.params.id);
-            const machine = await requireMachine(id);
+
+            if (!runtime.machinesSnapshot().has(id)) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
 
             const token = request.body.token;
 
@@ -693,29 +816,48 @@ export function registerMachineRoutes(
                 throw web.error(400, "Scan token does not belong to this user.");
             }
 
-            // One-use: consume before writing.
+            // One-use: consume before acquiring the trust-commit lock.
             pendingScans.delete(token);
 
-            const connections = runtime.connections();
+            const machine = await runtime.withTrustLock(async () => {
+                const snapshot = runtime.machinesSnapshot();
+                const current = snapshot.get(id);
 
-            if (connections === undefined) {
-                throw web.error(404, `Machine "${id}" not found.`);
-            }
-
-            try {
-                await connections.acceptHostKey(id, pending.lines);
-            } catch (error) {
-                if (error instanceof HostKeyChangedError) {
-                    throw web.error(409, runtime.cleanText(error.message));
+                if (current === undefined) {
+                    throw web.error(404, `Machine "${id}" not found.`);
                 }
 
-                throw web.error(
-                    400,
-                    runtime.cleanText(error instanceof Error ? error.message : String(error)),
-                );
-            }
+                if (machineStamp(id, snapshot) !== pending.stamp) {
+                    throw web.error(409, "The machine changed since the scan; scan again.");
+                }
 
-            runtime.invalidateKnownHosts();
+                const connections = runtime.connections();
+
+                if (connections === undefined || !connections.hasMachine(id)) {
+                    throw web.error(404, `Machine "${id}" not found.`);
+                }
+
+                try {
+                    await connections.acceptHostKey(id, pending.lines);
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        throw web.error(error.status, runtime.cleanText(error.message));
+                    }
+
+                    if (error instanceof HostKeyChangedError) {
+                        throw web.error(409, runtime.cleanText(error.message));
+                    }
+
+                    throw web.error(
+                        400,
+                        runtime.cleanText(error instanceof Error ? error.message : String(error)),
+                    );
+                }
+
+                runtime.invalidateKnownHosts();
+
+                return current;
+            });
 
             const fingerprints = await fingerprintsForKnownHosts(
                 runtime.knownHostsFile,
@@ -758,18 +900,29 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            const machine = await requireMachine(id);
 
-            const connections = runtime.connections();
+            const machine = await runtime.withTrustLock(async () => {
+                const snapshot = runtime.machinesSnapshot();
+                const current = snapshot.get(id);
 
-            connections?.close(id, "closed by the app");
+                if (current === undefined) {
+                    throw web.error(404, `Machine "${id}" not found.`);
+                }
 
-            if (connections !== undefined) {
-                await connections.forgetHostKey(id);
-            }
+                const connections = runtime.connections();
 
-            runtime.invalidateKnownHosts();
-            clearPendingForMachine(id);
+                connections?.close(id, "closed by the app");
+
+                if (connections !== undefined) {
+                    await connections.forgetHostKey(id);
+                }
+
+                runtime.invalidateKnownHosts();
+                clearPendingForMachine(id, snapshot);
+                bumpMachineRev(id);
+
+                return current;
+            });
 
             await runtime.audit.record({
                 kind: "key-forget",
@@ -1118,33 +1271,45 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            const machine = await requireMachine(id);
-            const allMachines = await runtime.registry.list();
-            const dependent = allMachines.find(
-                (other) => other.id !== id && other.proxyJump === id,
-            );
 
-            if (dependent !== undefined) {
-                throw web.error(
-                    409,
-                    `Cannot remove "${id}" because "${dependent.id}" jumps through it.`,
-                );
-            }
-
-            const connections = runtime.connections();
-
-            // Order per rule 29: close connections -> forget key -> remove from registry -> rebuild configs.
-            connections?.close(id, "removed");
-
-            if (connections !== undefined) {
-                await connections.forgetHostKey(id);
-            }
-
-            runtime.invalidateKnownHosts();
-            clearPendingForMachine(id);
+            let machine: StoredMachine;
 
             try {
-                await runtime.registry.remove(id);
+                machine = await runtime.withTrustLock(async () => {
+                    const snapshot = runtime.machinesSnapshot();
+                    const current = snapshot.get(id);
+
+                    if (current === undefined) {
+                        throw web.error(404, `Machine "${id}" not found.`);
+                    }
+
+                    const dependent = [...snapshot.values()].find(
+                        (other) => other.id !== id && other.proxyJump === id,
+                    );
+
+                    if (dependent !== undefined) {
+                        throw web.error(
+                            409,
+                            `Cannot remove "${id}" because "${dependent.id}" jumps through it.`,
+                        );
+                    }
+
+                    const connections = runtime.connections();
+
+                    // Order per rule 29: close connections -> forget key -> remove from registry -> rebuild configs.
+                    connections?.close(id, "removed");
+
+                    if (connections !== undefined) {
+                        await connections.forgetHostKey(id);
+                    }
+
+                    runtime.invalidateKnownHosts();
+                    clearPendingForMachine(id, snapshot);
+                    bumpMachineRev(id);
+                    await runtime.registry.remove(id);
+
+                    return current;
+                });
             } catch (error) {
                 return mapError(error);
             }
@@ -1230,7 +1395,12 @@ export function registerMachineRoutes(
             const id = requireMachineId(request.params.id);
 
             runtime.rememberUser(actorOf(request));
-            await requireMachine(id);
+            const snapshot = runtime.machinesSnapshot();
+            const stamp = machineStamp(id, snapshot);
+
+            if (stamp === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
 
             let inspected;
 
@@ -1260,6 +1430,7 @@ export function registerMachineRoutes(
                 type: inspected.type,
                 key: inspected.key,
                 fingerprint: inspected.fingerprint,
+                stamp,
                 expiresAt: now() + SCAN_TOKEN_TTL_MS,
             });
 
@@ -1281,7 +1452,10 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            const machine = await requireMachine(id);
+
+            if (!runtime.machinesSnapshot().has(id)) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
 
             const token = request.body.token;
 
@@ -1309,25 +1483,44 @@ export function registerMachineRoutes(
                 throw web.error(400, "CA review token does not belong to this user.");
             }
 
-            // One-use: consume before writing.
+            // One-use: consume before acquiring the trust-commit lock.
             pendingCas.delete(token);
 
-            const connections = runtime.connections();
+            const machine = await runtime.withTrustLock(async () => {
+                const snapshot = runtime.machinesSnapshot();
+                const current = snapshot.get(id);
 
-            if (connections === undefined) {
-                throw web.error(404, `Machine "${id}" not found.`);
-            }
+                if (current === undefined) {
+                    throw web.error(404, `Machine "${id}" not found.`);
+                }
 
-            try {
-                await connections.acceptCertAuthority(id, pending.type, pending.key);
-            } catch (error) {
-                throw web.error(
-                    400,
-                    runtime.cleanText(error instanceof Error ? error.message : String(error)),
-                );
-            }
+                if (machineStamp(id, snapshot) !== pending.stamp) {
+                    throw web.error(409, "The machine changed since the scan; scan again.");
+                }
 
-            runtime.invalidateKnownHosts();
+                const connections = runtime.connections();
+
+                if (connections === undefined || !connections.hasMachine(id)) {
+                    throw web.error(404, `Machine "${id}" not found.`);
+                }
+
+                try {
+                    await connections.acceptCertAuthority(id, pending.type, pending.key);
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        throw web.error(error.status, runtime.cleanText(error.message));
+                    }
+
+                    throw web.error(
+                        400,
+                        runtime.cleanText(error instanceof Error ? error.message : String(error)),
+                    );
+                }
+
+                runtime.invalidateKnownHosts();
+
+                return current;
+            });
 
             const fingerprints = await fingerprintsForKnownHosts(
                 runtime.knownHostsFile,
@@ -1367,7 +1560,18 @@ export function registerMachineRoutes(
             const id = requireMachineId(request.params.id);
 
             runtime.rememberUser(actorOf(request));
-            const machine = await requireMachine(id);
+            const snapshot = runtime.machinesSnapshot();
+            const machine = snapshot.get(id);
+
+            if (machine === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            const stamp = machineStamp(id, snapshot);
+
+            if (stamp === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
 
             let found;
 
@@ -1399,6 +1603,7 @@ export function registerMachineRoutes(
                 userId: request.user.id,
                 lines: [...found.lines],
                 source: "known-hosts",
+                stamp,
                 expiresAt: now() + SCAN_TOKEN_TTL_MS,
             });
 

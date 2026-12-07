@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/chord/context";
 import { section, type PromptInput } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { attribute, defang } from "../../fence.ts";
+import { attribute, defang, folderForModel, quoted } from "../../fence.ts";
 import { displayPath, parseAddress } from "./address.ts";
 import type { StoredMachine } from "./registry.ts";
 import type { RemoteMachinesRuntime } from "./runtime.ts";
@@ -364,8 +364,8 @@ export function createRemotePromptSection(
         const shownPath = runtime.cleanText(displayPath(parsed.path, machine.platform?.platform));
 
         const headerLines = [
-            `Remote machine: ${safeName} (${safeId})${safePlatform === undefined ? "" : ` · platform: ${safePlatform}`}`,
-            `Remote folder: ${shownPath}`,
+            `Remote machine: ${quoted(safeName, 80)} (${safeId})${safePlatform === undefined ? "" : ` · platform: ${quoted(safePlatform, 40)}`}`,
+            `Remote folder: ${folderForModel(cwd, shownPath)}`,
             "Your file and shell tools (read, write, edit, bash) run on this remote machine, not on the Pi Pocket server; paths belong to this machine.",
             "Files on the Pi Pocket server, the host browser, host MCP servers, and other host tools are not reachable from this session.",
             "A command cut off by a lost connection or server restart may have partially run; check what actually happened before retrying it.",

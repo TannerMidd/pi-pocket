@@ -17,6 +17,7 @@ import {
     type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
+import { folderForModel } from "../fence.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
 import { compactSystemReplays } from "../prompt-replay.ts";
@@ -176,7 +177,7 @@ export default function createPrompt(host: PocketHost) {
                 } else {
                     const address = input.agent.cwd!;
                     const info = host.describeWorkspace?.(address);
-                    const workingDir = info?.displayPath ?? address;
+                    const workingDir = folderForModel(address, info?.displayPath);
 
                     base =
                         info?.platform === undefined

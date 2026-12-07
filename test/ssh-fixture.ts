@@ -104,8 +104,16 @@ function quoteSh(value: string): string {
     return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function runKeygen(file: string): void {
-    const result = spawnSync("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", file, "-q"], {
+export type SshHostKeyType = "ed25519" | "ecdsa" | "rsa";
+
+function runKeygen(file: string, keyType: SshHostKeyType = "ed25519"): void {
+    const args =
+        keyType === "ecdsa"
+            ? ["-t", "ecdsa", "-b", "256", "-N", "", "-f", file, "-q"]
+            : keyType === "rsa"
+              ? ["-t", "rsa", "-b", "2048", "-N", "", "-f", file, "-q"]
+              : ["-t", "ed25519", "-N", "", "-f", file, "-q"];
+    const result = spawnSync("ssh-keygen", args, {
         encoding: "utf8",
     });
 
@@ -183,8 +191,10 @@ export interface StartSshdOptions {
     logLevel?: string;
     /** Optional `Banner` file path served by `sshd` before authentication. */
     bannerFile?: string;
-    /** Optional pre-generated host private key path (otherwise a fresh ed25519 key is created). */
+    /** Optional pre-generated host private key path (otherwise a fresh host key is created). */
     hostKeyFile?: string;
+    /** Host key algorithm generated when `hostKeyFile` is omitted (default `"ed25519"`). */
+    hostKeyType?: SshHostKeyType;
     /** Optional signed OpenSSH host certificate path (`HostCertificate`). */
     hostCertificateFile?: string;
     /**
@@ -203,7 +213,7 @@ export interface SshdFixture {
     readonly configFile: string;
     log(): string;
     stop(): Promise<void>;
-    rotateHostKey(): Promise<void>;
+    rotateHostKey(keyType?: SshHostKeyType): Promise<void>;
 }
 
 /**
@@ -229,7 +239,7 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
     mkdirSync(home, { recursive: true, mode: 0o700 });
 
     if (options.hostKeyFile === undefined) {
-        runKeygen(hostKeyFile);
+        runKeygen(hostKeyFile, options.hostKeyType ?? "ed25519");
     }
 
     runKeygen(userKeyFile);
@@ -325,11 +335,11 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
         }
     };
 
-    const rotateHostKey = async (): Promise<void> => {
+    const rotateHostKey = async (keyType: SshHostKeyType = "ed25519"): Promise<void> => {
         await stop();
         rmSync(hostKeyFile, { force: true });
         rmSync(`${hostKeyFile}.pub`, { force: true });
-        runKeygen(hostKeyFile);
+        runKeygen(hostKeyFile, keyType);
         await launch();
     };
 

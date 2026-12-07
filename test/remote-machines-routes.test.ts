@@ -18,10 +18,29 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
 import { createHandler } from "../src/server/http.ts";
-import { findExecutable, findProcessesByMarker, startSshdOrSkip } from "./ssh-fixture.ts";
+import {
+    findExecutable,
+    findProcessesByMarker,
+    startSshd,
+    startSshdOrSkip,
+    wrapSsh,
+} from "./ssh-fixture.ts";
+
+function countRecordedPids(pidFile: string): number {
+    if (!existsSync(pidFile)) {
+        return 0;
+    }
+
+    return readFileSync(pidFile, "utf8")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== "").length;
+}
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -221,7 +240,29 @@ after(async () => {
     cleanUp();
 });
 
-test("rule 13: every remote-machine route denies guests, viewers, and one-session users and changes nothing", async () => {
+test("rule 13: every remote-machine route denies guests, viewers, and one-session users with identical 404s and changes nothing on disk", async () => {
+    // Seed an existing machine, known_hosts entry, and audit record so every route targets real state.
+    const seeded = await call("owner", "/api/x/remote-machines/machines", {
+        method: "POST",
+        body: { id: "existing", name: "Existing Box", host: "127.0.0.1" },
+    });
+
+    assert.equal(seeded.status, 200);
+    const remoteDir = join(mainDataDir, "x.pocket-remote");
+    const machinesFile = join(remoteDir, "machines.json");
+    const knownHostsFile = join(remoteDir, "known_hosts");
+    const auditFile = join(remoteDir, "audit.jsonl");
+
+    writeFileSync(
+        knownHostsFile,
+        "pocket-existing ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForAuthTest\n",
+        { mode: 0o600 },
+    );
+
+    const machinesBefore = readFileSync(machinesFile);
+    const knownHostsBefore = readFileSync(knownHostsFile);
+    const auditBefore = readFileSync(auditFile);
+
     const routes: { method: string; path: string; body?: unknown }[] = [
         { method: "GET", path: "/api/x/remote-machines/machines" },
         {
@@ -231,56 +272,81 @@ test("rule 13: every remote-machine route denies guests, viewers, and one-sessio
         },
         {
             method: "PUT",
-            path: "/api/x/remote-machines/machines/sneaky",
+            path: "/api/x/remote-machines/machines/existing",
             body: { name: "Edited" },
         },
         {
             method: "POST",
-            path: "/api/x/remote-machines/machines/sneaky/enabled",
+            path: "/api/x/remote-machines/machines/existing/enabled",
             body: { on: false },
         },
-        { method: "POST", path: "/api/x/remote-machines/machines/sneaky/scan", body: {} },
+        { method: "POST", path: "/api/x/remote-machines/machines/existing/scan", body: {} },
         {
             method: "POST",
-            path: "/api/x/remote-machines/machines/sneaky/accept",
+            path: "/api/x/remote-machines/machines/existing/accept",
             body: { token: "abc" },
         },
-        { method: "POST", path: "/api/x/remote-machines/machines/sneaky/forget", body: {} },
-        { method: "POST", path: "/api/x/remote-machines/machines/sneaky/test", body: {} },
-        { method: "GET", path: "/api/x/remote-machines/machines/sneaky/folders" },
+        { method: "POST", path: "/api/x/remote-machines/machines/existing/forget", body: {} },
+        { method: "POST", path: "/api/x/remote-machines/machines/existing/test", body: {} },
+        { method: "GET", path: "/api/x/remote-machines/machines/existing/folders" },
         {
             method: "POST",
-            path: "/api/x/remote-machines/machines/sneaky/sessions",
+            path: "/api/x/remote-machines/machines/existing/sessions",
             body: { path: "/tmp" },
         },
-        { method: "DELETE", path: "/api/x/remote-machines/machines/sneaky" },
+        { method: "DELETE", path: "/api/x/remote-machines/machines/existing" },
         { method: "POST", path: "/api/x/remote-machines/import", body: { alias: "dev" } },
         { method: "GET", path: "/api/x/remote-machines/audit" },
         {
             method: "POST",
-            path: "/api/x/remote-machines/machines/sneaky/ca",
+            path: "/api/x/remote-machines/machines/existing/ca",
             body: { line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForAuthTest" },
         },
         {
             method: "POST",
-            path: "/api/x/remote-machines/machines/sneaky/ca/accept",
+            path: "/api/x/remote-machines/machines/existing/ca/accept",
             body: { token: "abc" },
         },
-        { method: "POST", path: "/api/x/remote-machines/machines/sneaky/known-hosts", body: {} },
+        { method: "POST", path: "/api/x/remote-machines/machines/existing/known-hosts", body: {} },
     ];
 
-    for (const who of ["Gale", "Vic", "Sid"]) {
-        for (const route of routes) {
-            const res = await call(who, route.path, {
-                method: route.method,
-                ...(route.body === undefined ? {} : { body: route.body }),
+    try {
+        for (const who of ["Gale", "Vic", "Sid"]) {
+            const unknownGet = await call(who, "/api/x/remote-machines/no-such-route");
+            const unknownPost = await call(who, "/api/x/remote-machines/no-such-route", {
+                method: "POST",
+                body: {},
             });
 
-            assert.ok(
-                res.status === 403 || res.status === 404,
-                `${who} ${route.method} ${route.path} got ${res.status}`,
-            );
+            assert.equal(unknownGet.status, 404);
+            assert.equal(unknownPost.status, 404);
+
+            for (const route of routes) {
+                const res = await call(who, route.path, {
+                    method: route.method,
+                    ...(route.body === undefined ? {} : { body: route.body }),
+                });
+                const baseline = route.method === "GET" ? unknownGet : unknownPost;
+
+                assert.equal(
+                    res.status,
+                    baseline.status,
+                    `${who} ${route.method} ${route.path} status ${res.status} !== ${baseline.status}`,
+                );
+                assert.deepEqual(
+                    res.data,
+                    baseline.data,
+                    `${who} ${route.method} ${route.path} response differed from unknown route`,
+                );
+            }
         }
+
+        // Registry, known_hosts, and audit log must be byte-equal after every denied call.
+        assert.equal(Buffer.compare(readFileSync(machinesFile), machinesBefore), 0);
+        assert.equal(Buffer.compare(readFileSync(knownHostsFile), knownHostsBefore), 0);
+        assert.equal(Buffer.compare(readFileSync(auditFile), auditBefore), 0);
+    } finally {
+        await call("owner", "/api/x/remote-machines/machines/existing", { method: "DELETE" });
     }
 
     const listRes = await call("owner", "/api/x/remote-machines/machines");
@@ -1296,6 +1362,497 @@ exec ${quoteSh(realSsh)} "$@"
             );
         } finally {
             chmodSync(badKey, 0o600);
+            await seam.close();
+        }
+    },
+);
+
+test(
+    "R2 (rule 4): offering a different host key type on direct machine or jump hop is classified as changed, blocks retries, refuses accept with 409, and recovers after forget",
+    { skip },
+    async () => {
+        const directSshd = await startSshd({ baseDir: root, hostKeyType: "ecdsa" });
+        const jumpSshd = await startSshd({
+            baseDir: root,
+            hostKeyType: "ecdsa",
+            keyOptions: "restrict,port-forwarding",
+        });
+        const destSshd = await startSshd({ baseDir: root, hostKeyType: "ed25519" });
+        const dir = join(root, "r2-key-type");
+        const pidFile = join(dir, "ssh.pids");
+
+        mkdirSync(dir, { recursive: true });
+        const sshWrapper = wrapSsh(join(dir, "wrap"), pidFile);
+        const seam = await openSeamHttpApp("r2-type", { ssh: sshWrapper });
+
+        try {
+            // --- Part A: direct machine (ecdsa -> ed25519) ---
+            assert.equal(
+                (
+                    await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "direct",
+                            name: "Direct Box",
+                            host: "127.0.0.1",
+                            port: directSshd.port,
+                            user: currentUser,
+                            identityFile: directSshd.userKeyFile,
+                        },
+                    })
+                ).status,
+                200,
+            );
+            const scan1 = await seam.call("machines/direct/scan", { method: "POST", body: {} });
+
+            assert.equal(scan1.status, 200);
+            assert.equal((scan1.data as { differs: boolean }).differs, false);
+            assert.equal(
+                (
+                    await seam.call("machines/direct/accept", {
+                        method: "POST",
+                        body: { token: (scan1.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            const test1 = await seam.call("machines/direct/test", { method: "POST", body: {} });
+
+            assert.equal((test1.data as { ok: boolean }).ok, true);
+
+            const khBeforeDirect = readFileSync(join(seam.dir, "x.pocket-remote", "known_hosts"));
+
+            // Restart directSshd with only ed25519 (type B) after ecdsa (type A) was accepted.
+            await directSshd.rotateHostKey("ed25519");
+
+            const testChanged = await seam.call("machines/direct/test", {
+                method: "POST",
+                body: {},
+            });
+
+            assert.equal(testChanged.status, 200);
+            assert.equal((testChanged.data as { ok: boolean }).ok, false);
+            assert.equal(
+                (testChanged.data as { kind: string }).kind,
+                "host-key-changed",
+                "new key type must be classified as host-key-changed",
+            );
+
+            const listChanged = await seam.call("machines");
+            const directRow = (
+                listChanged.data as { machines: { id: string; key: string }[] }
+            ).machines.find((m) => m.id === "direct");
+
+            assert.equal(directRow?.key, "changed");
+
+            // Next test starts zero new ssh processes.
+            const pidsAfterChanged = countRecordedPids(pidFile);
+            const testAgain = await seam.call("machines/direct/test", { method: "POST", body: {} });
+
+            assert.equal((testAgain.data as { kind: string }).kind, "host-key-changed");
+            assert.equal(countRecordedPids(pidFile), pidsAfterChanged);
+
+            // Scan reports differs: true, and accept returns 409 leaving known_hosts byte-equal.
+            const scanDiff = await seam.call("machines/direct/scan", { method: "POST", body: {} });
+
+            assert.equal(scanDiff.status, 200);
+            assert.equal((scanDiff.data as { differs: boolean }).differs, true);
+            const acceptRefused = await seam.call("machines/direct/accept", {
+                method: "POST",
+                body: { token: (scanDiff.data as { token: string }).token },
+            });
+
+            assert.equal(acceptRefused.status, 409);
+            assert.equal(
+                Buffer.compare(
+                    readFileSync(join(seam.dir, "x.pocket-remote", "known_hosts")),
+                    khBeforeDirect,
+                ),
+                0,
+            );
+
+            // Forget -> scan -> accept -> test works.
+            assert.equal(
+                (await seam.call("machines/direct/forget", { method: "POST", body: {} })).status,
+                200,
+            );
+            const scanAfterForget = await seam.call("machines/direct/scan", {
+                method: "POST",
+                body: {},
+            });
+
+            assert.equal((scanAfterForget.data as { differs: boolean }).differs, false);
+            assert.equal(
+                (
+                    await seam.call("machines/direct/accept", {
+                        method: "POST",
+                        body: { token: (scanAfterForget.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            const testRecovered = await seam.call("machines/direct/test", {
+                method: "POST",
+                body: {},
+            });
+
+            assert.equal((testRecovered.data as { ok: boolean }).ok, true);
+
+            // --- Part B: jump hop (ecdsa -> ed25519) ---
+            assert.equal(
+                (
+                    await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "jhop",
+                            name: "Jump Hop",
+                            host: "127.0.0.1",
+                            port: jumpSshd.port,
+                            user: currentUser,
+                            identityFile: jumpSshd.userKeyFile,
+                        },
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "jdest",
+                            name: "Jump Dest",
+                            host: "127.0.0.1",
+                            port: destSshd.port,
+                            user: currentUser,
+                            identityFile: destSshd.userKeyFile,
+                            proxyJump: "jhop",
+                        },
+                    })
+                ).status,
+                200,
+            );
+            const jhopScan = await seam.call("machines/jhop/scan", { method: "POST", body: {} });
+
+            assert.equal(
+                (
+                    await seam.call("machines/jhop/accept", {
+                        method: "POST",
+                        body: { token: (jhopScan.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            const jdestScan = await seam.call("machines/jdest/scan", { method: "POST", body: {} });
+
+            assert.equal(
+                (
+                    await seam.call("machines/jdest/accept", {
+                        method: "POST",
+                        body: { token: (jdestScan.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    (await seam.call("machines/jdest/test", { method: "POST", body: {} })).data as {
+                        ok: boolean;
+                    }
+                ).ok,
+                true,
+            );
+
+            const khBeforeHop = readFileSync(join(seam.dir, "x.pocket-remote", "known_hosts"));
+
+            await jumpSshd.rotateHostKey("ed25519");
+
+            const destChanged = await seam.call("machines/jdest/test", {
+                method: "POST",
+                body: {},
+            });
+
+            assert.equal((destChanged.data as { kind: string }).kind, "host-key-changed");
+
+            const pidsAfterHopChange = countRecordedPids(pidFile);
+            const destRetry = await seam.call("machines/jdest/test", { method: "POST", body: {} });
+
+            assert.equal((destRetry.data as { kind: string }).kind, "host-key-changed");
+            assert.equal(countRecordedPids(pidFile), pidsAfterHopChange);
+
+            const hopScanDiff = await seam.call("machines/jhop/scan", { method: "POST", body: {} });
+
+            assert.equal((hopScanDiff.data as { differs: boolean }).differs, true);
+            const hopAcceptRefused = await seam.call("machines/jhop/accept", {
+                method: "POST",
+                body: { token: (hopScanDiff.data as { token: string }).token },
+            });
+
+            assert.equal(hopAcceptRefused.status, 409);
+            assert.equal(
+                Buffer.compare(
+                    readFileSync(join(seam.dir, "x.pocket-remote", "known_hosts")),
+                    khBeforeHop,
+                ),
+                0,
+            );
+
+            // Forget hop -> scan -> accept -> dest recovers.
+            assert.equal(
+                (await seam.call("machines/jhop/forget", { method: "POST", body: {} })).status,
+                200,
+            );
+            const hopScan2 = await seam.call("machines/jhop/scan", { method: "POST", body: {} });
+
+            assert.equal(
+                (
+                    await seam.call("machines/jhop/accept", {
+                        method: "POST",
+                        body: { token: (hopScan2.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    (await seam.call("machines/jdest/test", { method: "POST", body: {} })).data as {
+                        ok: boolean;
+                    }
+                ).ok,
+                true,
+            );
+        } finally {
+            await seam.close();
+            await directSshd.stop();
+            await jumpSshd.stop();
+            await destSshd.stop();
+        }
+    },
+);
+
+test(
+    "R3 (rule 29): a previously acquired ExecutionEnv refuses disabled or removed machines with zero new ssh processes and resumes when re-enabled",
+    { skip },
+    async () => {
+        const sshd = fixture!;
+        const dir = join(root, "r3-disabled-env");
+        const pidFile = join(dir, "ssh.pids");
+        const testFile = join(sshd.home, "r3-read.txt");
+
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(testFile, "r3-hello\n");
+
+        const sshWrapper = wrapSsh(join(dir, "wrap"), pidFile);
+        const seam = await openSeamHttpApp("r3-env", { ssh: sshWrapper });
+
+        try {
+            assert.equal(
+                (
+                    await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "r3box",
+                            name: "R3 Box",
+                            host: "127.0.0.1",
+                            port: sshd.port,
+                            user: currentUser,
+                            identityFile: sshd.userKeyFile,
+                        },
+                    })
+                ).status,
+                200,
+            );
+            const scan = await seam.call("machines/r3box/scan", { method: "POST", body: {} });
+
+            assert.equal(
+                (
+                    await seam.call("machines/r3box/accept", {
+                        method: "POST",
+                        body: { token: (scan.data as { token: string }).token },
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    (await seam.call("machines/r3box/test", { method: "POST", body: {} })).data as {
+                        ok: boolean;
+                    }
+                ).ok,
+                true,
+            );
+
+            const created = await seam.call("machines/r3box/sessions", {
+                method: "POST",
+                body: { path: sshd.home },
+            });
+            const sessionId = (created.data as { id: number }).id as unknown as ConversationId;
+            const env = seam.app.envFor(sessionId);
+
+            // Works initially on this env object.
+            const firstExec = await env.exec("echo r3-ok", undefined, BACKGROUND_CONTEXT);
+
+            assert.equal(firstExec.ok, true);
+
+            // Turn machine off through the route; the SAME env object must refuse exec & readTextFile with zero new ssh processes.
+            assert.equal(
+                (
+                    await seam.call("machines/r3box/enabled", {
+                        method: "POST",
+                        body: { on: false },
+                    })
+                ).status,
+                200,
+            );
+            const pidsWhileOff = countRecordedPids(pidFile);
+            const offExec = await env.exec("echo should-fail", undefined, BACKGROUND_CONTEXT);
+            const offRead = await env.readTextFile(testFile, BACKGROUND_CONTEXT);
+
+            assert.equal(offExec.ok, false);
+            assert.match(offExec.error.message, /turned off/i);
+            assert.equal(offRead.ok, false);
+            assert.match(offRead.error.message, /turned off/i);
+            assert.equal(
+                countRecordedPids(pidFile),
+                pidsWhileOff,
+                "R3: disabled machine must spawn zero new ssh processes",
+            );
+
+            // Turn machine back on; the SAME env object works again.
+            assert.equal(
+                (
+                    await seam.call("machines/r3box/enabled", {
+                        method: "POST",
+                        body: { on: true },
+                    })
+                ).status,
+                200,
+            );
+            const backOnExec = await env.exec("echo back-on", undefined, BACKGROUND_CONTEXT);
+
+            assert.equal(backOnExec.ok, true);
+            const backOnRead = await env.readTextFile(testFile, BACKGROUND_CONTEXT);
+
+            assert.equal(backOnRead.ok, true);
+            assert.equal(backOnRead.value.trim(), "r3-hello");
+
+            // Remove machine; the SAME env object refuses exec & readTextFile with zero new ssh processes.
+            assert.equal((await seam.call("machines/r3box", { method: "DELETE" })).status, 200);
+            const pidsAfterRemove = countRecordedPids(pidFile);
+            const removedExec = await env.exec("echo after-rm", undefined, BACKGROUND_CONTEXT);
+            const removedRead = await env.readTextFile(testFile, BACKGROUND_CONTEXT);
+
+            assert.equal(removedExec.ok, false);
+            assert.match(removedExec.error.message, /removed/i);
+            assert.equal(removedRead.ok, false);
+            assert.match(removedRead.error.message, /removed/i);
+            assert.equal(
+                countRecordedPids(pidFile),
+                pidsAfterRemove,
+                "R3: removed machine must spawn zero new ssh processes",
+            );
+        } finally {
+            await seam.close();
+        }
+    },
+);
+
+test(
+    "R4 (rule 3): editing a machine during an in-flight scan invalidates its token on accept (409) and writes nothing",
+    { skip },
+    async () => {
+        const sshd = fixture!;
+        const dir = join(root, "r4-scan-race");
+        const startedMarker = join(dir, "scan.started");
+        const releaseGate = join(dir, "scan.release");
+        const capturedOut = join(dir, "scan.out");
+        const capturedErr = join(dir, "scan.err");
+        const realSsh = findExecutable("ssh") ?? "ssh";
+        const slowWrapper = join(dir, "slow-ssh.sh");
+
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+            slowWrapper,
+            `#!/bin/sh
+if [ "$1" = "-V" ]; then
+    exec ${quoteSh(realSsh)} "$@"
+fi
+${quoteSh(realSsh)} "$@" >${quoteSh(capturedOut)} 2>${quoteSh(capturedErr)}
+rc=$?
+touch ${quoteSh(startedMarker)}
+i=0
+while [ ! -f ${quoteSh(releaseGate)} ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
+cat ${quoteSh(capturedOut)}
+cat ${quoteSh(capturedErr)} >&2
+exit "$rc"
+`,
+            { mode: 0o700 },
+        );
+        chmodSync(slowWrapper, 0o700);
+
+        const seam = await openSeamHttpApp("r4-race", { ssh: slowWrapper });
+
+        try {
+            assert.equal(
+                (
+                    await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "racebox",
+                            name: "Race Box",
+                            host: "127.0.0.1",
+                            port: sshd.port,
+                            user: currentUser,
+                            identityFile: sshd.userKeyFile,
+                        },
+                    })
+                ).status,
+                200,
+            );
+
+            // Start scan in background, wait until the ssh subprocess starts.
+            const scanPromise = seam.call("machines/racebox/scan", { method: "POST", body: {} });
+
+            await until(() => existsSync(startedMarker), "slow ssh wrapper to start");
+
+            // Edit the port while scan is still in flight.
+            const edited = await seam.call("machines/racebox", {
+                method: "PUT",
+                body: { port: sshd.port === 65535 ? 65534 : sshd.port + 1 },
+            });
+
+            assert.equal(edited.status, 200);
+
+            // Release the in-flight scan so it finishes and returns a token minted for the old port.
+            writeFileSync(releaseGate, "go\n");
+            const scanRes = await scanPromise;
+
+            assert.equal(scanRes.status, 200);
+            const staleToken = (scanRes.data as { token: string }).token;
+
+            assert.ok(typeof staleToken === "string" && staleToken.length > 0);
+
+            const khFile = join(seam.dir, "x.pocket-remote", "known_hosts");
+            const existedBefore = existsSync(khFile);
+            const khBefore = existedBefore ? readFileSync(khFile) : null;
+
+            const acceptRes = await seam.call("machines/racebox/accept", {
+                method: "POST",
+                body: { token: staleToken },
+            });
+
+            assert.equal(acceptRes.status, 409);
+            assert.match(JSON.stringify(acceptRes.data), /changed since the scan/i);
+
+            if (existedBefore) {
+                assert.equal(Buffer.compare(readFileSync(khFile), khBefore!), 0);
+            } else {
+                assert.equal(existsSync(khFile), false);
+            }
+        } finally {
             await seam.close();
         }
     },

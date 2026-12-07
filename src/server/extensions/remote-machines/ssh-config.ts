@@ -221,6 +221,7 @@ const COMMON_HARDENING_OPTIONS: readonly string[] = [
     "ServerAliveInterval 15",
     "ServerAliveCountMax 3",
     "StrictHostKeyChecking yes",
+    "CheckHostIP no",
     "NoHostAuthenticationForLocalhost no",
     "VerifyHostKeyDNS no",
     "UpdateHostKeys no",
@@ -232,6 +233,27 @@ const COMMON_HARDENING_OPTIONS: readonly string[] = [
     "AddKeysToAgent no",
     "ForkAfterAuthentication no",
     "LogLevel INFO",
+];
+
+/**
+ * OpenSSH `-o` options applied only to the destination during a host-key scan so the probe stops
+ * strictly before authentication (rule 3): no owner public keys, certificates, agent identities,
+ * passwords, or GSSAPI credentials are offered or signed, and no remote command is started
+ * (`SessionType=none`, paired with `-N` and no command argument). Intermediate `ProxyJump` hops
+ * read only the `-F` config file and continue to authenticate normally.
+ */
+export const PRE_AUTH_SCAN_OPTIONS: readonly string[] = [
+    "PubkeyAuthentication=no",
+    "PasswordAuthentication=no",
+    "KbdInteractiveAuthentication=no",
+    "GSSAPIAuthentication=no",
+    "HostbasedAuthentication=no",
+    "IdentityAgent=none",
+    "IdentitiesOnly=yes",
+    "IdentityFile=none",
+    "CertificateFile=none",
+    "NumberOfPasswordPrompts=0",
+    "SessionType=none",
 ];
 
 /**

@@ -20,7 +20,7 @@ import {
     splitAttachments,
 } from "../entry-format.ts";
 import { describe, HttpError } from "../errors.ts";
-import { attribute } from "../fence.ts";
+import { attribute, folderForModel } from "../fence.ts";
 import { mentionedPaths, viewFile } from "../files.ts";
 import { forModel, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
 import { snippet } from "../projection.ts";
@@ -176,7 +176,7 @@ export class MessagePrep {
         const plain = (text: string, max: number) =>
             attribute(snippet(text.replace(/\p{Cf}/gu, "").replace(/\p{Cc}/gu, " "), max));
         const title = plain(app.hidden.replace(meta.title ?? "untitled", target), 120);
-        const folder = plain(meta.cwd, 300);
+        const folder = plain(folderForModel(meta.cwd), 300);
 
         return [
             `${CONTEXT_BLOCK} session="${session}" title="${title}" folder="${folder}">`,

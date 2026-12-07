@@ -23,11 +23,11 @@ Guests, viewers, and people invited to one session do not load the sheet or its 
 
 1. Open Menu → **Machines** and select **Add machine**.
 2. Fill in a display name, a machine id (`a-z`, `0-9`, `-`, up to 32 characters), and the host. Optionally set user, port, an absolute path to a key file on this server, or a jump machine. You can also use **Import from my SSH config** to copy fields from an alias in `~/.ssh/config` via `ssh -G`; nothing is saved until you select **Add machine**.
-3. Select **Check host key**. Pi Pocket scans the machine and shows the route, the SHA-256 fingerprints, and a command to run on the machine (`ssh-keygen -lf …`).
+3. Select **Check host key**. Pi Pocket collects the destination's host key without offering your credentials or running a command there. An already verified jump machine can authenticate normally. The sheet shows the route, the SHA-256 fingerprints, and a command to run on the destination (`ssh-keygen -lf …`).
 4. Compare the fingerprint shown in the sheet with the fingerprint printed on the machine itself. A fingerprint shown over the network is not proof by itself.
 5. Select **Accept this key**. Accepting sends only a short-lived one-use review token.
 6. Select **Test** to verify sign-in, detect the remote platform, architecture, and home folder, and deploy the helper binary if it is missing or out of date.
-7. Select **Start a session**, pick a folder (up to 500 folders are listed; for larger directories, type a path directly), and start working.
+7. Select **Start a session**, pick a folder (up to 500 folders are listed; for larger directories, type a path directly), and start working. A folder whose canonical path contains invisible or control characters, `<` or `>`, two or more consecutive spaces, a `..` segment, or is longer than 1,024 characters cannot be used as a session folder.
 
 ### Other ways to trust a host key
 
@@ -45,9 +45,9 @@ Under **Check host key → Other ways**, you can also trust a machine without sc
 
 ### Host key changed
 
-If a machine presents a different host key than the one Pi Pocket accepted, Pi Pocket stops connecting to it and marks it **Host key changed**. A changed host key can mean an attack (someone intercepting the connection) or a reinstalled machine.
+If a machine presents a different host key than the one Pi Pocket accepted — including a key of another type (for example `ed25519` when `ecdsa` was accepted) — Pi Pocket stops connecting to it and marks it **Host key changed**. A changed host key can mean an attack (someone intercepting the connection) or a reinstalled machine.
 
-Pi Pocket refuses to accept the new key directly. Verify why the key changed out of band first. If the change is expected, open **Forget the old key**, confirm, and then scan and compare the new fingerprint before accepting it.
+Pi Pocket refuses to accept a new key or a second key type alongside an already accepted key (HTTP 409). Verify why the key changed out of band first. If the change is expected, open **Forget the old key**, confirm, and then scan and compare the new fingerprint before accepting it.
 
 ## "My SSH config" mode
 
@@ -61,7 +61,7 @@ This mode carries extra risk:
 
 Pi Pocket puts its hardening options **first** in its generated `ssh_config.user` file (in OpenSSH, the first value wins), before including `~/.ssh/config`:
 
-`BatchMode yes`, `ClearAllForwardings yes`, `ForwardAgent no`, `ForwardX11 no`, `ControlMaster no`, `ControlPath none`, `ControlPersist no`, `RemoteCommand none`, `PermitLocalCommand no`, `SendEnv -*`, `ConnectTimeout 15`, `ServerAliveInterval 15`, `ServerAliveCountMax 3`, `StrictHostKeyChecking yes`, `NoHostAuthenticationForLocalhost no`, `VerifyHostKeyDNS no`, `UpdateHostKeys no`, `Tunnel no`, `GSSAPIDelegateCredentials no`, `GatewayPorts no`, `RequestTTY no`, `KnownHostsCommand none`, `AddKeysToAgent no`, `ForkAfterAuthentication no`, and `LogLevel INFO`.
+`BatchMode yes`, `ClearAllForwardings yes`, `ForwardAgent no`, `ForwardX11 no`, `ControlMaster no`, `ControlPath none`, `ControlPersist no`, `RemoteCommand none`, `PermitLocalCommand no`, `SendEnv -*`, `ConnectTimeout 15`, `ServerAliveInterval 15`, `ServerAliveCountMax 3`, `StrictHostKeyChecking yes`, `CheckHostIP no`, `NoHostAuthenticationForLocalhost no`, `VerifyHostKeyDNS no`, `UpdateHostKeys no`, `Tunnel no`, `GSSAPIDelegateCredentials no`, `GatewayPorts no`, `RequestTTY no`, `KnownHostsCommand none`, `AddKeysToAgent no`, `ForkAfterAuthentication no`, and `LogLevel INFO`.
 
 **"My SSH config" is refused** when the Pi Pocket data folder's path contains characters outside `[A-Za-z0-9._/-]` (such as spaces or quotes), because OpenSSH passes `-F` through a shell when running jump hops.
 

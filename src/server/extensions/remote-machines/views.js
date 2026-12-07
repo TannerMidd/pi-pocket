@@ -21,6 +21,8 @@ const FINGERPRINT_PROOF_NOTE =
     "A fingerprint shown here is not proof by itself. Compare it with the fingerprint printed on the machine before accepting.";
 const CHANGED_KEY_WARNING =
     "A changed host key can mean an attack (someone intercepting the connection) or a reinstalled machine.";
+const KEY_DIFFERS_WARNING =
+    "This machine already has an accepted key that differs from the scanned key. Forget the old key before accepting a new one.";
 const REMOVE_WARNING =
     "Connections to this machine will close, running commands will stop, its host key will be forgotten, and its sessions will stay read-only.";
 const NO_PUBKEY_NOTE =
@@ -901,6 +903,10 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
                               </div>`
                           }
                           <p class="small rm-warn">${FINGERPRINT_PROOF_NOTE}</p>
+                          ${
+                              scanResult.differs === true &&
+                              html`<div class="error-box">${KEY_DIFFERS_WARNING}</div>`
+                          }
                           ${acceptError !== "" && html`<div class="error-box">${acceptError}</div>`}
                           <div class="rm-actions rm-end">
                               <button
