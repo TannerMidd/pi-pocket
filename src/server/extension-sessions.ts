@@ -84,7 +84,18 @@ export class ExtensionSessions implements SessionsApi {
         let sender = user;
 
         if (session === undefined) {
+            if (request.cwd !== undefined) {
+                app.assertPeerOriginNoWorkspace(source, request.cwd);
+            }
+
             const chosen = await this.#chosen(request.model, request.thinking);
+
+            if (chosen?.model !== undefined) {
+                app.assertPeerOriginModelChangeAllowed(
+                    source,
+                    `${chosen.model.provider}/${chosen.model.modelId}`,
+                );
+            }
 
             // Before anything is made: a source past its spend limit starts nothing.
             app.spend.check(user, source);
@@ -176,6 +187,7 @@ export class ExtensionSessions implements SessionsApi {
     ): Promise<ConversationId> {
         const app = this.#app;
         const now = Date.now();
+        const sourceOrigin = app.peerOriginOf(source);
         let session: ConversationId | undefined;
         const { id } = await app.commands.createSession(
             user,
@@ -187,6 +199,7 @@ export class ExtensionSessions implements SessionsApi {
                 ...(chosen?.model === undefined ? {} : { model: chosen.model }),
                 ...(chosen?.thinking === undefined ? {} : { thinkingLevel: chosen.thinking }),
                 ...(signal === undefined ? {} : { signal }),
+                ...(sourceOrigin === undefined ? {} : { peerOrigin: sourceOrigin }),
                 init: async (tx, made) => {
                     const agent = await tx.doc(AgentDoc, made);
                     const model =

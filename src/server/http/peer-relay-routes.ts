@@ -1,0 +1,517 @@
+/**
+ * Owner-only, single-origin human P1 peer relay HTTP routes on home server A under
+ * `/api/peers/outgoing/*` (M3 slice 3c, §E, §G, rules 39–45, 47, 49–52).
+ *
+ * Security invariants:
+ * - Mounted exclusively inside `/api/peers/*` behind `user.role === "owner"` for EVERY verb
+ *   (including GET lists and long polls) and `X-Pocket: 1` CSRF enforcement on every POST.
+ * - Fixed allow-listed route table only (never a generic HTTP proxy or arbitrary path bridge).
+ * - Strict query parameter and JSON body validation on every route; rejects unknown query params,
+ *   invalid IDs, path traversal, and unexpected fields fail-closed.
+ * - All replies are `application/json`, `cache-control: no-store`, `x-content-type-options: nosniff`;
+ *   never serves peer HTML, scripts, files, or forwarded peer headers/credentials.
+ * - Forwards `disconnectSignal` into every outbound peer call so browser disconnects cancel
+ *   remote waits immediately.
+ */
+import { HttpError } from "../errors.ts";
+import {
+    MAX_PEER_CURSOR_LENGTH,
+    MAX_PEER_ENTRIES_PAGE,
+    MAX_PEER_EVENT_POLL_WAIT_MS,
+    MAX_PEER_EVENTS_PAGE,
+} from "../peers/index.ts";
+import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
+
+const HEX_32_RE = /^[a-f0-9]{32}$/;
+const POSITIVE_INT_RE = /^[1-9][0-9]{0,14}$/;
+const NON_NEGATIVE_INT_RE = /^(?:0|[1-9][0-9]{0,14})$/;
+
+const EMPTY_QUERY_KEYS = new Set<string>();
+const REFRESH_QUERY_KEYS = new Set(["refresh"]);
+const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
+const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
+
+function requireHex32(value: string | undefined, label: string): string {
+    if (value === undefined || !HEX_32_RE.test(value)) {
+        throw new HttpError(400, `Invalid ${label}.`);
+    }
+
+    return value;
+}
+
+function requirePositiveSessionIdParam(value: string | undefined): number {
+    if (value === undefined || !POSITIVE_INT_RE.test(value)) {
+        throw new HttpError(400, "Invalid peer session id.");
+    }
+
+    const parsed = Number(value);
+
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        throw new HttpError(400, "Invalid peer session id.");
+    }
+
+    return parsed;
+}
+
+function assertAllowedQueryParams(url: URL, allowed: ReadonlySet<string>): void {
+    const seen = new Set<string>();
+
+    for (const [key] of url.searchParams) {
+        if (!allowed.has(key) || seen.has(key)) {
+            throw new HttpError(400, "Unexpected or duplicate query parameter.");
+        }
+
+        seen.add(key);
+    }
+}
+
+function parseOptionalNonNegInt(
+    raw: string | null,
+    label: string,
+    max = Number.MAX_SAFE_INTEGER,
+): number | undefined {
+    if (raw === null || raw === "") {
+        return undefined;
+    }
+
+    if (!NON_NEGATIVE_INT_RE.test(raw)) {
+        throw new HttpError(400, `Invalid ${label} query parameter.`);
+    }
+
+    const parsed = Number(raw);
+
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > max) {
+        throw new HttpError(400, `${label} must be an integer between 0 and ${max}.`);
+    }
+
+    return parsed;
+}
+
+function parseOptionalBoundedLimit(raw: string | null, max: number): number | undefined {
+    const parsed = parseOptionalNonNegInt(raw, "limit", max);
+
+    if (parsed !== undefined && parsed < 1) {
+        throw new HttpError(400, `limit must be an integer between 1 and ${max}.`);
+    }
+
+    return parsed;
+}
+
+function parseOptionalRefresh(url: URL): boolean {
+    assertAllowedQueryParams(url, REFRESH_QUERY_KEYS);
+
+    const raw = url.searchParams.get("refresh");
+
+    if (raw === null || raw === "0" || raw === "false") {
+        return false;
+    }
+
+    if (raw === "1" || raw === "true") {
+        return true;
+    }
+
+    throw new HttpError(400, "refresh must be '1', '0', 'true', or 'false'.");
+}
+
+function isClientGone(route: ApiRequest, signal: AbortSignal): boolean {
+    return signal.aborted && (route.response.destroyed || route.response.writableEnded);
+}
+
+/**
+ * Handle `/api/peers/outgoing/*` human relay routes for the owner.
+ * Returns `true` when matched and handled, or `false` to let management routes check remaining paths.
+ */
+export async function peerRelayRoutes(
+    route: ApiRequest,
+    method: string,
+    outgoingParts: readonly string[],
+): Promise<boolean> {
+    if (route.user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const { app, request, response, url } = route;
+    const [first, second, third, fourth] = outgoingParts;
+
+    // GET /api/peers/outgoing/status — non-blocking status + safe Open-on-machine metadata for all links
+    if (first === "status" && outgoingParts.length === 1 && method === "GET") {
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const peers = app.peerClient().listLinkStatuses();
+
+        json(response, 200, { peers });
+
+        return true;
+    }
+
+    // GET /api/peers/outgoing/sessions — isolated parallel session list across all outgoing peers
+    if (first === "sessions" && outgoingParts.length === 1 && method === "GET") {
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().listAllSessions({ signal: disconnect.signal });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // Per-link relay routes require a 32-hex linkId in `first`.
+    if (first === undefined || !HEX_32_RE.test(first)) {
+        return false;
+    }
+
+    const linkId = requireHex32(first, "link id");
+
+    // GET /api/peers/outgoing/:linkId/status — non-blocking link status + safe Open-on-machine metadata
+    if (second === "status" && outgoingParts.length === 2 && method === "GET") {
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const status = app.peerClient().linkStatus(linkId);
+
+        json(response, 200, { status });
+
+        return true;
+    }
+
+    // GET /api/peers/outgoing/:linkId/sessions — list sessions on one peer
+    if (second === "sessions" && outgoingParts.length === 2 && method === "GET") {
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().listSessions(linkId, {
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // POST /api/peers/outgoing/:linkId/sessions — start a remote session with caller operationKey
+    if (second === "sessions" && outgoingParts.length === 2 && method === "POST") {
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const body = await readJson<Record<string, unknown>>(request);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().startSession(linkId, body, {
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, result.status === "replayed" ? 200 : 201, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // GET /api/peers/outgoing/:linkId/events?cursor=&limit=&waitMs= — bounded event long-poll
+    if (second === "events" && outgoingParts.length === 2 && method === "GET") {
+        assertAllowedQueryParams(url, EVENTS_QUERY_KEYS);
+
+        const rawCursor = url.searchParams.get("cursor");
+
+        if (rawCursor !== null && rawCursor.length > MAX_PEER_CURSOR_LENGTH) {
+            throw new HttpError(400, "Event cursor is too long.");
+        }
+
+        const limit = parseOptionalBoundedLimit(
+            url.searchParams.get("limit"),
+            MAX_PEER_EVENTS_PAGE,
+        );
+        const waitMs = parseOptionalNonNegInt(
+            url.searchParams.get("waitMs"),
+            "waitMs",
+            MAX_PEER_EVENT_POLL_WAIT_MS,
+        );
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().pollEvents(linkId, {
+                ...(rawCursor === null || rawCursor === "" ? {} : { cursor: rawCursor }),
+                ...(limit === undefined ? {} : { limit }),
+                ...(waitMs === undefined ? {} : { waitMs }),
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // GET /api/peers/outgoing/:linkId/folders?refresh=1 — discovered folder labels (never local paths)
+    if (second === "folders" && outgoingParts.length === 2 && method === "GET") {
+        const refresh = parseOptionalRefresh(url);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().listFolders(linkId, {
+                refresh,
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // GET /api/peers/outgoing/:linkId/models?refresh=1 — discovered models allowed on this link
+    if (second === "models" && outgoingParts.length === 2 && method === "GET") {
+        const refresh = parseOptionalRefresh(url);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().listModels(linkId, {
+                refresh,
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // GET /api/peers/outgoing/:linkId/spend?refresh=1 — actual B-observed per-link spend and limit usage
+    if (second === "spend" && outgoingParts.length === 2 && method === "GET") {
+        const refresh = parseOptionalRefresh(url);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().getLinkSpend(linkId, {
+                refresh,
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // Per-session routes: /api/peers/outgoing/:linkId/sessions/:sessionId/{entries,messages,stop,archive}
+    if (second === "sessions" && outgoingParts.length === 4) {
+        const sessionId = requirePositiveSessionIdParam(third);
+
+        // GET /api/peers/outgoing/:linkId/sessions/:sessionId/entries?after=&limit=
+        if (fourth === "entries" && method === "GET") {
+            assertAllowedQueryParams(url, ENTRIES_QUERY_KEYS);
+
+            const after = parseOptionalNonNegInt(url.searchParams.get("after"), "after");
+            const limit = parseOptionalBoundedLimit(
+                url.searchParams.get("limit"),
+                MAX_PEER_ENTRIES_PAGE,
+            );
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().listSessionEntries(linkId, sessionId, {
+                    ...(after === undefined ? {} : { after }),
+                    ...(limit === undefined ? {} : { limit }),
+                    signal: disconnect.signal,
+                });
+
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                json(response, 200, result);
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                throw error;
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/messages
+        if (fourth === "messages" && method === "POST") {
+            assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+            const body = await readJson<Record<string, unknown>>(request);
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().sendMessage(linkId, sessionId, body, {
+                    signal: disconnect.signal,
+                });
+
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                json(response, 200, result);
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                throw error;
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/stop
+        if (fourth === "stop" && method === "POST") {
+            assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+            const body = await readJson<Record<string, unknown>>(request);
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().stopSession(linkId, sessionId, body, {
+                    signal: disconnect.signal,
+                });
+
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                json(response, 200, result);
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                throw error;
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/archive
+        if (fourth === "archive" && method === "POST") {
+            assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+            const body = await readJson<Record<string, unknown>>(request);
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const result = await app.peerClient().archiveSession(linkId, sessionId, body, {
+                    signal: disconnect.signal,
+                });
+
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                json(response, 200, result);
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, disconnect.signal)) {
+                    return true;
+                }
+
+                throw error;
+            } finally {
+                disconnect.dispose();
+            }
+        }
+    }
+
+    return false;
+}

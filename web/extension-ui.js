@@ -3245,6 +3245,31 @@ export function ExtensionPage() {
 }
 
 /** An extension's sheet (`{ type: "ext", module, sheetId, props }`). */
+/** True when an extension browser module currently registers a given sheet id. */
+export function hasExtensionSheet(module, sheetId) {
+    return modules.get(module)?.adds.sheet.has(sheetId) === true;
+}
+
+/** Render an extension sheet's inner body without its outer Sheet chrome (for unified core sheets). */
+export function ExtensionSheetBody({ module, sheetId, props = {} }) {
+    const record = modules.get(module);
+    const spec = record?.adds.sheet.get(sheetId);
+    const title = spec?.title ?? record?.title ?? "Extension";
+    const close = useMemo(() => sheetCloser(record, sheetId), [record, sheetId]);
+
+    if (!spec) {
+        return null;
+    }
+
+    return html`<${Body}
+        record=${record}
+        spec=${spec}
+        title=${title}
+        props=${props}
+        close=${close}
+    />`;
+}
+
 export function ExtensionSheet({ sheet }) {
     const record = modules.get(sheet.module);
     const spec = record?.adds.sheet.get(sheet.sheetId);

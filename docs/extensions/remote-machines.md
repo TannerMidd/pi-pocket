@@ -2,7 +2,7 @@
 
 Remote machines is an experimental built-in extension. It is off by default and available to the owner alone.
 
-It lets you run a Pi Pocket session whose tools run on another machine over SSH. The agent, your model sign-ins, your transcripts, and your SSH keys stay on the Pi Pocket server. The same **Machines** sheet also keeps a list of your other Pi Pocket servers by address.
+It lets you run a Pi Pocket session whose tools run on another machine over SSH. The agent, your model sign-ins, your transcripts, and your SSH keys stay on the Pi Pocket server. When enabled, this extension adds its **SSH machines** and **Other Pi Pockets** (unlinked address bookmarks) sections to the unified **Machines** sheet beside core **Paired Pi Pockets (Peers)** ([Peers guide](../peers.md)), which works independently without turning on this SSH extension.
 
 ## Turn it on
 

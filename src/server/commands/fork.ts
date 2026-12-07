@@ -7,12 +7,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type {
-    AgentChange,
-    ConversationCreateOptions,
-    ConversationId,
-    Cursor,
-    EntryId,
+import {
+    type AgentChange,
+    AgentDoc,
+    type ConversationCreateOptions,
+    type ConversationId,
+    type Cursor,
+    type EntryId,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
@@ -33,6 +34,7 @@ import {
     UPLOAD_INPUT,
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
+import { validatePeerOrigin } from "../peers/fence.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
 import { sameContent, uploadContent, type UploadContent } from "../upload-content.ts";
 import { isModelOnlyUpload, requireImageCapableModel, uploadRefs } from "../upload-references.ts";
@@ -173,6 +175,8 @@ export class Forks {
                     : `Unknown model ${ref.provider}/${ref.modelId}`,
             );
         }
+
+        app.assertPeerOriginModelChangeAllowed(id, `${ref.provider}/${ref.modelId}`);
 
         const original = userContent(entry.model?.[0]);
         const isSsh = app.workspaceScheme(app.cwdOf(id)) === "ssh";
@@ -322,6 +326,7 @@ export class Forks {
 
         // The fork works in this session's folder: a remote one is the owner's to start sessions in.
         app.requireWorkspaceOwner(user, app.cwdOf(id));
+        app.assertPeerOriginNoWorkspace(id, app.cwdOf(id));
 
         // A fork would carry PiP's tools and none of PiP: they act as PiP's person, which a fork is not.
         if (app.sessionMeta(id)?.pip !== undefined) {
@@ -496,6 +501,27 @@ export class Forks {
 
             this.#requireForkable(id, this.#queue.requireRequester(id, user.id));
             const sessions = await tx.doc(SessionsDoc);
+            const parentOrigin = sessions.items[String(id)]?.peerOrigin;
+            const stampedOrigin =
+                parentOrigin === undefined ? undefined : validatePeerOrigin(parentOrigin);
+
+            if (stampedOrigin !== undefined) {
+                if (app.workspaceScheme(place.cwd) !== undefined) {
+                    throw new HttpError(
+                        403,
+                        "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                    );
+                }
+
+                const forkedAgent = await tx.doc(AgentDoc, forked);
+
+                if (forkedAgent.model !== undefined) {
+                    app.assertPeerOriginModelAllowed(
+                        stampedOrigin,
+                        `${forkedAgent.model.provider}/${forkedAgent.model.modelId}`,
+                    );
+                }
+            }
 
             sessions.items[String(forked)] = {
                 cwd: place.cwd,
@@ -503,6 +529,7 @@ export class Forks {
                 createdAt: now,
                 updatedAt: now,
                 createdBy: user.id,
+                ...(stampedOrigin === undefined ? {} : { peerOrigin: { ...stampedOrigin } }),
                 forkedFrom: { id: Number(id), ...(at === undefined ? {} : { entryId: at }) },
                 inheritedUploads: Object.keys(inheritedUploadContent),
                 inheritedUploadContent,

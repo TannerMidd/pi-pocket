@@ -216,12 +216,9 @@ export function usePocketsSection(pocket, pocketsStore) {
                                       <div class="rm-info">
                                           <div class="rm-title-row">
                                               <span class="rm-name">${entry.name}</span>
-                                              ${
-                                                  here &&
-                                                  html`<span class="rm-here muted small">
-                                                      this Pi Pocket
-                                                  </span>`
-                                              }
+                                              <span class="rm-here muted small">
+                                                  ${here ? "this Pi Pocket" : "Bookmark · not paired"}
+                                              </span>
                                           </div>
                                           <div class="rm-url mono muted small">${entry.url}</div>
                                           ${

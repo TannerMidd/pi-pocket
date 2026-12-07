@@ -40,6 +40,15 @@ const rebasedOnDelete = {
         ),
 };
 
+/**
+ * Immutable provenance stamp for sessions started through a peer link and all of their descendants
+ * (forks, linked sessions, and subagents via root lookup). Never carries host paths, URLs, or tokens.
+ */
+export type PeerOrigin = {
+    readonly linkId: string;
+    readonly principalId: string;
+};
+
 export type SessionMeta = {
     title?: string;
     cwd: string;
@@ -47,6 +56,8 @@ export type SessionMeta = {
     updatedAt: number;
     createdBy?: string;
     archived?: boolean;
+    /** Immutable peer provenance stamp; absent for ordinary local sessions. */
+    peerOrigin?: PeerOrigin;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
@@ -1220,4 +1231,199 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     history: "latest",
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
+});
+
+/** Fixed human peer-mutation operations admitted on server B (M3 slice 3b.1, §E, rules 45 and 47). */
+export type PeerMutationOp = "start" | "message" | "stop" | "archive";
+
+/** Compact start receipt payload (never stores prompt text, host paths, or credentials). */
+export type PeerStartReceiptResult = {
+    op: "start";
+    sessionId: number;
+    submissionId?: string;
+};
+
+/** Compact message receipt payload (never stores message text or credentials). */
+export type PeerMessageReceiptResult = {
+    op: "message";
+    sessionId: number;
+    submissionId: string;
+};
+
+/** Compact stop receipt payload. */
+export type PeerStopReceiptResult = {
+    op: "stop";
+    sessionId: number;
+    stopped: boolean;
+    withdrawn: number;
+};
+
+/** Compact archive receipt payload. */
+export type PeerArchiveReceiptResult = {
+    op: "archive";
+    sessionId: number;
+    archived: boolean;
+    repeating: number;
+};
+
+export type PeerMutationReceiptResult =
+    | PeerStartReceiptResult
+    | PeerMessageReceiptResult
+    | PeerStopReceiptResult
+    | PeerArchiveReceiptResult;
+
+/** Explicit durable recovery state for two-phase operations whose side effect spans commits. */
+export type PeerPendingRecovery =
+    | {
+          op: "start";
+          sessionId: number;
+          initialRequestId: string;
+      }
+    | {
+          op: "stop";
+          sessionId: number;
+          targetRunTaskId: number | null;
+          /** Queued submission ids snapshotted at stop admission so recovery never touches replacements. */
+          targetQueuedIds: number[];
+          /** Count of queued submissions withdrawn at the acceptance boundary. */
+          withdrawn?: number;
+          /** Pinned caller peer id so startup/explicit recovery verifies identity without A resending. */
+          callerPeerId?: string;
+      };
+
+/** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
+export type PeerMutationReceipt = {
+    op: PeerMutationOp;
+    targetSessionId: number | null;
+    issuedAtMs: number;
+    acceptedAtMs: number;
+    intentHash: string;
+    status: "pending" | "completed" | "cancelled";
+    pending?: PeerPendingRecovery;
+    result?: PeerMutationReceiptResult;
+};
+
+/** Durable running-session reservation / active slot tracked per peer link inside `pocket.sqlite`. */
+export type PeerActiveSlot = {
+    sessionId: number;
+    reservedAtMs: number;
+    /** Durable operation key that most recently claimed this slot (or `"live"` if discovered active). */
+    reservationKey: string;
+    /** True once a live Pi Durable run or queued inbox input has been observed for this slot. */
+    trackLive: boolean;
+};
+
+/** Per-link cumulative accounting metadata retained alongside B-observed `SpendDoc` balances. */
+export type PeerLinkAccounting = {
+    principalId: string;
+    startsTotal: number;
+    messagesTotal: number;
+    stopsTotal: number;
+    archivesTotal: number;
+    lastAdmittedAtMs: number | null;
+};
+
+/** Per-link admission, receipt, rate, and running-session state stored inside `PeerAdmissionDoc`. */
+export type PeerLinkAdmissionState = {
+    principalId: string;
+    receipts: Record<string, PeerMutationReceipt>;
+    stopReceipts: Record<string, PeerMutationReceipt>;
+    /** Unified minimum `issuedAtMs` accepted across all ops/buckets after bounded stop eviction. */
+    minIssuedAtMs: number;
+    activeSlots: Record<string, PeerActiveSlot>;
+    startTimestampsMs: number[];
+    messageTimestampsMs: number[];
+    accounting: PeerLinkAccounting;
+};
+
+export type PeerAdmissionState = {
+    /** Persisted server-side monotone clock watermark (never moves backward across restarts). */
+    monotoneNowMs: number;
+    links: Record<string, PeerLinkAdmissionState>;
+};
+
+/**
+ * Durable B-side peer mutation receipts, monotone clock watermark, running-session slots, and
+ * sliding-hour rate state. Lives in `pocket.sqlite` so receipts and effects commit atomically.
+ * Stored data: never rename the kind or change its scope.
+ */
+export const PeerAdmissionDoc = defineDoc<PeerAdmissionState>({
+    kind: "pocket.peer-admission",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ monotoneNowMs: 0, links: {} }),
+});
+
+/**
+ * Pending initial user message for a two-commit peer `start`, stored separately from `PeerAdmissionDoc`
+ * receipts (which never carry prompts or host paths). Scoped to the newly created conversation with
+ * `fork: "initial"` so forks never inherit it, and cleared atomically on completion, repair, or cancellation.
+ */
+export type PeerPendingStartInput = {
+    linkId: string;
+    callerPeerId: string;
+    durableKey: string;
+    initialRequestId: string;
+    folderLabel: string;
+    canonicalCwd: string;
+    model: string;
+    /** B-formatted, machine-marked, defanged initial user message text. */
+    content: string;
+    createdAtMs: number;
+};
+
+/**
+ * Conversation-scoped durable work item holding the intended initial peer start input between Commit 1
+ * and Commit 2 so startup or explicit recovery can complete without A resupplying the prompt.
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerStartInputDoc = defineDoc<{ pending?: PeerPendingStartInput }>({
+    kind: "pocket.peer-start-input",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({}),
+});
+
+/**
+ * One peer-originated input waiting on the conversation's serialized peer-only delivery line.
+ * Kept separate from Pi Durable's `InboxDoc` so peer inputs can never be batched into a model
+ * request with a local household payer or a different peer link under `followUpMode: "all"` or
+ * `steeringMode: "all"`.
+ */
+export type PeerQueuedItem = {
+    /** Real Pi Durable submission id created in `status: "queued"` at admission. */
+    submissionId: number;
+    /** Exact peer request id (`peer:<linkId>:<start|msg>.<key>`). */
+    requestId: string;
+    linkId: string;
+    principalId: string;
+    callerPeerId: string;
+    op: "start" | "message";
+    mode: "followUp" | "steer";
+    /** B-formatted, machine-marked, defanged peer message text. */
+    content: string;
+    queuedAtMs: number;
+};
+
+/**
+ * Conversation-scoped durable peer-only input queue drained by `pocket.peer-queue` one payer
+ * authority at a time, with `fork: "initial"` so forks never inherit queued peer inputs.
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerQueueDoc = defineDoc<{
+    items: PeerQueuedItem[];
+    /** Background courier task draining `items` into Pi Durable when safe. */
+    courier?: number;
+}>({
+    kind: "pocket.peer-queue",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: [] }),
 });

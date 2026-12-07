@@ -17,7 +17,7 @@ import {
 import { HeldDoc, InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
 import { CONTEXT_BLOCK, FILE_BLOCK } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
-import { ownRequest, requestPerson } from "./requests.ts";
+import { ownRequest, type PeerRequestOp, requestPerson } from "./requests.ts";
 import { sameContent, uploadContent, type UploadContent } from "./upload-content.ts";
 import { isModelOnlyUpload, uploadInput } from "./upload-references.ts";
 
@@ -103,7 +103,11 @@ export function resendDraft(
 
 const finished = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
-export type CanSteer = (id: ConversationId, person: string | undefined) => boolean;
+export type CanSteer = (
+    id: ConversationId,
+    person: string | undefined,
+    peerScope?: PeerRequestOp,
+) => boolean;
 
 /** A deferred input must name its requester. Legacy unowned inputs cannot borrow the driver's access. */
 export function canRequeue(
@@ -113,7 +117,10 @@ export function canRequeue(
 ): boolean {
     const person = requestPerson(requestId);
 
-    return person !== undefined && canSteer(id, person.userId);
+    return (
+        person !== undefined &&
+        canSteer(id, person.userId, person.peer === true ? person.peerOp : undefined)
+    );
 }
 
 /** Sends a fork's message, with the original's images read from where it was sent first. */
@@ -232,6 +239,7 @@ export const interruptTask = (
     stopRun: StopRun,
     canSteer: CanSteer,
     requireModelImages: (tx: Tx, id: ConversationId, expectedCwd?: string) => Promise<void>,
+    canPromotePeer: (id: ConversationId, requestId: string) => boolean = () => true,
 ) =>
     defineTask<Interrupt, { phase: "send" }, null>({
         name: "pocket.interrupt",
@@ -313,7 +321,8 @@ export const interruptTask = (
                         await runtime.commit(async (tx) => {
                             if (
                                 isModelOnlyUpload(other.entry) &&
-                                canRequeue(id, other.requestId, canSteer)
+                                canRequeue(id, other.requestId, canSteer) &&
+                                canPromotePeer(id, other.requestId)
                             ) {
                                 if (
                                     (await tx.submissionByRequest(id, other.requestId)) !==
@@ -325,7 +334,10 @@ export const interruptTask = (
                                 await requireModelImages(tx, id, expectedCwd);
                             }
 
-                            if (canRequeue(id, other.requestId, canSteer)) {
+                            if (
+                                canRequeue(id, other.requestId, canSteer) &&
+                                canPromotePeer(id, other.requestId)
+                            ) {
                                 await conversation?.admit(tx, {
                                     type: "input",
                                     content: other.content,

@@ -18,6 +18,7 @@ import {
 import {
     AgentDoc,
     type CompactionResult,
+    configure,
     type Conversation,
     type ConversationId,
     type InputSubmissionDraft,
@@ -46,7 +47,8 @@ import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
-import { clientKey, ownRequest, requestFor } from "./requests.ts";
+import { isPeerRunInTx } from "./peers/queue.ts";
+import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
 import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
@@ -117,9 +119,10 @@ export class Commands {
 
     constructor(app: PocketApp) {
         this.#app = app;
-        this.#canSteer = (id, by) => app.steeringUser(id, by) !== undefined;
-        this.resendTask = resendTask(this.#canSteer, (id, resend) =>
-            this.#forks.resendGrants(id, resend),
+        this.#canSteer = (id, by, peerScope) => app.canRunAsRequester(id, by, peerScope);
+        this.resendTask = resendTask(
+            (id, by) => app.steeringUser(id, by) !== undefined,
+            (id, resend) => this.#forks.resendGrants(id, resend),
         );
         this.interruptTask = interruptTask(
             async (run, context, allowed) => {
@@ -136,6 +139,11 @@ export class Commands {
             },
             this.#canSteer,
             (tx, id, expectedCwd) => requireSshModelImagesTx(app, tx, id, { expectedCwd }),
+            (id, requestId) => {
+                const person = requestPerson(requestId);
+
+                return person?.peer !== true || app.spend.heldBack(id, person.userId) === undefined;
+            },
         );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
@@ -529,7 +537,14 @@ export class Commands {
                 !known && app.pip.ownerOf(conversation.id) === undefined
                     ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
                     : known;
-            const id = await conversation.admit(tx, draft);
+            // Never steer a local input into an active peer-paid run at a postTools boundary;
+            // queue it as a followUp so it executes cleanly in its own pure-local turn next.
+            const effectiveDraft =
+                draft.whenBusy === "steer" &&
+                (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, conversation.id)).run))
+                    ? { ...draft, whenBusy: "followUp" as const }
+                    : draft;
+            const id = await conversation.admit(tx, effectiveDraft);
 
             check();
 
@@ -721,6 +736,7 @@ export class Commands {
 
         if (request.cwd !== undefined) {
             app.requireWorkspaceOwner(user, request.cwd);
+            app.assertPeerOriginNoWorkspace(id, request.cwd);
         }
 
         const conversation = await app.conversation(id);
@@ -733,6 +749,13 @@ export class Commands {
             throw new HttpError(
                 400,
                 `Unknown model ${request.model.provider}/${request.model.modelId}`,
+            );
+        }
+
+        if (request.model !== undefined) {
+            app.assertPeerOriginModelChangeAllowed(
+                id,
+                `${request.model.provider}/${request.model.modelId}`,
             );
         }
 
@@ -772,6 +795,10 @@ export class Commands {
                 ? undefined
                 : await app.resolveCwd(request.cwd, options.signal);
 
+        if (cwd !== undefined) {
+            app.assertPeerOriginNoWorkspace(id, cwd);
+        }
+
         if (
             cwd !== undefined &&
             cwd !== currentCwd &&
@@ -804,18 +831,53 @@ export class Commands {
 
                 Object.assign(await tx.doc(AgentDoc, id), change);
             }, context);
-        } else {
-            await conversation.configure(change, context);
-        }
-
-        if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
+        } else if (app.isPeerOriginConversation(id)) {
+            // Recheck peer-origin workspace & stored model ceiling atomically in the commit that writes AgentDoc.
             await app.harness.commit(async (tx) => {
-                const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+                const root = app.rootOf(id);
+                const sessions = await tx.doc(SessionsDoc);
+                const origin =
+                    sessions.items[String(root)]?.peerOrigin ??
+                    sessions.items[String(id)]?.peerOrigin;
 
-                if (meta !== undefined) {
-                    meta.cwd = cwd;
+                if (origin !== undefined) {
+                    if (cwd !== undefined && app.workspaceScheme(cwd) !== undefined) {
+                        throw new HttpError(
+                            403,
+                            "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                        );
+                    }
+
+                    if (change.model !== undefined) {
+                        app.assertPeerOriginModelAllowed(
+                            origin,
+                            `${change.model.provider}/${change.model.modelId}`,
+                        );
+                    }
+                }
+
+                await configure(tx, id, change);
+
+                if (cwd !== undefined) {
+                    const meta = sessions.items[String(id)];
+
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                    }
                 }
             }, context);
+        } else {
+            await conversation.configure(change, context);
+
+            if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
+                await app.harness.commit(async (tx) => {
+                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                    }
+                }, context);
+            }
         }
 
         if (ref !== undefined && request.pipPanel !== true) {

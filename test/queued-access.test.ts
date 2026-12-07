@@ -53,6 +53,8 @@ test("queue cleanup settles only unauthorized inputs and preserves authorized me
     };
     const commands = new Commands({
         steeringUser,
+        canRunAsRequester: (target: ConversationId, by: string | undefined) =>
+            steeringUser(target, by) !== undefined,
         harness: { snapshot: tx.doc, commit: (fn: (t: typeof tx) => unknown) => fn(tx) },
     } as unknown as PocketApp);
 
@@ -80,6 +82,8 @@ test("queue cleanup settles only unauthorized inputs and preserves authorized me
 test("startup does not create queue documents for an empty session", async () => {
     const commands = new Commands({
         steeringUser,
+        canRunAsRequester: (target: ConversationId, by: string | undefined) =>
+            steeringUser(target, by) !== undefined,
         harness: { snapshot: () => undefined, commit: () => assert.fail("no document needed") },
     } as unknown as PocketApp);
 
@@ -92,6 +96,8 @@ test("sending held messages checks the original requester separately from the dr
     const sent: string[] = [];
     const commands = new Commands({
         steeringUser,
+        canRunAsRequester: (target: ConversationId, by: string | undefined) =>
+            steeringUser(target, by) !== undefined,
         requireSee: noop,
         requireSteer: noop,
         requireSteerIn: noop,
@@ -389,6 +395,7 @@ test("a prepared input requires current steering access at admission", async () 
     const tx = { submissionByRequest: () => undefined };
     const commands = new Commands({
         steeringUser: () => (available ? requester : undefined),
+        canRunAsRequester: () => available,
         requireSee: noop,
         requireSteer: noop,
         requireSteerIn: noop,

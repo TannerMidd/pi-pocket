@@ -2,13 +2,14 @@
  * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
  * builds it once, after the registry and before the extension loader.
  */
+import type { Context } from "@earendil-works/chord/context";
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
-import type { ModelRequestShaper, PocketHost } from "../host.ts";
+import type { ApprovalRequest, ModelRequestShaper, PeerGuardContext, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
@@ -91,6 +92,13 @@ export function createPocketHost(
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
+        peerGuard: Object.freeze({
+            capture: (conversationId: ConversationId) => app.capturePeerGuard(conversationId),
+            isAuthorized: (conversationId: ConversationId, pinned: PeerGuardContext | undefined) =>
+                app.isPeerGuardAuthorized(conversationId, pinned),
+            request: (asked: ApprovalRequest, pinned: PeerGuardContext, context: Context) =>
+                app.approvals.requestPeerGuard(asked, pinned, context),
+        }),
         on: (event, listener) => app.events.on(event, listener),
         ask: (request, askContext) => ask(app, request, askContext, internal.restoredThrough()),
         hide: (value) => app.hidden.add(value),
@@ -115,6 +123,9 @@ export function createPocketHost(
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
+        isPeerOriginConversation: (conversationId) => app.isPeerOriginConversation(conversationId),
+        assertPeerOriginModelAllowed: (conversationId, modelSpec) =>
+            app.assertPeerOriginModelChangeAllowed(conversationId, modelSpec),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),

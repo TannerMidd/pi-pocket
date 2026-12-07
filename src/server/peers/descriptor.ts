@@ -1,0 +1,509 @@
+/**
+ * Untrusted vs locally pinned peer descriptors, capability claims, P1 ceilings, and narrowing
+ * checks (§C.2, §D, rules 35, 40, 43, and 44).
+ *
+ * A descriptor parsed from a remote source is `UntrustedPeerDescriptor`. Only `pinPeerDescriptor`
+ * records an unforgeable runtime proof in a module-private `WeakMap` after verifying constant-time
+ * equality with an expected 256-bit fingerprint. A forged JSON object with `trust: "pinned"` is
+ * rejected at runtime.
+ */
+import {
+    fingerprintsEqual,
+    parseFingerprint,
+    type PeerFingerprint,
+    type PeerId,
+    type PeerIdentity,
+    verifySelfCertifyingPublicIdentity,
+} from "./identity.ts";
+import {
+    assertAllowedKeys,
+    assertSafeNonNegativeInt,
+    type Clock,
+    DEFAULT_MAX_MESSAGES_PER_HOUR,
+    DEFAULT_MAX_RUNNING_SESSIONS,
+    DEFAULT_MAX_STARTS_PER_HOUR,
+    isPlainRecord,
+    MAX_CAPABILITIES,
+    MAX_CAPABILITY_LENGTH,
+    MAX_DESCRIPTOR_BYTES,
+    MAX_FOLDERS,
+    MAX_MESSAGES_PER_HOUR_LIMIT,
+    MAX_MODELS,
+    MAX_RUNNING_SESSIONS_LIMIT,
+    MAX_SPEND_USD_LIMIT,
+    MAX_STARTS_PER_HOUR_LIMIT,
+    parseBoundedJson,
+    PEER_PROTOCOL_VERSION,
+    PeerProtocolError,
+    SYSTEM_CLOCK,
+    validatePeerDisplayName,
+    validatePeerModelId,
+} from "./limits.ts";
+
+/** Capability names; each is advertised ONLY once the running server actually implements it. */
+export const PEER_CAPABILITY_FENCE_V1 = "peer.fence.v1";
+export const PEER_CAPABILITY_PAIR_V1 = "peer.pair.v1";
+export const PEER_CAPABILITY_READ_V1 = "peer.read.v1";
+export const PEER_CAPABILITY_SESSIONS_V1 = "peer.sessions.v1";
+export const PEER_CAPABILITY_EVENTS_V1 = "peer.events.v1";
+export const PEER_CAPABILITY_SPEND_V1 = "peer.spend.v1";
+
+const CAPABILITY_RE = new RegExp(`^[a-z][a-z0-9._-]{0,${MAX_CAPABILITY_LENGTH - 1}}$`);
+const DESCRIPTOR_KEYS = new Set(["protocolVersion", "peerId", "publicKey", "capabilities"]);
+
+/** Module-private brand proving a descriptor was pinned locally against the stored fingerprint. */
+const PINNED_DESCRIPTORS = new WeakMap<PinnedPeerDescriptor, PeerFingerprint>();
+
+/** Wire shape of `GET /peer/v1/descriptor` (§C.2, OPEN-2: capability names only, no app version). */
+export interface PeerDescriptorWire {
+    readonly protocolVersion: typeof PEER_PROTOCOL_VERSION;
+    readonly peerId: PeerId;
+    readonly publicKey: string;
+    readonly capabilities: readonly string[];
+}
+
+/** Descriptor parsed from an unauthenticated source; must NOT be trusted until pinned. */
+export interface UntrustedPeerDescriptor extends PeerDescriptorWire {
+    readonly trust: "untrusted";
+    readonly fingerprint: PeerFingerprint;
+}
+
+/** Descriptor locally verified against an explicit 256-bit fingerprint pin (rule 35). */
+export interface PinnedPeerDescriptor extends PeerDescriptorWire {
+    readonly trust: "pinned";
+    readonly fingerprint: PeerFingerprint;
+    readonly pinnedAt: number;
+}
+
+/** Allowed P1 scopes (`approve` is deferred to P2 per owner decision / OPEN-12). */
+export const P1_PEER_SCOPES = ["list", "read", "start", "message", "stop"] as const;
+export type P1PeerScope = (typeof P1_PEER_SCOPES)[number];
+
+const P1_SCOPE_SET = new Set<string>(P1_PEER_SCOPES);
+
+/** Session reach setting (§D, OPEN-6). */
+export type PeerReach = "own" | "all";
+
+/** Owner-facing ceiling presets (§D). */
+export type PeerPreset = "watch" | "orchestrate" | "drive";
+
+/** P1 permission ceiling set by B's owner at pairing; narrows only, never widens (§D, rule 40). */
+export interface PeerCeiling {
+    readonly scopes: readonly P1PeerScope[];
+    readonly reach: PeerReach;
+    readonly folders: readonly string[];
+    readonly models: readonly string[];
+    readonly maxSpendUsd: number | null;
+    readonly maxRunningSessions: number;
+    readonly maxStartsPerHour: number;
+    readonly maxMessagesPerHour: number;
+    readonly allowAgents: false;
+}
+
+const CEILING_KEYS = new Set([
+    "scopes",
+    "reach",
+    "folders",
+    "models",
+    "maxSpendUsd",
+    "maxRunningSessions",
+    "maxStartsPerHour",
+    "maxMessagesPerHour",
+    "allowAgents",
+]);
+
+function validateCapabilities(value: unknown): readonly string[] {
+    if (!Array.isArray(value)) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Descriptor capabilities must be a list.",
+        );
+    }
+
+    if (value.length > MAX_CAPABILITIES) {
+        throw new PeerProtocolError(
+            "SIZE_LIMIT",
+            400,
+            `Descriptor may advertise at most ${MAX_CAPABILITIES} capabilities.`,
+        );
+    }
+
+    const seen = new Set<string>();
+
+    for (const item of value) {
+        if (typeof item !== "string" || !CAPABILITY_RE.test(item)) {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid capability name.");
+        }
+
+        seen.add(item);
+    }
+
+    return Object.freeze([...seen].sort());
+}
+
+/**
+ * Build this server's public descriptor payload (no app version string, no secrets).
+ * Defaults to advertising NO capabilities until the caller explicitly opts in implemented ones.
+ */
+export function buildPeerDescriptor(
+    identity: Pick<PeerIdentity, "id" | "publicKey">,
+    capabilities: readonly string[] = [],
+): PeerDescriptorWire {
+    const publicIdentity = verifySelfCertifyingPublicIdentity({
+        id: identity.id,
+        publicKey: identity.publicKey,
+    });
+
+    return Object.freeze({
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        peerId: publicIdentity.id,
+        publicKey: publicIdentity.publicKey,
+        capabilities: validateCapabilities(capabilities),
+    });
+}
+
+/**
+ * Parse and validate an untrusted descriptor from raw bytes or parsed JSON.
+ * Strictly rejects unknown fields (including version strings) and non-self-certifying peer IDs.
+ */
+export function parseUntrustedDescriptor(
+    rawOrObject: Uint8Array | unknown,
+): UntrustedPeerDescriptor {
+    const parsed =
+        rawOrObject instanceof Uint8Array
+            ? parseBoundedJson(rawOrObject, MAX_DESCRIPTOR_BYTES, "Peer descriptor")
+            : rawOrObject;
+
+    if (!isPlainRecord(parsed)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Peer descriptor must be a JSON object.");
+    }
+
+    assertAllowedKeys(parsed, DESCRIPTOR_KEYS, "Peer descriptor");
+
+    if (parsed.protocolVersion !== PEER_PROTOCOL_VERSION) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Unsupported peer descriptor protocol version.",
+        );
+    }
+
+    const publicIdentity = verifySelfCertifyingPublicIdentity({
+        id: parsed.peerId,
+        publicKey: parsed.publicKey,
+    });
+
+    return Object.freeze({
+        trust: "untrusted",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        peerId: publicIdentity.id,
+        publicKey: publicIdentity.publicKey,
+        fingerprint: publicIdentity.fingerprint,
+        capabilities: validateCapabilities(parsed.capabilities),
+    });
+}
+
+/**
+ * Verify an untrusted descriptor against an expected 256-bit fingerprint pin (rule 35).
+ * This is the sole constructor that mints the unforgeable runtime pin proof.
+ */
+export function pinPeerDescriptor(
+    untrusted: UntrustedPeerDescriptor,
+    expectedFingerprint: unknown,
+    clock: Clock = SYSTEM_CLOCK,
+): PinnedPeerDescriptor {
+    if (untrusted === null || typeof untrusted !== "object" || untrusted.trust !== "untrusted") {
+        throw new PeerProtocolError(
+            "UNPINNED_DESCRIPTOR",
+            400,
+            "Expected an untrusted peer descriptor to pin.",
+        );
+    }
+
+    const verifiedIdentity = verifySelfCertifyingPublicIdentity({
+        id: untrusted.peerId,
+        publicKey: untrusted.publicKey,
+        fingerprint: untrusted.fingerprint,
+    });
+    const expected = parseFingerprint(expectedFingerprint, "Expected peer fingerprint");
+
+    if (!fingerprintsEqual(verifiedIdentity.fingerprint, expected)) {
+        throw new PeerProtocolError(
+            "FINGERPRINT_MISMATCH",
+            401,
+            "Peer descriptor key does not match the pinned fingerprint.",
+        );
+    }
+
+    const pinned: PinnedPeerDescriptor = Object.freeze({
+        trust: "pinned",
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        peerId: verifiedIdentity.id,
+        publicKey: verifiedIdentity.publicKey,
+        fingerprint: verifiedIdentity.fingerprint,
+        capabilities: validateCapabilities(untrusted.capabilities),
+        pinnedAt: assertSafeNonNegativeInt(clock.now(), "Timestamp"),
+    });
+
+    PINNED_DESCRIPTORS.set(pinned, verifiedIdentity.fingerprint);
+
+    return pinned;
+}
+
+/**
+ * Verify that `descriptor` carries a genuine local pin proof from `pinPeerDescriptor` AND matches
+ * `expectedFingerprint` in constant time. Rejects forged plain objects even with `trust: "pinned"`.
+ */
+export function assertPinnedDescriptor(
+    descriptor: unknown,
+    expectedFingerprint: unknown,
+): PinnedPeerDescriptor {
+    const pinnedFp =
+        descriptor !== null && typeof descriptor === "object"
+            ? PINNED_DESCRIPTORS.get(descriptor as PinnedPeerDescriptor)
+            : undefined;
+
+    if (pinnedFp === undefined) {
+        throw new PeerProtocolError(
+            "UNPINNED_DESCRIPTOR",
+            400,
+            "Peer descriptor must be locally pinned to a fingerprint before use.",
+        );
+    }
+
+    const expected = parseFingerprint(expectedFingerprint, "Expected peer fingerprint");
+
+    if (!fingerprintsEqual(pinnedFp, expected)) {
+        throw new PeerProtocolError(
+            "FINGERPRINT_MISMATCH",
+            401,
+            "Pinned descriptor does not match the expected fingerprint.",
+        );
+    }
+
+    return descriptor as PinnedPeerDescriptor;
+}
+
+/** True when the peer advertises the required `peerOrigin` fence capability (rule 44). */
+export function hasFenceCapability(descriptor: Pick<PeerDescriptorWire, "capabilities">): boolean {
+    return descriptor.capabilities.includes(PEER_CAPABILITY_FENCE_V1);
+}
+
+/** Refuse orchestration or driving against a peer that lacks the fence capability (rule 44). */
+export function assertFenceCapability(descriptor: Pick<PeerDescriptorWire, "capabilities">): void {
+    if (!hasFenceCapability(descriptor)) {
+        throw new PeerProtocolError(
+            "CAPABILITY_REQUIRED",
+            400,
+            `Peer does not advertise the required ${PEER_CAPABILITY_FENCE_V1} capability.`,
+        );
+    }
+}
+
+/** Validate and canonically normalize an untrusted P1 peer ceiling (§D, rule 40). */
+export function validatePeerCeiling(input: unknown): PeerCeiling {
+    if (!isPlainRecord(input)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Peer ceiling must be an object.");
+    }
+
+    assertAllowedKeys(input, CEILING_KEYS, "Peer ceiling");
+
+    if (!Array.isArray(input.scopes)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling scopes must be a list.");
+    }
+
+    const scopeSet = new Set<P1PeerScope>();
+
+    for (const item of input.scopes) {
+        if (typeof item !== "string" || !P1_SCOPE_SET.has(item)) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Ceiling contains an unsupported or disallowed P1 scope.",
+            );
+        }
+
+        scopeSet.add(item as P1PeerScope);
+    }
+
+    if (scopeSet.size === 0) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling must grant at least one scope.");
+    }
+
+    if (input.reach !== "own" && input.reach !== "all") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling reach must be 'own' or 'all'.");
+    }
+
+    if (!Array.isArray(input.folders) || input.folders.length > MAX_FOLDERS) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `Ceiling folders must be a list of at most ${MAX_FOLDERS} labels.`,
+        );
+    }
+
+    const folders = Object.freeze(
+        [
+            ...new Set(
+                input.folders.map((folder) => validatePeerDisplayName(folder, "Folder label")),
+            ),
+        ].sort(),
+    );
+
+    if (!Array.isArray(input.models) || input.models.length > MAX_MODELS) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `Ceiling models must be a list of at most ${MAX_MODELS} model ids.`,
+        );
+    }
+
+    const models = Object.freeze(
+        [...new Set(input.models.map((model) => validatePeerModelId(model)))].sort(),
+    );
+    let maxSpendUsd: number | null;
+
+    if (input.maxSpendUsd === null) {
+        maxSpendUsd = null;
+    } else if (
+        typeof input.maxSpendUsd === "number" &&
+        Number.isFinite(input.maxSpendUsd) &&
+        input.maxSpendUsd >= 0 &&
+        input.maxSpendUsd <= MAX_SPEND_USD_LIMIT
+    ) {
+        maxSpendUsd = Math.round(input.maxSpendUsd * 1_000_000) / 1_000_000;
+    } else {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `Ceiling maxSpendUsd must be null or between 0 and ${MAX_SPEND_USD_LIMIT}.`,
+        );
+    }
+
+    const maxRunningSessions = assertSafeNonNegativeInt(
+        input.maxRunningSessions,
+        "maxRunningSessions",
+        MAX_RUNNING_SESSIONS_LIMIT,
+    );
+    const maxStartsPerHour = assertSafeNonNegativeInt(
+        input.maxStartsPerHour,
+        "maxStartsPerHour",
+        MAX_STARTS_PER_HOUR_LIMIT,
+    );
+    const maxMessagesPerHour = assertSafeNonNegativeInt(
+        input.maxMessagesPerHour,
+        "maxMessagesPerHour",
+        MAX_MESSAGES_PER_HOUR_LIMIT,
+    );
+
+    if (input.allowAgents !== false) {
+        throw new PeerProtocolError(
+            "ROLE_FORBIDDEN",
+            400,
+            "Agent peer access is disabled in P1 (allowAgents must be false).",
+        );
+    }
+
+    return Object.freeze({
+        scopes: Object.freeze(P1_PEER_SCOPES.filter((scope) => scopeSet.has(scope))),
+        reach: input.reach,
+        folders,
+        models,
+        maxSpendUsd,
+        maxRunningSessions,
+        maxStartsPerHour,
+        maxMessagesPerHour,
+        allowAgents: false,
+    });
+}
+
+export interface PresetCeilingOverrides {
+    readonly folders?: readonly string[];
+    readonly models?: readonly string[];
+    readonly maxSpendUsd?: number | null;
+    readonly maxRunningSessions?: number;
+    readonly maxStartsPerHour?: number;
+    readonly maxMessagesPerHour?: number;
+}
+
+/**
+ * Construct a validated P1 ceiling from one of the three §D presets (`watch`, `orchestrate`, `drive`).
+ *
+ * When `overrides.models` is omitted (`undefined`), non-watch presets snapshot `defaultModels`
+ * (the owner's default model set at offer creation time). An explicitly supplied `overrides.models`
+ * (including `[]`) is preserved verbatim so `[]` always authorizes zero models.
+ */
+export function ceilingFromPreset(
+    preset: PeerPreset,
+    overrides: PresetCeilingOverrides = {},
+    defaultModels: readonly string[] = [],
+): PeerCeiling {
+    const isWatch = preset === "watch";
+    const models = overrides.models !== undefined ? overrides.models : isWatch ? [] : defaultModels;
+
+    return validatePeerCeiling({
+        scopes: isWatch ? ["list", "read"] : ["list", "read", "start", "message", "stop"],
+        reach: preset === "orchestrate" ? "own" : "all",
+        folders: overrides.folders ?? [],
+        models,
+        maxSpendUsd: overrides.maxSpendUsd ?? null,
+        maxRunningSessions:
+            overrides.maxRunningSessions ?? (isWatch ? 0 : DEFAULT_MAX_RUNNING_SESSIONS),
+        maxStartsPerHour: overrides.maxStartsPerHour ?? (isWatch ? 0 : DEFAULT_MAX_STARTS_PER_HOUR),
+        maxMessagesPerHour:
+            overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
+        allowAgents: false,
+    });
+}
+
+function isSubset(items: readonly string[], allowed: readonly string[]): boolean {
+    const allowedSet = new Set(allowed);
+
+    return items.every((item) => allowedSet.has(item));
+}
+
+function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): boolean {
+    if (
+        !isSubset(next.scopes, current.scopes) ||
+        (current.reach === "own" && next.reach === "all") ||
+        !isSubset(next.folders, current.folders) ||
+        !isSubset(next.models, current.models)
+    ) {
+        return false;
+    }
+
+    if (
+        current.maxSpendUsd !== null &&
+        (next.maxSpendUsd === null || next.maxSpendUsd > current.maxSpendUsd)
+    ) {
+        return false;
+    }
+
+    return (
+        next.maxRunningSessions <= current.maxRunningSessions &&
+        next.maxStartsPerHour <= current.maxStartsPerHour &&
+        next.maxMessagesPerHour <= current.maxMessagesPerHour
+    );
+}
+
+/** True iff `next` is strictly narrower than or equal to `current` on every dimension (§D, rule 40). */
+export function isNarrowerOrEqualCeiling(current: PeerCeiling, next: PeerCeiling): boolean {
+    return narrowerOrEqualValidated(validatePeerCeiling(current), validatePeerCeiling(next));
+}
+
+/** Enforce that a ceiling update only narrows an existing link (rule 40). */
+export function assertNarrowedCeiling(current: PeerCeiling, next: unknown): PeerCeiling {
+    const validCurrent = validatePeerCeiling(current);
+    const validNext = validatePeerCeiling(next);
+
+    if (!narrowerOrEqualValidated(validCurrent, validNext)) {
+        throw new PeerProtocolError(
+            "CEILING_WIDENING",
+            400,
+            "A peer link ceiling may only narrow without a new pairing.",
+        );
+    }
+
+    return validNext;
+}

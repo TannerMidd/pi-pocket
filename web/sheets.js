@@ -22,11 +22,13 @@ import {
     GalleryUpdateSheet,
 } from "./sheets/gallery.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { MachinesSheet } from "./sheets/machines.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
 import { ModelsSheet } from "./sheets/models.js";
+import { PeerStartSheet } from "./sheets/peer-start.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
@@ -384,9 +386,23 @@ function sheetBody(sheet) {
                   />`
                 : null;
             break;
+        case "machines":
+            body = me?.role === "owner" ? html`<${MachinesSheet} />` : null;
+            break;
+        case "peer-start":
+            body =
+                me?.role === "owner" && sheet.linkId
+                    ? html`<${PeerStartSheet} key=${sheet.linkId} linkId=${sheet.linkId} />`
+                    : null;
+            break;
         // A sheet an extension's browser module added (`extension-ui.js`).
         case "ext":
-            body = html`<${ExtensionSheet} sheet=${sheet} />`;
+            body =
+                sheet.module === "remote-machines" && sheet.sheetId === "machines"
+                    ? me?.role === "owner"
+                        ? html`<${MachinesSheet} extSheet=${sheet} />`
+                        : null
+                    : html`<${ExtensionSheet} sheet=${sheet} />`;
             break;
         case "image":
             body = html`<${ImageViewer} src=${sheet.src} alt=${sheet.alt} />`;

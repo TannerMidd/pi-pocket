@@ -52,6 +52,9 @@ import {
     togglePip,
 } from "./pip.js";
 import { LinkedSessions } from "./linked-sessions.js";
+import { peerPeekSessions } from "./peer-list.js";
+import { PeerSessionView } from "./peer-session.js";
+import { peersRelayActive } from "./peers-store.js";
 import { Drawer, RailNav, ResizeHandle, SessionList, toSessions } from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
@@ -574,11 +577,12 @@ function App() {
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
     const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
-    // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
-    // their room.
+    // The subagents board, an extension's page, or a relayed peer session takes the conversation's place,
+    // and the panels beside it give it their room.
     const board = state.board;
     const page = !board && state.page !== null;
-    const placed = board || page || state.family;
+    const peerSession = !board && !page && peersRelayActive(state) ? state.peerSession : null;
+    const placed = board || page || state.family || Boolean(peerSession);
     const browsing =
         inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
     const filing = !placed && filesShown(state);
@@ -587,6 +591,7 @@ function App() {
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
+    const peerTilesCount = peeking ? peerPeekSessions(state).length : 0;
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
@@ -616,18 +621,24 @@ function App() {
                       ? html`<${SubagentsBoard} />`
                       : page
                         ? html`<${ExtensionPage} key=${`${state.page.module}:${state.page.id}`} />`
-                        : state.family
-                          ? html`<${SessionList}
-                                key=${state.family.key}
-                                explorer=${state.family}
+                        : peerSession
+                          ? html`<${PeerSessionView}
+                                key=${`${peerSession.linkId}:${peerSession.sessionId}`}
+                                linkId=${peerSession.linkId}
+                                sessionId=${peerSession.sessionId}
                             />`
-                          : inConversation
-                            ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
+                          : state.family
+                            ? html`<${SessionList}
+                                  key=${state.family.key}
+                                  explorer=${state.family}
+                              />`
+                            : inConversation
+                              ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
                     <${Topbar} />
                     <${LinkedSessions} />
                     ${
                         peeking &&
-                        tiles.length > 0 &&
+                        (tiles.length > 0 || peerTilesCount > 0) &&
                         !peekColumn &&
                         html`<${PeekStrip} tiles=${tiles} />`
                     }
@@ -640,9 +651,9 @@ function App() {
                             ? html`<${PipBoardBox}><${StatusLine} /><//>`
                             : html`<${Composer} key=${state.conversationId} />`)
                     }`
-                            : sidebar
-                              ? html`<${Splash} />`
-                              : html`<div class="home-list" data-part="home-list">
+                              : sidebar
+                                ? html`<${Splash} />`
+                                : html`<div class="home-list" data-part="home-list">
                                   <${PinnedRailShortcuts} compact=${true} />
                                   <${SessionList} />
                               </div>`
@@ -833,7 +844,8 @@ addEventListener("keydown", (event) => {
         store.state.view.conversation &&
         !store.state.launcher &&
         !store.state.board &&
-        !store.state.page
+        !store.state.page &&
+        !store.state.peerSession
     ) {
         event.preventDefault();
         openSheet({ type: "find" });
@@ -931,6 +943,7 @@ addEventListener("keydown", (event) => {
             store.state.conversationId !== null &&
             !store.state.board &&
             !store.state.page &&
+            !store.state.peerSession &&
             browserAvailable()
         ) {
             event.preventDefault();
@@ -939,7 +952,13 @@ addEventListener("keydown", (event) => {
             return;
         }
 
-        if (event.code === "KeyE" && !store.state.board && !store.state.page && filesAvailable()) {
+        if (
+            event.code === "KeyE" &&
+            !store.state.board &&
+            !store.state.page &&
+            !store.state.peerSession &&
+            filesAvailable()
+        ) {
             event.preventDefault();
             toggleFiles();
 
@@ -1032,10 +1051,19 @@ const ESCAPE_TWICE_MS = 1500;
 
 /** Esc twice stops Pi, as Esc does in other agents' terminals. Twice, since Esc also closes things and leaves fields. */
 function stopOnSecondEscape() {
-    const { view, sheet, launcher, board, page, drawer } = store.state;
+    const { view, sheet, launcher, board, page, peerSession, drawer } = store.state;
 
     // Esc closes these first.
-    if (sheet || launcher || board || page || drawer || !view.live?.busy || !canSteer()) {
+    if (
+        sheet ||
+        launcher ||
+        board ||
+        page ||
+        peerSession ||
+        drawer ||
+        !view.live?.busy ||
+        !canSteer()
+    ) {
         return;
     }
 

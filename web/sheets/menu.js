@@ -5,7 +5,7 @@ import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js"
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
-import { extensionMenuItems, safeMode } from "../extension-ui.js";
+import { extensionMenuItems, hasExtensionSheet, safeMode } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
@@ -508,6 +508,13 @@ function overview(places) {
                 hint: "local models",
                 next: true,
             }),
+            store.state.me?.role === "owner" &&
+                !hasExtensionSheet("remote-machines", "machines") &&
+                menuRow("Machines", () => openSheet({ type: "machines" }), {
+                    icon: "grid",
+                    hint: store.state.server?.peersEnabled ? "Peers on" : "Peers",
+                    next: true,
+                }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
                 menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
@@ -882,6 +889,13 @@ function settings() {
                 : item("Sign in another device", () => openSheet({ type: "invite" })),
             item("Spend", () => openSheet({ type: "spend" }), owner ? "" : "yours"),
             owner && item("Providers", () => openSheet({ type: "providers" })),
+            owner &&
+                !hasExtensionSheet("remote-machines", "machines") &&
+                item(
+                    "Machines",
+                    () => openSheet({ type: "machines" }),
+                    server?.peersEnabled ? "Peers on" : "Peers",
+                ),
             item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(

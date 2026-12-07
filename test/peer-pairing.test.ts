@@ -1,0 +1,671 @@
+// M3 slice 1: untrusted vs unforgeably pinned descriptors, capability opt-in, P1 ceilings/presets,
+// and human-only two-Pi-Pocket pairing state machine (rules 34, 35, 40, 44).
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { describe, test } from "node:test";
+import { inspect } from "node:util";
+import {
+    assertFenceCapability,
+    assertNarrowedCeiling,
+    assertPinnedDescriptor,
+    buildPeerDescriptor,
+    ceilingFromPreset,
+    createPairRequest,
+    generateEphemeralPeerIdentity,
+    hasFenceCapability,
+    MAX_PAIR_REQUEST_BYTES,
+    PAIRING_MAX_FAILURES,
+    PAIRING_MAX_TTL_MS,
+    PAIRING_STRING_PREFIX,
+    PairingAuthority,
+    parsePairingString,
+    parseUntrustedDescriptor,
+    PEER_CAPABILITY_FENCE_V1,
+    PEER_CAPABILITY_PAIR_V1,
+    PeerProtocolError,
+    pinPeerDescriptor,
+    type PinnedPeerDescriptor,
+    ReplayCache,
+    signPeerRequest,
+    signPeerResponse,
+    type UntrustedPeerDescriptor,
+    validatePeerCeiling,
+    verifyPeerRequest,
+    verifyPeerResponse,
+} from "../src/server/peers/index.ts";
+
+function fakeClock(startMs = 1_700_000_000_000) {
+    let current = startMs;
+
+    return {
+        now: () => current,
+        advance(deltaMs: number) {
+            current += deltaMs;
+        },
+    };
+}
+
+describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
+    test("default descriptor advertises no unimplemented features and requires unforgeable local pin", () => {
+        const clock = fakeClock();
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const peerC = generateEphemeralPeerIdentity(clock);
+        const defaultWire = buildPeerDescriptor(peerB);
+
+        // No app version string and no unimplemented sessions/events/fence capabilities by default
+        assert.equal("version" in defaultWire, false);
+        assert.equal("appVersion" in defaultWire, false);
+        assert.deepEqual(defaultWire.capabilities, []);
+        assert.equal(hasFenceCapability(defaultWire), false);
+        assert.throws(
+            () => assertFenceCapability(defaultWire),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "CAPABILITY_REQUIRED",
+        );
+
+        // Explicit opt-in advertises only requested capabilities
+        const fencedWire = buildPeerDescriptor(peerB, [
+            PEER_CAPABILITY_PAIR_V1,
+            PEER_CAPABILITY_FENCE_V1,
+        ]);
+
+        assert.equal(hasFenceCapability(fencedWire), true);
+
+        const untrusted = parseUntrustedDescriptor(Buffer.from(JSON.stringify(fencedWire), "utf8"));
+
+        assert.equal(untrusted.trust, "untrusted");
+        assert.equal(untrusted.fingerprint, peerB.fingerprint);
+
+        // Rejects descriptor smuggling a version string (OPEN-2, rule 40)
+        assert.throws(
+            () =>
+                parseUntrustedDescriptor(
+                    Buffer.from(JSON.stringify({ ...fencedWire, version: "0.33.1" }), "utf8"),
+                ),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+        );
+
+        // Rejects wrong fingerprint pin (rule 35)
+        assert.throws(
+            () => pinPeerDescriptor(untrusted, peerC.fingerprint, clock),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "FINGERPRINT_MISMATCH",
+        );
+
+        // Genuine pin succeeds
+        const pinned = pinPeerDescriptor(untrusted, peerB.fingerprint, clock);
+
+        assert.equal(pinned.trust, "pinned");
+        assert.equal(pinned.pinnedAt, clock.now());
+        assert.equal(assertPinnedDescriptor(pinned, peerB.fingerprint), pinned);
+
+        // Forged plain objects with `trust: "pinned"` (including JSON round-trip) MUST be rejected
+        const forgedSpread = { ...untrusted, trust: "pinned", pinnedAt: clock.now() };
+        const forgedJson = JSON.parse(JSON.stringify(pinned)) as unknown;
+
+        for (const forged of [forgedSpread, forgedJson]) {
+            assert.throws(
+                () => assertPinnedDescriptor(forged, peerB.fingerprint),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "UNPINNED_DESCRIPTOR",
+            );
+        }
+
+        // Genuine pin checked against a different expected fingerprint fails with FINGERPRINT_MISMATCH
+        assert.throws(
+            () => assertPinnedDescriptor(pinned, peerC.fingerprint),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "FINGERPRINT_MISMATCH",
+        );
+    });
+
+    test("P1 ceilings enforce presets, forbid P2 approve/agents, and allow narrowing only (rule 40)", () => {
+        const watch = ceilingFromPreset("watch");
+        const orchestrate = ceilingFromPreset("orchestrate", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            maxSpendUsd: 25,
+        });
+        const drive = ceilingFromPreset("drive", {
+            folders: ["repo", "docs"],
+            models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
+            maxSpendUsd: 50,
+        });
+
+        assert.deepEqual(watch.scopes, ["list", "read"]);
+        assert.equal(watch.reach, "all");
+        assert.equal(orchestrate.reach, "own");
+        assert.equal(drive.reach, "all");
+        assert.equal(drive.allowAgents, false);
+
+        assert.throws(
+            () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "approve"] }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+        );
+        assert.throws(
+            () => validatePeerCeiling({ ...drive, allowAgents: true }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "ROLE_FORBIDDEN",
+        );
+
+        const narrowed = assertNarrowedCeiling(drive, {
+            ...drive,
+            scopes: ["list", "read"],
+            reach: "own",
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            maxSpendUsd: 10,
+            maxRunningSessions: 2,
+            maxStartsPerHour: 5,
+            maxMessagesPerHour: 30,
+        });
+
+        assert.equal(narrowed.reach, "own");
+        assert.equal(narrowed.maxSpendUsd, 10);
+
+        const wideningCases: [typeof orchestrate, Record<string, unknown>][] = [
+            [orchestrate, { ...orchestrate, reach: "all" }],
+            [watch, { ...watch, scopes: ["list", "read", "stop"] }],
+            [orchestrate, { ...orchestrate, folders: ["repo", "extra"] }],
+            [
+                orchestrate,
+                { ...orchestrate, models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"] },
+            ],
+            [orchestrate, { ...orchestrate, maxSpendUsd: 30 }],
+            [orchestrate, { ...orchestrate, maxSpendUsd: null }],
+            [orchestrate, { ...orchestrate, maxRunningSessions: 5 }],
+            [orchestrate, { ...orchestrate, maxStartsPerHour: 21 }],
+            [orchestrate, { ...orchestrate, maxMessagesPerHour: 121 }],
+        ];
+
+        for (const [base, widened] of wideningCases) {
+            assert.throws(
+                () => assertNarrowedCeiling(base, widened),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "CEILING_WIDENING",
+            );
+        }
+    });
+});
+
+describe("human-only two-Pi-Pocket pairing state machine (rules 34 and 35)", () => {
+    test("full end-to-end offline pairing, unforgeable pin enforcement, B-owner confirmation, and secret hygiene", () => {
+        const clock = fakeClock();
+        const peerA = generateEphemeralPeerIdentity(clock);
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const authorityB = new PairingAuthority({
+            identity: peerB,
+            displayName: "Workstation",
+            clock,
+        });
+        const ceiling = ceilingFromPreset("drive", {
+            folders: ["workspace"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            maxSpendUsd: 20,
+        });
+        const offer = authorityB.createOffer({
+            endpoint: "https://workstation.tailnet.ts.net",
+            ceiling,
+            ttlMs: 10 * 60_000,
+        });
+
+        // Extract raw secret string ONLY for asserting it never leaks into any payload/log
+        const rawPairingPayload = JSON.parse(
+            Buffer.from(
+                offer.pairingString.slice(PAIRING_STRING_PREFIX.length),
+                "base64url",
+            ).toString("utf8"),
+        ) as { s: string };
+        const rawSecretText = rawPairingPayload.s;
+
+        assert.equal(JSON.stringify(offer.summary).includes(rawSecretText), false);
+        assert.equal(JSON.stringify(authorityB.listOpenOffers()).includes(rawSecretText), false);
+        assert.equal(inspect(authorityB, { depth: 5 }).includes(rawSecretText), false);
+
+        const parsedPairing = parsePairingString(offer.pairingString);
+
+        assert.equal(JSON.stringify(parsedPairing).includes(rawSecretText), false);
+        assert.equal(inspect(parsedPairing, { depth: 5 }).includes(rawSecretText), false);
+
+        const untrustedB = parseUntrustedDescriptor(
+            Buffer.from(
+                JSON.stringify(buildPeerDescriptor(peerB, [PEER_CAPABILITY_PAIR_V1])),
+                "utf8",
+            ),
+        );
+
+        // Both untrusted AND forged `trust: "pinned"` objects are rejected before creating any proof
+        for (const fakePinned of [
+            untrustedB,
+            { ...untrustedB, trust: "pinned", pinnedAt: clock.now() },
+        ]) {
+            assert.throws(
+                () =>
+                    createPairRequest({
+                        identityA: peerA,
+                        parsedPairing,
+                        pinnedDescriptorB: fakePinned as unknown as PinnedPeerDescriptor,
+                        callerName: "Laptop",
+                        clock,
+                    }),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "UNPINNED_DESCRIPTOR",
+            );
+        }
+
+        const pinnedB = pinPeerDescriptor(untrustedB, parsedPairing.fingerprint, clock);
+        const {
+            payload: reqPayload,
+            rawBody: reqBytes,
+            exchange,
+        } = createPairRequest({
+            identityA: peerA,
+            parsedPairing,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        assert.equal(Buffer.from(reqBytes).toString("utf8").includes(rawSecretText), false);
+        assert.equal(JSON.stringify(exchange).includes(rawSecretText), false);
+        assert.equal(inspect(exchange, { depth: 5 }).includes(rawSecretText), false);
+        assert.equal(reqPayload.callerPeerId, peerA.id);
+        assert.equal(reqPayload.targetPeerId, peerB.id);
+
+        const redeemed = authorityB.redeemOffer(reqBytes);
+
+        assert.equal(
+            Buffer.from(redeemed.rawResponse).toString("utf8").includes(rawSecretText),
+            false,
+        );
+        assert.equal(redeemed.pendingConfirmation.status, "pending_owner_confirmation");
+        assert.equal(authorityB.listOpenOffers().length, 0);
+        assert.equal(authorityB.listPendingConfirmations().length, 1);
+
+        const pairedOnA = exchange.verifyResponse(redeemed.rawResponse, { clock });
+
+        assert.equal(pairedOnA.linkId, redeemed.pendingConfirmation.linkId);
+        assert.equal(pairedOnA.peerId, peerB.id);
+        assert.equal(pairedOnA.peerName, "Workstation");
+        assert.equal(pairedOnA.status, "awaiting_peer_owner_confirmation");
+        assert.deepEqual(pairedOnA.ceiling, ceiling);
+        assert.equal(exchange.consumed, true);
+
+        // Exchange is strictly one-use
+        assert.throws(
+            () => exchange.verifyResponse(redeemed.rawResponse, { clock }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "PAIRING_USED",
+        );
+
+        // B's owner confirms with wrong fingerprint -> rejected, still pending
+        const wrongPeer = generateEphemeralPeerIdentity(clock);
+
+        assert.throws(
+            () =>
+                authorityB.confirmPendingPairing(
+                    redeemed.pendingConfirmation.linkId,
+                    wrongPeer.fingerprint,
+                ),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "FINGERPRINT_MISMATCH",
+        );
+        assert.equal(authorityB.listPendingConfirmations().length, 1);
+
+        // B's owner confirms with A's real fingerprint -> link becomes active
+        const confirmedOnB = authorityB.confirmPendingPairing(
+            redeemed.pendingConfirmation.linkId,
+            peerA.fingerprint,
+        );
+
+        assert.equal(confirmedOnB.status, "active");
+        assert.equal(confirmedOnB.callerPeerId, peerA.id);
+        assert.equal(authorityB.listPendingConfirmations().length, 0);
+
+        // Cannot confirm twice
+        assert.throws(
+            () => authorityB.confirmPendingPairing(confirmedOnB.linkId, peerA.fingerprint),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "PENDING_CONFIRMATION_NOT_FOUND",
+        );
+
+        // Exchange a signed request + signed response using the confirmed link
+        const replayCacheB = new ReplayCache({ clock });
+        const signedReq = signPeerRequest({
+            identity: peerA,
+            targetPeerId: pairedOnA.peerId,
+            linkId: pairedOnA.linkId,
+            role: "person",
+            method: "GET",
+            path: "/peer/v1/sessions",
+            clock,
+        });
+        const verifiedReq = verifyPeerRequest({
+            method: "GET",
+            path: "/peer/v1/sessions",
+            headers: signedReq.headers,
+            rawBody: new Uint8Array(0),
+            expectedTargetPeerId: peerB.id,
+            resolveLink: (id) =>
+                id === confirmedOnB.linkId
+                    ? {
+                          callerPeerId: confirmedOnB.callerPeerId,
+                          callerPublicKey: confirmedOnB.callerPublicKey,
+                      }
+                    : undefined,
+            replayCache: replayCacheB,
+        });
+
+        assert.equal(verifiedReq.callerPeerId, peerA.id);
+
+        const bodyB = Buffer.from('{"sessions":[]}', "utf8");
+        const signedRes = signPeerResponse({
+            identity: peerB,
+            callerPeerId: verifiedReq.callerPeerId,
+            linkId: verifiedReq.linkId,
+            requestNonce: verifiedReq.nonce,
+            method: "GET",
+            path: "/peer/v1/sessions",
+            status: 200,
+            rawBody: bodyB,
+            clock,
+        });
+        const verifiedRes = verifyPeerResponse({
+            expectedResponderPeerId: pairedOnA.peerId,
+            expectedResponderPublicKey: pairedOnA.publicKey,
+            expectedCallerPeerId: peerA.id,
+            expectedLinkId: pairedOnA.linkId,
+            expectedRequestNonce: signedReq.nonce,
+            method: "GET",
+            path: "/peer/v1/sessions",
+            status: 200,
+            headers: signedRes.headers,
+            rawBody: bodyB,
+            clock,
+        });
+
+        assert.equal(verifiedRes.status, 200);
+    });
+
+    test("enforces one-time use, <=15m expiry, restart clear, and 5-strike invalidation (rule 35)", () => {
+        const clock = fakeClock();
+        const peerA = generateEphemeralPeerIdentity(clock);
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const authorityB = new PairingAuthority({
+            identity: peerB,
+            displayName: "Server B",
+            clock,
+        });
+        const ceiling = ceilingFromPreset("watch");
+
+        assert.throws(
+            () =>
+                authorityB.createOffer({
+                    endpoint: "https://server-b.example.com",
+                    ceiling,
+                    ttlMs: PAIRING_MAX_TTL_MS + 1,
+                }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+        );
+
+        const pinnedB = pinPeerDescriptor(
+            parseUntrustedDescriptor(buildPeerDescriptor(peerB)),
+            peerB.fingerprint,
+            clock,
+        );
+
+        // 1. One-time use
+        const offer1 = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+        });
+        const parsed1 = parsePairingString(offer1.pairingString);
+        const req1a = createPairRequest({
+            identityA: peerA,
+            parsedPairing: parsed1,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        authorityB.redeemOffer(req1a.rawBody);
+
+        const req1b = createPairRequest({
+            identityA: peerA,
+            parsedPairing: parsed1,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        assert.throws(
+            () => authorityB.redeemOffer(req1b.rawBody),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "PAIRING_USED" &&
+                err.status === 401,
+        );
+
+        // 2. Expiry
+        const offer2 = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+            ttlMs: 5 * 60_000,
+        });
+        const parsed2 = parsePairingString(offer2.pairingString);
+
+        clock.advance(5 * 60_000 + 1);
+
+        const req2 = createPairRequest({
+            identityA: peerA,
+            parsedPairing: parsed2,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        assert.throws(
+            () => authorityB.redeemOffer(req2.rawBody),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "PAIRING_EXPIRED" &&
+                err.status === 401,
+        );
+
+        // 3. 5-strike invalidation
+        const offer3 = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+        });
+        const parsed3 = parsePairingString(offer3.pairingString);
+        const realReq3 = createPairRequest({
+            identityA: peerA,
+            parsedPairing: parsed3,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        for (let attempt = 0; attempt < PAIRING_MAX_FAILURES; attempt += 1) {
+            const badBody = Buffer.from(
+                JSON.stringify({
+                    ...realReq3.payload,
+                    hmacA: randomBytes(32).toString("base64url"),
+                }),
+                "utf8",
+            );
+
+            assert.throws(
+                () => authorityB.redeemOffer(badBody),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError &&
+                    err.code === "INVALID_HMAC" &&
+                    err.status === 401,
+            );
+        }
+
+        // 6th attempt using the REAL secret and valid signature MUST fail with PAIRING_INVALIDATED
+        assert.throws(
+            () => authorityB.redeemOffer(realReq3.rawBody),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "PAIRING_INVALIDATED" &&
+                err.status === 401,
+        );
+
+        // 4. Restart simulation clears volatile secrets and pending confirmations
+        const offer4 = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+        });
+        const parsed4 = parsePairingString(offer4.pairingString);
+        const req4 = createPairRequest({
+            identityA: peerA,
+            parsedPairing: parsed4,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+
+        authorityB.clearAllVolatileState();
+        assert.equal(authorityB.listPendingConfirmations().length, 0);
+        assert.throws(
+            () => authorityB.redeemOffer(req4.rawBody),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "PAIRING_NOT_FOUND" &&
+                err.status === 401,
+        );
+    });
+
+    test("rejects forged signatures, tampered responses, self-pairing, oversized bodies, and capacity overflow", () => {
+        const clock = fakeClock();
+        const peerA = generateEphemeralPeerIdentity(clock);
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const authorityB = new PairingAuthority({
+            identity: peerB,
+            displayName: "Server B",
+            clock,
+            maxActiveOffers: 2,
+            maxPendingConfirmations: 1,
+            confirmTtlMs: 60_000,
+        });
+        const ceiling = ceilingFromPreset("orchestrate");
+        const pinnedB = pinPeerDescriptor(
+            parseUntrustedDescriptor(buildPeerDescriptor(peerB)),
+            peerB.fingerprint,
+            clock,
+        );
+
+        assert.throws(
+            () => authorityB.redeemOffer(new Uint8Array(MAX_PAIR_REQUEST_BYTES + 1)),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "SIZE_LIMIT" && err.status === 413,
+        );
+
+        const selfOffer = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+        });
+        const selfParsed = parsePairingString(selfOffer.pairingString);
+
+        assert.throws(
+            () =>
+                createPairRequest({
+                    identityA: peerB,
+                    parsedPairing: selfParsed,
+                    pinnedDescriptorB: pinnedB,
+                    callerName: "Self",
+                    clock,
+                }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "SELF_PAIRING",
+        );
+
+        const validReq = createPairRequest({
+            identityA: peerA,
+            parsedPairing: selfParsed,
+            pinnedDescriptorB: pinnedB,
+            callerName: "Laptop",
+            clock,
+        });
+        const tamperedNameBody = Buffer.from(
+            JSON.stringify({ ...validReq.payload, callerName: "Impostor" }),
+            "utf8",
+        );
+
+        assert.throws(
+            () => authorityB.redeemOffer(tamperedNameBody),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "INVALID_SIGNATURE" &&
+                err.status === 401,
+        );
+
+        assert.throws(
+            () =>
+                authorityB.redeemOffer(validReq.rawBody, {
+                    headers: { authorization: "Bearer owner-secret" },
+                }),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "CREDENTIALS_FORBIDDEN",
+        );
+
+        const redeemed = authorityB.redeemOffer(validReq.rawBody);
+        const tamperedResponse = Buffer.from(
+            JSON.stringify({
+                ...redeemed.response,
+                ceiling: { ...redeemed.response.ceiling, reach: "all" },
+            }),
+            "utf8",
+        );
+
+        assert.throws(
+            () => validReq.exchange.verifyResponse(tamperedResponse, { clock }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_SIGNATURE",
+        );
+
+        clock.advance(60_001);
+        assert.throws(
+            () => authorityB.confirmPendingPairing(redeemed.pendingConfirmation.linkId),
+            (err: unknown) =>
+                err instanceof PeerProtocolError &&
+                err.code === "PENDING_CONFIRMATION_EXPIRED" &&
+                err.status === 401,
+        );
+
+        authorityB.createOffer({ endpoint: "https://server-b.example.com", ceiling });
+        authorityB.createOffer({ endpoint: "https://server-b.example.com", ceiling });
+        assert.throws(
+            () => authorityB.createOffer({ endpoint: "https://server-b.example.com", ceiling }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "PAIRING_CAPACITY",
+        );
+
+        const offerList = authorityB.listOpenOffers();
+
+        assert.equal(offerList.length, 2);
+        assert.equal(authorityB.revokeOffer(offerList[0]!.offerId), true);
+        assert.equal(authorityB.listOpenOffers().length, 1);
+
+        const peerC = generateEphemeralPeerIdentity(clock);
+        const pinnedC = pinPeerDescriptor(
+            parseUntrustedDescriptor(buildPeerDescriptor(peerC)) as UntrustedPeerDescriptor,
+            peerC.fingerprint,
+            clock,
+        );
+        const freshOffer = authorityB.createOffer({
+            endpoint: "https://server-b.example.com",
+            ceiling,
+        });
+
+        assert.throws(
+            () =>
+                createPairRequest({
+                    identityA: peerA,
+                    parsedPairing: parsePairingString(freshOffer.pairingString),
+                    pinnedDescriptorB: pinnedC,
+                    callerName: "Laptop",
+                    clock,
+                }),
+            (err: unknown) =>
+                err instanceof PeerProtocolError && err.code === "FINGERPRINT_MISMATCH",
+        );
+    });
+});
