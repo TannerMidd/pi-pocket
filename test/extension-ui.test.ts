@@ -52,6 +52,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     useMemo: true,
     useCallback: true,
     useReducer: true,
+    useBack: true,
     Icon: true,
     Spinner: true,
     Loader: true,

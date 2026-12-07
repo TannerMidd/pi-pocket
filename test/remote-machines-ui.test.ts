@@ -1,6 +1,7 @@
 // End-to-end Chromium UI test for the Machines sheet at 390x844 (mobile) and 1440x900 (desktop)
-// against a throwaway sshd: add machine, check & accept host key, test connection, start session,
-// and verify mobile touch targets (>= 40 px) and zero horizontal overflow.
+// against a throwaway sshd: covers U1-U8 (row height, long folder wrapping, zero workspace /trust
+// and /files console errors, Activity rows, subview focus, phone history.back() via pocket.useBack,
+// and full add -> scan -> accept -> test -> folder picker -> start session -> `!` command flow).
 import {
     type App,
     cleanUp,
@@ -38,15 +39,47 @@ const skipReason =
 const currentUser = userInfo().username;
 const MOBILE = { width: 390, height: 844, scale: 1, mobile: true };
 const DESKTOP = VIEWPORTS.desktop;
+const LONG_FOLDER = "a-very-long-folder-name-that-needs-to-wrap-on-a-phone-screen-0123456789";
 
 let app: App | undefined;
 let server: Server | undefined;
 let browsers: Browsers | undefined;
 let page: BrowserPage | undefined;
 let base = "";
+const httpFailures: { url: string; status: number }[] = [];
 
 async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page!.evaluate(script)) as T;
+}
+
+async function openMachinesSheet(): Promise<void> {
+    await page!.click({ selector: '[aria-label="Menu"]' });
+    await until(
+        async () =>
+            await inPage<boolean>(`
+                return JSON.stringify(
+                    [...document.querySelectorAll("button")].some((b) =>
+                        b.textContent.includes("Machines"),
+                    ),
+                );
+            `),
+        "Machines menu row",
+        10_000,
+    );
+    await page!.evaluate(`
+        const btn = [...document.querySelectorAll("button")].find((b) =>
+            b.textContent.includes("Machines"),
+        );
+        btn.click();
+    `);
+    await until(
+        async () =>
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("SSH machines"))`,
+            ),
+        "Machines sheet SSH machines section",
+        10_000,
+    );
 }
 
 async function clickButtonByText(label: string): Promise<void> {
@@ -93,14 +126,26 @@ before(async () => {
     }
 
     mkdirSync(join(fixture!.home, "demo-project"), { recursive: true });
+    mkdirSync(join(fixture!.home, LONG_FOLDER), { recursive: true });
 
     app = await openApp(scriptedModel(), join(root, "ui-data"));
     await app.setExtensionEnabled(owner(app), "remote-machines.ts", true);
     const first = await newSession(app);
 
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handler = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((req, res) => {
+        res.on("finish", () => {
+            if (res.statusCode >= 400 && req.url?.startsWith("/api/c/")) {
+                httpFailures.push({ url: req.url, status: res.statusCode });
+            }
+        });
+        handler(req, res);
+    });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
@@ -139,46 +184,18 @@ after(async () => {
 });
 
 test(
-    "mobile 390x844 and desktop 1440x900: add SSH machine, check and accept key, test, and start a remote session",
+    "mobile 390x844 and desktop 1440x900: U1-U8 layout, history.back(), folder wrap, remote ! command with zero console errors, and Activity",
     { skip: skipReason },
     async () => {
         const sshd = fixture!;
 
-        // Open Menu -> Machines sheet at 390x844.
-        await page!.evaluate(`document.querySelector('[aria-label="Menu"]').click()`);
-        await until(
-            async () =>
-                await inPage<boolean>(`
-                    return JSON.stringify(
-                        [...document.querySelectorAll("button")].some((b) =>
-                            b.textContent.includes("Machines"),
-                        ),
-                    );
-                `),
-            "Machines menu row",
-            10_000,
-        );
-        await page!.evaluate(`
-            const btn = [...document.querySelectorAll("button")].find((b) =>
-                b.textContent.includes("Machines"),
-            );
-            btn.click();
-        `);
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("SSH machines"))`,
-                ),
-            "Machines sheet SSH machines section",
-            10_000,
-        );
+        await openMachinesSheet();
 
         // Verify mobile layout metrics at 390x844: no horizontal overflow and >= 40 px controls.
         const mobileMetrics = await inPage<{
             docScrollWidth: number;
             sheetWidth: number;
             minControlHeight: number;
-            controlCount: number;
         }>(`
             const sheet = document.querySelector(".rm-sheet");
             const controls = [...sheet.querySelectorAll("button, input, select")].filter((el) => {
@@ -190,24 +207,31 @@ test(
                 docScrollWidth: document.documentElement.scrollWidth,
                 sheetWidth: Math.round(sheet.getBoundingClientRect().width),
                 minControlHeight: heights.length > 0 ? Math.min(...heights) : 0,
-                controlCount: controls.length,
             });
         `);
 
         assert.ok(
             mobileMetrics.docScrollWidth <= 390,
-            `mobile docScrollWidth ${mobileMetrics.docScrollWidth} exceeded 390 px`,
+            `docScrollWidth ${mobileMetrics.docScrollWidth}`,
         );
-        assert.ok(
-            mobileMetrics.sheetWidth <= 390,
-            `mobile sheetWidth ${mobileMetrics.sheetWidth} exceeded 390 px`,
-        );
+        assert.ok(mobileMetrics.sheetWidth <= 390, `sheetWidth ${mobileMetrics.sheetWidth}`);
         assert.ok(
             mobileMetrics.minControlHeight >= 39.5,
-            `expected controls >= 40 px tall, smallest was ${mobileMetrics.minControlHeight} px`,
+            `minControlHeight ${mobileMetrics.minControlHeight}`,
         );
 
-        // Verify Escape closes the inline Add form first while keeping the Machines sheet open.
+        // Wait for Menu (layer 1) + Machines sheet (layer 2) to reconcile onto history.state.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify((history.state?.pocket?.layers ?? 0) === 2)`,
+                ),
+            "Machines sheet layer (2) to settle",
+            5_000,
+        );
+
+        // U5 + U6: Open Add form -> hides Other Pi Pockets; first history.back() closes only the form,
+        // second history.back() closes the Machines sheet.
         await clickButtonByText("Add machine");
         await until(
             async () =>
@@ -215,6 +239,68 @@ test(
                     `return JSON.stringify(document.querySelector(".rm-sheet")?.textContent.includes("Add SSH machine") === true)`,
                 ),
             "Add SSH machine form",
+            10_000,
+        );
+
+        const pocketsHiddenInSubview = await inPage<boolean>(
+            `return JSON.stringify(document.querySelector(".rm-sheet")?.textContent.includes("Other Pi Pockets") === false)`,
+        );
+
+        assert.equal(pocketsHiddenInSubview, true, "U5: subview must hide Other Pi Pockets");
+
+        // Wait for back.js to reconcile the subview layer (layer 3) onto history.state.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify((history.state?.pocket?.layers ?? 0) === 3)`,
+                ),
+            "U6: history.state layers to reach 3 for subview",
+            5_000,
+        );
+
+        await page!.evaluate(`history.back()`);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("Add SSH machine") === false && document.querySelector(".rm-sheet").textContent.includes("Other Pi Pockets") === true && (history.state?.pocket?.layers ?? 0) === 2)`,
+                ),
+            "U6: first history.back() closes form while sheet stays open",
+            10_000,
+        );
+
+        await page!.evaluate(`history.back()`);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".rm-sheet") === null && (history.state?.pocket?.layers ?? 0) === 1)`,
+                ),
+            "U6: second history.back() closes Machines sheet",
+            10_000,
+        );
+
+        // Close any underlying Menu sheet so openMachinesSheet starts cleanly.
+        await page!.evaluate(`(await import("/store.js")).closeSheet()`);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify((history.state?.pocket?.layers ?? 0) === 0)`,
+                ),
+            "layers to close cleanly",
+            5_000,
+        );
+
+        // Wait past back.js SETTLING_MS (280 ms) so the next trusted Menu click is not ignored.
+        await new Promise((resolve) => setTimeout(resolve, 350));
+
+        // Reopen Machines sheet and verify Escape also closes the Add form first.
+        await openMachinesSheet();
+        await clickButtonByText("Add machine");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".rm-sheet")?.textContent.includes("Add SSH machine") === true)`,
+                ),
+            "Add SSH machine form for Escape check",
             10_000,
         );
         await page!.evaluate(`
@@ -226,7 +312,7 @@ test(
                 await inPage<boolean>(
                     `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("Add SSH machine") === false)`,
                 ),
-            "Escape to close Add form while sheet stays open",
+            "Escape closes Add form while sheet stays open",
             10_000,
         );
 
@@ -248,6 +334,16 @@ test(
             10_000,
         );
 
+        // U1: Assert compact machine row height at 390 px (< 220 px, no 120 px flex-basis gap).
+        const notAcceptedHeight = await inPage<number>(
+            `return JSON.stringify(Math.round(document.querySelector(".rm-ssh-item").getBoundingClientRect().height))`,
+        );
+
+        assert.ok(
+            notAcceptedHeight < 220,
+            `U1: expected machine row height < 220 px at 390 px, got ${notAcceptedHeight} px`,
+        );
+
         // 2. Check and accept host key.
         await clickButtonByText("Check host key");
         await until(
@@ -259,7 +355,6 @@ test(
             15_000,
         );
 
-        // Ensure fingerprint screen stays <= 390 px wide too.
         const keyWidth = await inPage<number>(
             `return JSON.stringify(Math.round(document.documentElement.scrollWidth))`,
         );
@@ -288,16 +383,71 @@ test(
         );
         await clickButtonByText("Done");
 
-        // 4. Start a session via the folder picker.
+        // U1 again when Ready with two rows of action buttons.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".rm-ssh-item") !== null)`,
+                ),
+            "ready machine row",
+            10_000,
+        );
+        const readyHeight = await inPage<number>(
+            `return JSON.stringify(Math.round(document.querySelector(".rm-ssh-item").getBoundingClientRect().height))`,
+        );
+
+        assert.ok(
+            readyHeight < 220,
+            `U1: expected Ready machine row height < 220 px at 390 px, got ${readyHeight} px`,
+        );
+
+        // 4. Start a session via the folder picker & verify U2 (long folder wraps with zero overflow).
         await clickButtonByText("Start a session");
         await until(
             async () =>
                 await inPage<boolean>(
-                    `return JSON.stringify(document.querySelector(".rm-sheet")?.textContent.includes("demo-project") === true)`,
+                    `return JSON.stringify(document.querySelector(".rm-sheet")?.textContent.includes(${JSON.stringify(LONG_FOLDER)}) === true)`,
                 ),
-            "folder picker listing demo-project",
+            "folder picker listing long folder",
             15_000,
         );
+
+        const folderOverflow = await inPage<{
+            listOverflow: boolean;
+            rowOverflows: number;
+            overflowingElements: string[];
+        }>(`
+            const sheet = document.querySelector(".rm-sheet");
+            const list = sheet.querySelector(".rm-folder-list");
+            const rows = [...list.querySelectorAll("li, button")];
+            const rowOverflows = rows.filter((el) => el.scrollWidth > el.clientWidth + 1).length;
+            const overflowingElements = [...sheet.querySelectorAll("*")]
+                .filter((el) => el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")
+                .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+                .map((el) => el.tagName.toLowerCase() + "." + el.className + " (" + el.scrollWidth + ">" + el.clientWidth + ")");
+            return JSON.stringify({
+                listOverflow: list.scrollWidth > list.clientWidth + 1,
+                rowOverflows,
+                overflowingElements,
+            });
+        `);
+
+        assert.equal(
+            folderOverflow.listOverflow,
+            false,
+            "U2: folder list must not scroll sideways",
+        );
+        assert.equal(
+            folderOverflow.rowOverflows,
+            0,
+            "U2: every folder row/button must wrap cleanly",
+        );
+        assert.deepEqual(
+            folderOverflow.overflowingElements,
+            [],
+            "U2: no non-input element in sheet may overflow horizontally at 390 px",
+        );
+
         await clickButtonByText("demo-project");
         await until(
             async () =>
@@ -307,9 +457,12 @@ test(
             "navigation into demo-project folder",
             10_000,
         );
-        await clickButtonByText("Start here");
 
-        // Verify sheet closed and new session opened!
+        // Clear console logs & HTTP failure tracker right before opening the remote session (U3).
+        page!.clearLogs();
+        httpFailures.length = 0;
+
+        await clickButtonByText("Start here");
         await until(
             async () =>
                 await inPage<boolean>(
@@ -319,27 +472,59 @@ test(
             15_000,
         );
 
-        // 5. Switch to desktop 1440x900, reopen Machines sheet, verify clean layout & session count.
-        await page!.setViewport(DESKTOP);
-        await page!.evaluate(`document.querySelector('[aria-label="Menu"]').click()`);
+        // Wait for the composer on the new remote session, focus it, and run a `!` command on the machine.
         await until(
             async () =>
-                await inPage<boolean>(`
-                    return JSON.stringify(
-                        [...document.querySelectorAll("button")].some((b) =>
-                            b.textContent.includes("Machines"),
-                        ),
-                    );
-                `),
-            "Machines menu row on desktop",
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector("textarea") !== null)`,
+                ),
+            "remote session composer textarea",
             10_000,
         );
         await page!.evaluate(`
-            const btn = [...document.querySelectorAll("button")].find((b) =>
-                b.textContent.includes("Machines"),
-            );
-            btn.click();
+            const ta = document.querySelector("textarea");
+            ta.focus();
+            ta.value = "!echo UI_BANG_OK";
+            ta.dispatchEvent(new Event("input", { bubbles: true }));
         `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".send-button:not([disabled])") !== null)`,
+                ),
+            "enabled send button",
+            5_000,
+        );
+        await page!.evaluate(`document.querySelector(".send-button").click()`);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.body.textContent.includes("UI_BANG_OK"))`,
+                ),
+            "remote ! command output",
+            15_000,
+        );
+
+        // U3: Assert zero console errors and zero /trust or /files 400s on the workspace session!
+        const consoleErrors = page!
+            .logs()
+            .filter((entry) => entry.level === "error")
+            .map((entry) => entry.text);
+
+        assert.deepEqual(
+            httpFailures,
+            [],
+            `U3: expected zero /api/c/ 4xx requests on remote session, got ${JSON.stringify(httpFailures)}`,
+        );
+        assert.deepEqual(
+            consoleErrors,
+            [],
+            `U3: expected zero browser console errors after opening remote session and running ! command, got ${JSON.stringify(consoleErrors)}`,
+        );
+
+        // 5. Switch to desktop 1440x900, reopen Machines sheet, check 1 session and Activity rows (U4).
+        await page!.setViewport(DESKTOP);
+        await openMachinesSheet();
         await until(
             async () =>
                 await inPage<boolean>(
@@ -358,6 +543,31 @@ test(
             false,
             "desktop Machines sheet must not overflow horizontally",
         );
+
+        // U4: Open Activity and confirm audit rows display time with title, actor, kind/subject, and result.
+        await clickButtonByText("Activity");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    `return JSON.stringify(document.querySelectorAll(".rm-audit-row").length > 0)`,
+                ),
+            "Activity audit rows",
+            10_000,
+        );
+
+        const auditCheck = await inPage<{ hasTime: boolean; hasTitle: boolean; hasText: boolean }>(`
+            const firstRow = document.querySelector(".rm-audit-row");
+            const timeSpan = firstRow?.querySelector(".rm-audit-meta span[title]");
+            return JSON.stringify({
+                hasTime: Boolean(timeSpan && timeSpan.textContent.trim() !== ""),
+                hasTitle: Boolean(timeSpan && timeSpan.getAttribute("title").trim() !== ""),
+                hasText: Boolean(firstRow && firstRow.textContent.trim() !== ""),
+            });
+        `);
+
+        assert.equal(auditCheck.hasTime, true, "U4: audit row must display relative time");
+        assert.equal(auditCheck.hasTitle, true, "U4: audit row time must carry full-time title");
+        assert.equal(auditCheck.hasText, true, "U4: audit row must have content");
 
         const pageErrors = await inPage<string[]>(
             `return JSON.stringify(window.__rmUiErrors ?? [])`,

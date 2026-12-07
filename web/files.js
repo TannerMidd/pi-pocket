@@ -35,6 +35,9 @@ function prepare(files) {
     return { paths, lower, bases, dirs: dirs.size };
 }
 
+/** A workspace address (`ssh://host/path`, `gondolin://...`), whose files are not listed by `/files`. */
+const isWorkspaceUri = (path) => typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
+
 const cwd = () => store.state.view.agent?.cwd;
 
 /**
@@ -45,6 +48,19 @@ export function loadFiles({ ifMissing = false } = {}) {
     const id = store.state.conversationId;
 
     if (id === null) {
+        return;
+    }
+
+    const folder = cwd();
+    const convCwd = store.state.view.conversation?.cwd;
+
+    if (isWorkspaceUri(folder) || isWorkspaceUri(convCwd)) {
+        return;
+    }
+
+    // Wait until a newly opened session reports its folder before prefetching on focus, so workspace sessions never
+    // trigger a 400 on `/files` while their view is still hydrating.
+    if (ifMissing && folder === undefined && convCwd === undefined) {
         return;
     }
 

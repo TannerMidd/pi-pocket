@@ -3475,6 +3475,13 @@ export interface Pocket {
      */
     readonly useReducer: typeof useReducer;
     /**
+     * Register a layer with the app's back stack while `open` is true: Back calls `close`, which should make `open`
+     * false. Call inside a component, as with the other hooks.
+     * @since 0.34.0
+     * @experimental
+     */
+    useBack(open: boolean, close: () => void): void;
+    /**
      * One of the app's icons, or an icon of your own.
      * @since 0.14.0
      */

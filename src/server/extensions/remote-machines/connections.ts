@@ -6,13 +6,13 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
     acceptHostKey,
     Connection,
     deployDaemon,
     detectPlatform,
-    forgetHostKey,
     HostKeyChangedError,
     HostKeyUnknownError,
     isConnectionLost,
@@ -42,7 +42,8 @@ import {
     validateAlias,
     validateMachine,
 } from "./ssh-config.ts";
-import { writePrivateFileSync } from "./store.ts";
+import { SSH_KEY_BASE64_PATTERN, SSH_KEY_TYPE_PATTERN } from "./ssh-tools.ts";
+import { SerialQueue, writePrivateFile, writePrivateFileSync } from "./store.ts";
 
 export {
     HostKeyChangedError,
@@ -107,6 +108,143 @@ export interface MachineConnectionsOptions {
 /** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s (rule 27). */
 const DETECT_START_TIMEOUT_MS = 18_000;
 
+/**
+ * Maximum JSON header-announced length accepted in any single `pi-env` frame (1 MiB).
+ *
+ * The largest legitimate JSON reply is a 1,000-entry `readdir` page (~150–300 KiB; `listFiles`,
+ * `pread`, and `exec` carry bulk data in raw payload bytes, not JSON). Capping JSON at 1 MiB gives
+ * >3x margin for legitimate `readdir` pages while refusing multi-megabyte JSON bombs before
+ * `Connection` buffers or parses them (rule 23).
+ */
+export const MAX_FRAME_JSON_BYTES = 1024 * 1024;
+/** `pi-env` protocol maximum frame size (16 MiB). */
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Streaming transport guard for `pi-env` stdout bytes.
+ *
+ * Follows the sync marker (`PI-ENV <token>\n`) and each 13-byte frame header without copying or
+ * buffering payload bytes. When any frame announces a JSON length above `maxJsonBytes`, refuses the
+ * frame without forwarding it and signals `onRefuse("frame refused")`.
+ */
+export class FrameJsonGuard {
+    readonly #marker: Buffer;
+    readonly #maxJsonBytes: number;
+    readonly #onData: (chunk: Uint8Array) => void;
+    readonly #onRefuse: (reason: string) => void;
+    #synced = false;
+    #syncTail: Buffer = Buffer.alloc(0);
+    readonly #header = Buffer.alloc(13);
+    #headerFilled = 0;
+    #remainingBody = 0;
+    #refused = false;
+
+    constructor(options: {
+        readonly token: string;
+        readonly maxJsonBytes?: number;
+        readonly onData: (chunk: Uint8Array) => void;
+        readonly onRefuse: (reason: string) => void;
+    }) {
+        this.#marker = Buffer.from(`PI-ENV ${options.token}\n`, "utf8");
+        this.#maxJsonBytes = options.maxJsonBytes ?? MAX_FRAME_JSON_BYTES;
+        this.#onData = options.onData;
+        this.#onRefuse = options.onRefuse;
+    }
+
+    push(chunk: Uint8Array): void {
+        if (this.#refused || chunk.length === 0) {
+            return;
+        }
+
+        const buf = Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        let offset = 0;
+
+        if (!this.#synced) {
+            const combined =
+                this.#syncTail.length === 0 ? buf : Buffer.concat([this.#syncTail, buf]);
+            const idx = combined.indexOf(this.#marker);
+
+            if (idx === -1) {
+                const keep = Math.min(this.#marker.length - 1, combined.length);
+
+                this.#syncTail =
+                    keep === 0
+                        ? Buffer.alloc(0)
+                        : Buffer.from(combined.subarray(combined.length - keep));
+                this.#onData(buf);
+
+                return;
+            }
+
+            const syncEndInChunk = idx + this.#marker.length - this.#syncTail.length;
+
+            this.#synced = true;
+            this.#syncTail = Buffer.alloc(0);
+
+            if (syncEndInChunk > 0) {
+                this.#onData(buf.subarray(0, syncEndInChunk));
+                offset = syncEndInChunk;
+            }
+        }
+
+        while (offset < buf.length && !this.#refused) {
+            if (this.#remainingBody > 0) {
+                const take = Math.min(this.#remainingBody, buf.length - offset);
+
+                this.#onData(buf.subarray(offset, offset + take));
+                offset += take;
+                this.#remainingBody -= take;
+                continue;
+            }
+
+            const need = 13 - this.#headerFilled;
+            const take = Math.min(need, buf.length - offset);
+
+            buf.copy(this.#header, this.#headerFilled, offset, offset + take);
+            this.#headerFilled += take;
+            offset += take;
+
+            if (this.#headerFilled < 13) {
+                return;
+            }
+
+            const frameLength = this.#header.readUInt32BE(0);
+            const jsonLength = this.#header.readUInt32BE(9);
+
+            if (
+                frameLength >= 9 &&
+                frameLength <= MAX_FRAME_BYTES &&
+                jsonLength > this.#maxJsonBytes
+            ) {
+                this.#refused = true;
+                this.#headerFilled = 0;
+                this.#onRefuse("frame refused");
+
+                return;
+            }
+
+            const headerCopy = Buffer.from(this.#header);
+
+            this.#headerFilled = 0;
+
+            if (frameLength < 9 || frameLength > MAX_FRAME_BYTES || 9 + jsonLength > frameLength) {
+                this.#onData(headerCopy);
+
+                if (offset < buf.length) {
+                    this.#onData(buf.subarray(offset));
+                }
+
+                return;
+            }
+
+            this.#onData(headerCopy);
+            this.#remainingBody = frameLength - 9;
+        }
+    }
+}
+
 function globToRegExp(pattern: string): RegExp {
     const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     const regexBody = escaped.replaceAll("*", ".*").replaceAll("?", ".");
@@ -143,11 +281,13 @@ function matchesKnownHostPatternList(patternList: string, alias: string): boolea
 interface ParsedKnownHosts {
     readonly plainExact: Set<string>;
     readonly patternLists: string[];
+    readonly caPatternLists: string[];
 }
 
 function parseKnownHostsText(text: string): ParsedKnownHosts {
     const plainExact = new Set<string>();
     const patternLists: string[] = [];
+    const caPatternLists: string[] = [];
 
     for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim();
@@ -168,6 +308,7 @@ function parseKnownHostsText(text: string): ParsedKnownHosts {
 
             if (patternList !== undefined && parts.length >= 4) {
                 patternLists.push(patternList);
+                caPatternLists.push(patternList);
             }
 
             continue;
@@ -192,7 +333,7 @@ function parseKnownHostsText(text: string): ParsedKnownHosts {
         }
     }
 
-    return { plainExact, patternLists };
+    return { plainExact, patternLists, caPatternLists };
 }
 
 function fileStamp(filePath: string): string {
@@ -212,7 +353,7 @@ function fileStamp(filePath: string): string {
 export class KnownHostsCache {
     readonly #file: string;
     #stamp: string | undefined;
-    #parsed: ParsedKnownHosts = { plainExact: new Set(), patternLists: [] };
+    #parsed: ParsedKnownHosts = { plainExact: new Set(), patternLists: [], caPatternLists: [] };
     #reads = 0;
 
     constructor(file: string) {
@@ -252,6 +393,19 @@ export class KnownHostsCache {
         return false;
     }
 
+    /** Whether `alias` has a trusted `@cert-authority` line in `known_hosts`. */
+    hasCertAuthority(alias: string): boolean {
+        this.#ensureFresh();
+
+        for (const patternList of this.#parsed.caPatternLists) {
+            if (matchesKnownHostPatternList(patternList, alias)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     #ensureFresh(): void {
         const current = fileStamp(this.#file);
 
@@ -262,7 +416,7 @@ export class KnownHostsCache {
         this.#stamp = current;
 
         if (current === "missing") {
-            this.#parsed = { plainExact: new Set(), patternLists: [] };
+            this.#parsed = { plainExact: new Set(), patternLists: [], caPatternLists: [] };
 
             return;
         }
@@ -271,7 +425,7 @@ export class KnownHostsCache {
             this.#reads += 1;
             this.#parsed = parseKnownHostsText(readFileSync(this.#file, "utf8"));
         } catch {
-            this.#parsed = { plainExact: new Set(), patternLists: [] };
+            this.#parsed = { plainExact: new Set(), patternLists: [], caPatternLists: [] };
         }
     }
 }
@@ -468,6 +622,7 @@ export class MachineConnections {
     readonly knownHostsFile: string;
     readonly #userConfigFile: string;
     readonly #knownHosts: KnownHostsCache;
+    readonly #knownHostsQueue: SerialQueue;
     #entries = new Map<string, MachineEntry>();
     #managed: ManagedMachine[] = [];
     readonly #slots = new Map<string, ConnectionSlot>();
@@ -488,6 +643,7 @@ export class MachineConnections {
         this.knownHostsFile = options.knownHostsFile;
         this.#userConfigFile = options.userConfigFile ?? "~/.ssh/config";
         this.#knownHosts = new KnownHostsCache(options.knownHostsFile);
+        this.#knownHostsQueue = new SerialQueue(options.knownHostsFile);
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
         this.#onConnect = options.onConnect;
@@ -715,16 +871,93 @@ export class MachineConnections {
     async acceptHostKey(id: string, lines: readonly string[]): Promise<void> {
         const target = this.target(id);
 
-        await acceptHostKey(target, lines);
+        await this.#knownHostsQueue.enqueue(async () => {
+            await acceptHostKey(target, lines);
+        });
         this.#knownHosts.refresh();
         this.#clearHostKeyErrorsForHop(id);
     }
 
-    /** Forget every trusted host key for `id` in `knownHostsFile` and clear recorded errors on its routes. */
-    async forgetHostKey(id: string): Promise<void> {
-        const target = this.target(id);
+    /**
+     * Trust an SSH certificate authority public key for `id` by writing one
+     * `@cert-authority pocket-<id> <type> <base64>` line into `knownHostsFile` atomically (0600).
+     */
+    async acceptCertAuthority(id: string, type: string, key: string): Promise<void> {
+        this.#requireEntry(id);
 
-        await forgetHostKey(target);
+        if (!SSH_KEY_TYPE_PATTERN.test(type) || !SSH_KEY_BASE64_PATTERN.test(key)) {
+            throw new Error("Invalid SSH certificate authority public key.");
+        }
+
+        const alias = hostKeyAlias(id);
+        const caLine = `@cert-authority ${alias} ${type} ${key}`;
+
+        await this.#knownHostsQueue.enqueue(async () => {
+            const existing = existsSync(this.knownHostsFile)
+                ? (await readFile(this.knownHostsFile, "utf8"))
+                      .split(/\r?\n/)
+                      .filter((line) => line !== "")
+                : [];
+            const alreadyPresent = existing.some((line) => {
+                const parts = line.trim().split(/\s+/);
+
+                return (
+                    parts[0] === "@cert-authority" &&
+                    parts[1] === alias &&
+                    parts[2] === type &&
+                    parts[3] === key
+                );
+            });
+
+            if (alreadyPresent) {
+                return;
+            }
+
+            const next = [...existing, caLine];
+
+            await writePrivateFile(this.knownHostsFile, `${next.join("\n")}\n`);
+        });
+
+        this.#knownHosts.refresh();
+        this.#clearHostKeyErrorsForHop(id);
+    }
+
+    /**
+     * Forget every trusted host key and `@cert-authority` entry for `id` in `knownHostsFile` and
+     * clear recorded errors on its routes.
+     */
+    async forgetHostKey(id: string): Promise<void> {
+        this.#requireEntry(id);
+        const alias = hostKeyAlias(id);
+
+        await this.#knownHostsQueue.enqueue(async () => {
+            if (!existsSync(this.knownHostsFile)) {
+                return;
+            }
+
+            const existing = (await readFile(this.knownHostsFile, "utf8"))
+                .split(/\r?\n/)
+                .filter((line) => line !== "");
+            const kept = existing.filter((line) => {
+                const parts = line.trim().split(/\s+/);
+
+                if (parts[0] === alias) {
+                    return false;
+                }
+
+                if (parts[0] === "@cert-authority" && parts[1] === alias) {
+                    return false;
+                }
+
+                return true;
+            });
+
+            await writePrivateFile(
+                this.knownHostsFile,
+                kept.length === 0 ? "" : `${kept.join("\n")}\n`,
+            );
+        });
+
         this.#knownHosts.refresh();
         this.#clearHostKeyErrorsForHop(id);
     }
@@ -1164,6 +1397,27 @@ export class MachineConnections {
                     slot.activeTransport = lifecycle;
 
                     const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
+                    const frameGuard = new FrameJsonGuard({
+                        token,
+                        onData: (chunk) => events.data(chunk),
+                        onRefuse: (reason) => {
+                            if (lifecycle.ended) {
+                                return;
+                            }
+
+                            const wasReady = lifecycle.ready;
+
+                            lifecycle.ended = true;
+                            events.log(`${reason}\n`);
+                            child.stdin.end();
+                            child.kill();
+                            events.end("pi-env connection lost");
+
+                            if (wasReady) {
+                                this.#emitDisconnect(id, lifecycle, "lost");
+                            }
+                        },
+                    });
 
                     child.once("error", (error) => {
                         if (lifecycle.ended) {
@@ -1185,7 +1439,7 @@ export class MachineConnections {
                             );
                         }
                     });
-                    child.stdout.on("data", (chunk: Buffer) => events.data(chunk));
+                    child.stdout.on("data", (chunk: Buffer) => frameGuard.push(chunk));
                     child.stderr.setEncoding("utf8").on("data", (text: string) => events.log(text));
                     child.on("exit", () => {
                         if (lifecycle.ready && !lifecycle.ended) {

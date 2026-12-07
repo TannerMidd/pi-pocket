@@ -260,10 +260,7 @@ export default function createRemoteMachines(
                 : () => {};
 
         extension = defineExtension({
-            name:
-                options?.registerClient === false
-                    ? "test-remote-machines"
-                    : "pocket-remote-machines",
+            name: options?.extensionName ?? "pocket-remote-machines",
             sections: [prompt.section],
             hooks: [auditHook],
         });
@@ -280,7 +277,7 @@ export default function createRemoteMachines(
         });
     }
 
-    if (options?.registerClient !== false) {
+    if (options?.client !== false) {
         web.client("remote-machines", { access: "owner" });
     }
 

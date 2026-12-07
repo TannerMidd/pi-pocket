@@ -175,6 +175,11 @@
     flex-direction: column;
 }
 
+.rm-ssh-item > .rm-info {
+    flex: 0 0 auto;
+    width: 100%;
+}
+
 .rm-item.setting:last-child {
     border-bottom: 0;
 }
@@ -336,10 +341,19 @@
     gap: 6px;
 }
 
+.rm-folder-list li {
+    min-width: 0;
+    max-width: 100%;
+}
+
 .rm-folder-btn {
     width: 100%;
     justify-content: flex-start;
     text-align: left;
+    white-space: normal;
+    height: auto;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .rm-audit-row {
@@ -355,10 +369,13 @@
     border-bottom: 0;
 }
 
-.rm-audit-meta {
+.rm-audit-meta,
+.rm-audit-foot {
     display: flex;
     flex-wrap: wrap;
+    align-items: baseline;
     gap: 8px;
+    min-width: 0;
 }
 
 .rm-log-list {

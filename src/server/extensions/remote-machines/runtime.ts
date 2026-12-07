@@ -54,15 +54,19 @@ const MAX_MACHINE_LOG_LINES = 20;
 /** Message returned when a remote machine supplies a hostile or malformed canonical path (F1 / rule 23). */
 export const INVALID_REMOTE_PATH_MESSAGE = "The machine gave a path that is not valid.";
 
-/** Optional test-only seam passed directly when calling the factory from tests. */
+/** Optional configuration overrides passed directly to the module factory. */
 export interface RemoteMachinesOptions {
     readonly ssh?: string;
     readonly userConfigFile?: string;
-    /** Skip `web.client(...)` registration when loading the factory from a test drop-in. */
-    readonly registerClient?: boolean;
-    /** Optional clock override (for deterministic scan-token expiry tests). */
+    /** Path to the owner's OpenSSH `known_hosts` file for the one-shot import helper; defaults to `~/.ssh/known_hosts`. */
+    readonly userKnownHostsFile?: string;
+    /** Whether to register the browser client bundle (default `true`). */
+    readonly client?: boolean;
+    /** Extension name registered with Pi Durable (default `"pocket-remote-machines"`). */
+    readonly extensionName?: string;
+    /** Optional clock override. */
     readonly now?: () => number;
-    /** Optional test seam overriding the `ExecutionEnv` built for a machine (used by F1 tests). */
+    /** Optional `ExecutionEnv` factory override. */
     readonly envOverride?: (id: string, remotePath: string) => ExecutionEnv;
 }
 
@@ -76,9 +80,11 @@ export interface RemoteMachinesRuntime {
     readonly knownHostsFile: string;
     readonly sshProgram: string | undefined;
     readonly userConfigFile: string | undefined;
+    readonly userKnownHostsFile: string | undefined;
     readonly provider: WorkspaceProvider;
     connections(): MachineConnections | undefined;
     hasAcceptedKey(id: string): boolean;
+    hasCertAuthority(id: string): boolean;
     invalidateKnownHosts(): void;
     routeOf(id: string): string[];
     cleanText(text: string): string;
@@ -545,6 +551,10 @@ export function createRemoteMachinesRuntime(
         return knownHostsCache.has(hostKeyAlias(id));
     };
 
+    const hasCertAuthorityForId = (id: string): boolean => {
+        return knownHostsCache.hasCertAuthority(hostKeyAlias(id));
+    };
+
     const invalidateKnownHosts = (): void => {
         knownHostsCache.refresh();
         connections?.invalidateKnownHosts();
@@ -843,6 +853,7 @@ export function createRemoteMachinesRuntime(
         knownHostsFile,
         sshProgram: options?.ssh,
         userConfigFile: options?.userConfigFile,
+        userKnownHostsFile: options?.userKnownHostsFile,
         provider,
         connections: () => {
             syncIfChanged(true);
@@ -850,6 +861,7 @@ export function createRemoteMachinesRuntime(
             return connections;
         },
         hasAcceptedKey: hasAcceptedKeyForId,
+        hasCertAuthority: hasCertAuthorityForId,
         invalidateKnownHosts,
         routeOf: routeOfId,
         cleanText,

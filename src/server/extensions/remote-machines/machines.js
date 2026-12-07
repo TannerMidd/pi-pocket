@@ -64,7 +64,7 @@ function SshVersionBanner({ pocket, ssh }) {
 }
 
 /** First section of the Machines sheet: manages SSH remote machines. */
-export function SshMachinesSection({ pocket, closeSheet }) {
+export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const { html, useEffect, useMemo, useRef, useState } = pocket;
     const api = useMemo(() => createMachinesApi(pocket), [pocket]);
 
@@ -74,7 +74,7 @@ export function SshMachinesSection({ pocket, closeSheet }) {
     const [ssh, setSsh] = useState(null);
     const [jump, setJump] = useState({ allowed: true });
     const [problems, setProblems] = useState([]);
-    const [view, setView] = useState(null);
+    const [view, setViewState] = useState(null);
     const [togglingId, setTogglingId] = useState(null);
     const [rowError, setRowError] = useState("");
 
@@ -83,6 +83,20 @@ export function SshMachinesSection({ pocket, closeSheet }) {
     const viewRef = useRef(null);
 
     viewRef.current = view;
+
+    function setView(next) {
+        setViewState(next);
+        onSubviewChange?.(next !== null);
+    }
+
+    // Phone back gesture / browser Back closes an open subview before closing the Machines sheet (U6).
+    if (typeof pocket.useBack === "function") {
+        pocket.useBack(view !== null, () => setView(null));
+    }
+
+    useEffect(() => {
+        return () => onSubviewChange?.(false);
+    }, []);
 
     function loadMachines() {
         listAbortRef.current?.abort();
@@ -188,7 +202,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "add" || view.type === "edit") {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${MachineFormView}
                     pocket=${pocket}
                     api=${api}
@@ -206,7 +219,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "key" && activeMachine !== null) {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${HostKeyView}
                     pocket=${pocket}
                     api=${api}
@@ -227,7 +239,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "test" && activeMachine !== null) {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${TestConnectionView}
                     pocket=${pocket}
                     api=${api}
@@ -241,7 +252,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "folders" && activeMachine !== null) {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${FolderPickerView}
                     pocket=${pocket}
                     api=${api}
@@ -254,7 +264,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "remove" && activeMachine !== null) {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${RemoveMachineView}
                     pocket=${pocket}
                     api=${api}
@@ -267,7 +276,6 @@ export function SshMachinesSection({ pocket, closeSheet }) {
 
         if (view.type === "activity" && activeMachine !== null) {
             return html`<section class="rm-section">
-                <h3 class="rm-heading">SSH machines</h3>
                 <${ActivityView}
                     pocket=${pocket}
                     api=${api}

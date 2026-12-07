@@ -36,6 +36,29 @@ export interface ImportedSshConfig {
     readonly needsUserConfig: boolean;
 }
 
+/** Key type pattern matching `@earendil-works/pi-env` host-key validation. */
+export const SSH_KEY_TYPE_PATTERN = /^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+)$/;
+/** Base64 key body pattern matching `@earendil-works/pi-env` host-key validation. */
+export const SSH_KEY_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_PUBLIC_KEY_LINE_CHARS = 16 * 1024;
+const CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
+
+export interface ParsedPublicKey {
+    readonly type: string;
+    readonly key: string;
+}
+
+export interface InspectedCertAuthority {
+    readonly type: string;
+    readonly key: string;
+    readonly fingerprint: string;
+}
+
+export interface UserKnownHostsLookup {
+    readonly lines: readonly string[];
+    readonly fingerprints: readonly HostKeyFingerprint[];
+}
+
 const SSH_VERSION_TIMEOUT_MS = 5_000;
 const SSH_IMPORT_TIMEOUT_MS = 10_000;
 const SSH_KEYGEN_TIMEOUT_MS = 5_000;
@@ -554,5 +577,171 @@ export async function importSshConfig(
         ...(identityFile === undefined ? {} : { identityFile }),
         ...(proxyJump === undefined ? {} : { proxyJump }),
         needsUserConfig,
+    };
+}
+
+/**
+ * Validate a pasted SSH public key line (`<type> <base64> [comment]`) using the same key-type and
+ * base64 rules as `@earendil-works/pi-env`.
+ */
+export function parsePublicKeyLine(rawLine: unknown): ParsedPublicKey {
+    if (typeof rawLine !== "string") {
+        throw new HttpError(400, "CA public key line must be text.");
+    }
+
+    const trimmed = rawLine.trim();
+
+    if (
+        trimmed === "" ||
+        trimmed.length > MAX_PUBLIC_KEY_LINE_CHARS ||
+        CONTROL_CHARS.test(trimmed)
+    ) {
+        throw new HttpError(400, "CA public key must be a single line without control characters.");
+    }
+
+    const parts = trimmed.split(/\s+/);
+    const type = parts[0];
+    const key = parts[1];
+
+    if (
+        type === undefined ||
+        key === undefined ||
+        !SSH_KEY_TYPE_PATTERN.test(type) ||
+        !SSH_KEY_BASE64_PATTERN.test(key) ||
+        key.length < 16
+    ) {
+        throw new HttpError(400, "Expected a public key line in '<type> <base64> [comment]' form.");
+    }
+
+    return { type, key };
+}
+
+/**
+ * Validate a pasted CA public key line and compute its SHA-256 fingerprint via `ssh-keygen -lf -`.
+ */
+export async function inspectCertAuthorityLine(
+    rawLine: unknown,
+    options?: { readonly signal?: AbortSignal },
+): Promise<InspectedCertAuthority> {
+    const { type, key } = parsePublicKeyLine(rawLine);
+    const result = await runProcess("ssh-keygen", ["-lf", "-"], {
+        timeoutMs: SSH_KEYGEN_TIMEOUT_MS,
+        stdin: `${type} ${key}\n`,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+
+    if (result.spawnError !== undefined) {
+        throw new HttpError(500, `Could not run ssh-keygen: ${result.spawnError.message}`);
+    }
+
+    if (result.code !== 0 || result.stdout.trim() === "") {
+        throw new HttpError(400, "Not a valid SSH public key.");
+    }
+
+    const outLines = result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== "");
+    const fingerprints = parseFingerprints(outLines, [`ca ${type} ${key}`]);
+    const first = fingerprints[0];
+
+    if (first === undefined) {
+        throw new HttpError(400, "Could not compute SHA-256 fingerprint for this public key.");
+    }
+
+    return {
+        type,
+        key,
+        fingerprint: first.sha256,
+    };
+}
+
+/**
+ * Look up plain host keys for `host` (and optional non-22 `port`) in the owner's `known_hosts`
+ * file using `ssh-keygen -F <host> -f <file>` (handles hashed host names without connecting).
+ * Rewrites matching plain lines for `alias` and skips markers (`@revoked`, `@cert-authority`).
+ */
+export async function lookupUserKnownHosts(
+    host: string,
+    port: number | undefined,
+    alias: string,
+    options?: {
+        readonly knownHostsFile?: string;
+        readonly signal?: AbortSignal;
+    },
+): Promise<UserKnownHostsLookup> {
+    const file = options?.knownHostsFile ?? join(homedir(), ".ssh", "known_hosts");
+
+    if (!existsSync(file)) {
+        throw new HttpError(404, "No matching host keys were found in your known_hosts file.");
+    }
+
+    const bareHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+    const lookupTarget = port !== undefined && port !== 22 ? `[${bareHost}]:${port}` : bareHost;
+    const result = await runProcess("ssh-keygen", ["-F", lookupTarget, "-f", file], {
+        timeoutMs: SSH_KEYGEN_TIMEOUT_MS,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+
+    if (result.spawnError !== undefined) {
+        throw new HttpError(500, `Could not run ssh-keygen: ${result.spawnError.message}`);
+    }
+
+    const rewritten: string[] = [];
+    const seen = new Set<string>();
+
+    if (result.code === 0 && result.stdout.trim() !== "") {
+        for (const raw of result.stdout.split(/\r?\n/)) {
+            const line = raw.trim();
+
+            if (line === "" || line.startsWith("#") || line.startsWith("@")) {
+                continue;
+            }
+
+            const parts = line.split(/\s+/);
+            const type = parts[1];
+            const key = parts[2];
+
+            if (
+                type === undefined ||
+                key === undefined ||
+                !SSH_KEY_TYPE_PATTERN.test(type) ||
+                !SSH_KEY_BASE64_PATTERN.test(key)
+            ) {
+                continue;
+            }
+
+            const dedup = `${type}:${key}`;
+
+            if (!seen.has(dedup)) {
+                seen.add(dedup);
+                rewritten.push(`${alias} ${type} ${key}`);
+            }
+        }
+    }
+
+    if (rewritten.length === 0) {
+        throw new HttpError(404, "No matching host keys were found in your known_hosts file.");
+    }
+
+    const fpResult = await runProcess("ssh-keygen", ["-lf", "-"], {
+        timeoutMs: SSH_KEYGEN_TIMEOUT_MS,
+        stdin: `${rewritten.join("\n")}\n`,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+
+    if (fpResult.code !== 0 || fpResult.stdout.trim() === "") {
+        throw new HttpError(400, "Could not read fingerprints for the matched host keys.");
+    }
+
+    const outLines = fpResult.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== "");
+    const fingerprints = parseFingerprints(outLines, rewritten);
+
+    return {
+        lines: rewritten,
+        fingerprints,
     };
 }

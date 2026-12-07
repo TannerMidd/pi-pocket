@@ -4,6 +4,7 @@
 import {
     copyToClipboard,
     errorMessage,
+    formatFullTimestamp,
     formatPlatform,
     formatTimestamp,
     isAbortError,
@@ -24,6 +25,10 @@ const REMOVE_WARNING =
     "Connections to this machine will close, running commands will stop, its host key will be forgotten, and its sessions will stay read-only.";
 const NO_PUBKEY_NOTE =
     "No matching .pub file was found on this server. If you added a public key to ~/.ssh/authorized_keys on the remote machine, remove it there.";
+const OTHER_WAYS_NOTE =
+    "Other ways: trusting an SSH certificate authority or copying from your known_hosts will appear here.";
+const REVOKE_PUBKEY_NOTE =
+    "Remove this line from ~/.ssh/authorized_keys on the remote machine to revoke access for this key:";
 
 function LoaderOrText({ pocket, label }) {
     const { html } = pocket;
@@ -372,7 +377,9 @@ export function MachineFormView({ pocket, api, machine, machines, jumpAllowed, o
                                   </button>`
                         }
                     </div>
-                    <p class="small rm-warn">${USER_CONFIG_WARNING}</p>
+                    <p class=${useUserConfig ? "small rm-warn" : "small muted"}>
+                        ${USER_CONFIG_WARNING}
+                    </p>
                 </div>`
             }
             <label class="rm-field">
@@ -613,8 +620,7 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
                 confirmForget
                     ? html`<div class="rm-card">
                           <p class="small">
-                              Forget the old trusted key for ${machine.name}? You will then inspect
-                              and compare the new fingerprint before accepting it.
+                              ${`Forget the old trusted key for ${machine.name}? You will then inspect and compare the new fingerprint before accepting it.`}
                           </p>
                           <div class="rm-actions">
                               <button
@@ -659,8 +665,7 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
             <div class="rm-card">
                 <p class="small">Accept ${blockingHop.name} first.</p>
                 <p class="small muted">
-                    ${machine.name} connects through ${blockingHop.name}. Its jump host key must be
-                    trusted before scanning ${machine.name}.
+                    ${`${machine.name} connects through ${blockingHop.name}. Its jump host key must be trusted before scanning ${machine.name}.`}
                 </p>
                 <div class="rm-actions">
                     <button
@@ -787,6 +792,7 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
                                   ${accepting ? "Accepting…" : "Accept this key"}
                               </button>
                           </div>
+                          <p class="small muted">${OTHER_WAYS_NOTE}</p>
                       </div>`
                     : html`<div class="rm-actions">
                           <button
@@ -1020,7 +1026,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
 
     const currentPath = data?.path ?? requestedPath;
     const folders = Array.isArray(data?.folders) ? data.folders : [];
-    const truncated = data?.truncated === true || folders.length >= 500;
+    const truncated = typeof data?.truncated === "boolean" ? data.truncated : folders.length >= 500;
     const isWindows = machine.platform?.platform === "win32" || /^[A-Za-z]:[\\/]/.test(currentPath);
 
     function joinChild(parent, childName) {
@@ -1153,13 +1159,7 @@ export function FolderPickerView({ pocket, api, machine, closeSheet, onBack }) {
                               )}
                           </ul>`
             }
-            ${
-                truncated &&
-                html`<p class="small muted">
-                    Showing the first ${folders.length} folders. Type a path below to open another
-                    folder.
-                </p>`
-            }
+            ${truncated && html`<p class="small muted">More folders exist; type a path below.</p>`}
         </div>
         <form class="rm-form" onSubmit=${handleGoPath} novalidate>
             <label class="rm-field">
@@ -1252,10 +1252,7 @@ export function RemoveMachineView({ pocket, api, machine, onRemoved, onBack }) {
                 ${
                     pubLine !== null
                         ? html`<div class="rm-form">
-                              <p class="small muted">
-                                  Remove this line from ~/.ssh/authorized_keys on the remote machine
-                                  to revoke access for this key:
-                              </p>
+                              <p class="small muted">${REVOKE_PUBKEY_NOTE}</p>
                               <pre class="rm-code mono">${pubLine}</pre>
                               <div class="rm-actions">
                                   <button
@@ -1392,38 +1389,64 @@ export function ActivityView({ pocket, api, machine, onBack }) {
                           ? html`<p class="small muted">No recorded activity yet.</p>`
                           : html`<ul class="rm-audit-list">
                                 ${records.map((rec, index) => {
-                                    const who = rec?.by?.name ? String(rec.by.name) : "";
+                                    const who = rec?.by?.name ? String(rec.by.name) : "Pi Pocket";
                                     const when = formatTimestamp(rec?.at, pocket);
-                                    const what = [rec?.kind, rec?.subject, rec?.detail]
+                                    const fullTime = formatFullTimestamp(rec?.at);
+                                    const what = [rec?.kind, rec?.subject]
                                         .filter((part) => typeof part === "string" && part !== "")
                                         .join(" · ");
                                     const exitText =
                                         typeof rec?.exitCode === "number"
                                             ? `exit ${rec.exitCode}`
                                             : "";
+                                    const errText = typeof rec?.error === "string" ? rec.error : "";
+                                    const detailText =
+                                        typeof rec?.detail === "string" ? rec.detail : "";
+                                    const folderText =
+                                        typeof rec?.folder === "string" ? rec.folder : "";
+                                    const hasFoot =
+                                        folderText !== "" ||
+                                        exitText !== "" ||
+                                        errText !== "" ||
+                                        detailText !== "";
 
                                     return html`<li
                                         key=${`${rec?.at ?? 0}-${index}`}
                                         class="rm-audit-row"
                                     >
                                         <div class="rm-audit-meta small muted">
-                                            ${when !== "" && html`<span>${when}</span>`}
-                                            ${who !== "" && html`<span>${who}</span>`}
-                                            ${exitText !== "" && html`<span class="mono">${exitText}</span>`}
+                                            ${
+                                                when !== "" &&
+                                                html`<span title=${fullTime}>${when}</span>`
+                                            }
+                                            <span>${who}</span>
                                         </div>
                                         <div class="small rm-wrap">${what || "Event"}</div>
                                         ${
-                                            typeof rec?.folder === "string" &&
-                                            rec.folder !== "" &&
-                                            html`<div class="small muted mono rm-wrap">
-                                                ${rec.folder}
-                                            </div>`
-                                        }
-                                        ${
-                                            typeof rec?.error === "string" &&
-                                            rec.error !== "" &&
-                                            html`<div class="small rm-err rm-wrap">
-                                                ${rec.error}
+                                            hasFoot &&
+                                            html`<div class="rm-audit-foot small">
+                                                ${
+                                                    folderText !== "" &&
+                                                    html`<span class="mono muted rm-wrap">
+                                                        ${folderText}
+                                                    </span>`
+                                                }
+                                                ${
+                                                    exitText !== "" &&
+                                                    html`<span class="mono">${exitText}</span>`
+                                                }
+                                                ${
+                                                    errText !== "" &&
+                                                    html`<span class="rm-err rm-wrap">
+                                                        ${errText}
+                                                    </span>`
+                                                }
+                                                ${
+                                                    detailText !== "" &&
+                                                    html`<span class="muted rm-wrap">
+                                                        ${detailText}
+                                                    </span>`
+                                                }
                                             </div>`
                                         }
                                     </li>`;

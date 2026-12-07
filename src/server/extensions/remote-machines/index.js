@@ -9,7 +9,7 @@ export const pocketApi = 2;
 const MACHINES_PATH = "M2 4h20v6H2z M2 14h20v6H2z M6 7h.01 M6 17h.01";
 
 export default function setup(pocket) {
-    const { html } = pocket;
+    const { html, useState } = pocket;
 
     if (typeof pocket.style === "function") {
         pocket.style("style.css");
@@ -31,11 +31,16 @@ export default function setup(pocket) {
     }
 
     function MachinesSheet({ close } = {}) {
+        const [subviewOpen, setSubviewOpen] = useState(false);
         const pocketsView = usePocketsSection(pocket, pocketsStore);
 
         return html`<div class="rm-sheet">
-            <${SshMachinesSection} pocket=${pocket} closeSheet=${close} />
-            ${pocketsView}
+            <${SshMachinesSection}
+                pocket=${pocket}
+                closeSheet=${close}
+                onSubviewChange=${setSubviewOpen}
+            />
+            ${!subviewOpen && pocketsView}
         </div>`;
     }
 

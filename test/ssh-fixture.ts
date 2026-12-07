@@ -181,6 +181,12 @@ export interface StartSshdOptions {
     baseDir?: string;
     /** OpenSSH `LogLevel` for `sshd_config`; defaults to `VERBOSE`. */
     logLevel?: string;
+    /** Optional `Banner` file path served by `sshd` before authentication. */
+    bannerFile?: string;
+    /** Optional pre-generated host private key path (otherwise a fresh ed25519 key is created). */
+    hostKeyFile?: string;
+    /** Optional signed OpenSSH host certificate path (`HostCertificate`). */
+    hostCertificateFile?: string;
 }
 
 export interface SshdFixture {
@@ -209,14 +215,18 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
     const parent = options.baseDir ?? tmpdir();
     const dir = realpathSync(mkdtempSync(join(parent, "pi-pocket-sshd-")));
     const home = join(dir, "home");
-    const hostKeyFile = join(dir, "hostkey");
+    const hostKeyFile = options.hostKeyFile ?? join(dir, "hostkey");
     const userKeyFile = join(dir, "userkey");
     const authorizedKeysFile = join(dir, "authorized_keys");
     const configFile = join(dir, "sshd_config");
     const pidFile = join(dir, "sshd.pid");
 
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    runKeygen(hostKeyFile);
+
+    if (options.hostKeyFile === undefined) {
+        runKeygen(hostKeyFile);
+    }
+
     runKeygen(userKeyFile);
     writeFileSync(authorizedKeysFile, readFileSync(`${userKeyFile}.pub`), { mode: 0o600 });
 
@@ -225,6 +235,10 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
         `Port ${port}`,
         "ListenAddress 127.0.0.1",
         `HostKey ${hostKeyFile}`,
+        ...(options.hostCertificateFile === undefined
+            ? []
+            : [`HostCertificate ${options.hostCertificateFile}`]),
+        ...(options.bannerFile === undefined ? [] : [`Banner ${options.bannerFile}`]),
         `PidFile ${pidFile}`,
         `AuthorizedKeysFile ${authorizedKeysFile}`,
         "PasswordAuthentication no",

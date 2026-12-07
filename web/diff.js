@@ -794,8 +794,23 @@ const BUSY_MAX = 8000;
 /** What changed, per conversation: the last answer, and the request on its way, shared by everything that shows it. */
 const changesCache = new Map();
 
+/** A workspace address (`ssh://host/path`, `gondolin://...`), whose git changes are not fetched via `/changes`. */
+const isWorkspaceUri = (path) => typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
+
 /** Ask again for what changed in a conversation's folder, at most once at a time. */
 export function reloadChanges(id = store.state.conversationId) {
+    if (id === null || id === undefined) {
+        return Promise.resolve();
+    }
+
+    if (id === store.state.conversationId) {
+        const currentCwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
+
+        if (!currentCwd || isWorkspaceUri(currentCwd)) {
+            return Promise.resolve();
+        }
+    }
+
     const known = changesCache.get(id) ?? { data: null, error: null, pending: null };
 
     if (known.pending) {
@@ -839,15 +854,16 @@ export function reloadChanges(id = store.state.conversationId) {
  */
 export function useChanges(live = true) {
     const id = store.state.conversationId;
+    const cwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
     const known = changesCache.get(id);
     const lastEntry = store.state.view.order?.at(-1);
     const busy = store.state.view.live?.busy;
 
     useEffect(() => {
-        if (!changesCache.get(id)?.data) {
+        if (cwd && !isWorkspaceUri(cwd) && !changesCache.get(id)?.data) {
             reloadChanges(id);
         }
-    }, [id]);
+    }, [id, cwd]);
     // The first look after it shows (or turns live) always asks: the folder can have changed outside the conversation
     // (an editor, a terminal, another session), and so can it while the tab was out of sight.
     const first = useRef(true);

@@ -29,6 +29,8 @@ import {
     fingerprintCheckCommand,
     fingerprintsForKnownHosts,
     importSshConfig,
+    inspectCertAuthorityLine,
+    lookupUserKnownHosts,
     parseFingerprints,
     type SshVersionInfo,
 } from "./ssh-tools.ts";
@@ -98,6 +100,16 @@ interface PendingScan {
     readonly machineId: string;
     readonly userId: string;
     readonly lines: readonly string[];
+    readonly source: "scan" | "known-hosts";
+    readonly expiresAt: number;
+}
+
+interface PendingCa {
+    readonly machineId: string;
+    readonly userId: string;
+    readonly type: string;
+    readonly key: string;
+    readonly fingerprint: string;
     readonly expiresAt: number;
 }
 
@@ -278,13 +290,34 @@ export function registerMachineRoutes(
 ): () => void {
     const now = options?.now ?? (() => Date.now());
     const pendingScans = new Map<string, PendingScan>();
+    const pendingCas = new Map<string, PendingCa>();
 
-    const pruneScans = (): void => {
+    const prunePending = (): void => {
         const current = now();
 
         for (const [token, entry] of pendingScans) {
             if (current > entry.expiresAt) {
                 pendingScans.delete(token);
+            }
+        }
+
+        for (const [token, entry] of pendingCas) {
+            if (current > entry.expiresAt) {
+                pendingCas.delete(token);
+            }
+        }
+    };
+
+    const clearPendingForMachine = (id: string): void => {
+        for (const [token, entry] of pendingScans) {
+            if (entry.machineId === id) {
+                pendingScans.delete(token);
+            }
+        }
+
+        for (const [token, entry] of pendingCas) {
+            if (entry.machineId === id) {
+                pendingCas.delete(token);
             }
         }
     };
@@ -372,9 +405,12 @@ export function registerMachineRoutes(
                     const unavailable =
                         runtime.provider.unavailable?.(formatAddress(machine.id, "/")) ?? null;
 
+                    const ca = key === "accepted" && runtime.hasCertAuthority(machine.id);
+
                     return {
                         ...machine,
                         key,
+                        ca,
                         fingerprints,
                         route,
                         unavailable,
@@ -465,12 +501,7 @@ export function registerMachineRoutes(
                     }
 
                     runtime.invalidateKnownHosts();
-
-                    for (const [token, entry] of pendingScans) {
-                        if (entry.machineId === id) {
-                            pendingScans.delete(token);
-                        }
-                    }
+                    clearPendingForMachine(id);
 
                     updated = await runtime.registry.clearPlatform(id);
                 }
@@ -589,7 +620,7 @@ export function registerMachineRoutes(
             });
             const command = fingerprintCheckCommand(fingerprints);
 
-            pruneScans();
+            prunePending();
 
             if (pendingScans.size >= MAX_PENDING_SCANS) {
                 const oldestKey = pendingScans.keys().next().value;
@@ -605,6 +636,7 @@ export function registerMachineRoutes(
                 machineId: id,
                 userId: request.user.id,
                 lines: [...scanned.lines],
+                source: "scan",
                 expiresAt: now() + SCAN_TOKEN_TTL_MS,
             });
 
@@ -683,12 +715,18 @@ export function registerMachineRoutes(
             );
             const by = actorOf(request);
 
+            const fpSummary = fingerprints.map((fp) => `${fp.type} ${fp.sha256}`).join(", ");
+            const detail =
+                pending.source === "known-hosts"
+                    ? `copied from known_hosts (${fpSummary})`
+                    : fpSummary;
+
             runtime.rememberUser(by);
             await runtime.audit.record({
                 kind: "key-accept",
                 machine: id,
                 by,
-                detail: fingerprints.map((fp) => `${fp.type} ${fp.sha256}`).join(", "),
+                detail,
             });
 
             web.send("changed");
@@ -718,12 +756,7 @@ export function registerMachineRoutes(
             }
 
             runtime.invalidateKnownHosts();
-
-            for (const [token, entry] of pendingScans) {
-                if (entry.machineId === id) {
-                    pendingScans.delete(token);
-                }
-            }
+            clearPendingForMachine(id);
 
             await runtime.audit.record({
                 kind: "key-forget",
@@ -931,6 +964,7 @@ export function registerMachineRoutes(
             const reader = readerResult.value;
             const seen = new Set<string>();
             let scanned = 0;
+            let hitScanCap = false;
 
             try {
                 while (scanned < MAX_FOLDER_SCAN_ENTRIES) {
@@ -946,7 +980,9 @@ export function registerMachineRoutes(
                         throw web.error(400, runtime.cleanText(page.error.message));
                     }
 
-                    for (const entry of page.value.entries) {
+                    for (let i = 0; i < page.value.entries.length; i += 1) {
+                        const entry = page.value.entries[i]!;
+
                         scanned += 1;
 
                         if (entry.kind === "directory") {
@@ -964,6 +1000,10 @@ export function registerMachineRoutes(
                         }
 
                         if (scanned >= MAX_FOLDER_SCAN_ENTRIES) {
+                            if (i + 1 < page.value.entries.length || !page.value.done) {
+                                hitScanCap = true;
+                            }
+
                             break;
                         }
                     }
@@ -976,6 +1016,7 @@ export function registerMachineRoutes(
                 await reader.close(BACKGROUND_CONTEXT).catch(() => {});
             }
 
+            const truncated = hitScanCap || seen.size > MAX_FOLDER_ENTRIES;
             const folders = [...seen]
                 .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
                 .slice(0, MAX_FOLDER_ENTRIES)
@@ -985,6 +1026,7 @@ export function registerMachineRoutes(
                 path: realPath,
                 parent: parentFolderOf(realPath, isWindows),
                 folders,
+                truncated,
             };
         },
         { access: "owner" },
@@ -1079,12 +1121,7 @@ export function registerMachineRoutes(
             }
 
             runtime.invalidateKnownHosts();
-
-            for (const [token, entry] of pendingScans) {
-                if (entry.machineId === id) {
-                    pendingScans.delete(token);
-                }
-            }
+            clearPendingForMachine(id);
 
             try {
                 await runtime.registry.remove(id);
@@ -1158,7 +1195,193 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
+    // 13. POST machines/:id/ca (review CA public key line -> one-use token)
+    web.route(
+        "POST",
+        "machines/:id/ca",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+
+            runtime.rememberUser(actorOf(request));
+            await requireMachine(id);
+
+            let inspected;
+
+            try {
+                inspected = await inspectCertAuthorityLine(request.body.line, {
+                    signal: request.signal,
+                });
+            } catch (error) {
+                return mapError(error);
+            }
+
+            prunePending();
+
+            if (pendingCas.size >= MAX_PENDING_SCANS) {
+                const oldestKey = pendingCas.keys().next().value;
+
+                if (oldestKey !== undefined) {
+                    pendingCas.delete(oldestKey);
+                }
+            }
+
+            const token = randomBytes(24).toString("base64url");
+
+            pendingCas.set(token, {
+                machineId: id,
+                userId: request.user.id,
+                type: inspected.type,
+                key: inspected.key,
+                fingerprint: inspected.fingerprint,
+                expiresAt: now() + SCAN_TOKEN_TTL_MS,
+            });
+
+            return {
+                token,
+                fingerprint: inspected.fingerprint,
+                type: inspected.type,
+            };
+        },
+        { access: "owner" },
+    );
+
+    // 14. POST machines/:id/ca/accept (commit reviewed CA public key line)
+    web.route(
+        "POST",
+        "machines/:id/ca/accept",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+            await requireMachine(id);
+
+            const token = request.body.token;
+
+            if (typeof token !== "string" || token === "") {
+                throw web.error(400, "Missing CA review token.");
+            }
+
+            const pending = pendingCas.get(token);
+
+            if (pending === undefined) {
+                throw web.error(400, "Invalid or already used CA token.");
+            }
+
+            if (now() > pending.expiresAt) {
+                pendingCas.delete(token);
+
+                throw web.error(400, "CA review token has expired; paste the CA key again.");
+            }
+
+            if (pending.machineId !== id) {
+                throw web.error(400, "CA review token does not belong to this machine.");
+            }
+
+            if (pending.userId !== request.user.id) {
+                throw web.error(400, "CA review token does not belong to this user.");
+            }
+
+            // One-use: consume before writing.
+            pendingCas.delete(token);
+
+            const connections = runtime.connections();
+
+            if (connections === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            try {
+                await connections.acceptCertAuthority(id, pending.type, pending.key);
+            } catch (error) {
+                throw web.error(
+                    400,
+                    runtime.cleanText(error instanceof Error ? error.message : String(error)),
+                );
+            }
+
+            runtime.invalidateKnownHosts();
+
+            const fingerprints = await fingerprintsForKnownHosts(
+                runtime.knownHostsFile,
+                hostKeyAlias(id),
+            );
+
+            await runtime.audit.record({
+                kind: "key-accept",
+                machine: id,
+                by,
+                detail: `certificate authority (${pending.type} ${pending.fingerprint})`,
+            });
+
+            web.send("changed");
+
+            return {
+                ok: true,
+                fingerprint: pending.fingerprint,
+                type: pending.type,
+                fingerprints,
+            };
+        },
+        { access: "owner" },
+    );
+
+    // 15. POST machines/:id/known-hosts (copy host keys from owner's known_hosts -> review token)
+    web.route(
+        "POST",
+        "machines/:id/known-hosts",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            runtime.rememberUser(actorOf(request));
+            const machine = await requireMachine(id);
+
+            let found;
+
+            try {
+                found = await lookupUserKnownHosts(machine.host, machine.port, hostKeyAlias(id), {
+                    ...(runtime.userKnownHostsFile === undefined
+                        ? {}
+                        : { knownHostsFile: runtime.userKnownHostsFile }),
+                    signal: request.signal,
+                });
+            } catch (error) {
+                return mapError(error);
+            }
+
+            prunePending();
+
+            if (pendingScans.size >= MAX_PENDING_SCANS) {
+                const oldestKey = pendingScans.keys().next().value;
+
+                if (oldestKey !== undefined) {
+                    pendingScans.delete(oldestKey);
+                }
+            }
+
+            const token = randomBytes(24).toString("base64url");
+
+            pendingScans.set(token, {
+                machineId: id,
+                userId: request.user.id,
+                lines: [...found.lines],
+                source: "known-hosts",
+                expiresAt: now() + SCAN_TOKEN_TTL_MS,
+            });
+
+            return {
+                token,
+                fingerprints: found.fingerprints,
+                lines: found.lines.length,
+            };
+        },
+        { access: "owner" },
+    );
+
     return () => {
         pendingScans.clear();
+        pendingCas.clear();
     };
 }

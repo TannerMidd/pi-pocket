@@ -14,16 +14,24 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
+import { userInfo } from "node:os";
 import { join, posix } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { PocketApp } from "../src/server/app.ts";
 import { HttpError } from "../src/server/errors.ts";
-import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
+import {
+    FrameJsonGuard,
+    hostKeyAlias,
+    MachineConnections,
+    MAX_FRAME_JSON_BYTES,
+} from "../src/server/extensions/remote-machines/connections.ts";
 import { INVALID_REMOTE_PATH_MESSAGE } from "../src/server/extensions/remote-machines/runtime.ts";
 import { createHandler } from "../src/server/http.ts";
 import { createFakeSsh, type FakeSshHandle, type FakeSshState } from "./fake-daemon.ts";
+import { startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -170,7 +178,8 @@ async function openHostileApp(
     scope[seamKey] = {
         options: {
             ssh: options.sshOverride ?? fake.sshPath,
-            registerClient: false,
+            client: false,
+            extensionName: `rm-hostile-${name.replace(/[^a-zA-Z0-9-]/g, "-")}`,
         },
         notices,
     };
@@ -340,12 +349,7 @@ test("rule 23: frame > 16 MiB and non-JSON reply tear down connection cleanly an
     }
 });
 
-// SPIKE-FINDING: pi-env 1.8.0 (dist/connection.js:384-395) has no separate JSON size or nesting
-// depth cap (only the 16 MiB MAX_FRAME binary limit), and Node 24's V8 JSON.parse parses 5 MiB of
-// nested arrays iteratively without throwing RangeError. Thus Connection.#onData accepts the frame
-// instead of tearing down the connection; RemoteExecutionEnv.exec returns exitCode: undefined,
-// which bash reports as an error result without crashing or leaking unhandled rejections.
-test("rule 23 (SPIKE-FINDING): 5 MiB JSON nesting fails tool call cleanly without crashing and next call succeeds", async () => {
+test("rule 23 (P1): 5 MiB JSON frame is refused by transport guard with 'frame refused' log and next call reconnects", async () => {
     const harness = await openHostileApp("deep-json-5mb", {
         behavior: "normal",
         execOutput: "INIT-OK\n",
@@ -359,6 +363,7 @@ test("rule 23 (SPIKE-FINDING): 5 MiB JSON nesting fails tool call cleanly withou
         assert.equal((tested.data as { ok: boolean }).ok, true);
 
         const sessionId = await newSession(harness.app, "ssh://hostile/fake/home");
+        const countBefore = harness.fake.connectionCount();
 
         harness.fake.setState({ home: "/fake/home", behavior: "deep-json-5mb" });
         const beforeLen = harness.toolResults.length;
@@ -373,8 +378,25 @@ test("rule 23 (SPIKE-FINDING): 5 MiB JSON nesting fails tool call cleanly withou
             true,
             `expected error result for deep-json-5mb, got ${JSON.stringify(failedResult)}`,
         );
+        assert.match(
+            failedResult.text,
+            /connection lost/i,
+            `expected lost-connection error from refused frame, got ${JSON.stringify(failedResult.text)}`,
+        );
 
-        // Next call still succeeds cleanly.
+        const machinesRes = await harness.call("machines");
+
+        assert.equal(machinesRes.status, 200);
+        const machine = (
+            machinesRes.data as { machines: { id: string; log: string[] }[] }
+        ).machines.find((entry) => entry.id === "hostile");
+
+        assert.ok(
+            machine?.log.some((line) => line.includes("frame refused")),
+            `expected "frame refused" in machine log, got ${JSON.stringify(machine?.log)}`,
+        );
+
+        // Next call opens a fresh daemon connection and succeeds cleanly.
         harness.fake.setState({
             home: "/fake/home",
             behavior: "normal",
@@ -388,8 +410,170 @@ test("rule 23 (SPIKE-FINDING): 5 MiB JSON nesting fails tool call cleanly withou
         assert.ok(recovered !== undefined);
         assert.equal(recovered.isError, false);
         assert.ok(recovered.text.includes("AFTER-DEEP-JSON-OK"));
+        assert.ok(
+            harness.fake.connectionCount() > countBefore,
+            "expected a fresh daemon connection after refused frame teardown",
+        );
     } finally {
         await harness.close();
+    }
+});
+
+test("rule 23 (P1 unit): FrameJsonGuard preserves bytes across every split point of two frames and refuses >cap JSON without forwarding", () => {
+    const token = "0123456789abcdef0123456789abcdef";
+
+    const encodeFrame = (type: number, id: number, jsonText: string, payload: Buffer): Buffer => {
+        const jsonBuf = Buffer.from(jsonText, "utf8");
+        const header = Buffer.alloc(13);
+
+        header.writeUInt32BE(9 + jsonBuf.length + payload.length, 0);
+        header.writeUInt8(type, 4);
+        header.writeUInt32BE(id, 5);
+        header.writeUInt32BE(jsonBuf.length, 9);
+
+        return Buffer.concat([header, jsonBuf, payload]);
+    };
+
+    const syncPrefix = Buffer.from(`shell banner noise\nPI-ENV ${token}\n`, "utf8");
+    const frame1 = encodeFrame(2, 1, JSON.stringify({ ok: true, n: 1 }), Buffer.from([1, 2, 3, 4]));
+    const frame2 = encodeFrame(
+        4,
+        2,
+        JSON.stringify({ stream: "stdout" }),
+        Buffer.from("binary\x00payload-two", "utf8"),
+    );
+    const fullStream = Buffer.concat([syncPrefix, frame1, frame2]);
+
+    // Cut the valid two-frame stream at every single byte position.
+    for (let cut = 0; cut <= fullStream.length; cut += 1) {
+        const out: Buffer[] = [];
+        const refused: string[] = [];
+        const guard = new FrameJsonGuard({
+            token,
+            onData: (chunk) => out.push(Buffer.from(chunk)),
+            onRefuse: (reason) => refused.push(reason),
+        });
+
+        guard.push(fullStream.subarray(0, cut));
+        guard.push(fullStream.subarray(cut));
+
+        assert.deepEqual(refused, [], `unexpected refusal at cut ${cut}`);
+        assert.equal(
+            Buffer.compare(Buffer.concat(out), fullStream),
+            0,
+            `stream mismatch at cut ${cut}`,
+        );
+    }
+
+    // Feed the exact same stream 1 byte at a time (splitting inside sync marker and headers).
+    {
+        const out: Buffer[] = [];
+        const refused: string[] = [];
+        const guard = new FrameJsonGuard({
+            token,
+            onData: (chunk) => out.push(Buffer.from(chunk)),
+            onRefuse: (reason) => refused.push(reason),
+        });
+
+        for (let i = 0; i < fullStream.length; i += 1) {
+            guard.push(fullStream.subarray(i, i + 1));
+        }
+
+        assert.deepEqual(refused, []);
+        assert.equal(Buffer.compare(Buffer.concat(out), fullStream), 0);
+    }
+
+    // Frame 2 with jsonLength > cap must be refused without forwarding any byte of frame 2.
+    {
+        const badHeader = Buffer.alloc(13);
+        const hugeJsonLen = MAX_FRAME_JSON_BYTES + 1;
+
+        badHeader.writeUInt32BE(9 + hugeJsonLen, 0);
+        badHeader.writeUInt8(2, 4);
+        badHeader.writeUInt32BE(99, 5);
+        badHeader.writeUInt32BE(hugeJsonLen, 9);
+
+        const hostileStream = Buffer.concat([
+            syncPrefix,
+            frame1,
+            badHeader,
+            Buffer.from("never-forwarded"),
+        ]);
+        const out: Buffer[] = [];
+        const refused: string[] = [];
+        const guard = new FrameJsonGuard({
+            token,
+            onData: (chunk) => out.push(Buffer.from(chunk)),
+            onRefuse: (reason) => refused.push(reason),
+        });
+
+        for (let i = 0; i < hostileStream.length; i += 1) {
+            guard.push(hostileStream.subarray(i, i + 1));
+        }
+
+        assert.deepEqual(refused, ["frame refused"]);
+        assert.equal(
+            Buffer.compare(Buffer.concat(out), Buffer.concat([syncPrefix, frame1])),
+            0,
+            "refused frame header and body must never be forwarded",
+        );
+    }
+});
+
+test("rule 23 (P1 real sshd): legitimate 4 MiB file write and read pass through FrameJsonGuard", async (t) => {
+    const { fixture, skip } = await startSshdOrSkip({ baseDir: root });
+
+    if (skip !== undefined) {
+        t.skip(skip);
+
+        return;
+    }
+
+    const sshd = fixture!;
+    const dir = join(root, "p1-4mb-roundtrip");
+    const knownHostsFile = join(dir, "known_hosts");
+
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+        knownHostsFile,
+        `${hostKeyAlias("bigbox")} ${readFileSync(`${sshd.hostKeyFile}.pub`, "utf8").trim()}\n`,
+        { mode: 0o600 },
+    );
+
+    const connections = new MachineConnections({
+        machines: [
+            {
+                id: "bigbox",
+                host: "127.0.0.1",
+                port: sshd.port,
+                user: userInfo().username,
+                identityFile: sshd.userKeyFile,
+            },
+        ],
+        configFile: join(dir, "ssh_config"),
+        knownHostsFile,
+    });
+
+    try {
+        const env = connections.env("bigbox", sshd.home);
+        const payload = Buffer.alloc(4 * 1024 * 1024);
+
+        for (let i = 0; i < payload.length; i += 4096) {
+            payload[i] = (i / 4096) & 0xff;
+        }
+
+        const remotePath = join(sshd.home, "four-mib.bin");
+        const written = await env.writeFile(remotePath, payload, BACKGROUND_CONTEXT);
+
+        assert.equal(written.ok, true, "4 MiB write should succeed");
+
+        const readBack = await env.readBinaryFile(remotePath, BACKGROUND_CONTEXT);
+
+        assert.equal(readBack.ok, true, "4 MiB read should succeed");
+        assert.equal(Buffer.compare(Buffer.from(readBack.value), payload), 0);
+    } finally {
+        connections.close();
+        await sshd.stop();
     }
 });
 
@@ -532,7 +716,7 @@ test("rule 23: canonicalPath returning hostile schemes, traversal, or 1 MB strin
             "gondolin://x/y",
             "ssh://other/x",
             "../../x",
-            `/${"a".repeat(1024 * 1024)}`,
+            `/${"a".repeat(100 * 1024)}`,
         ];
 
         for (const badPath of hostilePaths) {
@@ -553,6 +737,24 @@ test("rule 23: canonicalPath returning hostile schemes, traversal, or 1 MB strin
                 `expected resolveCwd to refuse ${badPath.slice(0, 40)}`,
             );
         }
+
+        // A 1 MiB canonicalPath reply exceeds MAX_FRAME_JSON_BYTES (1 MiB) once wrapped in JSON,
+        // so FrameJsonGuard refuses the frame before resolveCwd even parses it (HTTP 400, no echo).
+        const oneMbPath = `/${"a".repeat(1024 * 1024)}`;
+
+        harness.fake.setState({
+            home: "/fake/home",
+            behavior: "canonical-hostile",
+            canonicalReturn: oneMbPath,
+        });
+        await assert.rejects(
+            () => harness.app.resolveCwd("ssh://hostile/fake/home"),
+            (error: unknown) =>
+                error instanceof HttpError &&
+                error.status === 400 &&
+                !error.message.includes("aaaaaaaaaa"),
+            "expected resolveCwd to refuse 1 MiB canonicalPath frame with 400 and no echo",
+        );
 
         // App still answers the next normal resolveCwd.
         harness.fake.setState({ home: "/fake/home", behavior: "normal" });
@@ -587,9 +789,11 @@ test("rule 23: folders route bounds 100,000 listDir entries to <= 500 cleaned na
             path: string;
             parent: string | null;
             folders: { name: string }[];
+            truncated: boolean;
         };
 
         assert.equal(body.path, "/fake/home");
+        assert.equal(body.truncated, true, "100,000-entry directory must report truncated: true");
         assert.ok(
             body.folders.length > 0 && body.folders.length <= 500,
             `expected 1..500 folders, got ${body.folders.length}`,
@@ -623,11 +827,12 @@ test("rule 23: folders route bounds 100,000 listDir entries to <= 500 cleaned na
         assert.ok(names.includes("alpha-ok"), "legitimate folder must be kept");
         assert.ok(names.includes("ansi-dir"), "ANSI-stripped safe folder name should be cleaned");
 
-        // Next request still succeeds.
+        // Next request still succeeds and reports truncated: false when below the 500-entry cap.
         harness.fake.setState({ home: "/fake/home", behavior: "normal" });
         const nextRes = await harness.call("machines/hostile/folders?path=%2Ffake%2Fhome");
 
         assert.equal(nextRes.status, 200);
+        assert.equal((nextRes.data as { truncated: boolean }).truncated, false);
         assert.deepEqual(
             (nextRes.data as { folders: { name: string }[] }).folders.map((f) => f.name),
             ["alpha-ok", "beta-ok"],

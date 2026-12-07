@@ -104,7 +104,8 @@ async function openSeamHttpApp(
 
     scope[seamKey] = {
         ...options,
-        registerClient: false,
+        client: false,
+        extensionName: `rm-seam-${name.replace(/[^a-zA-Z0-9-]/g, "-")}`,
     };
 
     const modUrl = pathToFileURL(
@@ -254,6 +255,18 @@ test("rule 13: every remote-machine route denies guests, viewers, and one-sessio
         },
         { method: "DELETE", path: "/api/x/remote-machines/machines/sneaky" },
         { method: "POST", path: "/api/x/remote-machines/import", body: { alias: "dev" } },
+        { method: "GET", path: "/api/x/remote-machines/audit" },
+        {
+            method: "POST",
+            path: "/api/x/remote-machines/machines/sneaky/ca",
+            body: { line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForAuthTest" },
+        },
+        {
+            method: "POST",
+            path: "/api/x/remote-machines/machines/sneaky/ca/accept",
+            body: { token: "abc" },
+        },
+        { method: "POST", path: "/api/x/remote-machines/machines/sneaky/known-hosts", body: {} },
     ];
 
     for (const who of ["Gale", "Vic", "Sid"]) {
@@ -1213,7 +1226,18 @@ exec ${quoteSh(realSsh)} "$@"
                 );
             }
 
-            // Rule 6: every recorded managed ssh invocation starts with `-F <generated ssh_config>`, and file has no Include.
+            // Rule 6: the plan's "write a hostile ~/.ssh/config and confirm its ProxyCommand marker
+            // does not appear" test cannot write to the real ~/.ssh directory under build limits.
+            // Instead we verify:
+            //   1. Every managed ssh invocation starts with `-F <generated ssh_config>`.
+            //   2. The generated config contains zero `Include` directives.
+            //   3. Running `ssh -F <generated> -G unauth` with `HOME` pointed at a temp folder
+            //      holding a hostile `.ssh/config` (`ProxyCommand touch ...`, `Match exec ...`)
+            //      produces the exact same resolved options and creates no marker.
+            // Note: OpenSSH locates the default per-user config via `getpwuid().pw_dir` rather than
+            // `$HOME`, so the `HOME` sub-check confirms `ssh -F` does not touch `$HOME/.ssh/config`,
+            // while the real isolation from `~/.ssh/config` rests on OpenSSH's `-F <file>` semantics
+            // plus the absence of any `Include` directive in the generated file.
             const generatedConfig = join(seam.dir, "x.pocket-remote", "ssh_config");
             const configText = readFileSync(generatedConfig, "utf8");
 
@@ -1231,6 +1255,35 @@ exec ${quoteSh(realSsh)} "$@"
                     `expected managed ssh invocation to start with -F ${generatedConfig}, got: ${line}`,
                 );
             }
+
+            const hostileHome = join(dir, "hostile-home");
+            const hostileSshDir = join(hostileHome, ".ssh");
+            const hostileMarker = join(dir, "rule6-pwned");
+
+            mkdirSync(hostileSshDir, { recursive: true, mode: 0o700 });
+            writeFileSync(
+                join(hostileSshDir, "config"),
+                [
+                    "Host *",
+                    `    ProxyCommand touch ${hostileMarker}`,
+                    `    Match exec "touch ${hostileMarker}"`,
+                    "",
+                ].join("\n"),
+                { mode: 0o600 },
+            );
+
+            const cleanResolved = spawnSync(realSsh, ["-F", generatedConfig, "-G", "unauth"], {
+                encoding: "utf8",
+            });
+            const hostileResolved = spawnSync(realSsh, ["-F", generatedConfig, "-G", "unauth"], {
+                encoding: "utf8",
+                env: { ...process.env, HOME: hostileHome },
+            });
+
+            assert.equal(cleanResolved.status, 0);
+            assert.equal(hostileResolved.status, 0);
+            assert.equal(hostileResolved.stdout, cleanResolved.stdout);
+            assert.equal(existsSync(hostileMarker), false);
 
             // Rule 19: DELETE reads only `<identityFile>.pub` and never opens `<identityFile>` itself.
             chmodSync(badKey, 0o000);

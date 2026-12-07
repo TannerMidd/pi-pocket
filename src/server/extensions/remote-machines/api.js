@@ -168,18 +168,52 @@ export function formatSessionCount(count) {
     return n === 1 ? "1 session" : `${n} sessions`;
 }
 
+/** Parse an audit timestamp (epoch milliseconds or ISO string) into epoch milliseconds, or null. */
+export function parseTimestampMs(at) {
+    if (typeof at === "number" && Number.isFinite(at)) {
+        return at;
+    }
+
+    if (typeof at === "string" && at.trim() !== "") {
+        const parsed = Date.parse(at);
+
+        if (Number.isFinite(parsed)) {
+            return parsed;
+        }
+    }
+
+    return null;
+}
+
 /** Format an audit timestamp using `pocket.formatAgo` when available. */
 export function formatTimestamp(at, pocket) {
-    if (typeof at !== "number" || !Number.isFinite(at)) {
+    const ms = parseTimestampMs(at);
+
+    if (ms === null) {
         return "";
     }
 
     if (typeof pocket?.formatAgo === "function") {
-        return pocket.formatAgo(at);
+        return pocket.formatAgo(ms);
     }
 
     try {
-        return new Date(at).toLocaleString();
+        return new Date(ms).toLocaleString();
+    } catch {
+        return String(at);
+    }
+}
+
+/** Full localized timestamp string for a `title` tooltip on an audit time. */
+export function formatFullTimestamp(at) {
+    const ms = parseTimestampMs(at);
+
+    if (ms === null) {
+        return "";
+    }
+
+    try {
+        return new Date(ms).toLocaleString();
     } catch {
         return String(at);
     }

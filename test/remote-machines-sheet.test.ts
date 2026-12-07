@@ -75,6 +75,7 @@ function createPocketHarness(
     const apiCalls: ApiCallRecord[] = [];
     const openedConversations: (number | string)[] = [];
     let sheetCloseCount = 0;
+    let backLayer: { open: boolean; close: () => void } = { open: false, close: () => {} };
 
     const instances = new Map<string, HookInstance>();
     let activeInstance: HookInstance | null = null;
@@ -174,6 +175,9 @@ function createPocketHarness(
                 ${on ? "On" : "Off"}
             </button>`,
         formatAgo: (at: number) => `ago(${at})`,
+        useBack: (open: boolean, close: () => void) => {
+            backLayer = { open: Boolean(open), close };
+        },
         style: (path: string) => {
             styles.push(path);
         },
@@ -376,6 +380,9 @@ function createPocketHarness(
         openedConversations,
         get sheetCloseCount() {
             return sheetCloseCount;
+        },
+        get backLayer() {
+            return backLayer;
         },
         render,
         flush,
@@ -949,6 +956,7 @@ test("rule 3: accepting a host key sends only { token } and nothing else", async
         assert.ok(scanText.includes("SHA256:abc123fingerprint"));
         assert.ok(scanText.includes("ssh-ed25519"));
         assert.ok(scanText.includes("not proof by itself"));
+        assert.ok(scanText.includes("Other ways"));
 
         const acceptBtn = findButtons(scanTree, "Accept this key")[0];
 
@@ -1018,6 +1026,217 @@ test("activity view handles missing audit route (404) calmly and still displays 
 
         assert.ok(text.includes("Activity log is not available yet."));
         assert.ok(text.includes("connected to box.example"));
+    } finally {
+        harness.disposeAll();
+    }
+});
+
+test("U4, U5, U6, U7, U8: ISO audit rows, subview focus, useBack, muted-to-warn SSH config, and folder truncated flag", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+    const isoAt = "2026-12-07T01:02:03.000Z";
+    const expectedMs = Date.parse(isoAt);
+    let folderResponse: {
+        path: string;
+        parent: string | null;
+        folders: { name: string }[];
+        truncated?: boolean;
+    } = {
+        path: "/srv",
+        parent: "/",
+        folders: [{ name: "a" }, { name: "b" }],
+        truncated: true,
+    };
+
+    const harness = createPocketHarness((path) => {
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "box",
+                        name: "Box",
+                        mode: "managed",
+                        host: "box.example",
+                        enabled: true,
+                        key: "accepted",
+                        fingerprints: [],
+                        route: ["box"],
+                        unavailable: null,
+                        sessions: 0,
+                        platform: { platform: "linux", arch: "x64", home: "/srv" },
+                        log: [],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path.startsWith("audit?")) {
+            return {
+                records: [
+                    {
+                        at: isoAt,
+                        kind: "exec",
+                        machine: "box",
+                        folder: "/srv",
+                        subject: "uname -a",
+                        exitCode: 0,
+                    },
+                ],
+            };
+        }
+
+        if (path.startsWith("machines/box/folders")) {
+            return folderResponse;
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(harness.pocket);
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+        const listTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.ok(collectText(listTree).includes("Other Pi Pockets"));
+        assert.equal(harness.backLayer.open, false);
+
+        // U5 + U6 + U7: Open Add machine -> hides Other Pi Pockets, activates useBack, warning starts muted.
+        (findButtons(listTree, "Add machine")[0]!.props.onClick as () => void)();
+        const addTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.equal(
+            collectText(addTree).includes("Other Pi Pockets"),
+            false,
+            "U5: subview must hide Other Pi Pockets",
+        );
+        assert.equal(harness.backLayer.open, true, "U6: subview must register useBack(true, ...)");
+
+        let warnClassOff = "";
+
+        walkNodes(addTree, (node) => {
+            if (node.type === "p" && collectText(node).includes("local sessions can edit it")) {
+                warnClassOff = String(node.props.class ?? "");
+            }
+        });
+        assert.equal(warnClassOff, "small muted", "U7: SSH config warning must be muted while off");
+
+        // Toggle "Use my SSH config" switch on -> warning changes to rm-warn.
+        let switchBtn: ResolvedNode | undefined;
+
+        walkNodes(addTree, (node) => {
+            if (node.type === "button" && node.props.role === "switch") {
+                switchBtn = node;
+            }
+        });
+        assert.ok(switchBtn !== undefined, "expected Use my SSH config switch");
+        (switchBtn.props.onClick as () => void)();
+        const addOnTree = await harness.flush(Sheet, { close: () => {} });
+        let warnClassOn = "";
+
+        walkNodes(addOnTree, (node) => {
+            if (node.type === "p" && collectText(node).includes("local sessions can edit it")) {
+                warnClassOn = String(node.props.class ?? "");
+            }
+        });
+        assert.equal(
+            warnClassOn,
+            "small rm-warn",
+            "U7: SSH config warning must use rm-warn when on",
+        );
+
+        // Trigger useBack close -> returns to list and restores Other Pi Pockets.
+        harness.backLayer.close();
+        const backTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.equal(harness.backLayer.open, false);
+        assert.ok(collectText(backTree).includes("Other Pi Pockets"));
+
+        // U4: Activity renders ISO time via formatAgo (with full title), "Pi Pocket" when no `by`,
+        // kind+subject on line 2, folder + exit 0 on line 3.
+        (findButtons(backTree, "Activity")[0]!.props.onClick as () => void)();
+        const actTree = await harness.flush(Sheet, { close: () => {} });
+        let auditRow: ResolvedNode | undefined;
+
+        walkNodes(actTree, (node) => {
+            if (node.type === "li" && String(node.props.class ?? "").includes("rm-audit-row")) {
+                auditRow = node;
+            }
+        });
+        assert.ok(auditRow !== undefined, "expected audit row");
+        const rowDivs = auditRow.children.filter(
+            (child): child is ResolvedNode => typeof child !== "string" && child.type === "div",
+        );
+
+        assert.equal(rowDivs.length, 3, "U4: audit row should have 3 calm lines");
+        assert.ok(
+            collectText(rowDivs[0]!).includes(`ago(${expectedMs})`),
+            "line 1 has formatAgo time",
+        );
+        assert.ok(
+            collectText(rowDivs[0]!).includes("Pi Pocket"),
+            "line 1 defaults actor to Pi Pocket",
+        );
+        assert.ok(
+            collectText(rowDivs[1]!).includes("exec · uname -a"),
+            "line 2 has kind and subject",
+        );
+        assert.ok(collectText(rowDivs[2]!).includes("/srv"), "line 3 has folder");
+        assert.ok(collectText(rowDivs[2]!).includes("exit 0"), "line 3 has exit result");
+
+        let timeTitle = "";
+
+        walkNodes(rowDivs[0]!, (node) => {
+            if (node.type === "span" && typeof node.props.title === "string") {
+                timeTitle = node.props.title;
+            }
+        });
+        assert.ok(timeTitle.length > 0, "U4: time span must include full time title tooltip");
+
+        // Close Activity via useBack, then test U8 (folder picker truncated boolean + fallback).
+        harness.backLayer.close();
+        const listAgain = await harness.flush(Sheet, { close: () => {} });
+
+        (findButtons(listAgain, "Start a session")[0]!.props.onClick as () => void)();
+        const truncTrueTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.ok(
+            collectText(truncTrueTree).includes("More folders exist; type a path below."),
+            "U8: truncated=true must show truncation notice",
+        );
+
+        // truncated=false must NOT show notice even with 500 folders.
+        folderResponse = {
+            path: "/srv",
+            parent: "/",
+            folders: Array.from({ length: 500 }, (_, i) => ({ name: `dir-${i}` })),
+            truncated: false,
+        };
+        (findButtons(truncTrueTree, "Refresh")[0]!.props.onClick as () => void)();
+        const truncFalseTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.equal(
+            collectText(truncFalseTree).includes("More folders exist"),
+            false,
+            "U8: truncated=false must not show truncation notice",
+        );
+
+        // Missing truncated field falls back to >= 500.
+        folderResponse = {
+            path: "/srv",
+            parent: "/",
+            folders: Array.from({ length: 500 }, (_, i) => ({ name: `dir-${i}` })),
+        };
+        (findButtons(truncFalseTree, "Refresh")[0]!.props.onClick as () => void)();
+        const fallbackTree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.ok(
+            collectText(fallbackTree).includes("More folders exist; type a path below."),
+            "U8: missing truncated field should fall back to >= 500",
+        );
     } finally {
         harness.disposeAll();
     }
