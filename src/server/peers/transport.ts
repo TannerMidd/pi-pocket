@@ -84,7 +84,7 @@ const SESSION_MESSAGES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/mes
 const SESSION_STOP_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/stop$/;
 const SESSION_ARCHIVE_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/archive$/;
 const APPROVAL_DECIDE_PATH_RE = /^\/peer\/v1\/approvals\/([a-f0-9]{64})$/;
-const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
+const ENTRIES_QUERY_KEYS = new Set(["after", "before", "limit", "tail"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
 const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 

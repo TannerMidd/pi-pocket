@@ -2033,7 +2033,12 @@ export class PocketApp {
                 change.record.kind === SpendDoc.definition.kind &&
                 change.kind === "change"
             ) {
-                this.spend.countedChanged(change.value as { people: Record<string, number> });
+                this.spend.countedChanged(
+                    change.value as {
+                        people: Record<string, number>;
+                        peerSessions?: Record<string, Record<string, number>>;
+                    },
+                );
                 alreadyPaid = true;
             }
         }

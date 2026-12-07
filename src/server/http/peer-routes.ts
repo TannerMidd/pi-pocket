@@ -762,7 +762,7 @@ function parseBoundedLimitParam(raw: string | undefined, fallback: number, max: 
     return value;
 }
 
-const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
+const ENTRIES_QUERY_KEYS = new Set(["after", "before", "limit", "tail"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
 const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 
@@ -1845,7 +1845,42 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             // spec.op === "peer.sessions.entries" (asynchronous storage read with pre & post-read revalidation)
             const sessionId = spec.sessionId!;
             const params = parseAllowedQuery(verified.route.query, ENTRIES_QUERY_KEYS);
-            const after = parseNonNegativeIntParam(params.get("after"), 0, "after");
+            const rawTail = params.get("tail");
+            const rawBefore = params.get("before");
+            const rawAfter = params.get("after");
+
+            if (rawTail !== undefined && rawTail !== "1") {
+                throw new PeerProtocolError("INVALID_INPUT", 400, "tail must be '1' when set.");
+            }
+
+            const tail = rawTail === "1";
+
+            if (tail && rawAfter !== undefined) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "after cannot be combined with tail=1.",
+                );
+            }
+
+            if (!tail && rawBefore !== undefined) {
+                throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail=1.");
+            }
+
+            const after = parseNonNegativeIntParam(rawAfter, 0, "after");
+            const before =
+                rawBefore === undefined
+                    ? undefined
+                    : parseNonNegativeIntParam(rawBefore, 0, "before");
+
+            if (before !== undefined && before < 1) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "before must be a positive integer.",
+                );
+            }
+
             const limit = parseBoundedLimitParam(
                 params.get("limit"),
                 DEFAULT_PEER_ENTRIES_PAGE,
@@ -1916,7 +1951,8 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                 try {
                     entries = await projectPeerSessionEntries(app, principal, sessionId, {
-                        after,
+                        ...(tail ? { tail: true } : { after }),
+                        ...(before === undefined ? {} : { before }),
                         limit,
                         maxResponseBytes,
                         signal,

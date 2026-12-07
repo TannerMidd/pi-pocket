@@ -16,7 +16,12 @@ import {
     fauxText,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import {
+    AssistantEntry,
+    type ConversationId,
+    ToolResultEntry,
+    UserEntry,
+} from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
 import type { User } from "../src/server/config.ts";
 import {
@@ -25,8 +30,10 @@ import {
     PeerWorkerProxiesDoc,
     PlanDoc,
     SessionsDoc,
+    SpendDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
+import { NOTE_ENTRY } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import { DEFAULT_PEER_INGRESS_LIMITS } from "../src/server/http/peer-routes.ts";
 import {
@@ -3242,6 +3249,1001 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
         } finally {
             beforeHook = undefined;
             afterHook = undefined;
+            await disposeBag(bag);
+        }
+    });
+
+    test("run-outcomes sessionSpend delivers current updates for >=101 workers without starving later active workers", async () => {
+        const bag = makeBag();
+        const holdLatch = createLatch();
+
+        try {
+            const clock = fakeClock(1_770_500_000_000);
+            const runStarted = createLatch();
+            const baseModelB = scriptedModel(() => fauxAssistantMessage([fauxText("done")]));
+
+            const wrapStream = (orig: (...args: unknown[]) => unknown) => {
+                return (...args: unknown[]) => {
+                    const opts = args[2] as { signal?: AbortSignal } | undefined;
+                    const signal = opts?.signal;
+
+                    runStarted.release();
+
+                    let rawPromise:
+                        | Promise<
+                              AsyncIterable<Record<string, unknown>> & {
+                                  result: () => Promise<Record<string, unknown>>;
+                              }
+                          >
+                        | undefined;
+
+                    const getRaw = () => {
+                        if (rawPromise === undefined) {
+                            rawPromise = (async () => {
+                                await waitLatchOrAbort(holdLatch, signal);
+
+                                if (signal?.aborted) {
+                                    throw signal.reason ?? new Error("aborted");
+                                }
+
+                                return orig(...args) as AsyncIterable<Record<string, unknown>> & {
+                                    result: () => Promise<Record<string, unknown>>;
+                                };
+                            })();
+                        }
+
+                        return rawPromise;
+                    };
+
+                    return {
+                        async *[Symbol.asyncIterator]() {
+                            const raw = await getRaw();
+
+                            for await (const ev of raw) {
+                                yield ev;
+                            }
+                        },
+                        async result() {
+                            const raw = await getRaw();
+
+                            return raw.result();
+                        },
+                    };
+                };
+            };
+
+            const controllableB = {
+                ...baseModelB.provider,
+                stream: wrapStream(
+                    baseModelB.provider.stream as unknown as (...args: unknown[]) => unknown,
+                ),
+                streamSimple: wrapStream(
+                    baseModelB.provider.streamSimple as unknown as (...args: unknown[]) => unknown,
+                ),
+            };
+
+            const modelA = scriptedModel(() => fauxAssistantMessage([fauxText("ok")]));
+            const appA = await openDisposableApp(
+                bag,
+                join(root, "s3-spend101-a"),
+                modelA.provider,
+                {
+                    now: () => clock.now(),
+                },
+            );
+            const appB = await openDisposableApp(
+                bag,
+                join(root, "s3-spend101-b"),
+                controllableB as unknown as ReturnType<typeof scriptedModel>["provider"],
+                {
+                    now: () => clock.now(),
+                    peerDisplayName: "Scale Box",
+                },
+            );
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            appA.enablePeers();
+            appB.enablePeers();
+
+            const { linkId } = await pairApps({ appA, baseA, appB, baseB }, "orchestrate", {
+                allowAgents: true,
+                maxRunningSessions: 20,
+            });
+            const incomingLink = appB.peerService()!.getIncomingLink(linkId)!;
+            const principal = createPeerPrincipal(incomingLink);
+            const journal = appB.peerRunOutcomes()!;
+
+            // 1. Start a real active controlled worker #106 on B first, then seed 105 historical
+            //    own-origin sessions (IDs 5001..5105) into PeerRunOutcomesDoc so activeWorker sits
+            //    after >100 positive-spend sessions in the journal.
+            const ownerA = ownerOf(appA);
+            const leadA = await createAttributedSession(appA, ownerA, "Scale Lead");
+            const activeWorker = await appA.peerAgentSessions.start(
+                leadA,
+                {
+                    on: "Scale Box",
+                    folder: "Workspace",
+                    title: "Active Worker 106",
+                    message: "hold active",
+                    surface: "team",
+                },
+                "scale-active-106",
+            );
+            const activeProxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, leadA, context))!
+                .items[activeWorker.address]!;
+            const activeSid = activeProxy.remoteSessionId;
+
+            await runStarted.promise;
+
+            await appB.harness.commit(async (tx) => {
+                const doc = await tx.doc(PeerRunOutcomesDoc);
+
+                doc.links[linkId] = {
+                    epoch: "a".repeat(24),
+                    nextSeq: 0,
+                    prunedThroughSeq: 0,
+                    items: [],
+                    sessionSpend: {},
+                    legacySessionSpendBase: {},
+                    recordedRuns: [],
+                };
+
+                for (let sid = 5001; sid <= 5105; sid += 1) {
+                    doc.links[linkId]!.sessionSpend[String(sid)] = 0.01;
+                    doc.links[linkId]!.legacySessionSpendBase![String(sid)] = 0.01;
+                }
+            }, context);
+
+            journal.recordLivePeerUsage(activeSid, linkId, 0.42);
+
+            const page1 = await journal.readAgentEvents(principal);
+            const page1Map = new Map(
+                (page1.sessionSpend ?? []).map((p) => [p.sessionId, p.spendUsd]),
+            );
+
+            assert.ok(
+                (page1.sessionSpend?.length ?? 0) <= 100,
+                "sessionSpend must stay bounded at <= 100 points",
+            );
+            assert.equal(
+                page1Map.get(activeSid),
+                0.42,
+                "active worker #106 must not be starved by 105 earlier historical idle sessions",
+            );
+
+            // 2. Above page limit (120 workers receiving live spend + continued updates on the first
+            //    100): non-starving paging must deliver workers 101..120 without starvation and
+            //    without blocking for the long-poll waitMs!
+            const burstIds: number[] = [];
+
+            for (let sid = 6001; sid <= 6120; sid += 1) {
+                burstIds.push(sid);
+            }
+
+            for (const sid of burstIds) {
+                journal.recordLivePeerUsage(sid, linkId, 0.1);
+            }
+
+            const t0 = Date.now();
+            const burstPage1 = await journal.waitForAgentEvents(principal, { waitMs: 5_000 });
+            const seenFirstWave = new Map(
+                (burstPage1.sessionSpend ?? []).map((p) => [p.sessionId, p.spendUsd]),
+            );
+
+            assert.equal(burstPage1.sessionSpend?.length, 100);
+            assert.ok(Date.now() - t0 < 2_500, "pending live spend must return immediately");
+
+            // Continue updating the burst workers delivered in page 1 BEFORE page 2 arrives: the
+            // remaining undelivered burst workers MUST still be delivered first on page 2 (zero
+            // starvation!), even with earlier undelivered historical sessions sharing the queue.
+            const deliveredBurstInPage1 = burstIds.filter((sid) => seenFirstWave.has(sid));
+            const missingAfterPage1 = burstIds.filter((sid) => !seenFirstWave.has(sid));
+
+            assert.ok(deliveredBurstInPage1.length > 0 && deliveredBurstInPage1.length <= 100);
+            assert.ok(
+                missingAfterPage1.length >= 20,
+                `expected >=20 burst workers waiting for page 2, got ${missingAfterPage1.length}`,
+            );
+
+            for (const sid of deliveredBurstInPage1) {
+                journal.recordLivePeerUsage(sid, linkId, 0.05);
+            }
+
+            const t1 = Date.now();
+            const burstPage2 = await journal.waitForAgentEvents(principal, { waitMs: 5_000 });
+            const seenSecondWave = new Map(
+                (burstPage2.sessionSpend ?? []).map((p) => [p.sessionId, p.spendUsd]),
+            );
+
+            assert.ok(Date.now() - t1 < 2_500, "remaining live spend page must return immediately");
+
+            for (const sid of missingAfterPage1) {
+                assert.equal(
+                    seenSecondWave.get(sid),
+                    0.1,
+                    `worker ${sid} must not starve under continued updates to first wave`,
+                );
+            }
+
+            // Page 3 delivers the remaining updated workers from the first wave.
+            const burstPage3 = await journal.waitForAgentEvents(principal, { waitMs: 5_000 });
+            const finalObserved = new Map<number, number>([
+                ...seenFirstWave,
+                ...seenSecondWave,
+                ...(burstPage3.sessionSpend ?? []).map((p): [number, number] => [
+                    p.sessionId,
+                    p.spendUsd,
+                ]),
+            ]);
+
+            for (const sid of deliveredBurstInPage1) {
+                assert.equal(
+                    finalObserved.get(sid),
+                    0.15,
+                    `updated worker ${sid} must receive its continued 0.15 update`,
+                );
+            }
+        } finally {
+            holdLatch.release();
+            await disposeBag(bag);
+        }
+    });
+
+    test("run-outcomes loadAndRecover rebuilds exact peer-paid spend across mixed payers, active multi-round restarts, and legacy data", async () => {
+        const bag = makeBag();
+        const activeLatches: Latch[] = [];
+        const dataDirB = join(root, "s3-exact-spend-b");
+        const clock = fakeClock(1_770_600_000_000);
+
+        const makeCostAndLatchProvider = (options: {
+            readonly onRequest: (
+                req: { messages: readonly Record<string, unknown>[] },
+                signal: AbortSignal | undefined,
+            ) => Promise<{
+                readonly message: ReturnType<typeof fauxAssistantMessage>;
+                readonly costUsd: number;
+            }>;
+        }) => {
+            const base = scriptedModel(() => fauxAssistantMessage([fauxText("unused")]));
+
+            const makeStream = (...args: unknown[]) => {
+                const req = args[1] as { messages: readonly Record<string, unknown>[] };
+                const opts = args[2] as { signal?: AbortSignal } | undefined;
+                const signal = opts?.signal;
+                let resultPromise: Promise<ReturnType<typeof fauxAssistantMessage>> | undefined;
+
+                const getResult = () => {
+                    if (resultPromise === undefined) {
+                        resultPromise = (async () => {
+                            const { message, costUsd } = await options.onRequest(req, signal);
+
+                            if (signal?.aborted) {
+                                throw signal.reason ?? new Error("aborted");
+                            }
+
+                            const msgWithUsage = {
+                                ...message,
+                                usage: {
+                                    input: 100,
+                                    output: 50,
+                                    cacheRead: 0,
+                                    cacheWrite: 0,
+                                    totalTokens: 150,
+                                    cost: {
+                                        input: costUsd,
+                                        output: 0,
+                                        cacheRead: 0,
+                                        cacheWrite: 0,
+                                        total: costUsd,
+                                    },
+                                },
+                            };
+
+                            return msgWithUsage;
+                        })();
+                    }
+
+                    return resultPromise;
+                };
+
+                return {
+                    async *[Symbol.asyncIterator]() {
+                        const msg = await getResult();
+
+                        yield { type: "done", reason: msg.stopReason, message: msg };
+                    },
+                    async result() {
+                        return getResult();
+                    },
+                };
+            };
+
+            return {
+                ...base.provider,
+                stream: makeStream,
+                streamSimple: makeStream,
+            };
+        };
+
+        const extractPromptText = (messages: readonly Record<string, unknown>[]): string => {
+            const lastUser = [...messages].reverse().find((m) => m.role === "user");
+
+            if (lastUser === undefined) {
+                return "";
+            }
+
+            if (typeof lastUser.content === "string") {
+                return lastUser.content;
+            }
+
+            if (Array.isArray(lastUser.content)) {
+                return (lastUser.content as { type?: string; text?: string }[])
+                    .flatMap((p) =>
+                        p.type === "text" && typeof p.text === "string" ? [p.text] : [],
+                    )
+                    .join("\n");
+            }
+
+            return "";
+        };
+
+        let round2Latch = createLatch();
+        let round3Latch = createLatch();
+        let round2Entered = createLatch();
+        let round3Entered = createLatch();
+
+        activeLatches.push(round2Latch, round3Latch);
+
+        let reopenAppB: (() => Promise<PocketApp>) | undefined;
+        let currentAppB: PocketApp | undefined;
+
+        try {
+            const buildProviderB = () =>
+                makeCostAndLatchProvider({
+                    onRequest: async (req, signal) => {
+                        const userText = extractPromptText(req.messages);
+                        const toolResults = req.messages.filter(
+                            (m) => m.role === "toolResult",
+                        ).length;
+
+                        if (userText.includes("LOCAL_EXPENSIVE_TURN")) {
+                            return {
+                                message: fauxAssistantMessage([fauxText("local ok")]),
+                                costUsd: 2.5,
+                            };
+                        }
+
+                        if (userText.includes("MIXED_PEER_TURN_1")) {
+                            return {
+                                message: fauxAssistantMessage([fauxText("peer turn 1 ok")]),
+                                costUsd: 0.12,
+                            };
+                        }
+
+                        if (userText.includes("MIXED_PEER_TURN_2")) {
+                            return {
+                                message: fauxAssistantMessage([fauxText("peer turn 2 ok")]),
+                                costUsd: 0.18,
+                            };
+                        }
+
+                        if (userText.includes("LEGACY_NEW_TURN")) {
+                            return {
+                                message: fauxAssistantMessage([fauxText("legacy turn ok")]),
+                                costUsd: 0.15,
+                            };
+                        }
+
+                        if (userText.includes("MULTI_ROUND_ACTIVE")) {
+                            if (toolResults === 0) {
+                                // Round 1: $0.25 + safe read-only tool call
+                                return {
+                                    message: fauxAssistantMessage(
+                                        [
+                                            fauxToolCall("bash", {
+                                                command: "printf round1",
+                                            }),
+                                        ],
+                                        { stopReason: "toolUse" },
+                                    ),
+                                    costUsd: 0.25,
+                                };
+                            }
+
+                            if (toolResults === 1) {
+                                // Round 2: pause BEFORE returning so restart #1 catches active run
+                                // with Round 1's $0.25 already committed; once unblocked, bill $0.30.
+                                round2Entered.release();
+                                await waitLatchOrAbort(round2Latch, signal);
+
+                                return {
+                                    message: fauxAssistantMessage(
+                                        [
+                                            fauxToolCall("bash", {
+                                                command: "printf round2",
+                                            }),
+                                        ],
+                                        { stopReason: "toolUse" },
+                                    ),
+                                    costUsd: 0.3,
+                                };
+                            }
+
+                            // Round 3: pause BEFORE returning so restart #2 catches active run with
+                            // $0.55 already committed; once unblocked, bill $0.45 and finish!
+                            round3Entered.release();
+                            await waitLatchOrAbort(round3Latch, signal);
+
+                            return {
+                                message: fauxAssistantMessage([fauxText("multi-round done")]),
+                                costUsd: 0.45,
+                            };
+                        }
+
+                        return {
+                            message: fauxAssistantMessage([fauxText("default ok")]),
+                            costUsd: 0.01,
+                        };
+                    },
+                });
+
+            const openB = async (): Promise<PocketApp> => {
+                const app = await PocketApp.open({
+                    dataDir: dataDirB,
+                    defaultCwd: work,
+                    peerDisplayName: "Exact Spend Box",
+                    supervised: false,
+                    log: () => {},
+                    now: () => clock.now(),
+                    home,
+                    peerFolderBindings: { Workspace: work },
+                    configureModels: (models) =>
+                        models.registerNativeProvider(buildProviderB() as never),
+                });
+
+                if (!app.peersEnabled) {
+                    app.enablePeers();
+                }
+
+                bag.apps.push(app);
+                currentAppB = app;
+
+                return app;
+            };
+
+            reopenAppB = async (): Promise<PocketApp> => {
+                if (currentAppB !== undefined) {
+                    const idx = bag.apps.indexOf(currentAppB);
+
+                    if (idx !== -1) {
+                        bag.apps.splice(idx, 1);
+                    }
+
+                    await currentAppB.close();
+                    currentAppB = undefined;
+                }
+
+                return openB();
+            };
+
+            const modelA1 = scriptedModel(() => fauxAssistantMessage([fauxText("ok")]));
+            const modelA2 = scriptedModel(() => fauxAssistantMessage([fauxText("ok")]));
+            const appA1 = await openDisposableApp(
+                bag,
+                join(root, "s3-exact-spend-a1"),
+                modelA1.provider,
+                { now: () => clock.now() },
+            );
+            const appA2 = await openDisposableApp(
+                bag,
+                join(root, "s3-exact-spend-a2"),
+                modelA2.provider,
+                { now: () => clock.now() },
+            );
+            const { base: baseA1 } = await startDisposableServer(bag, appA1);
+            const { base: baseA2 } = await startDisposableServer(bag, appA2);
+
+            appA1.enablePeers();
+            appA2.enablePeers();
+
+            let appB = await openB();
+            const serverB = await startDisposableServer(bag, appB);
+            const { linkId: link1 } = await pairApps(
+                { appA: appA1, baseA: baseA1, appB, baseB: serverB.base },
+                "orchestrate",
+                { allowAgents: true, maxRunningSessions: 10 },
+            );
+            const { linkId: link2 } = await pairApps(
+                { appA: appA2, baseA: baseA2, appB, baseB: serverB.base },
+                "orchestrate",
+                { allowAgents: true, maxRunningSessions: 10 },
+            );
+
+            // ─── Part 1: Mixed payers (peer + local owner) + crash before idle recordRunEnded ───
+            const incoming1 = appB.peerService()!.getIncomingLink(link1)!;
+            const principal1 = createPeerPrincipal(incoming1);
+            const caller1 = {
+                callerPeerId: incoming1.peerId,
+                linkId: link1,
+                role: "agent" as const,
+                service: appB.peerService()!,
+                expectedServiceGeneration: appB.peerService()!.generation,
+                expectedPolicyGeneration: appB.peerService()!.policyGeneration,
+            };
+
+            const mixedStart = await appB.peerMutations.startSession(caller1, {
+                op: "start",
+                operationKey: formatPeerOperationKey(clock.now(), "mixed-start-0001"),
+                payload: {
+                    folder: "Workspace",
+                    model: ALLOWED_MODEL,
+                    message: "MIXED_PEER_TURN_1",
+                    worktree: false,
+                },
+            });
+            const s1 = mixedStart.result.sessionId;
+            const s1Cid = s1 as unknown as ConversationId;
+
+            await until(() => !appB.isBusy(s1Cid), "mixed peer turn 1 to settle");
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+            await appB.spend.flush();
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s1), 0.12);
+
+            // Local owner runs an expensive $2.50 turn in the SAME peerOrigin session on B!
+            const ownerB = ownerOf(appB);
+            const localSub = await appB.commands.submit(s1Cid, ownerB, {
+                text: "LOCAL_EXPENSIVE_TURN",
+                requestId: "local-expensive-001",
+            });
+
+            await (await appB.harness.submission(localSub.submissionId, context))!.wait(context);
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+            await appB.spend.flush();
+
+            assert.equal(Math.round(appB.spend.sessionSpent(s1Cid) * 100) / 100, 2.62);
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s1),
+                0.12,
+                "local owner turn must NOT inflate peer-paid spend",
+            );
+
+            // Peer sends Turn 2 ($0.18), then simulate crash right after Turn 2 settled BEFORE
+            // recordRunEnded committed by removing Turn 2 from PeerRunOutcomesDoc.
+            await appB.peerMutations.sendMessage(caller1, {
+                op: "message",
+                sessionId: s1,
+                operationKey: formatPeerOperationKey(clock.now(), "mixed-turn2-0001"),
+                payload: { text: "MIXED_PEER_TURN_2", mode: "followUp" },
+            });
+            await until(() => !appB.isBusy(s1Cid), "mixed peer turn 2 to settle");
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+            await appB.spend.flush();
+
+            // Roll back PeerRunOutcomesDoc for s1 to right after Turn 1 (simulate un-journaled Turn 2).
+            await appB.harness.commit(async (tx) => {
+                const doc = await tx.doc(PeerRunOutcomesDoc);
+                const journal = doc.links[link1]!;
+
+                journal.items = journal.items.filter(
+                    (item) => item.sessionId !== s1 || item.seq === 1,
+                );
+                journal.recordedRuns = journal.recordedRuns.filter((k) => !k.startsWith(`${s1}:`));
+                journal.sessionSpend[String(s1)] = 0.12;
+            }, context);
+
+            // Close serverB before reopening appB on the same dataDir.
+            await new Promise<void>((resolve) => serverB.server.close(() => resolve()));
+            const srvIdx = bag.servers.indexOf(serverB.server);
+
+            if (srvIdx !== -1) {
+                bag.servers.splice(srvIdx, 1);
+            }
+
+            // Reopen B: loadAndRecover recovers Turn 2 with EXACT peer-paid spend ($0.12 + $0.18 = $0.30),
+            // strictly excluding the local owner's $2.50!
+            appB = await reopenAppB();
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s1),
+                0.3,
+                "idle recovery must rebuild exact peer-paid $0.30 and exclude local owner's $2.50",
+            );
+
+            const afterIdleEvents = await appB.peerRunOutcomes()!.readAgentEvents(principal1);
+            const recoveredS1 = afterIdleEvents.events.filter((e) => e.sessionId === s1).at(-1);
+
+            assert.ok(recoveredS1 !== undefined);
+            assert.equal(recoveredS1.runCostUsd, 0.18);
+            assert.equal(recoveredS1.sessionSpendUsd, 0.3);
+
+            // ─── Part 2: Active multi-round peer run + restart #1 + restart #2 + idle restart #3 ───
+            const caller1Reopened = {
+                callerPeerId: incoming1.peerId,
+                linkId: link1,
+                role: "agent" as const,
+                service: appB.peerService()!,
+                expectedServiceGeneration: appB.peerService()!.generation,
+                expectedPolicyGeneration: appB.peerService()!.policyGeneration,
+            };
+            const multiStart = await appB.peerMutations.startSession(caller1Reopened, {
+                op: "start",
+                operationKey: formatPeerOperationKey(clock.now(), "multi-round-0001"),
+                payload: {
+                    folder: "Workspace",
+                    model: ALLOWED_MODEL,
+                    message: "MULTI_ROUND_ACTIVE",
+                    worktree: false,
+                },
+            });
+            const s2 = multiStart.result.sessionId;
+            const s2Cid = s2 as unknown as ConversationId;
+
+            // Wait until Round 1 ($0.25) has finished its tool call and Round 2 is paused in-flight!
+            await round2Entered.promise;
+            await appB.spend.flush();
+            assert.equal(appB.isBusy(s2Cid), true);
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2), 0.25);
+
+            // Restart #1 while S2 is BUSY: reset round2Entered so reopened B pauses cleanly at Round 2.
+            round2Entered = createLatch();
+            round2Latch = createLatch();
+            activeLatches.push(round2Latch);
+
+            appB = await reopenAppB();
+            await round2Entered.promise;
+            assert.equal(appB.isBusy(s2Cid), true);
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2),
+                0.25,
+                "active peer-paid Round 1 ($0.25) must NOT be dropped on restart #1",
+            );
+
+            // Verify readAgentEvents surfaces S2's $0.25 immediately after restart #1.
+            const midRunEvents1 = await appB.peerRunOutcomes()!.readAgentEvents(principal1);
+            const s2Point1 = (midRunEvents1.sessionSpend ?? []).find((p) => p.sessionId === s2);
+
+            assert.equal(s2Point1?.spendUsd, 0.25);
+
+            // Unblock Round 2 ($0.30) -> enters Round 3 and pauses!
+            round2Latch.release();
+            await round3Entered.promise;
+            await appB.spend.flush();
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2), 0.55);
+
+            // Restart #2 while STILL BUSY (before Round 3 finishes): no loss and no double count!
+            round3Entered = createLatch();
+            round3Latch = createLatch();
+            activeLatches.push(round3Latch);
+
+            appB = await reopenAppB();
+            await round3Entered.promise;
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2),
+                0.55,
+                "repeated restart while busy must preserve exact $0.55 without double count or loss",
+            );
+
+            // Unblock Round 3 ($0.45) -> run ends with total $1.00!
+            round3Latch.release();
+            await until(() => !appB.isBusy(s2Cid), "multi-round run S2 to finish");
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+            await appB.spend.flush();
+
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2), 1);
+
+            const afterDoneEvents = await appB.peerRunOutcomes()!.readAgentEvents(principal1);
+            const s2Ended = afterDoneEvents.events.filter((e) => e.sessionId === s2);
+
+            assert.equal(s2Ended.length, 1);
+            assert.equal(s2Ended[0]!.runCostUsd, 1);
+            assert.equal(s2Ended[0]!.sessionSpendUsd, 1);
+
+            // Restart #3 while idle: exact $1.00 preserved, zero duplicate run.ended events!
+            appB = await reopenAppB();
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s2), 1);
+
+            const afterIdleRestart = await appB.peerRunOutcomes()!.readAgentEvents(principal1);
+
+            assert.equal(
+                afterIdleRestart.events.filter((e) => e.sessionId === s2).length,
+                1,
+                "idle restart must not duplicate run.ended",
+            );
+
+            // ─── Part 3: Pre-upgrade legacy sessionSpend retained safely without guessing payer + link isolation ───
+            const { id: s3Cid } = await appB.commands.createSession(
+                ownerOf(appB),
+                {
+                    title: "Legacy Pre-Upgrade Session",
+                    cwd: appB.defaultCwd,
+                },
+                { model: { provider: "faux", modelId: "faux-1" } },
+            );
+            const s3 = Number(s3Cid);
+
+            await appB.harness.commit(async (tx) => {
+                const sessions = await tx.doc(SessionsDoc);
+                const outcomes = await tx.doc(PeerRunOutcomesDoc);
+                const spendDoc = await tx.doc(SpendDoc);
+
+                sessions.items[String(s3)]!.peerOrigin = {
+                    linkId: link1,
+                    principalId: principal1.id,
+                };
+                // Simulate pre-upgrade DB: sessionSpend has $0.40 peer spend, legacySessionSpendBase
+                // is absent, SpendDoc.counted has $3.40 (mixed), SpendDoc.peerSessions has no s3 entry.
+                outcomes.links[link1]!.sessionSpend[String(s3)] = 0.4;
+                delete outcomes.links[link1]!.legacySessionSpendBase?.[String(s3)];
+                spendDoc.counted[String(s3)] = 3.4;
+            }, context);
+
+            appB = await reopenAppB();
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s3),
+                0.4,
+                "pre-upgrade legacy data must retain $0.40 without guessing payer for mixed $3.40",
+            );
+
+            // Link2 isolation: link2 must NEVER see link1's sessions S1, S2, S3!
+            const incoming2 = appB.peerService()!.getIncomingLink(link2)!;
+            const principal2 = createPeerPrincipal(incoming2);
+            const link2Events = await appB.peerRunOutcomes()!.readAgentEvents(principal2);
+            const link2Sids = new Set([
+                ...link2Events.events.map((e) => e.sessionId),
+                ...(link2Events.sessionSpend ?? []).map((p) => p.sessionId),
+            ]);
+
+            assert.equal(link2Sids.has(s1), false);
+            assert.equal(link2Sids.has(s2), false);
+            assert.equal(link2Sids.has(s3), false);
+
+            // A new peer turn ($0.15) on legacy S3 adds cleanly onto the retained $0.40 -> $0.55
+            // and survives another restart without double counting!
+            const caller1Legacy = {
+                callerPeerId: incoming1.peerId,
+                linkId: link1,
+                role: "agent" as const,
+                service: appB.peerService()!,
+                expectedServiceGeneration: appB.peerService()!.generation,
+                expectedPolicyGeneration: appB.peerService()!.policyGeneration,
+            };
+
+            await appB.peerMutations.sendMessage(caller1Legacy, {
+                op: "message",
+                sessionId: s3,
+                operationKey: formatPeerOperationKey(clock.now(), "legacy-new-turn-0001"),
+                payload: { text: "LEGACY_NEW_TURN", mode: "followUp" },
+            });
+            await until(() => !appB.isBusy(s3Cid), "legacy new turn to finish");
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+            await appB.spend.flush();
+            assert.equal(appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s3), 0.55);
+
+            appB = await reopenAppB();
+            assert.equal(
+                appB.peerRunOutcomes()!.livePeerSessionSpend(link1, s3),
+                0.55,
+                "post-upgrade restart must keep exact $0.55 without double counting legacy base",
+            );
+        } finally {
+            for (const latch of activeLatches) {
+                latch.release();
+            }
+
+            if (currentAppB !== undefined) {
+                await currentAppB.close().catch(() => {});
+            }
+
+            await disposeBag(bag);
+        }
+    });
+
+    test("worker-follow cursor-gap fallback recovers actual latest assistant text from tail past 200+ entries and trailing non-text entries", async () => {
+        const bag = makeBag();
+        const releaseInitialPoll = createLatch();
+
+        try {
+            const clock = fakeClock(1_770_700_000_000);
+            const observedEntryQueries: string[] = [];
+            const net = createSwitchableTransport();
+            const driverA = makeToolDriverModel();
+            const modelB = scriptedModel(() =>
+                fauxAssistantMessage([fauxText("INITIAL_WORKER_REPLY")]),
+            );
+            const appA = await openDisposableApp(
+                bag,
+                join(root, "s3-follow-tail-a"),
+                driverA.model.provider,
+                {
+                    now: () => clock.now(),
+                    peerTransport: net.transport,
+                    peerWorkerFollowOptions: {
+                        pollWaitMs: 120,
+                        backoffBaseMs: 25,
+                        backoffMaxMs: 100,
+                        holdMs: 40,
+                    },
+                },
+            );
+            const appB = await openDisposableApp(
+                bag,
+                join(root, "s3-follow-tail-b"),
+                modelB.provider,
+                {
+                    now: () => clock.now(),
+                    peerDisplayName: "Follow Tail Box",
+                },
+            );
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            appA.enablePeers();
+            appB.enablePeers();
+
+            const { linkId } = await pairApps({ appA, baseA, appB, baseB }, "orchestrate", {
+                allowAgents: true,
+            });
+            const ownerA = ownerOf(appA);
+            const lead = await createAttributedSession(appA, ownerA, "Follow Tail Lead");
+
+            // Intercept events initially so we can seed a long transcript + force a cursor reset
+            // cleanly after the worker finishes on B.
+            const pollArrived = createLatch();
+            let holdFirstEventPoll = true;
+
+            net.setIntercept(async (req, next) => {
+                if (req.path.includes("/entries")) {
+                    observedEntryQueries.push(req.query ?? "");
+                }
+
+                if (req.path === "/peer/v1/events" && holdFirstEventPoll) {
+                    holdFirstEventPoll = false;
+                    pollArrived.release();
+                    await releaseInitialPoll.promise;
+                }
+
+                return next.send(req);
+            });
+
+            const started = await appA.peerAgentSessions.start(
+                lead,
+                {
+                    on: "Follow Tail Box",
+                    folder: "Workspace",
+                    title: "Long Fallback Worker",
+                    message: "do long work",
+                    surface: "team",
+                },
+                "follow-tail-start-1",
+            );
+            const proxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))!.items[
+                started.address
+            ]!;
+            const workerCid = proxy.remoteSessionId as unknown as ConversationId;
+
+            await pollArrived.promise;
+            await until(() => !appB.isBusy(workerCid), "worker initial run on B to finish");
+            await appB.peerRunOutcomes()!.flushPendingWrites();
+
+            // Seed >220 entries on B:
+            // - 110 early user/assistant pairs (220 entries, past old 4-page 200-entry limit)
+            // - 1 latest assistant text entry ("ACTUAL_LATEST_ASSISTANT_TAIL_789")
+            // - 65 trailing non-text entries (tool_summary + tool-only assistant + notes)
+            //   well beyond both old 200-entry forward limit AND old 40-entry recent slice!
+            await appB.harness.commit(async (tx) => {
+                const now = clock.now();
+
+                for (let i = 1; i <= 110; i += 1) {
+                    await tx.appendEntry(UserEntry, workerCid, {
+                        model: [{ role: "user", content: `Early prompt ${i}`, timestamp: now + i }],
+                    });
+                    await tx.appendEntry(AssistantEntry, workerCid, {
+                        model: [
+                            fauxAssistantMessage(
+                                [
+                                    fauxText(
+                                        i === 1
+                                            ? "EARLY_STALE_ANSWER_001"
+                                            : `Early filler answer ${i}`,
+                                    ),
+                                ],
+                                {
+                                    stopReason: "stop",
+                                    timestamp: now + i,
+                                },
+                            ),
+                        ],
+                    });
+                }
+
+                await tx.appendEntry(AssistantEntry, workerCid, {
+                    model: [
+                        fauxAssistantMessage([fauxText("ACTUAL_LATEST_ASSISTANT_TAIL_789")], {
+                            stopReason: "stop",
+                            timestamp: now + 500,
+                        }),
+                    ],
+                });
+
+                for (let j = 1; j <= 65; j += 1) {
+                    if (j % 3 === 1) {
+                        await tx.appendEntry(ToolResultEntry, workerCid, {
+                            data: { diagnostics: [] },
+                            model: [
+                                {
+                                    role: "toolResult",
+                                    toolCallId: `tc-${j}`,
+                                    toolName: "bash",
+                                    content: [{ type: "text", text: "RAW_TOOL_NEVER_LEAK" }],
+                                    isError: false,
+                                    timestamp: now + 600 + j,
+                                },
+                            ],
+                        });
+                    } else if (j % 3 === 2) {
+                        await tx.appendEntry(AssistantEntry, workerCid, {
+                            model: [
+                                fauxAssistantMessage(
+                                    [
+                                        fauxToolCall("bash", {
+                                            command: "echo hi",
+                                        }),
+                                    ],
+                                    {
+                                        stopReason: "toolUse",
+                                        timestamp: now + 600 + j,
+                                    },
+                                ),
+                            ],
+                        });
+                    } else {
+                        await tx.appendEntry(workerCid, {
+                            kind: NOTE_ENTRY,
+                            model: [
+                                {
+                                    role: "user",
+                                    content: `Trailing note ${j}`,
+                                    timestamp: now + 600 + j,
+                                },
+                            ],
+                        });
+                    }
+                }
+            }, context);
+
+            // Force cursor gap (`reset: true`) by rotating the link journal's epoch and clearing its items.
+            await appB.harness.commit(async (tx) => {
+                const doc = await tx.doc(PeerRunOutcomesDoc);
+                const journal = doc.links[linkId];
+
+                if (journal !== undefined) {
+                    journal.epoch = "f".repeat(24);
+                    journal.prunedThroughSeq = journal.nextSeq;
+                    journal.items = [];
+                }
+            }, context);
+
+            releaseInitialPoll.release();
+
+            await until(async () => {
+                const texts = await allUserEntryTexts(appA, lead);
+
+                return texts.some((t) => t.includes("ACTUAL_LATEST_ASSISTANT_TAIL_789"));
+            }, "fallback report containing actual latest assistant text from tail amid trailing non-text entries");
+
+            const deliveredTexts = await allUserEntryTexts(appA, lead);
+            const joined = deliveredTexts.join("\n");
+
+            assert.match(joined, /ACTUAL_LATEST_ASSISTANT_TAIL_789/);
+            assert.doesNotMatch(joined, /EARLY_STALE_ANSWER_001/);
+            assert.doesNotMatch(joined, /RAW_TOOL_NEVER_LEAK/);
+            assert.ok(
+                observedEntryQueries.length >= 1 && observedEntryQueries.length <= 4,
+                `expected bounded tail reads (1-4), got ${observedEntryQueries.length}`,
+            );
+            assert.ok(observedEntryQueries.every((q) => q.includes("tail=1")));
+        } finally {
+            releaseInitialPoll.release();
             await disposeBag(bag);
         }
     });

@@ -735,8 +735,10 @@ export function projectPeerSessionsList(
 
 /**
  * Bounded, paged, sanitized transcript read for one fenced session (`read` scope).
- * Scans ascending from `after + 1` with strict raw-entry and byte caps (never a whole-history scan)
- * and forwards `options.signal` cancellation into both storage `Context` and the page iterator.
+ * Supports both forward pagination (`after`, ascending — human UI default) and bounded reverse
+ * tail reads (`tail: true`, optional `before`, descending scan returned in chronological ascending
+ * order) with strict raw-entry and byte caps (never a whole-history scan), forwarding
+ * `options.signal` cancellation into both storage `Context` and the page iterator.
  */
 export async function projectPeerSessionEntries(
     app: PocketApp,
@@ -744,6 +746,8 @@ export async function projectPeerSessionEntries(
     sessionId: number,
     options: {
         readonly after?: number;
+        readonly before?: number;
+        readonly tail?: boolean;
         readonly limit?: number;
         readonly maxResponseBytes?: number;
         readonly maxScan?: number;
@@ -758,7 +762,30 @@ export async function projectPeerSessionEntries(
 
     assertPeerSessionAccess(principal, app.peerSessionSubject(convId));
 
+    const tail = options.tail === true;
+
+    if (tail && options.after !== undefined && options.after > 0) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "after cannot be combined with tail reads.",
+        );
+    }
+
+    if (!tail && options.before !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail=1.");
+    }
+
     const after = assertSafeNonNegativeInt(options.after ?? 0, "after");
+    const before =
+        options.before === undefined
+            ? undefined
+            : assertSafeNonNegativeInt(options.before, "before");
+
+    if (before !== undefined && before < 1) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before must be a positive integer.");
+    }
+
     const limit = Math.min(
         Math.max(1, assertSafeNonNegativeInt(options.limit ?? DEFAULT_PEER_ENTRIES_PAGE, "limit")),
         MAX_PEER_ENTRIES_PAGE,
@@ -772,23 +799,44 @@ export async function projectPeerSessionEntries(
 
     signal?.throwIfAborted();
 
+    if (tail && before === 1) {
+        return Object.freeze({
+            sessionId,
+            entries: Object.freeze([]),
+            nextAfter: 0,
+            hasMore: false,
+        });
+    }
+
     const readContext = signal === undefined ? context : withAbortSignal(signal, context);
     const conversation = await app.conversation(convId, readContext);
 
     signal?.throwIfAborted();
 
-    const query =
-        after > 0
-            ? { minEntryId: (after + 1) as unknown as EntryId, order: "ascending" as const }
-            : { order: "ascending" as const };
+    const query = tail
+        ? before !== undefined
+            ? { maxEntryId: (before - 1) as unknown as EntryId, order: "descending" as const }
+            : { order: "descending" as const }
+        : after > 0
+          ? { minEntryId: (after + 1) as unknown as EntryId, order: "ascending" as const }
+          : { order: "ascending" as const };
     const redact = (text: string) => app.hidden.replace(text, sessionId);
     const entries: PeerTranscriptEntry[] = [];
-    let nextAfter = after;
+    let nextAfter = tail ? 0 : after;
+    let lowestScannedId = 0;
     let scanned = 0;
     let hasMore = false;
     let approxBytes = 96;
     let cursor: Cursor | undefined;
     let pageIndex = 0;
+
+    const noteScannedId = (rawId: number) => {
+        if (tail) {
+            lowestScannedId = lowestScannedId === 0 ? rawId : Math.min(lowestScannedId, rawId);
+        } else {
+            nextAfter = Math.max(nextAfter, rawId);
+        }
+    };
 
     scan: while (scanned < maxScan && entries.length < limit) {
         signal?.throwIfAborted();
@@ -814,7 +862,7 @@ export async function projectPeerSessionEntries(
             const peerEntry = projectRawEntryToPeer(raw, redact);
 
             if (peerEntry === undefined) {
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
                 continue;
             }
 
@@ -839,7 +887,7 @@ export async function projectPeerSessionEntries(
 
                 approxBytes += fallbackBytes;
                 entries.push(fallback);
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
             } else {
                 if (approxBytes + entryBytes > maxBytes) {
                     if (entries.length === 0) {
@@ -856,7 +904,7 @@ export async function projectPeerSessionEntries(
 
                 approxBytes += entryBytes;
                 entries.push(peerEntry);
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
             }
 
             if (entries.length >= limit) {
@@ -882,6 +930,11 @@ export async function projectPeerSessionEntries(
         if (scanned >= maxScan) {
             hasMore = true;
         }
+    }
+
+    if (tail) {
+        entries.reverse();
+        nextAfter = lowestScannedId;
     }
 
     return Object.freeze({

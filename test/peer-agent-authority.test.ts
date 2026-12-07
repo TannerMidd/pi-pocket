@@ -1477,4 +1477,100 @@ describe("M4/P2 slice 1: B non-owner agent validation & closed Slice 1 HTTP boun
         // Silence unused import check for signPeerRequest if not directly invoked.
         assert.equal(typeof signPeerRequest, "function");
     });
+
+    test("UI forms, Machines sheet, SECURITY.md, and peer docs truthfully describe agent defaults and scoped capabilities", () => {
+        const repoRoot = join(import.meta.dirname, "..");
+        const readRepo = (relPath: string) => readFileSync(join(repoRoot, relPath), "utf8");
+
+        const securityMd = readRepo("SECURITY.md");
+        const peersMd = readRepo("docs/peers.md");
+        const featuresMd = readRepo("docs/features.md");
+        const linkedMd = readRepo("docs/extensions/linked-sessions.md");
+        const peersFormsJs = readRepo("web/sheets/peers-forms.js");
+        const machinesJs = readRepo("web/sheets/machines.js");
+
+        // 1. Preset defaults match server code: Drive & Orchestrate enable allowAgents, Watch keeps it off,
+        //    and approve/allowWorktree stay off by default in every preset.
+        const drive = ceilingFromPreset("drive");
+        const orchestrate = ceilingFromPreset("orchestrate");
+        const watch = ceilingFromPreset("watch");
+
+        assert.equal(drive.allowAgents, true);
+        assert.equal(orchestrate.allowAgents, true);
+        assert.equal(watch.allowAgents, false);
+        assert.equal(drive.scopes.includes("approve"), false);
+        assert.equal(orchestrate.scopes.includes("approve"), false);
+        assert.equal(watch.scopes.includes("approve"), false);
+        assert.notEqual(drive.allowWorktree, true);
+        assert.notEqual(orchestrate.allowWorktree, true);
+        assert.notEqual(watch.allowWorktree, true);
+
+        // 2. SECURITY.md & docs/peers.md must NOT falsely say allowAgents is off in every preset,
+        //    and must distinguish human-only approve (off in every preset) plus A's allowAgents+start default.
+        assert.doesNotMatch(
+            securityMd,
+            /Agent orchestration[\s\S]{0,220}off in every preset by default/i,
+        );
+        assert.doesNotMatch(
+            peersMd,
+            /Agent access \(`allowAgents`, off in every preset by default\)/i,
+        );
+        assert.match(
+            securityMd,
+            /selected by default in new \*\*Orchestrate\*\* and \*\*Drive\*\* presets, off by default in \*\*Watch\*\*/,
+        );
+        assert.match(securityMd, /only when \*\*B\*\* granted both `allowAgents` and `start`/);
+        assert.match(
+            securityMd,
+            /Human-only remote Lancet Guard approvals \(`approve`\) stay off in every preset by default/,
+        );
+        assert.match(
+            peersMd,
+            /Selected by default in new \*\*Orchestrate\*\* and \*\*Drive\*\* presets and off by default in \*\*Watch\*\*/,
+        );
+        assert.match(peersMd, /only\*\* when \*\*B\*\* granted both `allowAgents` and `start`/);
+        assert.match(
+            peersMd,
+            /Remote Lancet Guard approvals \(`approve`, off in every preset by default\)/,
+        );
+
+        // 3. UI files must NEVER describe agent access as blanket read-only, and must explain
+        //    scoped worker lifecycle, eligible owner-only ordinary reads, shared-lead limits, and no agent approvals.
+        for (const [label, source] of [
+            ["web/sheets/peers-forms.js", peersFormsJs],
+            ["web/sheets/machines.js", machinesJs],
+        ] as const) {
+            assert.doesNotMatch(
+                source,
+                /read-only list\/read within reach|Enabled read-only agent access|\(read-only; excludes PiP/i,
+                `${label} must not describe agent access as read-only`,
+            );
+            assert.match(source, /started/, `${label} must mention starting workers`);
+            assert.match(source, /messaged/, `${label} must mention messaging workers`);
+            assert.match(source, /stopped/, `${label} must mention stopping workers`);
+            assert.match(source, /archived/, `${label} must mention archiving workers`);
+            assert.match(
+                source,
+                /ordinary in-reach reads[\s\S]*owner-only source/i,
+                `${label} must state ordinary in-reach reads require an eligible owner-only source`,
+            );
+            assert.match(
+                source,
+                /shared leads cannot read unrelated sessions/i,
+                `${label} must state shared leads cannot read unrelated sessions`,
+            );
+            assert.match(
+                source,
+                /agents never approve/i,
+                `${label} must state agents never approve Lancet Guard requests`,
+            );
+        }
+
+        // 4. Aligned A-side switch label across UI and all docs.
+        assert.match(machinesJs, /Agents may use \$\{link\.peerName\}/);
+        assert.match(securityMd, /\*\*Agents may use `<machine>`\*\*/);
+        assert.match(peersMd, /\*\*Agents may use `<machine>`\*\*/);
+        assert.match(featuresMd, /\*\*Agents may use `<machine>`\*\*/);
+        assert.match(linkedMd, /\*\*Agents may use `<machine>`\*\*/);
+    });
 });

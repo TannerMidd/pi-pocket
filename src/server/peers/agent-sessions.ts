@@ -41,11 +41,10 @@ import {
     assertAgentSourceEligibleBeforeLookup,
     clampInt,
     DEFAULT_ENTRIES_LIMIT,
-    ENTRIES_PAGE_SIZE,
+    fetchBoundedAgentEntriesTail,
     formatPeerAgentReadForTool,
     isPeerWorkerAddress,
     MAX_ENTRIES_LIMIT,
-    MAX_ENTRIES_PAGES,
     MAX_FORMATTED_READ_BYTES,
     MAX_MACHINE_NAME_LENGTH,
     PEER_WORKER_ADDRESS_PREFIX,
@@ -74,7 +73,6 @@ import {
 } from "./descriptor.ts";
 import {
     GENERIC_PEER_RUN_FAILURE,
-    type PeerTranscriptEntry,
     sanitizePeerOneLine,
     sanitizePeerPlainText,
 } from "./projection.ts";
@@ -1721,34 +1719,82 @@ export class PeerAgentSessionsService {
             request.to,
             request.on,
         );
+        const service = this.#app.peerService()!;
+        const localPeerId = service.publicIdentity().id;
+        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const intentHash = hashAgentCallIntent([
+            localPeerId,
+            String(sourceConversationId),
+            request.surface,
+            link.linkId,
+            link.peerId,
+            "stop",
+            proxy.address,
+            proxy.remoteSessionId,
+        ]);
+
+        // Inspect any saved durable call record before running plan-mode / mutable submission checks
+        // so completed stop replays and unfinished stop retries use their saved immutable intent.
+        const callsSnapshot = await this.#app.harness.snapshot(
+            PeerWorkerCallsDoc,
+            sourceConversationId,
+            context,
+        );
+        const existingRecord =
+            callsSnapshot !== undefined && Object.hasOwn(callsSnapshot.items, callToken)
+                ? callsSnapshot.items[callToken]
+                : undefined;
+        const existingMatchesImmutableTarget =
+            existingRecord !== undefined &&
+            existingRecord.op === "stop" &&
+            existingRecord.surface === request.surface &&
+            existingRecord.linkId === link.linkId &&
+            peerIdsEqual(existingRecord.peerId as PeerId, link.peerId) &&
+            existingRecord.proxyAddress === proxy.address &&
+            existingRecord.remoteSessionId === proxy.remoteSessionId;
+        const isExistingCompletedStop =
+            existingMatchesImmutableTarget &&
+            existingRecord.status === "completed" &&
+            existingRecord.result?.op === "stop" &&
+            (existingRecord.intentHash === intentHash || existingRecord.stopIntent === undefined);
+        const isExistingRecoverablePendingStop =
+            existingMatchesImmutableTarget &&
+            existingRecord.status === "pending" &&
+            existingRecord.intentHash === intentHash &&
+            existingRecord.stopIntent !== undefined;
+
         const preGrant = await this.#authorizeWithPinnedCapabilities(
             sourceConversationId,
             link.linkId,
             "stop",
             {
                 remoteSessionId: proxy.remoteSessionId,
-                isControlledActiveRun: (target) =>
-                    this.isControlledActiveRun(target, request.signal),
+                isControlledActiveRun: isExistingCompletedStop
+                    ? () => true
+                    : isExistingRecoverablePendingStop
+                      ? () =>
+                            existingRecord.stopIntent!.expectedSubmissionIds.length > 0 ||
+                            existingRecord.stopIntent!.requireControlledRun
+                      : (target) => this.isControlledActiveRun(target, request.signal),
                 signal: request.signal,
             },
         );
-        const service = this.#app.peerService()!;
-        const localPeerId = service.publicIdentity().id;
-        const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
-        const expectedSubmissionIds = [...(proxy.controlledSubmissionIds ?? [])].sort();
-        const requireControlledRun = preGrant.stopExceptionApplied;
-        const intentHash = hashAgentCallIntent([
-            localPeerId,
-            String(sourceConversationId),
-            request.surface,
-            preGrant.linkId,
-            preGrant.peerId,
-            "stop",
-            proxy.address,
-            proxy.remoteSessionId,
-            requireControlledRun,
-            expectedSubmissionIds.join(","),
-        ]);
+
+        // Re-read fresh proxy state after preGrant for fresh stop intents; saved retries always
+        // reuse their persisted stopIntent rather than current mutable controlledSubmissionIds.
+        const freshProxyDoc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            sourceConversationId,
+            context,
+        );
+        const freshProxy =
+            freshProxyDoc !== undefined && Object.hasOwn(freshProxyDoc.items, proxy.address)
+                ? freshProxyDoc.items[proxy.address]!
+                : proxy;
+        const freshStopIntent = {
+            expectedSubmissionIds: [...(freshProxy.controlledSubmissionIds ?? [])].sort(),
+            requireControlledRun: preGrant.stopExceptionApplied,
+        };
 
         const reserved = await this.#reserveTargetedCall(sourceConversationId, callToken, {
             op: "stop",
@@ -1761,8 +1807,9 @@ export class PeerAgentSessionsService {
             intentHash,
             localPeerId,
             callKey: validKey,
-            ...(request.surface === "team" && expectedSubmissionIds.length > 0
-                ? { suppressStopSubmissionIds: expectedSubmissionIds }
+            stopIntent: freshStopIntent,
+            ...(request.surface === "team" && freshStopIntent.expectedSubmissionIds.length > 0
+                ? { suppressStopSubmissionIds: freshStopIntent.expectedSubmissionIds }
                 : {}),
         });
 
@@ -1776,13 +1823,16 @@ export class PeerAgentSessionsService {
             });
         }
 
-        if (reserved.kind !== "send") {
+        if (reserved.kind !== "send" || reserved.stopIntent === undefined) {
             throw new PeerProtocolError(
                 "OPERATION_KEY_CONFLICT",
                 409,
                 "This tool call key was already used with a different peer operation.",
             );
         }
+
+        const effectiveExpectedSubmissionIds = [...reserved.stopIntent.expectedSubmissionIds];
+        const effectiveRequireControlledRun = reserved.stopIntent.requireControlledRun;
 
         let relayed: Awaited<ReturnType<ReturnType<PocketApp["peerClient"]>["stopSessionAsAgent"]>>;
 
@@ -1792,8 +1842,8 @@ export class PeerAgentSessionsService {
                 proxy.remoteSessionId,
                 {
                     operationKey: reserved.operationKey,
-                    expectedSubmissionIds,
-                    ...(requireControlledRun ? { requireControlledRun: true } : {}),
+                    expectedSubmissionIds: effectiveExpectedSubmissionIds,
+                    ...(effectiveRequireControlledRun ? { requireControlledRun: true } : {}),
                 },
                 { signal: request.signal },
             );
@@ -1803,9 +1853,11 @@ export class PeerAgentSessionsService {
             }
 
             if (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED") {
-                await this.#updateProxyCache(sourceConversationId, proxy.address, {
-                    controlledRunActive: false,
-                });
+                await this.#pruneStoppedSubmissionIds(
+                    sourceConversationId,
+                    proxy.address,
+                    effectiveExpectedSubmissionIds,
+                );
             }
 
             throw error;
@@ -1827,14 +1879,31 @@ export class PeerAgentSessionsService {
             intentHash,
             proxy.address,
             settledResult,
-            {
-                peerName: machineName,
-                controlledRunActive: false,
-                controlledSubmissionIds: [],
-                ...(request.surface === "team" && expectedSubmissionIds.length > 0
-                    ? { suppressedStopSubmissionIds: expectedSubmissionIds }
-                    : {}),
-                lastStatus: relayed.stopped ? "stopped" : "idle",
+            { peerName: machineName },
+            (currentProxy) => {
+                const stoppedSet = new Set(effectiveExpectedSubmissionIds);
+                const remainingControlled = (currentProxy.controlledSubmissionIds ?? []).filter(
+                    (id) => !stoppedSet.has(id),
+                );
+
+                currentProxy.controlledSubmissionIds = remainingControlled;
+
+                if (remainingControlled.length === 0) {
+                    currentProxy.controlledRunActive = false;
+                    currentProxy.lastStatus = relayed.stopped ? "stopped" : "idle";
+                }
+
+                if (request.surface === "team" && effectiveExpectedSubmissionIds.length > 0) {
+                    const mergedSuppressed = new Set<string>(
+                        currentProxy.suppressedStopSubmissionIds ?? [],
+                    );
+
+                    for (const id of effectiveExpectedSubmissionIds) {
+                        mergedSuppressed.add(id);
+                    }
+
+                    currentProxy.suppressedStopSubmissionIds = [...mergedSuppressed];
+                }
             },
         );
 
@@ -1843,7 +1912,7 @@ export class PeerAgentSessionsService {
             linkId: preGrant.linkId,
             operation: "stop",
             remoteSessionId: proxy.remoteSessionId,
-            // If preGrant already qualified for controlled-run Stop (and we just stopped it!),
+            // If preGrant already qualified for controlled-run Stop (and we just stopped or recovered it),
             // allow post-check to validate live link/requester/switch/generations cleanly.
             isControlledActiveRun: preGrant.stopExceptionApplied ? () => true : undefined,
         });
@@ -2060,30 +2129,15 @@ export class PeerAgentSessionsService {
             1,
             MAX_ENTRIES_LIMIT,
         );
-        const collected: PeerTranscriptEntry[] = [];
-        let after = 0;
-        let hasMore = false;
-        let pages = 0;
-
-        while (pages < MAX_ENTRIES_PAGES) {
-            const page = await this.#app
-                .peerClient()
-                .listSessionEntriesAsAgent(link.linkId, proxy.remoteSessionId, {
-                    after,
-                    limit: ENTRIES_PAGE_SIZE,
-                    signal: request.signal,
-                });
-
-            pages += 1;
-            collected.push(...page.entries);
-            hasMore = page.hasMore;
-
-            if (!page.hasMore || page.nextAfter <= after) {
-                break;
-            }
-
-            after = page.nextAfter;
-        }
+        const { entries: recentEntries, hasMore } = await fetchBoundedAgentEntriesTail(
+            this.#app,
+            link.linkId,
+            proxy.remoteSessionId,
+            {
+                wantedEntries,
+                signal: request.signal,
+            },
+        );
 
         const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
             sourceConversationId,
@@ -2108,10 +2162,6 @@ export class PeerAgentSessionsService {
                   );
         }
 
-        const recentEntries =
-            collected.length > wantedEntries
-                ? collected.slice(collected.length - wantedEntries)
-                : collected;
         const rawRendered = renderProjectedEntries(recentEntries);
         const sanitized = sanitizePeerPlainText(rawRendered, MAX_FORMATTED_READ_BYTES, (text) =>
             this.#app.hidden.replace(text, 0),
@@ -2128,7 +2178,7 @@ export class PeerAgentSessionsService {
             from: sliced.from,
             end: sliced.end,
             more: sliced.more,
-            entriesTruncated: hasMore || collected.length > wantedEntries || sanitized.truncated,
+            entriesTruncated: hasMore || sanitized.truncated,
         };
 
         return Object.freeze({
@@ -2597,12 +2647,24 @@ export class PeerAgentSessionsService {
             readonly intentHash: string;
             readonly localPeerId: PeerId;
             readonly callKey: string;
+            readonly stopIntent?: {
+                readonly expectedSubmissionIds: readonly string[];
+                readonly requireControlledRun: boolean;
+            };
             readonly suppressStopSubmissionIds?: readonly string[];
         },
         onBeforeFreshCall?: () => void,
     ): Promise<
         | { readonly kind: "replayed"; readonly result: PeerWorkerCallResult }
-        | { readonly kind: "send"; readonly fresh: boolean; readonly operationKey: string }
+        | {
+              readonly kind: "send";
+              readonly fresh: boolean;
+              readonly operationKey: string;
+              readonly stopIntent?: {
+                  readonly expectedSubmissionIds: readonly string[];
+                  readonly requireControlledRun: boolean;
+              };
+          }
     > {
         return this.#app.harness.commit(async (tx) => {
             const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
@@ -2615,6 +2677,11 @@ export class PeerAgentSessionsService {
                 : undefined;
 
             if (existing !== undefined) {
+                const legacyCompletedStopMatch =
+                    input.op === "stop" &&
+                    existing.status === "completed" &&
+                    existing.stopIntent === undefined;
+
                 if (
                     existing.op !== input.op ||
                     existing.surface !== input.surface ||
@@ -2623,7 +2690,7 @@ export class PeerAgentSessionsService {
                     existing.peerId !== input.peerId ||
                     existing.proxyAddress !== input.proxyAddress ||
                     existing.remoteSessionId !== input.remoteSessionId ||
-                    existing.intentHash !== input.intentHash
+                    (!legacyCompletedStopMatch && existing.intentHash !== input.intentHash)
                 ) {
                     throw new PeerProtocolError(
                         "OPERATION_KEY_CONFLICT",
@@ -2636,7 +2703,29 @@ export class PeerAgentSessionsService {
                     return { kind: "replayed" as const, result: { ...existing.result } };
                 }
 
-                return { kind: "send" as const, fresh: false, operationKey: existing.operationKey };
+                if (input.op === "stop" && existing.stopIntent === undefined) {
+                    throw new PeerProtocolError(
+                        "OPERATION_KEY_CONFLICT",
+                        409,
+                        "This unfinished stop receipt lacks saved stop intent and cannot be retried safely.",
+                    );
+                }
+
+                return {
+                    kind: "send" as const,
+                    fresh: false,
+                    operationKey: existing.operationKey,
+                    ...(existing.stopIntent === undefined
+                        ? {}
+                        : {
+                              stopIntent: {
+                                  expectedSubmissionIds: [
+                                      ...existing.stopIntent.expectedSubmissionIds,
+                                  ],
+                                  requireControlledRun: existing.stopIntent.requireControlledRun,
+                              },
+                          }),
+                };
             }
 
             // Real admission cap on pending call records before accepting fresh work (preserving
@@ -2669,6 +2758,13 @@ export class PeerAgentSessionsService {
                 input.callKey,
             );
             const operationKey = formatPeerOperationKey(now, opKeyId);
+            const savedStopIntent =
+                input.stopIntent === undefined
+                    ? undefined
+                    : {
+                          expectedSubmissionIds: [...input.stopIntent.expectedSubmissionIds],
+                          requireControlledRun: input.stopIntent.requireControlledRun,
+                      };
 
             callsDoc.items[callToken] = {
                 op: input.op,
@@ -2680,6 +2776,7 @@ export class PeerAgentSessionsService {
                 intentHash: input.intentHash,
                 proxyAddress: input.proxyAddress,
                 remoteSessionId: input.remoteSessionId,
+                ...(savedStopIntent === undefined ? {} : { stopIntent: savedStopIntent }),
                 status: "pending",
                 createdAt: now,
                 updatedAt: now,
@@ -2705,7 +2802,12 @@ export class PeerAgentSessionsService {
                 }
             }
 
-            return { kind: "send" as const, fresh: true, operationKey };
+            return {
+                kind: "send" as const,
+                fresh: true,
+                operationKey,
+                ...(savedStopIntent === undefined ? {} : { stopIntent: savedStopIntent }),
+            };
         }, context);
     }
 
@@ -2727,6 +2829,7 @@ export class PeerAgentSessionsService {
                 | "lastStatus"
             >
         >,
+        updateProxy?: (proxy: PeerWorkerProxy) => void,
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const now = this.#app.now();
@@ -2744,9 +2847,38 @@ export class PeerAgentSessionsService {
 
             if (proxy !== undefined) {
                 Object.assign(proxy, proxyPatch);
+                updateProxy?.(proxy);
                 proxy.updatedAt = now;
             }
         }, context);
+    }
+
+    async #pruneStoppedSubmissionIds(
+        sourceConversationId: ConversationId,
+        proxyAddress: string,
+        stoppedIds: readonly string[],
+    ): Promise<void> {
+        await this.#app.harness
+            .commit(async (tx) => {
+                const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+                const proxy = proxiesDoc.items[proxyAddress];
+
+                if (proxy !== undefined) {
+                    const stoppedSet = new Set(stoppedIds);
+                    const remaining = (proxy.controlledSubmissionIds ?? []).filter(
+                        (id) => !stoppedSet.has(id),
+                    );
+
+                    proxy.controlledSubmissionIds = remaining;
+
+                    if (remaining.length === 0) {
+                        proxy.controlledRunActive = false;
+                    }
+
+                    proxy.updatedAt = this.#app.now();
+                }
+            }, context)
+            .catch(() => {});
     }
 
     async #clearPendingCallReceipt(

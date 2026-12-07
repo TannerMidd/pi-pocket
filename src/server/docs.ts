@@ -869,6 +869,11 @@ export const GoalDoc = defineDoc<{ goal?: Goal }>({
 export const SpendDoc = defineDoc<{
     people: Record<string, number>;
     counted: Record<string, number>;
+    /**
+     * Exact durable per-peer-link, per-root-session cumulative peer-paid USD (`linkId -> rootSessionId -> usd`),
+     * updated atomically with `counted` and `people` for `peer:<linkId>` work in own `peerOrigin` sessions.
+     */
+    peerSessions?: Record<string, Record<string, number>>;
 }>({
     kind: "pocket.spend",
     version: 1,
@@ -1617,6 +1622,11 @@ export type PeerWorkerCallRecord = {
     proxyAddress: string;
     /** Known target remote session id (filled on `start` completion). */
     remoteSessionId?: number;
+    /** Immutable stop execution parameters saved at reservation for safe retry/recovery. */
+    stopIntent?: {
+        expectedSubmissionIds: string[];
+        requireControlledRun: boolean;
+    };
     status: "pending" | "completed";
     createdAt: number;
     updatedAt: number;
@@ -1684,6 +1694,11 @@ export type PeerLinkRunOutcomeJournal = {
     items: PeerDurableRunOutcome[];
     /** Per-session cumulative peer-attributed USD spend tracked for non-negative deltas. */
     sessionSpend: Record<string, number>;
+    /**
+     * Pre-upgrade durable peer-paid baseline per session (`sessionId -> usd`) for sessions whose
+     * historical `sessionSpend` predated atomic `SpendDoc.peerSessions` tracking (0 for new sessions).
+     */
+    legacySessionSpendBase?: Record<string, number>;
     /** Bounded recent recorded run anchors (`<sessionId>:<anchor>`) preventing duplicate recovery writes. */
     recordedRuns: string[];
 };

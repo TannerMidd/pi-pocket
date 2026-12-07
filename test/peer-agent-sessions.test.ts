@@ -25,7 +25,7 @@ import {
     fauxText,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { AssistantEntry, type ConversationId, UserEntry } from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
 import type { User } from "../src/server/config.ts";
 import {
@@ -1697,6 +1697,624 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 true,
             );
         } finally {
+            await disposeBag(bag);
+        }
+    });
+
+    test("readOwnWorker fetches actual bounded tail on long (>220 entry) remote worker transcripts", async () => {
+        const bag: ResourceBag = { apps: [], servers: [], cleanups: [] };
+
+        try {
+            const clock = fakeClock(1_765_400_000_000);
+            const observedEntryQueries: string[] = [];
+            const baseTransport = createNodePeerTransport();
+            const spyTransport: PeerTransport = {
+                async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
+                    if (req.path.includes("/entries")) {
+                        observedEntryQueries.push(req.query ?? "");
+                    }
+
+                    return baseTransport.send(req);
+                },
+            };
+
+            const modelA = scriptedModel(() => fauxAssistantMessage([fauxText("ok")]));
+            const modelB = scriptedModel(() => fauxAssistantMessage([fauxText("worker initial")]));
+            const appA = await openDisposableApp(bag, join(root, "s2b-tail-a"), modelA.provider, {
+                now: () => clock.now(),
+                peerTransport: spyTransport,
+            });
+            const appB = await openDisposableApp(bag, join(root, "s2b-tail-b"), modelB.provider, {
+                now: () => clock.now(),
+                peerDisplayName: "Worker Tail Box",
+            });
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            appA.enablePeers();
+            appB.enablePeers();
+
+            await pairApps({ appA, baseA, appB, baseB }, "orchestrate", { allowAgents: true });
+
+            const ownerA = ownerOf(appA);
+            const leadA = await createAttributedSession(appA, ownerA, "Own Worker Tail Lead");
+            const started = await appA.peerAgentSessions.start(
+                leadA,
+                {
+                    on: "Worker Tail Box",
+                    folder: "Workspace",
+                    title: "Long Worker Session",
+                    message: "start long worker",
+                    surface: "team",
+                },
+                "own-tail-start-1",
+            );
+            const proxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, leadA, context))
+                ?.items[started.address];
+
+            assert.ok(proxy !== undefined);
+
+            const workerCid = proxy.remoteSessionId as unknown as ConversationId;
+
+            await until(
+                () => !appB.isBusy(workerCid),
+                "initial worker run on B to settle before seeding long transcript",
+            );
+
+            const workerSecret = "OWN_WORKER_SECRET_999";
+
+            bag.cleanups.push(
+                appB.hidden.add({
+                    value: workerSecret,
+                    label: "worker_secret",
+                    conversationId: proxy.remoteSessionId,
+                }),
+            );
+
+            // Append 240 entries (> 4 forward pages of 50 = 200) to the owned worker on B.
+            await appB.harness.commit(async (tx) => {
+                const now = clock.now();
+
+                for (let i = 1; i <= 120; i += 1) {
+                    await tx.appendEntry(UserEntry, workerCid, {
+                        model: [{ role: "user", content: `Worker step ${i}`, timestamp: now + i }],
+                    });
+                    const replyText =
+                        i === 1
+                            ? "OWN_WORKER_EARLY_001"
+                            : i === 120
+                              ? `OWN_WORKER_ACTUAL_TAIL_240 secret=${workerSecret}`
+                              : `Worker progress ${i}`;
+
+                    await tx.appendEntry(AssistantEntry, workerCid, {
+                        model: [
+                            fauxAssistantMessage([fauxText(replyText)], {
+                                stopReason: "stop",
+                                timestamp: now + i,
+                            }),
+                        ],
+                    });
+                }
+            }, context);
+
+            observedEntryQueries.length = 0;
+            const read = await appA.peerAgentSessions.readOwnWorker(leadA, {
+                to: started.address,
+                entries: 20,
+                surface: "team",
+            });
+
+            assert.match(read.text, /OWN_WORKER_ACTUAL_TAIL_240/);
+            assert.doesNotMatch(read.text, /OWN_WORKER_EARLY_001/);
+            assert.doesNotMatch(read.text, /OWN_WORKER_SECRET_999/);
+            assert.match(read.text, /\[worker_secret\]/);
+            assert.match(read.formatted, /<peer-session-data /);
+            assert.equal(read.entriesTruncated, true);
+            assert.ok(
+                observedEntryQueries.length >= 1 && observedEntryQueries.length <= 2,
+                `expected bounded tail wire requests (1-2), got ${observedEntryQueries.length}`,
+            );
+            assert.ok(observedEntryQueries.every((q) => q.includes("tail=1")));
+        } finally {
+            await disposeBag(bag);
+        }
+    });
+
+    test("stop replay succeeds in normal and plan modes, rechecks authority, and unfinished stop retries never stop a newer run", async () => {
+        const bag: ResourceBag = { apps: [], servers: [], cleanups: [] };
+        const activeLatches: (() => void)[] = [];
+
+        const makeLatch = () => {
+            let resolve!: () => void;
+            const promise = new Promise<void>((res) => {
+                resolve = res;
+            });
+
+            activeLatches.push(resolve);
+
+            return { promise, release: resolve };
+        };
+
+        try {
+            const clock = fakeClock(1_765_500_000_000);
+            const runStartedByTag = new Map<string, () => void>();
+            const runHoldByTag = new Map<string, Promise<void>>();
+            const baseModelB = scriptedModel(() => fauxAssistantMessage([fauxText("worker done")]));
+
+            const wrapStream = (orig: (...args: unknown[]) => unknown) => {
+                return (...args: unknown[]) => {
+                    const ctx = args[1] as { messages?: readonly Record<string, unknown>[] };
+                    const opts = args[2] as { signal?: AbortSignal } | undefined;
+                    const signal = opts?.signal;
+                    const messages = ctx?.messages ?? [];
+                    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+                    const text = extractMessageText(lastUser);
+                    const matchedTag = [...runHoldByTag.keys()].find((tag) => text.includes(tag));
+                    const holdPromise =
+                        matchedTag === undefined ? undefined : runHoldByTag.get(matchedTag);
+
+                    if (matchedTag !== undefined) {
+                        runStartedByTag.get(matchedTag)?.();
+                        runStartedByTag.delete(matchedTag);
+                    }
+
+                    let rawPromise:
+                        | Promise<
+                              AsyncIterable<Record<string, unknown>> & {
+                                  result: () => Promise<Record<string, unknown>>;
+                              }
+                          >
+                        | undefined;
+
+                    const getRaw = () => {
+                        if (rawPromise === undefined) {
+                            rawPromise = (async () => {
+                                if (holdPromise !== undefined) {
+                                    await new Promise<void>((resolve) => {
+                                        if (signal?.aborted) {
+                                            resolve();
+
+                                            return;
+                                        }
+
+                                        const finish = () => {
+                                            signal?.removeEventListener("abort", finish);
+                                            resolve();
+                                        };
+
+                                        signal?.addEventListener("abort", finish, { once: true });
+                                        void holdPromise.then(finish);
+                                    });
+                                }
+
+                                if (signal?.aborted) {
+                                    throw signal.reason ?? new Error("aborted");
+                                }
+
+                                return orig(...args) as AsyncIterable<Record<string, unknown>> & {
+                                    result: () => Promise<Record<string, unknown>>;
+                                };
+                            })();
+                        }
+
+                        return rawPromise;
+                    };
+
+                    return {
+                        async *[Symbol.asyncIterator]() {
+                            const raw = await getRaw();
+
+                            for await (const ev of raw) {
+                                yield ev;
+                            }
+                        },
+                        async result() {
+                            const raw = await getRaw();
+
+                            return raw.result();
+                        },
+                    };
+                };
+            };
+
+            const controllableProviderB = {
+                ...baseModelB.provider,
+                stream: wrapStream(
+                    baseModelB.provider.stream as unknown as (...args: unknown[]) => unknown,
+                ),
+                streamSimple: wrapStream(
+                    baseModelB.provider.streamSimple as unknown as (...args: unknown[]) => unknown,
+                ),
+            };
+
+            const baseTransport = createNodePeerTransport();
+            let stopInterceptMode: "none" | "drop_after_b" | "drop_before_b" = "none";
+            const stopCalls: PeerTransportRequest[] = [];
+            const spyTransport: PeerTransport = {
+                async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
+                    if (req.method === "POST" && req.path.endsWith("/stop")) {
+                        stopCalls.push(req);
+
+                        if (stopInterceptMode === "drop_before_b") {
+                            stopInterceptMode = "none";
+
+                            throw new PeerProtocolError(
+                                "TRANSPORT_ABORTED",
+                                503,
+                                "Simulated drop before B received stop.",
+                            );
+                        }
+
+                        if (stopInterceptMode === "drop_after_b") {
+                            stopInterceptMode = "none";
+                            await baseTransport.send(req);
+
+                            throw new PeerProtocolError(
+                                "TRANSPORT_ABORTED",
+                                503,
+                                "Simulated drop after B executed stop.",
+                            );
+                        }
+                    }
+
+                    return baseTransport.send(req);
+                },
+            };
+
+            const modelA = scriptedModel(() => fauxAssistantMessage([fauxText("ok")]));
+            const appA = await openDisposableApp(
+                bag,
+                join(root, "s2b-stop-replay-a"),
+                modelA.provider,
+                {
+                    now: () => clock.now(),
+                    peerTransport: spyTransport,
+                },
+            );
+            const appB = await openDisposableApp(
+                bag,
+                join(root, "s2b-stop-replay-b"),
+                controllableProviderB as unknown as ReturnType<typeof scriptedModel>["provider"],
+                {
+                    now: () => clock.now(),
+                    peerDisplayName: "Stop Box",
+                },
+            );
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            appA.enablePeers();
+            appB.enablePeers();
+
+            const { linkId } = await pairApps({ appA, baseA, appB, baseB }, "orchestrate", {
+                allowAgents: true,
+            });
+            const ownerA = ownerOf(appA);
+            const leadA = await createAttributedSession(appA, ownerA, "Stop Replay Lead");
+
+            const armRun = (tag: string) => {
+                const latch = makeLatch();
+                let markStarted!: () => void;
+                const started = new Promise<void>((res) => {
+                    markStarted = res;
+                });
+
+                runStartedByTag.set(tag, markStarted);
+                runHoldByTag.set(tag, latch.promise);
+
+                return { started, latch };
+            };
+
+            // Start second worker W2 to test key conflict rejection against another target.
+            const w2 = await appA.peerAgentSessions.start(
+                leadA,
+                {
+                    on: "Stop Box",
+                    folder: "Workspace",
+                    title: "Other Worker",
+                    message: "quick idle worker",
+                    surface: "team",
+                },
+                "stop-test-w2-start",
+            );
+
+            // 1. Normal mode: stop active Run 1, then start newer Run 2, then replay Run 1's stop!
+            const run1 = armRun("HOLD_RUN_1");
+            const w1 = await appA.peerAgentSessions.start(
+                leadA,
+                {
+                    on: "Stop Box",
+                    folder: "Workspace",
+                    title: "Controlled Worker",
+                    message: "HOLD_RUN_1",
+                    surface: "team",
+                },
+                "stop-test-w1-start",
+            );
+            const w1Proxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, leadA, context))!
+                .items[w1.address]!;
+            const w1Cid = w1Proxy.remoteSessionId as unknown as ConversationId;
+
+            await run1.started;
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            const stop1 = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-key-run-1",
+            );
+
+            assert.equal(stop1.stopped, true);
+            assert.equal(stop1.replayed, false);
+            await until(() => !appB.isBusy(w1Cid), "Run 1 to stop on B");
+
+            // Start newer Run 2 on the SAME worker while Run 1's stop receipt is completed.
+            const run2 = armRun("HOLD_RUN_2");
+            const send2 = await appA.peerAgentSessions.send(
+                leadA,
+                { to: w1.address, message: "HOLD_RUN_2", surface: "team" },
+                "send-run-2",
+            );
+
+            await run2.started;
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            // Replay stop-key-run-1 in normal mode: MUST return original receipt with ZERO wire calls
+            // and MUST NOT stop newer Run 2 or clear Run 2's controlledSubmissionIds!
+            stopCalls.length = 0;
+            const stop1ReplayNormal = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-key-run-1",
+            );
+
+            assert.equal(stop1ReplayNormal.stopped, true);
+            assert.equal(stop1ReplayNormal.replayed, true);
+            assert.equal(stopCalls.length, 0);
+            assert.equal(appB.isBusy(w1Cid), true, "newer Run 2 must still be running on B");
+
+            const proxyAfterNormalReplay = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                leadA,
+                context,
+            ))!.items[w1.address]!;
+
+            assert.ok(
+                (proxyAfterNormalReplay.controlledSubmissionIds ?? []).includes(send2.submissionId),
+                "newer Run 2 submissionId must remain tracked",
+            );
+
+            // 2. Plan mode: replay of completed stop-key-run-1 succeeds, stopping active Run 2 in
+            //    plan mode succeeds and replays cleanly after idle, while fresh idle stop in plan
+            //    mode stays strictly refused (no widened plan mode rights).
+            await appA.harness.commit(async (tx) => {
+                (await tx.doc(PlanDoc, leadA)).on = true;
+            }, context);
+
+            stopCalls.length = 0;
+            const stop1ReplayPlan = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-key-run-1",
+            );
+
+            assert.equal(stop1ReplayPlan.stopped, true);
+            assert.equal(stop1ReplayPlan.replayed, true);
+            assert.equal(stopCalls.length, 0);
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            // Fresh stop of active controlled Run 2 in plan mode succeeds.
+            const stop2Plan = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-key-run-2-plan",
+            );
+
+            assert.equal(stop2Plan.stopped, true);
+            assert.equal(stop2Plan.replayed, false);
+            await until(() => !appB.isBusy(w1Cid), "Run 2 to stop in plan mode");
+
+            // Replay stop-key-run-2-plan while STILL in plan mode and worker is now IDLE -> succeeds!
+            stopCalls.length = 0;
+            const stop2PlanReplay = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-key-run-2-plan",
+            );
+
+            assert.equal(stop2PlanReplay.stopped, true);
+            assert.equal(stop2PlanReplay.replayed, true);
+            assert.equal(stopCalls.length, 0);
+
+            // Fresh stop on now-idle worker in plan mode MUST stay refused!
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w1.address, surface: "team" },
+                        "stop-key-fresh-idle-plan",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_CANCELLED",
+            );
+
+            // Key reuse conflict against a different worker target MUST stay refused!
+            await appA.harness.commit(async (tx) => {
+                (await tx.doc(PlanDoc, leadA)).on = false;
+            }, context);
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w2.address, surface: "team" },
+                        "stop-key-run-2-plan",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_KEY_CONFLICT",
+            );
+
+            // 3. Current authority is still rechecked before returning a completed stop receipt.
+            appA.peerService()!.setOutgoingAgentsEnabled(linkId, false);
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w1.address, surface: "team" },
+                        "stop-key-run-2-plan",
+                    ),
+                (err: unknown) => err instanceof PeerProtocolError && err.code === "ROLE_FORBIDDEN",
+            );
+            appA.peerService()!.setOutgoingAgentsEnabled(linkId, true);
+
+            // 4. Unfinished (pending) stop retry when B executed before transport drop, and a NEWER
+            //    unrelated run (Run 4) has already started: retry recovers Run 3's original receipt
+            //    WITHOUT stopping newer Run 4 or clearing Run 4's controlledSubmissionIds!
+            const run3 = armRun("HOLD_RUN_3");
+
+            await appA.peerAgentSessions.send(
+                leadA,
+                { to: w1.address, message: "HOLD_RUN_3", surface: "team" },
+                "send-run-3",
+            );
+            await run3.started;
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            stopInterceptMode = "drop_after_b";
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w1.address, surface: "team" },
+                        "stop-pending-run-3",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "TRANSPORT_ABORTED",
+            );
+            await until(() => !appB.isBusy(w1Cid), "Run 3 stopped on B before transport drop");
+
+            // Confirm pending receipt persisted with saved stopIntent.
+            const pendingCallsDoc = await appA.harness.snapshot(PeerWorkerCallsDoc, leadA, context);
+            const pendingStopRec = Object.values(pendingCallsDoc?.items ?? {}).find(
+                (r) => r.op === "stop" && r.status === "pending",
+            );
+
+            assert.ok(pendingStopRec !== undefined, "expected pending stop record");
+            assert.ok(
+                (pendingStopRec.stopIntent?.expectedSubmissionIds.length ?? 0) > 0,
+                "expected saved expectedSubmissionIds on pending stop record",
+            );
+
+            // Start a NEWER Run 4 on the same worker BEFORE retrying Run 3's unfinished stop!
+            const run4 = armRun("HOLD_RUN_4");
+            const send4 = await appA.peerAgentSessions.send(
+                leadA,
+                { to: w1.address, message: "HOLD_RUN_4", surface: "team" },
+                "send-run-4",
+            );
+
+            await run4.started;
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            // Turn plan mode ON and retry the unfinished Run 3 stop: MUST recover Run 3's receipt
+            // from B and leave Run 4 RUNNING and tracked!
+            await appA.harness.commit(async (tx) => {
+                (await tx.doc(PlanDoc, leadA)).on = true;
+            }, context);
+
+            const recoveredStop3 = await appA.peerAgentSessions.stop(
+                leadA,
+                { to: w1.address, surface: "team" },
+                "stop-pending-run-3",
+            );
+
+            assert.equal(recoveredStop3.stopped, true);
+            assert.equal(recoveredStop3.replayed, true);
+            assert.equal(
+                appB.isBusy(w1Cid),
+                true,
+                "recovering unfinished Run 3 stop must NEVER stop newer Run 4",
+            );
+
+            const proxyAfterRecover3 = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                leadA,
+                context,
+            ))!.items[w1.address]!;
+
+            assert.ok(
+                (proxyAfterRecover3.controlledSubmissionIds ?? []).includes(send4.submissionId),
+                "Run 4 submissionId must remain tracked after recovering Run 3 stop",
+            );
+
+            // 5. Unfinished stop where B NEVER received the first attempt (drop before B), followed
+            //    by Run 4 ending and Run 5 starting: retrying Run 4's unfinished stop MUST NOT stop
+            //    newer Run 5 (B refuses with 409 OPERATION_CANCELLED because saved expectedSubmissionIds
+            //    belong to Run 4, not Run 5)!
+            stopInterceptMode = "drop_before_b";
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w1.address, surface: "team" },
+                        "stop-pending-run-4-unseen",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "TRANSPORT_ABORTED",
+            );
+
+            // Let Run 4 finish naturally, turn plan mode off, and start newer Run 5.
+            run4.latch.release();
+            await until(() => !appB.isBusy(w1Cid), "Run 4 to finish naturally");
+            await appA.harness.commit(async (tx) => {
+                (await tx.doc(PlanDoc, leadA)).on = false;
+            }, context);
+
+            const run5 = armRun("HOLD_RUN_5");
+            const send5 = await appA.peerAgentSessions.send(
+                leadA,
+                { to: w1.address, message: "HOLD_RUN_5", surface: "team" },
+                "send-run-5",
+            );
+
+            await run5.started;
+            assert.equal(appB.isBusy(w1Cid), true);
+
+            // Retry Run 4's unfinished stop while Run 5 is active: B rejects because Run 5 is NOT
+            // in Run 4's saved expectedSubmissionIds, leaving Run 5 running and tracked!
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        leadA,
+                        { to: w1.address, surface: "team" },
+                        "stop-pending-run-4-unseen",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_CANCELLED",
+            );
+            assert.equal(
+                appB.isBusy(w1Cid),
+                true,
+                "retrying unseen Run 4 stop must NEVER stop newer Run 5",
+            );
+
+            const proxyAfterRun5 = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                leadA,
+                context,
+            ))!.items[w1.address]!;
+
+            assert.ok(
+                (proxyAfterRun5.controlledSubmissionIds ?? []).includes(send5.submissionId),
+                "Run 5 submissionId must remain tracked",
+            );
+
+            run5.latch.release();
+            await until(() => !appB.isBusy(w1Cid), "Run 5 to finish cleanly");
+        } finally {
+            for (const release of activeLatches) {
+                release();
+            }
+
             await disposeBag(bag);
         }
     });

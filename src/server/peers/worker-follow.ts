@@ -44,12 +44,7 @@ import { describe } from "../errors.ts";
 import { attribute, defang, quoted } from "../fence.ts";
 import { PIP_NAME, REPORT_HEAD } from "../pip.ts";
 import { clientKey, requestFor } from "../requests.ts";
-import {
-    DEFAULT_ENTRIES_LIMIT,
-    ENTRIES_PAGE_SIZE,
-    MAX_ENTRIES_PAGES,
-    MAX_MACHINE_NAME_LENGTH,
-} from "./agent-read.ts";
+import { fetchLatestAssistantEntryBounded, MAX_MACHINE_NAME_LENGTH } from "./agent-read.ts";
 import { evaluateAgentPeerSourceAuthority, inspectAncestryPeerOrigin } from "./agent-authority.ts";
 import { encodeCanonicalFrame } from "./canonical.ts";
 import { isPeerPrincipalId } from "./fence.ts";
@@ -63,7 +58,6 @@ import {
 import {
     GENERIC_PEER_RUN_FAILURE,
     type PeerStateEvent,
-    type PeerTranscriptEntry,
     sanitizePeerOneLine,
     sanitizePeerPlainText,
 } from "./projection.ts";
@@ -483,47 +477,20 @@ async function readLatestAssistantTextOnce(
     remoteSessionId: number,
     signal: AbortSignal,
 ): Promise<{ readonly text: string; readonly truncated: boolean } | undefined> {
-    const collected: PeerTranscriptEntry[] = [];
-    let after = 0;
-    let pages = 0;
+    // Extract ONLY assistant text blocks from the actual bounded tail (stepping back past
+    // subsequent non-text entries) — NEVER tool_summary or user/notice entries.
+    const found = await fetchLatestAssistantEntryBounded(app, linkId, remoteSessionId, { signal });
 
-    while (pages < MAX_ENTRIES_PAGES) {
-        const page = await app.peerClient().listSessionEntriesAsAgent(linkId, remoteSessionId, {
-            after,
-            limit: ENTRIES_PAGE_SIZE,
-            signal,
-        });
-
-        pages += 1;
-        collected.push(...page.entries);
-
-        if (!page.hasMore || page.nextAfter <= after) {
-            break;
-        }
-
-        after = page.nextAfter;
+    if (found === undefined || found.text === "") {
+        return undefined;
     }
 
-    // Extract ONLY assistant text blocks — NEVER tool_summary or user/notice entries.
-    const recent =
-        collected.length > DEFAULT_ENTRIES_LIMIT
-            ? collected.slice(collected.length - DEFAULT_ENTRIES_LIMIT)
-            : collected;
+    const clipped = truncateCodePoints(found.text, MAX_PEER_REPORT_CHARS);
 
-    for (let index = recent.length - 1; index >= 0; index -= 1) {
-        const entry = recent[index]!;
-
-        if (entry.kind === "assistant" && entry.text.trim() !== "") {
-            const clipped = truncateCodePoints(entry.text.trim(), MAX_PEER_REPORT_CHARS);
-
-            return {
-                text: clipped.text,
-                truncated: entry.truncated || clipped.truncated,
-            };
-        }
-    }
-
-    return undefined;
+    return {
+        text: clipped.text,
+        truncated: found.truncated || clipped.truncated,
+    };
 }
 
 /**

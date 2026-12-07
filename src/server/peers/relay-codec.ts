@@ -1911,17 +1911,39 @@ export function parseVerifiedArchiveReply(
     });
 }
 
-/** Strict query validator for `listSessionEntries` on A. */
+/** Strict query validator for `listSessionEntries` / `listSessionEntriesAsAgent` on A. */
 export function buildCanonicalEntriesQuery(options: {
     readonly after?: number;
+    readonly before?: number;
     readonly limit?: number;
+    readonly tail?: boolean;
 }): string {
+    const tail = options.tail === true;
+
+    if (tail && options.after !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "after cannot be combined with tail.");
+    }
+
+    if (!tail && options.before !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail.");
+    }
+
     const parts: string[] = [];
 
     if (options.after !== undefined) {
         const after = assertSafeNonNegativeInt(options.after, "after");
 
         parts.push(`after=${after}`);
+    }
+
+    if (options.before !== undefined) {
+        const before = assertSafeNonNegativeInt(options.before, "before");
+
+        if (before < 1) {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "before must be a positive integer.");
+        }
+
+        parts.push(`before=${before}`);
     }
 
     if (options.limit !== undefined) {
@@ -1938,7 +1960,11 @@ export function buildCanonicalEntriesQuery(options: {
         parts.push(`limit=${limit}`);
     }
 
-    // Already sorted alphabetically: "after" < "limit"
+    if (tail) {
+        parts.push("tail=1");
+    }
+
+    // Already sorted alphabetically: "after" < "before" < "limit" < "tail"
     return parts.join("&");
 }
 

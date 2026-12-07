@@ -35,7 +35,7 @@ import {
 } from "./agent-authority.ts";
 import { isPeerPrincipalId } from "./fence.ts";
 import { type PeerId, peerIdsEqual } from "./identity.ts";
-import { FORBIDDEN_PEER_TEXT, PeerProtocolError } from "./limits.ts";
+import { FORBIDDEN_PEER_TEXT, MAX_PEER_ENTRIES_PAGE, PeerProtocolError } from "./limits.ts";
 import {
     GENERIC_PEER_MODEL_ERROR,
     GENERIC_PEER_RUN_FAILURE,
@@ -403,6 +403,237 @@ export function sliceSafely(
         end,
         more: end < total,
     };
+}
+
+function isTailUnsupportedError(error: unknown): boolean {
+    return (
+        error instanceof PeerProtocolError && error.status === 400 && error.code === "INVALID_INPUT"
+    );
+}
+
+function nextReverseBefore(
+    page: { readonly entries: readonly PeerTranscriptEntry[]; readonly nextAfter: number },
+    currentBefore: number | undefined,
+): number | undefined {
+    const oldestEntryId = page.entries.length > 0 ? page.entries[0]!.id : 0;
+    const candidate =
+        page.nextAfter > 0
+            ? oldestEntryId > 0
+                ? Math.min(page.nextAfter, oldestEntryId)
+                : page.nextAfter
+            : oldestEntryId;
+
+    if (candidate <= 1 || (currentBefore !== undefined && candidate >= currentBefore)) {
+        return undefined;
+    }
+
+    return candidate;
+}
+
+/**
+ * Fetch the actual bounded tail of a remote session's transcript using reverse tail pagination
+ * (`tail=1`, stepping `before` across at most `MAX_ENTRIES_PAGES` pages), returning entries in
+ * chronological ascending order. Falls back to bounded forward pagination ONLY when a compatible
+ * older peer rejects `tail=1` with `400 INVALID_INPUT`.
+ */
+export async function fetchBoundedAgentEntriesTail(
+    app: PocketApp,
+    linkId: string,
+    remoteSessionId: number,
+    options: {
+        readonly wantedEntries: number;
+        readonly signal?: AbortSignal;
+    },
+): Promise<{
+    readonly entries: readonly PeerTranscriptEntry[];
+    readonly hasMore: boolean;
+}> {
+    const wanted = Math.min(Math.max(1, options.wantedEntries), MAX_PEER_ENTRIES_PAGE);
+    const reversePages: (readonly PeerTranscriptEntry[])[] = [];
+    let collectedCount = 0;
+    let before: number | undefined;
+    let hasMore = false;
+    let pages = 0;
+
+    try {
+        while (pages < MAX_ENTRIES_PAGES && collectedCount < wanted) {
+            const pageLimit = Math.min(Math.max(1, wanted - collectedCount), MAX_PEER_ENTRIES_PAGE);
+            const page = await app.peerClient().listSessionEntriesAsAgent(linkId, remoteSessionId, {
+                tail: true,
+                ...(before === undefined ? {} : { before }),
+                limit: pageLimit,
+                signal: options.signal,
+            });
+
+            pages += 1;
+
+            if (page.entries.length > 0) {
+                reversePages.push(page.entries);
+                collectedCount += page.entries.length;
+            }
+
+            hasMore = page.hasMore;
+
+            if (!page.hasMore || collectedCount >= wanted) {
+                break;
+            }
+
+            const nextBefore = nextReverseBefore(page, before);
+
+            if (nextBefore === undefined) {
+                break;
+            }
+
+            before = nextBefore;
+        }
+    } catch (error) {
+        if (pages > 0 || !isTailUnsupportedError(error)) {
+            throw error;
+        }
+
+        // Compatible older peer without `tail=1` support: bounded forward fallback (no unbounded scan).
+        const collected: PeerTranscriptEntry[] = [];
+        let after = 0;
+        let forwardMore = false;
+        let forwardPages = 0;
+
+        while (forwardPages < MAX_ENTRIES_PAGES) {
+            const page = await app.peerClient().listSessionEntriesAsAgent(linkId, remoteSessionId, {
+                after,
+                limit: ENTRIES_PAGE_SIZE,
+                signal: options.signal,
+            });
+
+            forwardPages += 1;
+            collected.push(...page.entries);
+            forwardMore = page.hasMore;
+
+            if (!page.hasMore || page.nextAfter <= after) {
+                break;
+            }
+
+            after = page.nextAfter;
+        }
+
+        const recent =
+            collected.length > wanted ? collected.slice(collected.length - wanted) : collected;
+
+        return {
+            entries: recent,
+            hasMore: forwardMore || collected.length > wanted,
+        };
+    }
+
+    const chronological: PeerTranscriptEntry[] = [];
+
+    for (let index = reversePages.length - 1; index >= 0; index -= 1) {
+        chronological.push(...reversePages[index]!);
+    }
+
+    const recent =
+        chronological.length > wanted
+            ? chronological.slice(chronological.length - wanted)
+            : chronological;
+
+    return {
+        entries: recent,
+        hasMore: hasMore || chronological.length > wanted,
+    };
+}
+
+/**
+ * Find the latest non-empty assistant text entry from the actual bounded tail of a remote session,
+ * scanning reverse pages (`tail=1`, stepping `before` across at most `MAX_ENTRIES_PAGES` pages of
+ * up to `MAX_PEER_ENTRIES_PAGE` entries) so subsequent non-text entries (tool summaries, notices,
+ * empty assistant turns) never hide the latest assistant answer. Falls back to bounded forward
+ * pagination ONLY when a compatible older peer rejects `tail=1` with `400 INVALID_INPUT`.
+ */
+export async function fetchLatestAssistantEntryBounded(
+    app: PocketApp,
+    linkId: string,
+    remoteSessionId: number,
+    options: { readonly signal?: AbortSignal } = {},
+): Promise<{ readonly text: string; readonly truncated: boolean } | undefined> {
+    const findNewestAssistantText = (
+        entries: readonly PeerTranscriptEntry[],
+    ): { readonly text: string; readonly truncated: boolean } | undefined => {
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+            const entry = entries[index]!;
+
+            if (entry.kind === "assistant" && entry.text.trim() !== "") {
+                return {
+                    text: entry.text.trim(),
+                    truncated: entry.truncated,
+                };
+            }
+        }
+
+        return undefined;
+    };
+
+    let before: number | undefined;
+    let pages = 0;
+
+    try {
+        while (pages < MAX_ENTRIES_PAGES) {
+            const page = await app.peerClient().listSessionEntriesAsAgent(linkId, remoteSessionId, {
+                tail: true,
+                ...(before === undefined ? {} : { before }),
+                limit: MAX_PEER_ENTRIES_PAGE,
+                signal: options.signal,
+            });
+
+            pages += 1;
+
+            const found = findNewestAssistantText(page.entries);
+
+            if (found !== undefined) {
+                return found;
+            }
+
+            if (!page.hasMore) {
+                return undefined;
+            }
+
+            const nextBefore = nextReverseBefore(page, before);
+
+            if (nextBefore === undefined) {
+                return undefined;
+            }
+
+            before = nextBefore;
+        }
+
+        return undefined;
+    } catch (error) {
+        if (pages > 0 || !isTailUnsupportedError(error)) {
+            throw error;
+        }
+
+        // Compatible older peer without `tail=1` support: bounded forward fallback.
+        const collected: PeerTranscriptEntry[] = [];
+        let after = 0;
+        let forwardPages = 0;
+
+        while (forwardPages < MAX_ENTRIES_PAGES) {
+            const page = await app.peerClient().listSessionEntriesAsAgent(linkId, remoteSessionId, {
+                after,
+                limit: ENTRIES_PAGE_SIZE,
+                signal: options.signal,
+            });
+
+            forwardPages += 1;
+            collected.push(...page.entries);
+
+            if (!page.hasMore || page.nextAfter <= after) {
+                break;
+            }
+
+            after = page.nextAfter;
+        }
+
+        return findNewestAssistantText(collected);
+    }
 }
 
 /** Format a bounded remote session transcript slice as untrusted outside data (rule 43). */
@@ -812,37 +1043,22 @@ export class PeerAgentReadService {
         // 4. Verify handle binding to THIS source conversation, requester, link, peer, and generation.
         const record = this.#requireBoundHandle(request.handle, sourceConversationId, preGrant);
 
-        // 5. Fetch bounded projected entries from B with typed `role: "agent"`.
+        // 5. Fetch bounded projected tail entries from B with typed `role: "agent"`.
         const wantedEntries = clampInt(
             request.entries,
             DEFAULT_ENTRIES_LIMIT,
             1,
             MAX_ENTRIES_LIMIT,
         );
-        const collected: PeerTranscriptEntry[] = [];
-        let after = 0;
-        let hasMore = false;
-        let pages = 0;
-
-        while (pages < MAX_ENTRIES_PAGES) {
-            const page = await this.#app
-                .peerClient()
-                .listSessionEntriesAsAgent(link.linkId, record.remoteSessionId, {
-                    after,
-                    limit: ENTRIES_PAGE_SIZE,
-                    signal: request.signal,
-                });
-
-            pages += 1;
-            collected.push(...page.entries);
-            hasMore = page.hasMore;
-
-            if (!page.hasMore || page.nextAfter <= after) {
-                break;
-            }
-
-            after = page.nextAfter;
-        }
+        const { entries: recentEntries, hasMore } = await fetchBoundedAgentEntriesTail(
+            this.#app,
+            link.linkId,
+            record.remoteSessionId,
+            {
+                wantedEntries,
+                signal: request.signal,
+            },
+        );
 
         // 6. Re-evaluate authority & handle binding AFTER the final await; discard immediately on failure.
         const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
@@ -872,10 +1088,6 @@ export class PeerAgentReadService {
         );
 
         // 7. Render newest bounded entries as sanitized plain text and wrap as untrusted outside data.
-        const recentEntries =
-            collected.length > wantedEntries
-                ? collected.slice(collected.length - wantedEntries)
-                : collected;
         const rawRendered = renderProjectedEntries(recentEntries);
         const sanitized = sanitizePeerPlainText(rawRendered, MAX_FORMATTED_READ_BYTES, (text) =>
             this.#app.hidden.replace(text, 0),
@@ -890,7 +1102,7 @@ export class PeerAgentReadService {
             from: sliced.from,
             end: sliced.end,
             more: sliced.more,
-            entriesTruncated: hasMore || collected.length > wantedEntries || sanitized.truncated,
+            entriesTruncated: hasMore || sanitized.truncated,
         };
 
         return Object.freeze({

@@ -11,7 +11,12 @@ import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
+import {
+    AgentDoc,
+    AssistantEntry,
+    type ConversationId,
+    UserEntry,
+} from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
 import type { User } from "../src/server/config.ts";
 import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
@@ -1358,5 +1363,179 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
         assert.equal(ambiguous.isError, true);
         assert.match(ambiguous.text, /ambiguous/i);
         assert.equal(spy.calls.length, 0);
+    });
+
+    test("agent read fetches actual bounded tail on long (>220 entry) transcripts, keeps human forward pagination, and falls back on older peers", async () => {
+        const clock = fakeClock(1_760_350_000_000);
+        const driverA = makeToolDriverModel();
+        let rejectTailAsLegacy = false;
+        const observedEntryQueries: string[] = [];
+
+        const baseTransport = createNodePeerTransport();
+        const spyTransport: PeerTransport = {
+            async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
+                if (req.path.includes("/entries")) {
+                    observedEntryQueries.push(req.query ?? "");
+
+                    if (rejectTailAsLegacy && (req.query ?? "").includes("tail=1")) {
+                        return {
+                            status: 400,
+                            headers: { "content-type": "application/json" },
+                            rawBody: Buffer.from(
+                                JSON.stringify({
+                                    error: "Unexpected or duplicate query parameter.",
+                                    code: "INVALID_INPUT",
+                                }),
+                                "utf8",
+                            ),
+                        };
+                    }
+                }
+
+                return baseTransport.send(req);
+            },
+        };
+
+        const appA = await openDisposableApp(join(root, "read-tail-a"), driverA, {
+            now: () => clock.now(),
+            peerTransport: spyTransport,
+        });
+        const driverB = makeToolDriverModel();
+        const appB = await openDisposableApp(join(root, "read-tail-b"), driverB, {
+            now: () => clock.now(),
+            peerDisplayName: "Tail Box",
+        });
+        const { base: baseA } = await startDisposableServer(appA);
+        const { base: baseB } = await startDisposableServer(appB);
+
+        appA.enablePeers();
+        appB.enablePeers();
+
+        const { linkId } = await pairApps({ appA, baseA, appB, baseB }, "drive", {
+            overrides: { allowAgents: true },
+        });
+
+        const ownerA = ownerOf(appA);
+        const ownerB = ownerOf(appB);
+        const leadA = await createAttributedSession(appA, ownerA, "Tail Reader Lead");
+        const { id: longSessionB } = await appB.commands.createSession(ownerB, {
+            title: "Long Transcript B",
+            cwd: appB.defaultCwd,
+        });
+
+        // Register a hidden secret on B to verify tail reads preserve HiddenValues redaction.
+        const secretValue = "TAIL_SECRET_TOKEN_XYZ987";
+        const unhide = appB.hidden.add({
+            value: secretValue,
+            label: "tail_secret",
+            conversationId: Number(longSessionB),
+        });
+
+        trackedCleanups.push(unhide);
+
+        // Append 250 entries (> 4 forward pages of 50 = 200) directly in one commit so the
+        // actual newest result sits well beyond the old 4-forward-page ceiling.
+        await appB.harness.commit(async (tx) => {
+            const now = clock.now();
+
+            for (let i = 1; i <= 125; i += 1) {
+                await tx.appendEntry(UserEntry, longSessionB, {
+                    model: [{ role: "user", content: `Prompt number ${i}`, timestamp: now + i }],
+                });
+                const answerText =
+                    i === 1
+                        ? "EARLY_ENTRY_001_SHOULD_NOT_BE_TAIL"
+                        : i === 125
+                          ? `ACTUAL_TAIL_RESULT_250 secret=${secretValue}`
+                          : `Intermediate reply ${i}`;
+
+                await tx.appendEntry(AssistantEntry, longSessionB, {
+                    model: [
+                        fauxAssistantMessage([fauxText(answerText)], {
+                            stopReason: "stop",
+                            timestamp: now + i,
+                        }),
+                    ],
+                });
+            }
+        }, context);
+
+        // 1. List and read via PeerAgentReadService: must fetch ACTUAL tail in bounded tail=1 calls.
+        const listed = await appA.peerAgentRead.list(leadA, { on: "Tail Box" });
+        const item = listed.items.find((each) => each.title === "Long Transcript B");
+
+        assert.ok(item !== undefined, "expected Long Transcript B in remote list");
+
+        observedEntryQueries.length = 0;
+        const readTail = await appA.peerAgentRead.read(leadA, {
+            on: "Tail Box",
+            handle: item.handle,
+            entries: 20,
+            surface: "team",
+        });
+
+        assert.match(readTail.text, /ACTUAL_TAIL_RESULT_250/);
+        assert.doesNotMatch(readTail.text, /EARLY_ENTRY_001_SHOULD_NOT_BE_TAIL/);
+        assert.doesNotMatch(readTail.text, /TAIL_SECRET_TOKEN_XYZ987/);
+        assert.match(readTail.text, /\[tail_secret\]/);
+        assert.match(readTail.formatted, /<peer-session-data /);
+        assert.equal(readTail.entriesTruncated, true);
+        assert.ok(
+            observedEntryQueries.length >= 1 && observedEntryQueries.length <= 2,
+            `expected bounded tail wire requests (1-2), got ${observedEntryQueries.length}`,
+        );
+        assert.ok(
+            observedEntryQueries.every((q) => q.includes("tail=1")),
+            `expected tail=1 query, got ${JSON.stringify(observedEntryQueries)}`,
+        );
+
+        // 2. Human forward pagination remains untouched (starts from entry 1 ascending).
+        observedEntryQueries.length = 0;
+        const humanPage1 = await appA
+            .peerClient()
+            .listSessionEntries(linkId, Number(longSessionB), {
+                after: 0,
+                limit: 10,
+            });
+
+        assert.equal(humanPage1.entries.length, 10);
+        assert.equal(humanPage1.hasMore, true);
+        assert.match(
+            humanPage1.entries.map((e) => ("text" in e ? e.text : "")).join("\n"),
+            /EARLY_ENTRY_001_SHOULD_NOT_BE_TAIL/,
+        );
+        assert.ok(
+            observedEntryQueries.every((q) => !q.includes("tail=1")),
+            "human forward pagination must not send tail=1",
+        );
+
+        const humanPage2 = await appA
+            .peerClient()
+            .listSessionEntries(linkId, Number(longSessionB), {
+                after: humanPage1.nextAfter,
+                limit: 10,
+            });
+
+        assert.equal(humanPage2.entries.length, 10);
+        assert.ok(humanPage2.entries[0]!.id > humanPage1.entries.at(-1)!.id);
+
+        // 3. Compatible older peer fallback: when peer B rejects tail=1 with 400 INVALID_INPUT,
+        //    readSession falls back cleanly to bounded forward pagination (<= 4 forward pages).
+        rejectTailAsLegacy = true;
+        observedEntryQueries.length = 0;
+        const legacyRead = await appA.peerAgentRead.read(leadA, {
+            on: "Tail Box",
+            handle: item.handle,
+            entries: 20,
+            surface: "team",
+        });
+
+        assert.equal(legacyRead.entriesTruncated, true);
+        assert.ok(legacyRead.text.length > 0);
+        // 1 rejected tail probe + 4 bounded forward pages max = 5 total wire calls.
+        assert.ok(
+            observedEntryQueries.length <= 5,
+            `legacy fallback must stay bounded, got ${observedEntryQueries.length} calls`,
+        );
     });
 });

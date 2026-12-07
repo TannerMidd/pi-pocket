@@ -3116,11 +3116,18 @@ export class PeerClient {
         sessionId: number,
         options: PeerClientCallOptions & {
             readonly after?: number;
+            readonly before?: number;
+            readonly tail?: boolean;
             readonly limit?: number;
         } = {},
     ): Promise<RelayedPeerEntriesResponse> {
         const validSessionId = validatePositiveSessionId(sessionId);
-        const query = buildCanonicalEntriesQuery({ after: options.after, limit: options.limit });
+        const query = buildCanonicalEntriesQuery({
+            ...(options.after === undefined ? {} : { after: options.after }),
+            ...(options.before === undefined ? {} : { before: options.before }),
+            ...(options.limit === undefined ? {} : { limit: options.limit }),
+            ...(options.tail === true ? { tail: true } : {}),
+        });
         const { service, localPeerId, view, actions, rawBody } = await this.#executeSignedRelay({
             linkId,
             role: "agent",

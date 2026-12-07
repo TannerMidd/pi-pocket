@@ -37,6 +37,29 @@ function scopeSummary(ceiling) {
     return `${scopes.join(", ") || "none"} · ${reach} · ${agents}`;
 }
 
+function describeAgentScopes(ceiling) {
+    const scopes = Array.isArray(ceiling?.scopes) ? ceiling.scopes : [];
+    const workerOps = [];
+
+    if (scopes.includes("start")) {
+        workerOps.push("started");
+    }
+
+    if (scopes.includes("message")) {
+        workerOps.push("messaged");
+    }
+
+    if (scopes.includes("stop")) {
+        workerOps.push("stopped", "archived");
+    }
+
+    if (workerOps.length > 0) {
+        return `own workers can be ${workerOps.join(", ")} as scoped`;
+    }
+
+    return "list/read only as scoped (no worker mutations granted)";
+}
+
 function capSummary(ceiling) {
     if (!ceiling) {
         return "";
@@ -143,7 +166,7 @@ function OutgoingPeerCard({
                 <div class="muted small">
                     ${
                         ceiling.allowAgents === true
-                            ? `When on, your PiP and owner-only leads may list and read ordinary sessions on ${link.peerName} within reach (read-only; shared leads cannot read unrelated sessions; agents never approve requests).`
+                            ? `When on, your PiP and local Team leads may use ${link.peerName} as scoped: ${describeAgentScopes(ceiling)}; ordinary in-reach reads are allowed only from an eligible owner-only source (shared leads cannot read unrelated sessions; excludes PiP, workspaces, and other peers' sessions); and agents never approve Lancet Guard requests.`
                             : `${link.peerName}'s ceiling only permits people on this link.`
                     }
                 </div>
@@ -358,7 +381,7 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                 <span>
                     ${
                         ceiling.allowAgents === true
-                            ? "Allowed (read-only list/read within reach; use Narrow permissions to turn off)"
+                            ? `Allowed (${describeAgentScopes(ceiling)}; ordinary in-reach reads only from an eligible owner-only source; shared leads cannot read unrelated sessions; agents never approve; use Narrow permissions to turn off)`
                             : "Off (people only)"
                     }
                 </span>
@@ -768,7 +791,7 @@ export function PeersSection({ onSubviewChange }) {
             notify(
                 "info",
                 enabled
-                    ? `Enabled read-only agent access for ${res?.link?.peerName ?? "peer"}.`
+                    ? `Enabled agent access for ${res?.link?.peerName ?? "peer"}.`
                     : `Turned off agent access for ${res?.link?.peerName ?? "peer"}.`,
             );
             await loadOverview();

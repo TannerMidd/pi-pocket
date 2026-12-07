@@ -20,7 +20,7 @@ const PRESETS = [
         name: "Drive",
         badge: "Suggested",
         summary:
-            "List, read, start, message, stop · all ordinary sessions · agents allowed by default",
+            "List, read, start, message, stop · all ordinary sessions · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "all",
         allowAgents: true,
@@ -30,7 +30,7 @@ const PRESETS = [
         name: "Orchestrate",
         badge: null,
         summary:
-            "List, read, start, message, stop · only sessions this link starts · agents allowed by default",
+            "List, read, start, message, stop · only sessions this link starts · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "own",
         allowAgents: true,
@@ -45,6 +45,29 @@ const PRESETS = [
         allowAgents: false,
     },
 ];
+
+function describeAgentScopes(scopes) {
+    const list = Array.isArray(scopes) ? scopes : [];
+    const workerOps = [];
+
+    if (list.includes("start")) {
+        workerOps.push("started");
+    }
+
+    if (list.includes("message")) {
+        workerOps.push("messaged");
+    }
+
+    if (list.includes("stop")) {
+        workerOps.push("stopped", "archived");
+    }
+
+    if (workerOps.length > 0) {
+        return `own workers can be ${workerOps.join(", ")} as scoped`;
+    }
+
+    return "no worker mutations granted by current scopes (list/read only as scoped)";
+}
 
 const ALL_SCOPES = [
     ["list", "List sessions"],
@@ -535,10 +558,15 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     </span>
                 </label>
                 <p class="muted small">
-                    When enabled on both machines, the owner's PiP and owner-only leads may list
-                    and read ordinary sessions within this link's reach (read-only; excludes PiP,
-                    workspaces, and other peers' sessions; agents never approve Lancet Guard
-                    requests). You can turn this off later without re-pairing, never back on.
+                    Selected by default in Drive and Orchestrate, off in Watch. When enabled on both
+                    machines (the connecting machine defaults this on only when both
+                    <code>allowAgents</code> and <code>start</code> are granted), the owner's PiP
+                    and local Team leads can use this link as scoped:
+                    ${" "}${describeAgentScopes(scopes)}; ordinary in-reach reads are allowed only
+                    from an eligible owner-only source (shared leads cannot read unrelated sessions;
+                    excludes PiP, workspaces, and other peers' sessions); and agents never approve
+                    Lancet Guard requests. You can turn this off later via Narrow permissions
+                    without re-pairing, never back on.
                 </p>
             </fieldset>
             ${
@@ -1214,8 +1242,11 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                                           setAllowAgents(event.currentTarget.checked)}
                                   />
                                   <span class="small">
-                                      Allow agents on ${link.peerName} (read-only list/read within
-                                      reach)
+                                      Allow agents on ${link.peerName} to use this link
+                                      (${describeAgentScopes(scopes)}; ordinary in-reach reads only
+                                      from an eligible owner-only source; shared leads cannot read
+                                      unrelated sessions; agents never approve Lancet Guard
+                                      requests)
                                   </span>
                               </label>
                               <p class="muted small">

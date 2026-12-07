@@ -170,6 +170,7 @@ function newLinkJournal(): PeerLinkRunOutcomeJournal {
         prunedThroughSeq: 0,
         items: [],
         sessionSpend: {},
+        legacySessionSpendBase: {},
         recordedRuns: [],
     };
 }
@@ -238,6 +239,17 @@ export class PeerRunOutcomesJournal {
     readonly #pollersByLink = new Map<string, number>();
     /** Monotonic in-memory peer-attributed spend per `(linkId, sessionId)` synced from `Spend` + DB. */
     readonly #livePeerSpend = new Map<string, Map<number, number>>();
+    /** Persisted pre-upgrade peer-paid baseline per `(linkId, sessionId)` (0 for new-format sessions). */
+    readonly #legacySpendBase = new Map<string, Map<number, number>>();
+    /** Monotonic spend-page delivery sequence per link for non-starving fair selection/paging. */
+    readonly #spendDeliverySeq = new Map<string, number>();
+    /** Last delivered spend and delivery sequence per `(linkId, sessionId)` for non-starving paging. */
+    readonly #deliveredSpend = new Map<
+        string,
+        Map<number, { readonly spend: number; readonly seq: number }>
+    >();
+    /** Sessions with fresh live peer spend awaiting delivery in an agent events response. */
+    readonly #pendingLiveSpend = new Map<string, Map<number, number>>();
     readonly #inFlightWrites = new Set<Promise<void>>();
     #disposed = false;
 
@@ -288,6 +300,10 @@ export class PeerRunOutcomesJournal {
         this.#disposed = true;
         this.abortAllPollers();
         this.#livePeerSpend.clear();
+        this.#legacySpendBase.clear();
+        this.#spendDeliverySeq.clear();
+        this.#deliveredSpend.clear();
+        this.#pendingLiveSpend.clear();
     }
 
     /**
@@ -296,6 +312,10 @@ export class PeerRunOutcomesJournal {
     async retireLink(linkId: string): Promise<void> {
         this.abortLinkPollers(linkId);
         this.#livePeerSpend.delete(linkId);
+        this.#legacySpendBase.delete(linkId);
+        this.#spendDeliverySeq.delete(linkId);
+        this.#deliveredSpend.delete(linkId);
+        this.#pendingLiveSpend.delete(linkId);
 
         if (!isLowerHex32(linkId)) {
             return;
@@ -313,31 +333,154 @@ export class PeerRunOutcomesJournal {
     }
 
     /**
-     * Load persisted peer session spend watermarks at startup and recover any terminal outcomes
-     * that completed just before a crash before the journal write committed.
+     * Load persisted peer session spend watermarks at startup (for both busy and idle own-origin
+     * sessions, strictly excluding local/other-payer costs) and recover any terminal outcomes that
+     * completed just before a crash before the journal write committed.
      */
     async loadAndRecover(storage?: Storage): Promise<void> {
         const snapshot = await this.#app.harness.snapshot(PeerRunOutcomesDoc, context);
+        const legacyBackfill = new Map<string, Map<string, number>>();
+        const journalSpendByLink = new Map<string, Map<number, number>>();
 
         if (snapshot !== undefined) {
             for (const [linkId, journal] of Object.entries(snapshot.links)) {
-                const bySession = new Map<number, number>();
+                const storedBase = journal.legacySessionSpendBase;
+                const bySessionSpend = new Map<number, number>();
 
-                for (const [sid, spent] of Object.entries(journal.sessionSpend)) {
-                    const num = Number(sid);
+                for (const [sidKey, spent] of Object.entries(journal.sessionSpend)) {
+                    const num = Number(sidKey);
 
                     if (
-                        Number.isSafeInteger(num) &&
-                        num > 0 &&
-                        Number.isFinite(spent) &&
-                        spent > 0
+                        !Number.isSafeInteger(num) ||
+                        num <= 0 ||
+                        !Number.isFinite(spent) ||
+                        spent < 0
                     ) {
-                        bySession.set(num, roundUsd(spent));
+                        continue;
+                    }
+
+                    const cleanStored = roundUsd(spent);
+
+                    if (cleanStored > 0) {
+                        bySessionSpend.set(num, cleanStored);
+                    }
+
+                    if (storedBase !== undefined && Object.hasOwn(storedBase, sidKey)) {
+                        this.#setLegacyBase(linkId, num, roundUsd(storedBase[sidKey]!));
+                    } else if (cleanStored > 0) {
+                        // Pre-upgrade DB sessionSpend recorded before atomic SpendDoc.peerSessions
+                        // existed: preserve its exact peer-paid balance as the durable legacy base
+                        // without guessing any payer from mixed-payer SpendDoc.counted.
+                        this.#setLegacyBase(linkId, num, cleanStored);
+
+                        let linkBackfill = legacyBackfill.get(linkId);
+
+                        if (linkBackfill === undefined) {
+                            linkBackfill = new Map<string, number>();
+                            legacyBackfill.set(linkId, linkBackfill);
+                        }
+
+                        linkBackfill.set(sidKey, cleanStored);
                     }
                 }
 
-                if (bySession.size > 0) {
-                    this.#livePeerSpend.set(linkId, bySession);
+                if (storedBase !== undefined) {
+                    for (const [sidKey, base] of Object.entries(storedBase)) {
+                        const num = Number(sidKey);
+
+                        if (
+                            Number.isSafeInteger(num) &&
+                            num > 0 &&
+                            Number.isFinite(base) &&
+                            base >= 0
+                        ) {
+                            this.#setLegacyBase(linkId, num, roundUsd(base));
+                        }
+                    }
+                }
+
+                if (bySessionSpend.size > 0) {
+                    journalSpendByLink.set(linkId, bySessionSpend);
+                }
+            }
+        }
+
+        if (legacyBackfill.size > 0) {
+            await this.#app.harness.commit(async (tx) => {
+                const doc = await tx.doc(PeerRunOutcomesDoc);
+
+                for (const [linkId, entries] of legacyBackfill) {
+                    const journal = Object.hasOwn(doc.links, linkId)
+                        ? doc.links[linkId]
+                        : undefined;
+
+                    if (journal === undefined) {
+                        continue;
+                    }
+
+                    journal.legacySessionSpendBase ??= {};
+
+                    for (const [sidKey, base] of entries) {
+                        if (!Object.hasOwn(journal.legacySessionSpendBase, sidKey)) {
+                            journal.legacySessionSpendBase[sidKey] = base;
+                        }
+                    }
+                }
+            }, context);
+        }
+
+        // Rebuild exact durable link/session peer-paid cumulative USD for BOTH busy and idle
+        // own-origin sessions from `legacyBase + SpendDoc.peerSessions` (never from mixed-payer
+        // `sessionSpent`).
+        const effectivePeerSessions = this.#app.spend.allEffectivePeerSessions();
+        const allLinkIds = new Set<string>([
+            ...journalSpendByLink.keys(),
+            ...this.#legacySpendBase.keys(),
+            ...effectivePeerSessions.keys(),
+        ]);
+
+        for (const linkId of allLinkIds) {
+            const sessionIds = new Set<number>();
+
+            for (const sid of journalSpendByLink.get(linkId)?.keys() ?? []) {
+                sessionIds.add(sid);
+            }
+
+            for (const sid of this.#legacySpendBase.get(linkId)?.keys() ?? []) {
+                sessionIds.add(sid);
+            }
+
+            for (const sid of effectivePeerSessions.get(linkId)?.keys() ?? []) {
+                sessionIds.add(sid);
+            }
+
+            for (const sid of sessionIds) {
+                if (!this.#isEligibleOwnOriginSession(linkId, sid)) {
+                    continue;
+                }
+
+                const storedJournalSpend = journalSpendByLink.get(linkId)?.get(sid) ?? 0;
+                const legacyBase = this.#legacySpendBase.get(linkId)?.get(sid) ?? 0;
+                const effectiveFromSpend = effectivePeerSessions.get(linkId)?.get(sid) ?? 0;
+                const exactTotal = Math.max(
+                    storedJournalSpend,
+                    roundUsd(legacyBase + effectiveFromSpend),
+                );
+
+                if (exactTotal <= 0) {
+                    continue;
+                }
+
+                this.#setLiveSpend(linkId, sid, exactTotal);
+
+                // If a controlled run resumed across restart with mid-run peer spend already accrued
+                // beyond the last settled journal entry, mark it pending so A followers receive it
+                // immediately on their first post-restart poll.
+                if (
+                    this.#app.isBusy(sid as unknown as ConversationId) &&
+                    exactTotal > storedJournalSpend
+                ) {
+                    this.#markPendingLiveSpend(linkId, sid, exactTotal);
                 }
             }
         }
@@ -439,13 +582,6 @@ export class PeerRunOutcomesJournal {
             return;
         }
 
-        // Seed live spend from current sessionSpent if journal had not recorded it yet.
-        const currentSpent = roundUsd(this.#app.spend.sessionSpent(cid));
-
-        if (currentSpent > 0) {
-            this.#bumpLiveSpend(linkId, sessionId, currentSpent);
-        }
-
         const runFailure = await this.#app.harness.snapshot(RunFailureDoc, cid, context);
         const outcome: "done" | "failed" | "aborted" =
             newestSettled.status === "done"
@@ -475,14 +611,24 @@ export class PeerRunOutcomesJournal {
             return;
         }
 
+        if (!this.#isEligibleOwnOriginSession(linkId, sessionId)) {
+            return;
+        }
+
         const prev = this.livePeerSessionSpend(linkId, sessionId);
-        const next = roundUsd(prev + addedUsd);
+        const legacyBase = this.#legacySpendBase.get(linkId)?.get(sessionId) ?? 0;
+        const effectiveFromSpend = this.#app.spend.effectivePeerSessionSpent(linkId, sessionId);
+        const next =
+            effectiveFromSpend > 0
+                ? Math.max(prev, roundUsd(legacyBase + effectiveFromSpend))
+                : roundUsd(prev + addedUsd);
 
         if (next <= prev) {
             return;
         }
 
         this.#setLiveSpend(linkId, sessionId, next);
+        this.#markPendingLiveSpend(linkId, sessionId, next);
 
         for (const poller of [...this.#pollers]) {
             if (poller.linkId !== linkId) {
@@ -502,6 +648,62 @@ export class PeerRunOutcomesJournal {
         return this.#livePeerSpend.get(linkId)?.get(sessionId) ?? 0;
     }
 
+    #isEligibleOwnOriginSession(linkId: string, sessionId: number): boolean {
+        const subject = this.#app.peerSessionSubject(sessionId as unknown as ConversationId);
+
+        if (
+            subject.isPip ||
+            subject.isWorkspace ||
+            subject.isSubagentOrInternal ||
+            (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== linkId)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    #setLegacyBase(linkId: string, sessionId: number, amount: number): void {
+        const clean = roundUsd(amount);
+        let bySession = this.#legacySpendBase.get(linkId);
+
+        if (bySession === undefined) {
+            bySession = new Map<number, number>();
+            this.#legacySpendBase.set(linkId, bySession);
+        }
+
+        if (!bySession.has(sessionId)) {
+            bySession.set(sessionId, clean);
+        }
+    }
+
+    #markPendingLiveSpend(linkId: string, sessionId: number, amount: number): void {
+        const clean = roundUsd(amount);
+
+        if (clean <= 0) {
+            return;
+        }
+
+        const delivered = this.#deliveredSpend.get(linkId)?.get(sessionId)?.spend ?? 0;
+
+        if (clean <= delivered) {
+            return;
+        }
+
+        let bySession = this.#pendingLiveSpend.get(linkId);
+
+        if (bySession === undefined) {
+            bySession = new Map<number, number>();
+            this.#pendingLiveSpend.set(linkId, bySession);
+        }
+
+        const prev = bySession.get(sessionId) ?? 0;
+
+        if (clean > prev) {
+            bySession.set(sessionId, clean);
+        }
+    }
+
     #setLiveSpend(linkId: string, sessionId: number, amount: number): void {
         const clean = roundUsd(amount);
         let bySession = this.#livePeerSpend.get(linkId);
@@ -516,10 +718,6 @@ export class PeerRunOutcomesJournal {
         if (clean > prev) {
             bySession.set(sessionId, clean);
         }
-    }
-
-    #bumpLiveSpend(linkId: string, sessionId: number, amount: number): void {
-        this.#setLiveSpend(linkId, sessionId, amount);
     }
 
     /** Fire-and-forget wrapper tracked by `#inFlightWrites` for commit-listener callers. */
@@ -612,9 +810,31 @@ export class PeerRunOutcomesJournal {
             const prevStoredSpend = roundUsd(
                 Object.hasOwn(journal.sessionSpend, sidKey) ? journal.sessionSpend[sidKey]! : 0,
             );
+
+            journal.legacySessionSpendBase ??= {};
+
+            let legacyBase: number;
+
+            if (Object.hasOwn(journal.legacySessionSpendBase, sidKey)) {
+                legacyBase = roundUsd(journal.legacySessionSpendBase[sidKey]!);
+            } else if (prevStoredSpend > 0) {
+                legacyBase = prevStoredSpend;
+                journal.legacySessionSpendBase[sidKey] = legacyBase;
+            } else {
+                legacyBase = 0;
+                journal.legacySessionSpendBase[sidKey] = 0;
+            }
+
+            this.#setLegacyBase(input.linkId, input.sessionId, legacyBase);
+
+            const effectiveFromSpend = this.#app.spend.effectivePeerSessionSpent(
+                input.linkId,
+                input.sessionId,
+            );
+            const exactFromSpend = roundUsd(legacyBase + effectiveFromSpend);
             const liveTracked = this.livePeerSessionSpend(input.linkId, input.sessionId);
             const nextSessionSpend = input.isPeerAttributed
-                ? Math.max(prevStoredSpend, liveTracked)
+                ? Math.max(prevStoredSpend, exactFromSpend, liveTracked)
                 : prevStoredSpend;
             const runCostUsd = input.isPeerAttributed
                 ? roundUsd(Math.max(0, nextSessionSpend - prevStoredSpend))
@@ -732,6 +952,22 @@ export class PeerRunOutcomesJournal {
             readonly maxResponseBytes?: number;
         } = {},
     ): Promise<PeerEventsResponse> {
+        const { response } = await this.#readAgentEventsInternal(principal, options);
+
+        return response;
+    }
+
+    async #readAgentEventsInternal(
+        principal: PeerPrincipal,
+        options: {
+            readonly cursor?: string;
+            readonly limit?: number;
+            readonly maxResponseBytes?: number;
+        } = {},
+    ): Promise<{
+        readonly response: PeerEventsResponse;
+        readonly deliveredPendingLive: boolean;
+    }> {
         assertPeerScope(principal, "list");
 
         if (principal.ceiling.allowAgents !== true) {
@@ -790,18 +1026,7 @@ export class PeerRunOutcomesJournal {
             }
 
             // Re-check live session fence: never emit workspace/PiP/foreign-origin events.
-            const liveSubject = this.#app.peerSessionSubject(
-                item.sessionId as unknown as ConversationId,
-            );
-
-            if (
-                liveSubject.isPip ||
-                liveSubject.isWorkspace ||
-                liveSubject.isSubagentOrInternal ||
-                (liveSubject.exists &&
-                    !liveSubject.removed &&
-                    liveSubject.peerOrigin?.linkId !== principal.linkId)
-            ) {
+            if (!this.#isEligibleOwnOriginSession(principal.linkId, item.sessionId)) {
                 lastSeq = item.seq;
                 continue;
             }
@@ -828,21 +1053,29 @@ export class PeerRunOutcomesJournal {
             lastSeq = Math.max(lastSeq, snapshot.nextSeq);
         }
 
-        const sessionSpend = this.#collectSessionSpendPoints(principal.linkId, snapshot);
+        const { points: sessionSpend, deliveredPendingLive } = this.#collectSessionSpendPoints(
+            principal.linkId,
+            snapshot,
+            Math.max(0, maxBytes - approxBytes),
+        );
 
-        return Object.freeze({
-            events: Object.freeze(out),
-            nextCursor: this.encodeCursor(snapshot.epoch, principal.linkId, lastSeq),
-            hasMore,
-            reset,
-            ...(sessionSpend.length === 0 ? {} : { sessionSpend: Object.freeze(sessionSpend) }),
-        });
+        return {
+            response: Object.freeze({
+                events: Object.freeze(out),
+                nextCursor: this.encodeCursor(snapshot.epoch, principal.linkId, lastSeq),
+                hasMore,
+                reset,
+                ...(sessionSpend.length === 0 ? {} : { sessionSpend: Object.freeze(sessionSpend) }),
+            }),
+            deliveredPendingLive,
+        };
     }
 
     /**
      * Bounded long-poll for agent followers (`<= MAX_PEER_EVENT_POLL_WAIT_MS` = 45s): returns
-     * immediately on matching durable outcomes or cursor gap (`reset: true`), or wakes early on
-     * new terminal outcome, mid-run spend increase, timeout, or link revoke/narrow/disable/abort.
+     * immediately on matching durable outcomes, pending live spend updates, or cursor gap
+     * (`reset: true`), or wakes early on new terminal outcome, mid-run spend increase, timeout,
+     * or link revoke/narrow/disable/abort.
      */
     async waitForAgentEvents(
         principal: PeerPrincipal,
@@ -855,13 +1088,16 @@ export class PeerRunOutcomesJournal {
         },
     ): Promise<PeerEventsResponse> {
         const spendBefore = this.#snapshotLiveSpend(principal.linkId);
-        const initial = await this.readAgentEvents(principal, options);
+        const { response: initial, deliveredPendingLive } = await this.#readAgentEventsInternal(
+            principal,
+            options,
+        );
         const waitMs = Math.min(
             assertSafeNonNegativeInt(options.waitMs, "waitMs", MAX_PEER_EVENT_POLL_WAIT_MS),
             MAX_PEER_EVENT_POLL_WAIT_MS,
         );
 
-        if (initial.events.length > 0 || initial.reset || waitMs === 0) {
+        if (initial.events.length > 0 || initial.reset || waitMs === 0 || deliveredPendingLive) {
             return initial;
         }
 
@@ -926,7 +1162,13 @@ export class PeerRunOutcomesJournal {
                 return;
             }
 
-            // Re-check spend immediately after registering poller to close the await window.
+            // Re-check pending and live spend immediately after registering poller to close the await window.
+            if ((this.#pendingLiveSpend.get(principal.linkId)?.size ?? 0) > 0) {
+                finish("spend");
+
+                return;
+            }
+
             const spendNow = this.#livePeerSpend.get(principal.linkId);
 
             if (spendNow !== undefined) {
@@ -998,6 +1240,9 @@ export class PeerRunOutcomesJournal {
                     submissionIds: [...item.submissionIds],
                 })),
                 sessionSpend: { ...journal.sessionSpend },
+                ...(journal.legacySessionSpendBase === undefined
+                    ? {}
+                    : { legacySessionSpendBase: { ...journal.legacySessionSpendBase } }),
                 recordedRuns: [...journal.recordedRuns],
             };
         }, context);
@@ -1045,51 +1290,166 @@ export class PeerRunOutcomesJournal {
         return bySession === undefined ? new Map<number, number>() : new Map(bySession);
     }
 
+    #isActiveSession(sessionId: number): boolean {
+        const cid = sessionId as unknown as ConversationId;
+
+        return this.#app.isBusy(cid) || this.#app.hasPeerQueued(cid);
+    }
+
     #collectSessionSpendPoints(
         linkId: string,
         journal: PeerLinkRunOutcomeJournal,
-    ): PeerSessionSpendPoint[] {
+        remainingBytes: number,
+    ): { readonly points: PeerSessionSpendPoint[]; readonly deliveredPendingLive: boolean } {
         const merged = new Map<number, number>();
 
-        for (const [sidStr, spent] of Object.entries(journal.sessionSpend)) {
-            const sid = Number(sidStr);
-
-            if (Number.isSafeInteger(sid) && sid > 0 && Number.isFinite(spent) && spent > 0) {
-                merged.set(sid, roundUsd(spent));
+        const mergeSpend = (sid: number, spent: number) => {
+            if (!Number.isSafeInteger(sid) || sid <= 0 || !Number.isFinite(spent) || spent <= 0) {
+                return;
             }
+
+            const clean = roundUsd(spent);
+
+            if (clean > (merged.get(sid) ?? 0)) {
+                merged.set(sid, clean);
+            }
+        };
+
+        for (const [sidStr, spent] of Object.entries(journal.sessionSpend)) {
+            mergeSpend(Number(sidStr), spent);
         }
 
         const live = this.#livePeerSpend.get(linkId);
 
         if (live !== undefined) {
             for (const [sid, spent] of live) {
-                if (spent > (merged.get(sid) ?? 0)) {
-                    merged.set(sid, roundUsd(spent));
-                }
+                mergeSpend(sid, spent);
             }
         }
 
-        const points: PeerSessionSpendPoint[] = [];
+        const effectiveForLink = this.#app.spend.allEffectivePeerSessions().get(linkId);
+
+        if (effectiveForLink !== undefined) {
+            for (const [sid, effectiveSpend] of effectiveForLink) {
+                const legacyBase = this.#legacySpendBase.get(linkId)?.get(sid) ?? 0;
+
+                mergeSpend(sid, legacyBase + effectiveSpend);
+            }
+        }
+
+        if (merged.size === 0) {
+            return { points: [], deliveredPendingLive: false };
+        }
+
+        const deliveredMap = this.#deliveredSpend.get(linkId);
+        const pendingMap = this.#pendingLiveSpend.get(linkId);
+        const candidates: {
+            readonly sessionId: number;
+            readonly spendUsd: number;
+            readonly tier: number;
+            readonly lastSeq: number;
+            readonly hasPendingLive: boolean;
+        }[] = [];
 
         for (const [sessionId, spendUsd] of merged) {
-            const subject = this.#app.peerSessionSubject(sessionId as unknown as ConversationId);
-
-            if (
-                subject.isPip ||
-                subject.isWorkspace ||
-                subject.isSubagentOrInternal ||
-                (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== linkId)
-            ) {
+            if (!this.#isEligibleOwnOriginSession(linkId, sessionId)) {
                 continue;
             }
 
-            points.push(Object.freeze({ sessionId, spendUsd }));
+            const delivered = deliveredMap?.get(sessionId);
+            const deliveredSpend = delivered?.spend ?? 0;
+            const lastSeq = delivered?.seq ?? 0;
+            const pendingAmount = pendingMap?.get(sessionId) ?? 0;
+            const hasPendingLive = pendingAmount > deliveredSpend;
+            const hasUndelivered = hasPendingLive || spendUsd > deliveredSpend;
+            const isActive = this.#isActiveSession(sessionId);
 
+            // Non-starving priority order:
+            // 0: active workers with undelivered spend updates
+            // 1: inactive workers with undelivered spend updates
+            // 2: active workers already delivered at current spend (fair rotation)
+            // 3: historical idle sessions already delivered
+            const tier = isActive ? (hasUndelivered ? 0 : 2) : hasUndelivered ? 1 : 3;
+
+            candidates.push({
+                sessionId,
+                spendUsd,
+                tier,
+                lastSeq,
+                hasPendingLive,
+            });
+        }
+
+        if (candidates.length === 0) {
+            return { points: [], deliveredPendingLive: false };
+        }
+
+        candidates.sort((a, b) => {
+            if (a.tier !== b.tier) {
+                return a.tier - b.tier;
+            }
+
+            if (a.lastSeq !== b.lastSeq) {
+                return a.lastSeq - b.lastSeq;
+            }
+
+            return a.sessionId - b.sessionId;
+        });
+
+        const deliverySeq = (this.#spendDeliverySeq.get(linkId) ?? 0) + 1;
+        let nextDeliveredMap = deliveredMap;
+
+        if (nextDeliveredMap === undefined) {
+            nextDeliveredMap = new Map();
+            this.#deliveredSpend.set(linkId, nextDeliveredMap);
+        }
+
+        const points: PeerSessionSpendPoint[] = [];
+        let spendBytes = 24;
+        let deliveredPendingLive = false;
+
+        for (const candidate of candidates) {
             if (points.length >= MAX_SESSION_SPEND_POINTS) {
                 break;
             }
+
+            const point = Object.freeze({
+                sessionId: candidate.sessionId,
+                spendUsd: candidate.spendUsd,
+            });
+            const pointBytes = Buffer.byteLength(JSON.stringify(point), "utf8") + 1;
+
+            if (points.length > 0 && spendBytes + pointBytes > remainingBytes) {
+                break;
+            }
+
+            spendBytes += pointBytes;
+            points.push(point);
+            nextDeliveredMap.set(candidate.sessionId, {
+                spend: candidate.spendUsd,
+                seq: deliverySeq,
+            });
+
+            if (candidate.hasPendingLive) {
+                deliveredPendingLive = true;
+            }
+
+            if (
+                pendingMap !== undefined &&
+                (pendingMap.get(candidate.sessionId) ?? 0) <= candidate.spendUsd
+            ) {
+                pendingMap.delete(candidate.sessionId);
+            }
         }
 
-        return points;
+        if (points.length > 0) {
+            this.#spendDeliverySeq.set(linkId, deliverySeq);
+        }
+
+        if (pendingMap !== undefined && pendingMap.size === 0) {
+            this.#pendingLiveSpend.delete(linkId);
+        }
+
+        return { points, deliveredPendingLive };
     }
 }
