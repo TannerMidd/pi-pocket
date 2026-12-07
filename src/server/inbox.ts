@@ -256,6 +256,7 @@ export class Inbox {
         delivery: InboxDelivery,
         checkCurrent?: () => void,
         authority?: VerifiedRelayAuthority,
+        standingChannel?: "webhook",
     ): Promise<{ sent: boolean }> {
         checkCurrent?.();
         check(delivery);
@@ -310,6 +311,19 @@ export class Inbox {
             const prepared = verifiedOwner
                 ? verifiedRelaySubmission(delivery, authority)
                 : { text: inboxText(delivery), relayAuthority: undefined };
+            const rawInstructions =
+                typeof delivery.instructions === "string" ? delivery.instructions.trim() : "";
+            const standingAuthority =
+                !verifiedOwner &&
+                standingChannel === "webhook" &&
+                rawInstructions !== "" &&
+                prepared.text.startsWith(rawInstructions)
+                    ? {
+                          channel: "webhook" as const,
+                          body: rawInstructions,
+                          afterBody: prepared.text.slice(rawInstructions.length),
+                      }
+                    : undefined;
 
             await app.commands.submit(
                 target,
@@ -323,9 +337,11 @@ export class Inbox {
                 undefined,
                 checkCurrent,
                 undefined,
-                prepared.relayAuthority === undefined
-                    ? undefined
-                    : { relayAuthority: prepared.relayAuthority },
+                prepared.relayAuthority !== undefined
+                    ? { relayAuthority: prepared.relayAuthority }
+                    : standingAuthority !== undefined
+                      ? { standingAuthority }
+                      : undefined,
             );
         } catch (error) {
             // A message that did not go gives its place in the hour back.

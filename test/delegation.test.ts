@@ -6,10 +6,12 @@ import {
     attachRefEntryId,
     buildHandoffEnvelope,
     buildHelperEnvelope,
+    decidePlan,
     DelegationError,
     initialDelegationState,
     initialRequestRefsState,
     markAssistantTurnEnded,
+    markHandoffSettled,
     markRequestRefRequeuing,
     MAX_DELEGATION_CALLS,
     MAX_HELPER_CONTEXT_CHARS,
@@ -21,6 +23,8 @@ import {
     prepareFollowUp,
     prepareHandoff,
     prepareHelper,
+    preparePlannedHandoff,
+    proposePlan,
     rebindRequestRef,
     removeRequestRefByRef,
     removeUnsettledRefBySubmission,
@@ -203,6 +207,7 @@ test("incomplete active batch refused (P1) and interleaved answers handled (P1b)
     });
 
     assert.deepEqual(p1bCurrent.resolvedRefs, ["m3"]);
+    markHandoffSettled(p1b.delegation, p1bCurrent.workerId!, "finished", p1b.now());
 
     const p1bWithHistory = prepareHandoff(p1b.refs, p1b.delegation, {
         callKey: "p1b-m1-m3",
@@ -276,26 +281,25 @@ test("out-of-order queue/steer settlement and >200 active batch bounds (Finding 
     );
 });
 
-test("request: [] is allowed only when no human or inherited request is required", () => {
+test("request: [] requires an approved plan when no human or inherited request is attached", () => {
     const w = makeWorld();
 
     w.say("Alex", "owner", "Check the server health.");
     markAssistantTurnEnded(w.refs);
 
-    const noHuman = prepareHandoff(w.refs, w.delegation, {
-        callKey: "k-wakeup",
-        request: [],
-        notes: "A background worker finished; summarize its output.",
-        readEntryText: w.readEntryText,
-        now: w.now(),
-    });
-
-    assert.deepEqual(noHuman.resolvedRefs, []);
-    assert.equal(noHuman.inherited, undefined);
-    assert.ok(
-        noHuman.envelope.startsWith(
-            "No request from a person is attached. This text is from an agent.",
-        ),
+    assert.throws(
+        () =>
+            prepareHandoff(w.refs, w.delegation, {
+                callKey: "k-wakeup",
+                request: [],
+                notes: "A background worker finished; summarize its output.",
+                readEntryText: w.readEntryText,
+                now: w.now(),
+            }),
+        (err: unknown) =>
+            err instanceof DelegationError &&
+            err.code === "empty_request_requires_plan" &&
+            err.status === 409,
     );
     assert.throws(
         () =>
@@ -307,6 +311,55 @@ test("request: [] is allowed only when no human or inherited request is required
                 now: w.now(),
             }),
         (err: unknown) => err instanceof DelegationError && err.code === "empty_handoff",
+    );
+
+    const proposed = proposePlan(w.refs, w.delegation, {
+        summary: "Summarize finished background worker output.",
+        slots: [
+            {
+                slot: "summarize",
+                target: "team",
+                title: "Summarize worker output",
+                request: [],
+                notes: "A background worker finished; summarize its output.",
+            },
+        ],
+        requestedBy: "u-alex",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    decidePlan(w.delegation, {
+        planId: proposed.plan.id,
+        decision: "approve",
+        actorId: "u-alex",
+        actorName: "Alex",
+        actorRole: "owner",
+        via: "web",
+        expectedPlanHash: proposed.plan.planHash,
+        now: w.now(),
+    });
+
+    const noHuman = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "k-wakeup-planned",
+        planId: proposed.plan.id,
+        slot: "summarize",
+        target: "team",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.deepEqual(noHuman.resolvedRefs, []);
+    assert.equal(noHuman.inherited, undefined);
+    assert.ok(
+        noHuman.envelope.startsWith(
+            "The <approved-plan> block below was explicitly confirmed by Alex with no attached <human-request>.",
+        ),
+    );
+    assert.ok(
+        noHuman.envelope.includes(
+            '<approved-plan plan="p1" slot="summarize" index="1/1" approved-by="Alex" via="web">',
+        ),
     );
 });
 
@@ -326,6 +379,7 @@ test("mixed owner + guest batch preserves roles and omits guest on ownerOnly (Pr
     assert.ok(team.envelope.includes('ref="m1" from="Alex" role="owner"'));
     assert.ok(team.envelope.includes('ref="m2" from="Sam" role="guest"'));
     assert.equal(team.omittedGuestCount, 0);
+    markHandoffSettled(w.delegation, team.workerId!, "finished", w.now());
 
     const agBoth = prepareHandoff(w.refs, w.delegation, {
         callKey: "k-ag-both",
@@ -343,6 +397,7 @@ test("mixed owner + guest batch preserves roles and omits guest on ownerOnly (Pr
             "Note: 1 message from a guest in this batch was omitted from this owner-only run.",
         ),
     );
+    markHandoffSettled(w.delegation, agBoth.workerId!, "finished", w.now());
 
     const agOwner = prepareHandoff(w.refs, w.delegation, {
         callKey: "k-ag-owner",
@@ -633,14 +688,19 @@ test("replay survives >200 refs, checks access, and fails closed on eviction (Fi
         (err: unknown) => err instanceof DelegationError && err.code === "entry_unavailable",
     );
 
+    markHandoffSettled(w.delegation, first.workerId!, "finished", w.now());
+
     for (let i = 0; i < MAX_DELEGATION_CALLS + 2; i++) {
-        prepareHandoff(w.refs, w.delegation, {
+        const latestRef = w.refs.items.at(-1)!.ref;
+        const call = prepareHandoff(w.refs, w.delegation, {
             callKey: `other-call-${String(i)}`,
-            request: [],
+            request: [latestRef],
             notes: `Task ${String(i)}`,
             readEntryText: w.readEntryText,
             now: w.now(),
         });
+
+        markHandoffSettled(w.delegation, call.workerId!, "finished", w.now());
     }
 
     assert.throws(
@@ -870,12 +930,14 @@ test("sequential stage 2 succeeds after unrelated owner question (Probe N2)", ()
 
     w.say("Alex", "owner", "Task WorkerA with designing it. Have WorkerB review when done.");
     markAssistantTurnEnded(w.refs);
-    prepareHandoff(w.refs, w.delegation, {
+    const stage1 = prepareHandoff(w.refs, w.delegation, {
         callKey: "k-stage1",
         request: ["m1"],
         readEntryText: w.readEntryText,
         now: w.now(),
     });
+
+    markHandoffSettled(w.delegation, stage1.workerId!, "finished", w.now());
     w.say("Alex", "owner", "Thanks. How long did WorkerA take?");
     markAssistantTurnEnded(w.refs);
 
@@ -985,13 +1047,15 @@ test("Astra boundary 2: >1088 distinct calls never silently accept changed retry
     const total = MAX_DELEGATION_CALLS + MAX_RETIRED_CALLS + 1;
 
     for (let i = 0; i < total; i++) {
-        prepareHandoff(opaque.refs, opaque.delegation, {
+        const call = prepareHandoff(opaque.refs, opaque.delegation, {
             callKey: `k-${String(i)}`,
-            request: [],
+            request: ["m1"],
             notes: `Run ${String(i)}`,
             readEntryText: opaque.readEntryText,
             now: opaque.now(),
         });
+
+        markHandoffSettled(opaque.delegation, call.workerId!, "finished", opaque.now());
     }
 
     assert.equal(opaque.delegation.retiredOpaqueOverflow, true);
@@ -1033,13 +1097,15 @@ test("Astra boundary 2: >1088 distinct calls never silently accept changed retry
     markAssistantTurnEnded(durable.refs);
 
     for (let taskId = 1; taskId <= total; taskId++) {
-        prepareHandoff(durable.refs, durable.delegation, {
+        const call = prepareHandoff(durable.refs, durable.delegation, {
             callKey: `${String(taskId)}:call-1`,
-            request: [],
+            request: ["m1"],
             notes: `Task ${String(taskId)}`,
             readEntryText: durable.readEntryText,
             now: durable.now(),
         });
+
+        markHandoffSettled(durable.delegation, call.workerId!, "finished", durable.now());
     }
 
     assert.equal(durable.delegation.retiredTaskFloor, 1);
@@ -1048,7 +1114,7 @@ test("Astra boundary 2: >1088 distinct calls never silently accept changed retry
         () =>
             prepareHandoff(durable.refs, durable.delegation, {
                 callKey: "1:call-1",
-                request: [],
+                request: ["m1"],
                 notes: "Altered retry of task 1.",
                 readEntryText: durable.readEntryText,
                 now: durable.now(),
@@ -1061,7 +1127,7 @@ test("Astra boundary 2: >1088 distinct calls never silently accept changed retry
 
     const nextDurable = prepareHandoff(durable.refs, durable.delegation, {
         callKey: `${String(total + 1)}:call-1`,
-        request: [],
+        request: ["m1"],
         notes: "New task after floor advance.",
         readEntryText: durable.readEntryText,
         now: durable.now(),
@@ -1332,6 +1398,7 @@ test("Astra 1B #5: historical attribution is preserved on replay while fresh dis
     assert.equal(replay.replayed, true);
     assert.equal(replay.envelope, first.envelope);
     assert.ok(replay.envelope.includes('role="owner"'));
+    markHandoffSettled(w.delegation, first.workerId!, "finished", w.now());
 
     // A brand-new dispatch citing m1 after demotion renders the clamped guest role and blocks ownerOnly.
     const freshAfterDemote = prepareHandoff(w.refs, w.delegation, {

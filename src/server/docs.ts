@@ -1329,6 +1329,90 @@ export type InheritedProvenance = {
     sourceAliases?: Record<string, string>;
 };
 
+/** Supported delegated handoff targets gated by Step 2. */
+export type HandoffTarget = "team" | "antigravity" | "session";
+
+/** Lifecycle state of a tracked handoff worker. */
+export type HandoffStatus = "running" | "finished" | "failed" | "stopped";
+
+/** Lifecycle state of a Step 2 delegation plan. */
+export type PlanStatus =
+    "pending" | "approved" | "cancelled" | "superseded" | "completed" | "expired";
+
+/** Durable record of a single active or settled delegated handoff in this conversation. */
+export type HandoffRecord = {
+    workerId: string;
+    callKey: string;
+    target: HandoffTarget;
+    requestRefs: string[];
+    notes?: string;
+    planId?: string;
+    slot?: string;
+    /** Set when an unconfirmed follow-up wakes a previously settled planned worker. */
+    activeWake?: true;
+    status: HandoffStatus;
+    startedAt: number;
+    endedAt?: number;
+};
+
+/** Input specification for one worker slot inside a proposed delegation plan. */
+export type PlanSlotInput = {
+    slot: string;
+    target: HandoffTarget;
+    title: string;
+    request?: string[];
+    notes?: string;
+    dependsOn?: string[];
+    model?: string;
+    folder?: string;
+    worktree?: boolean;
+};
+
+/** Durable state for one worker slot inside a delegation plan. */
+export type PlanSlot = PlanSlotInput & {
+    status: "pending" | HandoffStatus;
+    dispatchedKey?: string;
+    workerId?: string;
+    startedAt?: number;
+    endedAt?: number;
+    /** Number of retries used after `failed` or `stopped` (at most 1 retry). */
+    retries?: number;
+    /** Previous status before the latest retry reservation, so a failed spawn can roll back cleanly. */
+    priorStatus?: "pending" | HandoffStatus;
+};
+
+/** Verified relay delivery receipt binding a plan to the exact outbound message that carried it. */
+export type PlanRelayState = {
+    connector: string;
+    routeRevision: string;
+    channel: string;
+    thread?: string;
+    msgId?: string;
+    deliveryMode: "inline" | "attachment" | "web_only";
+    deliveredFull: boolean;
+    sentAt: number;
+};
+
+/** Durable Step 2 delegation plan awaiting or holding explicit human confirmation. */
+export type DelegationPlan = {
+    id: string;
+    status: PlanStatus;
+    summary: string;
+    requestRefs: string[];
+    planHash: string;
+    slots: PlanSlot[];
+    requestedBy: string;
+    ownerOnly?: true;
+    duplicateWarning?: string;
+    proposedAt: number;
+    expiresAt: number;
+    decidedAt?: number;
+    decidedBy?: string;
+    decidedByName?: string;
+    decidedVia?: "web" | "relay";
+    relay?: PlanRelayState;
+};
+
 /** Stored replay receipt for a handoff call keyed by `${taskId}:${callId}`. */
 export type DelegationCallRecord = {
     refs: string[];
@@ -1339,6 +1423,15 @@ export type DelegationCallRecord = {
     sourceOrigin?: string;
     notes?: string;
     workerId?: string;
+    target?: HandoffTarget;
+    planId?: string;
+    slot?: string;
+    planIndex?: string;
+    planSummary?: string;
+    planTitle?: string;
+    approvedBy?: string;
+    approvedVia?: "web" | "relay";
+    stageHandoff?: string;
     ownerOnly?: true;
     omittedGuestCount?: number;
     omittedInherited?: { messages: number; chars: number };
@@ -1346,7 +1439,7 @@ export type DelegationCallRecord = {
     at: number;
 };
 
-/** Per-conversation delegation provenance and call receipts (`delegation.ts`). */
+/** Per-conversation delegation provenance, call receipts, active handoffs, and plans (`delegation.ts`). */
 export type DelegationState = {
     inherited?: InheritedProvenance;
     calls: Record<string, DelegationCallRecord>;
@@ -1362,6 +1455,12 @@ export type DelegationState = {
      * closed because prior dispatch can no longer be ruled out.
      */
     retiredOpaqueOverflow?: true;
+    /** Monotonic counter for Step 2 plan IDs (`p1`, `p2`, …). */
+    nextPlan?: number;
+    /** Tracked active and recently settled handoffs in this conversation (bounded to 128). */
+    handoffs?: Record<string, HandoffRecord>;
+    /** Proposed, approved, and terminal delegation plans (bounded to 32). */
+    plans?: Record<string, DelegationPlan>;
 };
 
 /**

@@ -834,7 +834,7 @@ test(
 
             assert.ok(workerGuide.includes("<human-request"));
             assert.ok(workerGuide.includes("<agent-notes>"));
-            assert.ok(!workerGuide.includes("<approved-plan>"));
+            assert.ok(workerGuide.includes("<approved-plan>"));
 
             const lead = await newSession(app);
 

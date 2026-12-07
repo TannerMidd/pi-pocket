@@ -156,6 +156,18 @@ export function DelegationBody({ delegation }) {
 
     return html`<div class="acard-delegation" data-part="acard-delegation">
         ${
+            delegation.plan &&
+            html`<div class="acard-plan-banner" data-part="acard-plan">
+                <span class="acard-request-ref">
+                    Approved plan ${delegation.plan.id} · ${delegation.plan.slot} (${delegation.plan.index})
+                </span>
+                <span class="acard-plan-meta">
+                    Approved by ${delegation.plan.approvedBy}${delegation.plan.via ? ` via ${delegation.plan.via}` : ""}
+                </span>
+                <div class="acard-plan-title">${delegation.plan.title}</div>
+            </div>`
+        }
+        ${
             showRequestSection &&
             html`<section class="acard-section acard-request" data-part="acard-request">
                 <div class="acard-section-label">${requestHeading}</div>
@@ -163,7 +175,11 @@ export function DelegationBody({ delegation }) {
                     delegation.requests.length === 0
                         ? !isHelper &&
                           html`<p class="acard-empty-request">
-                              No request from a person is attached. This text is from an agent.
+                              ${
+                                  delegation.plan
+                                      ? `Confirmed by ${delegation.plan.approvedBy} with no attached human request.`
+                                      : "No request from a person is attached. This text is from an agent."
+                              }
                           </p>`
                         : delegation.requests.map((item) => {
                               const channel = item.connector ?? item.channel;
@@ -195,6 +211,15 @@ export function DelegationBody({ delegation }) {
                 <div class="acard-section-label">${notesHeading}</div>
                 <div class="acard-notes-body">
                     <${Markdown} text=${notesText} />
+                </div>
+            </section>`
+        }
+        ${
+            delegation.stageHandoff &&
+            html`<section class="acard-section acard-notes" data-part="acard-stage-handoff">
+                <div class="acard-section-label">Stage handoff</div>
+                <div class="acard-notes-body">
+                    <${Markdown} text=${delegation.stageHandoff} />
                 </div>
             </section>`
         }

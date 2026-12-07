@@ -24,42 +24,77 @@ import {
     type UserInput,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { User } from "./config.ts";
 import {
     allocateRequestRef,
     attachRefEntryId,
+    bindHandoffWorker,
+    confirmPlanRelay,
+    decidePlan,
+    decidePlanFromRelay,
+    type DelegationPlan,
     type DelegationRole,
+    type DelegationState,
     finalizeFollowUpForDestination,
     finalizeHandoffForDestination,
     finalizeHelperForDestination,
     type FollowUpRequest,
     type FollowUpResult,
+    type HandoffRecord,
     type HandoffRequest,
     type HandoffResult,
+    type HandoffTarget,
     type HelperRequest,
     type HelperResult,
     type InheritedProvenance,
     markAssistantTurnEnded,
+    markHandoffRunning,
+    markHandoffSettled,
     markRequestRefRequeuing,
     mergeInherited,
+    parseAppPlanDecision,
+    PENDING_WORKER_PREFIX,
+    type PlanSlotInput,
     prepareFollowUp,
     prepareHandoff,
     prepareHelper,
+    preparePlannedHandoff,
+    preparePlanForRelay,
+    proposePlan,
     rawEntryText,
     rebindRequestRef,
     redactDelegationCard,
     redactInheritedProvenance,
     redactResolvedMessages,
+    type RelayPlanDecisionInput,
+    type RelayPlanDecisionOutcome,
+    type RelayPlanPayload,
+    releaseFailedHandoff,
     removeRequestRefByRef,
     removeUnsettledRefBySubmission,
+    renderPlanFull,
     type RequestRefSource,
     type ResolvedMessage,
+    resolveExplicitRefs,
+    rollbackFollowUpWake,
     stampWebMessageRef,
+    supersedePendingPlans,
+    toCardRequests,
 } from "./delegation.ts";
-import { DelegationDoc, RequestRefsDoc, type RequestRef, type RequestRefsState } from "./docs.ts";
+import {
+    BackgroundDoc,
+    type BackgroundTask,
+    DelegationDoc,
+    RequestRefsDoc,
+    type RequestChannel,
+    type RequestRef,
+    type RequestRefsState,
+} from "./docs.ts";
 import {
     attachDelegationCard,
     attachInputStamp,
     type DelegationCardData,
+    type DelegationCardRequest,
     type InputStamp,
     readInputStamp,
 } from "./entry-format.ts";
@@ -112,7 +147,57 @@ export type StampPlan =
           readonly redacted?: true;
           readonly trimmed?: true;
           readonly normalized?: true;
+      }
+    | {
+          readonly kind: "standing";
+          readonly channel: Extract<RequestChannel, "schedule" | "watch" | "webhook">;
+          readonly by: string;
+          readonly name: string;
+          readonly role: DelegationRole;
+          readonly serverFromPrefixLength: number;
+          readonly beforeRef: string;
+          readonly afterRefBeforeBody: string;
+          readonly body: string;
+          readonly afterBody: string;
+          readonly authoredAt?: number;
+          readonly redacted?: true;
+          readonly trimmed?: true;
       };
+
+export type RoomDelegationPlanView = {
+    id: string;
+    status: DelegationPlan["status"];
+    summary: string;
+    planHash: string;
+    ownerOnly?: true;
+    duplicateWarning?: string;
+    proposedAt: number;
+    expiresAt: number;
+    decidedAt?: number;
+    decidedByName?: string;
+    decidedVia?: "web" | "relay";
+    canApprove: boolean;
+    canCancel: boolean;
+    requests: DelegationCardRequest[];
+    slots: {
+        slot: string;
+        target: HandoffTarget;
+        title: string;
+        request?: string[];
+        notes?: string;
+        dependsOn?: string[];
+        model?: string;
+        folder?: string;
+        worktree?: boolean;
+        status: DelegationPlan["slots"][number]["status"];
+        retries?: number;
+    }[];
+    relay?: {
+        connector: string;
+        deliveryMode: "inline" | "attachment" | "web_only";
+        deliveredFull: boolean;
+    };
+};
 
 export type AdmitResult = {
     submissionId: SubmissionId;
@@ -332,9 +417,130 @@ export class Delegation {
     readonly #app: PocketApp;
     readonly #pending = new Map<ConversationId, SubmissionRecord[]>();
     readonly #flushing = new Set<ConversationId>();
+    readonly #workerLeads = new Map<string, Set<ConversationId>>();
+    readonly #settledChecks = new Set<ConversationId>();
+    readonly #directSettled = new Map<string, "finished" | "failed" | "stopped">();
+    #directSettledScheduled = false;
+    #confirmNotes: boolean | undefined;
+    #antigravityClassifier:
+        ((item: BackgroundTask, tail: string) => "finished" | "failed" | "stopped") | undefined;
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Registers the Antigravity output classifier used to settle ended runs accurately. */
+    registerAntigravityOutcome(
+        classify: (item: BackgroundTask, tail: string) => "finished" | "failed" | "stopped",
+    ): () => void {
+        this.#antigravityClassifier = classify;
+
+        return () => {
+            if (this.#antigravityClassifier === classify) {
+                this.#antigravityClassifier = undefined;
+            }
+        };
+    }
+
+    /** Reconciles any running Antigravity handoffs in `leadId` against persisted `BackgroundDoc` state. */
+    async reconcileAntigravityHandoffs(leadId: ConversationId): Promise<void> {
+        const doc = await this.#app.harness.snapshot(DelegationDoc, leadId, context);
+        const runningAgy = Object.values(doc?.handoffs ?? {}).filter(
+            (record) =>
+                record.target === "antigravity" &&
+                record.status === "running" &&
+                !record.workerId.startsWith(PENDING_WORKER_PREFIX),
+        );
+
+        if (runningAgy.length === 0) {
+            return;
+        }
+
+        const bgDoc = await this.#app.harness.snapshot(BackgroundDoc, leadId, context);
+        const settled: { workerId: string; status: "finished" | "failed" | "stopped" }[] = [];
+
+        for (const record of runningAgy) {
+            const item = bgDoc?.items?.[record.workerId];
+
+            if (item === undefined) {
+                settled.push({ workerId: record.workerId, status: "stopped" });
+                continue;
+            }
+
+            if (item.status === "running" || item.status === "starting") {
+                continue;
+            }
+
+            let status: "finished" | "failed" | "stopped";
+
+            if (item.status === "stopped") {
+                status = "stopped";
+            } else if (item.status === "lost" || item.code !== 0) {
+                status = "failed";
+            } else if (this.#antigravityClassifier !== undefined) {
+                const tail =
+                    (await this.#app.background.output(leadId, record.workerId, { chars: 200_000 }))
+                        ?.text ?? "";
+
+                status = this.#antigravityClassifier(item, tail);
+            } else {
+                status = "finished";
+            }
+
+            settled.push({ workerId: record.workerId, status });
+        }
+
+        if (settled.length === 0) {
+            return;
+        }
+
+        await this.#app.harness.commit(async (tx) => {
+            const fresh = await tx.doc(DelegationDoc, leadId);
+            const now = this.#app.now();
+
+            for (const item of settled) {
+                markHandoffSettled(fresh, item.workerId, item.status, now);
+            }
+        }, context);
+    }
+
+    /** Updates the Step 2 strict confirmation setting owned by `extensions/delegation.ts` (Policy C8). */
+    setConfirmNotes(enabled: boolean): void {
+        this.#confirmNotes = enabled;
+    }
+
+    /** Whether strict confirmation ("Confirm every handoff that has notes") is currently enabled. */
+    confirmNotesEnabled(): boolean {
+        if (this.#confirmNotes !== undefined) {
+            return this.#confirmNotes;
+        }
+
+        return this.#app.config.extensionSettings("delegation")?.confirmNotes === true;
+    }
+
+    /** Tracks the reverse mapping from a concrete `workerId` back to its lead conversation(s). */
+    trackWorker(leadId: ConversationId, workerId: string): void {
+        let leads = this.#workerLeads.get(workerId);
+
+        if (leads === undefined) {
+            leads = new Set();
+            this.#workerLeads.set(workerId, leads);
+        }
+
+        leads.add(leadId);
+    }
+
+    /** Restores worker-to-lead indices on startup from recovered `DelegationDoc` snapshots. */
+    seedRecovery(leadId: ConversationId, doc: DelegationState | undefined): void {
+        if (doc?.handoffs === undefined) {
+            return;
+        }
+
+        for (const record of Object.values(doc.handoffs)) {
+            if (record.target !== "antigravity") {
+                this.trackWorker(leadId, record.workerId);
+            }
+        }
     }
 
     /**
@@ -443,6 +649,43 @@ export class Delegation {
                 ...(plan.normalized === true ? { normalized: true } : {}),
                 ...(plan.omittedContext === true ? { omittedContext: true } : {}),
             };
+        } else if (plan.kind === "standing") {
+            const liveAuthor = this.#app.config.userById(plan.by);
+            const authorRole: DelegationRole =
+                plan.role === "owner" && liveAuthor?.role !== "owner" ? "guest" : plan.role;
+            const authorName = liveAuthor?.name ?? plan.name;
+
+            refsDoc = await tx.doc(RequestRefsDoc, id);
+            allocatedRef = `m${String(refsDoc.next)}`;
+
+            const refTag = `[ref: ${allocatedRef}] `;
+            const finalText = `${plan.beforeRef}${refTag}${plan.afterRefBeforeBody}${plan.body}${plan.afterBody}`;
+            const textStart =
+                plan.beforeRef.length + refTag.length + plan.afterRefBeforeBody.length;
+            const textEnd = textStart + plan.body.length;
+            const stamp: InputStamp = {
+                fromLen: plan.serverFromPrefixLength,
+                ref: allocatedRef,
+                refLen: refTag.length,
+            };
+
+            stampedDraft = {
+                ...draft,
+                content: replacePrimaryText(draft.content, finalText),
+                entry: attachInputStamp(draft.entry, stamp) as InputEntry,
+            };
+            pendingRef = {
+                by: plan.by,
+                name: authorName,
+                role: authorRole,
+                channel: plan.channel,
+                at: plan.authoredAt ?? this.#app.now(),
+                textStart,
+                textEnd,
+                attachmentCount: 0,
+                ...(plan.redacted === true ? { redacted: true } : {}),
+                ...(plan.trimmed === true ? { trimmed: true } : {}),
+            };
         } else {
             const actorId = plan.actorBy ?? plan.by;
             const liveActor = this.#app.steeringUser(id, actorId);
@@ -526,6 +769,12 @@ export class Delegation {
                 safeAdditions,
                 this.#app.now(),
             );
+        }
+
+        if (plan.kind === "web" || plan.kind === "relay") {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+
+            supersedePendingPlans(delegationDoc, this.#app.now());
         }
 
         const submissionId = await conversation.admit(tx, stampedDraft);
@@ -828,6 +1077,8 @@ export class Delegation {
 
     /** Prepares a Step 1 handoff envelope + child provenance, durably saving its call receipt. */
     async prepareHandoff(id: ConversationId, request: HandoffRequest): Promise<HandoffResult> {
+        await this.reconcileAntigravityHandoffs(id);
+
         // Redact source-hidden values from agent notes before persisting receipts unless the caller
         // enforces its own fail-closed pre-persist check (such as Antigravity's refuseSecrets).
         const safeNotes =
@@ -850,11 +1101,12 @@ export class Delegation {
             );
 
             // Detach from Pi Durable's transactional overlay proxies before the commit closes.
-            return JSON.parse(
+            const prepared = JSON.parse(
                 JSON.stringify(
                     prepareHandoff(refsDoc, delegationDoc, {
                         ...request,
                         ...(safeNotes === undefined ? {} : { notes: safeNotes }),
+                        confirmNotes: request.confirmNotes ?? this.confirmNotesEnabled(),
                         sourceOrigin: request.sourceOrigin ?? String(id),
                         visibleRefs,
                         readEntryText: (entryId) => entryTexts.get(entryId),
@@ -863,12 +1115,20 @@ export class Delegation {
                     }),
                 ),
             ) as HandoffResult;
+
+            if (prepared.workerId !== undefined && request.target !== "antigravity") {
+                this.trackWorker(id, prepared.workerId);
+            }
+
+            return prepared;
         }, context);
     }
 
-    /** Prepares a Step 1 follow-up envelope + inherited additions for an existing worker. */
+    /** Prepares a Step 1/2 follow-up envelope + inherited additions for an existing worker. */
     async prepareFollowUp(id: ConversationId, request: FollowUpRequest): Promise<FollowUpResult> {
-        return this.#app.harness.commit(async (tx) => {
+        await this.reconcileAntigravityHandoffs(id);
+
+        const result = await this.#app.harness.commit(async (tx) => {
             const refsDoc = await tx.doc(RequestRefsDoc, id);
             const delegationDoc = await tx.doc(DelegationDoc, id);
             const { visibleRefs, entryTexts } = await prepareStateInTx(tx, id, refsDoc);
@@ -877,6 +1137,7 @@ export class Delegation {
                 JSON.stringify(
                     prepareFollowUp(refsDoc, delegationDoc, {
                         ...request,
+                        now: request.now ?? this.#app.now(),
                         sourceOrigin: request.sourceOrigin ?? String(id),
                         visibleRefs,
                         readEntryText: (entryId) => entryTexts.get(entryId),
@@ -885,6 +1146,755 @@ export class Delegation {
                 ),
             ) as FollowUpResult;
         }, context);
+
+        if (request.workerId !== undefined && request.target !== "antigravity") {
+            this.trackWorker(id, request.workerId);
+        }
+
+        return result;
+    }
+
+    /** Proposes a new `pending` Step 2 delegation plan (redacting hidden values from agent-authored text). */
+    async proposePlan(
+        id: ConversationId,
+        request: {
+            summary: string;
+            slots: readonly PlanSlotInput[];
+            requestedBy: string;
+        },
+    ): Promise<{ plan: DelegationPlan; messages: ResolvedMessage[]; fullMarkdown: string }> {
+        const safeSummary = this.#app.hidden.replace(request.summary, id);
+        const safeSlots = request.slots.map((slot) => ({
+            ...slot,
+            title: this.#app.hidden.replace(slot.title, id),
+            ...(slot.notes === undefined
+                ? {}
+                : { notes: this.#app.hidden.replace(slot.notes, id) }),
+        }));
+
+        return this.#app.harness.commit(async (tx) => {
+            const refsDoc = await tx.doc(RequestRefsDoc, id);
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const { visibleRefs, entryTexts } = await prepareStateInTx(tx, id, refsDoc);
+            const proposed = proposePlan(refsDoc, delegationDoc, {
+                summary: safeSummary,
+                slots: safeSlots,
+                requestedBy: request.requestedBy,
+                visibleRefs,
+                readEntryText: (entryId) => entryTexts.get(entryId),
+                currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                sourceOrigin: String(id),
+                now: this.#app.now(),
+            });
+            const fullMarkdown = renderPlanFull(proposed.plan, proposed.messages);
+
+            return JSON.parse(JSON.stringify({ ...proposed, fullMarkdown })) as {
+                plan: DelegationPlan;
+                messages: ResolvedMessage[];
+                fullMarkdown: string;
+            };
+        }, context);
+    }
+
+    /** Approves or cancels a delegation plan from the Web UI HTTP route, waking the session. */
+    async decidePlanFromWeb(
+        id: ConversationId,
+        user: User,
+        planId: string,
+        input: { decision: "approve" | "cancel"; planHash?: string },
+    ): Promise<DelegationPlan> {
+        this.#app.requireSee(user, id);
+        this.#app.requireSteer(user);
+        await this.#app.requireDriver(id, user);
+
+        const role: DelegationRole = user.role === "owner" ? "owner" : "guest";
+        const decided = await this.#app.harness.commit(async (tx) => {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const plan = decidePlan(delegationDoc, {
+                planId,
+                decision: input.decision,
+                actorId: user.id,
+                actorName: user.name,
+                actorRole: role,
+                via: "web",
+                ...(input.decision === "approve" ? { expectedPlanHash: input.planHash ?? "" } : {}),
+                now: this.#app.now(),
+            });
+
+            return JSON.parse(JSON.stringify(plan)) as DelegationPlan;
+        }, context);
+
+        const verbPast = input.decision === "approve" ? "approved" : "cancelled";
+
+        await this.#app.collab.activity(id, user, `${verbPast} delegation plan ${decided.id}`);
+
+        const wakeText =
+            input.decision === "approve"
+                ? `[delegation] Plan ${decided.id} approved by ${user.name}. Dispatch its slots using plan: "${decided.id}" and each slot name.`
+                : `[delegation] Plan ${decided.id} cancelled by ${user.name}. Do not start unstarted slots from this plan.`;
+
+        await this.#wakeAfterDecision(
+            id,
+            user,
+            wakeText,
+            `delegation-plan:${decided.id}:${input.decision}:${String(decided.decidedAt ?? 0)}`,
+        );
+
+        return decided;
+    }
+
+    /** Cancels a `pending` or `approved` plan on behalf of the agent (`delegation(action: "cancel")`). */
+    async cancelPlanByAgent(
+        id: ConversationId,
+        planId: string,
+        actorId: string,
+    ): Promise<DelegationPlan> {
+        return this.#app.harness.commit(async (tx) => {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const plan = decidePlan(delegationDoc, {
+                planId,
+                decision: "cancel",
+                actorId,
+                actorRole: "owner",
+                via: "web",
+                byAgent: true,
+                now: this.#app.now(),
+            });
+
+            return JSON.parse(JSON.stringify(plan)) as DelegationPlan;
+        }, context);
+    }
+
+    /**
+     * Checks exact web message-box text (`yes`/`approve`/`no`/`cancel`) when exactly one pending
+     * plan exists and `user` is authorized to decide it. Returns `{ decided: false }` for any
+     * non-matching text, multiple/zero pending plans, expired plan, or unauthorized actor so no
+     * non-approval content is ever lost.
+     */
+    async tryDecidePendingByTypedText(
+        id: ConversationId,
+        user: User,
+        typed: string,
+    ): Promise<
+        | { decided: false }
+        | { decided: true; plan: DelegationPlan; decision: "approve" | "cancel"; wakeText: string }
+    > {
+        const decision = parseAppPlanDecision(typed);
+
+        if (decision === undefined) {
+            return { decided: false };
+        }
+
+        const role: DelegationRole = user.role === "owner" ? "owner" : "guest";
+        const now = this.#app.now();
+        const result = await this.#app.harness.commit(async (tx) => {
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const pending = Object.values(delegationDoc.plans ?? {}).filter(
+                (each) => each.status === "pending",
+            );
+
+            if (pending.length !== 1) {
+                return undefined;
+            }
+
+            const plan = pending[0]!;
+
+            if (now > plan.expiresAt) {
+                return undefined;
+            }
+
+            if (decision === "approve") {
+                if (plan.ownerOnly === true && role !== "owner") {
+                    return undefined;
+                }
+
+                if (role !== "owner" && user.id !== plan.requestedBy) {
+                    return undefined;
+                }
+            } else if (role !== "owner" && user.id !== plan.requestedBy) {
+                return undefined;
+            }
+
+            const decided = decidePlan(delegationDoc, {
+                planId: plan.id,
+                decision,
+                actorId: user.id,
+                actorName: user.name,
+                actorRole: role,
+                via: "web",
+                now,
+            });
+
+            return JSON.parse(JSON.stringify(decided)) as DelegationPlan;
+        }, context);
+
+        if (result === undefined) {
+            return { decided: false };
+        }
+
+        const wakeText =
+            decision === "approve"
+                ? `[delegation] Plan ${result.id} approved by ${user.name}. Dispatch its slots using plan: "${result.id}" and each slot name.`
+                : `[delegation] Plan ${result.id} cancelled by ${user.name}. Do not start unstarted slots from this plan.`;
+
+        return { decided: true, plan: result, decision, wakeText };
+    }
+
+    /** Atomically prepares and reserves one slot of an approved delegation plan. */
+    async preparePlannedHandoff(
+        id: ConversationId,
+        request: {
+            callKey: string;
+            planId: string;
+            slot: string;
+            target: HandoffTarget;
+            handoff?: string;
+            workerId?: string;
+            sourceOrigin?: string;
+            beforePersist?: (result: HandoffResult) => void;
+        },
+    ): Promise<HandoffResult> {
+        await this.reconcileAntigravityHandoffs(id);
+
+        const safeHandoff =
+            request.handoff === undefined || request.beforePersist !== undefined
+                ? request.handoff
+                : this.#app.hidden.replace(request.handoff, id);
+        const prepared = await this.#app.harness.commit(async (tx) => {
+            const refsDoc = await tx.doc(RequestRefsDoc, id);
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const receiptEntryIds =
+                delegationDoc.calls[request.callKey]?.ownRefs
+                    ?.map((item) => item.entryId)
+                    .filter((entryId): entryId is number => entryId !== undefined) ?? [];
+            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc, receiptEntryIds);
+
+            return JSON.parse(
+                JSON.stringify(
+                    preparePlannedHandoff(refsDoc, delegationDoc, {
+                        ...request,
+                        ...(safeHandoff === undefined ? {} : { handoff: safeHandoff }),
+                        sourceOrigin: request.sourceOrigin ?? String(id),
+                        readEntryText: (entryId) => entryTexts.get(entryId),
+                        currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,
+                        now: this.#app.now(),
+                    }),
+                ),
+            ) as HandoffResult;
+        }, context);
+
+        if (prepared.workerId !== undefined && request.target !== "antigravity") {
+            this.trackWorker(id, prepared.workerId);
+        }
+
+        return prepared;
+    }
+
+    /** Binds a provisional `pending:<callKey>` handoff reservation to its real `workerId`. */
+    async bindHandoffWorker(
+        leadId: ConversationId,
+        callKey: string,
+        realWorkerId: string,
+    ): Promise<void> {
+        let track = true;
+
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, leadId);
+            const pendingTarget = doc.handoffs?.[`${PENDING_WORKER_PREFIX}${callKey}`]?.target;
+
+            if (pendingTarget === "antigravity") {
+                track = false;
+            }
+
+            bindHandoffWorker(doc, callKey, realWorkerId);
+        }, context);
+
+        if (track) {
+            this.trackWorker(leadId, realWorkerId);
+        }
+    }
+
+    /** Releases a reserved handoff and rolls back any planned slot if spawn fails. */
+    async releaseFailedHandoff(leadId: ConversationId, callKey: string): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, leadId);
+
+            releaseFailedHandoff(doc, callKey);
+        }, context);
+    }
+
+    /** Rolls back a follow-up wake reservation when message delivery fails. */
+    async rollbackFollowUpWake(
+        leadId: ConversationId,
+        workerId: string,
+        previousHandoff: HandoffRecord | undefined,
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, leadId);
+
+            rollbackFollowUpWake(doc, workerId, previousHandoff);
+        }, context);
+    }
+
+    /** Explicitly settles a tracked handoff (e.g. from Antigravity background exit hook). */
+    async markHandoffSettled(
+        leadId: ConversationId,
+        workerId: string,
+        status: "finished" | "failed" | "stopped",
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, leadId);
+
+            markHandoffSettled(doc, workerId, status, this.#app.now());
+        }, context);
+    }
+
+    /** Schedules an async settlement update for a non-conversation worker (e.g. Antigravity run id). */
+    noteWorkerSettled(workerId: string, status: "finished" | "failed" | "stopped"): void {
+        if (!this.#workerLeads.has(workerId)) {
+            return;
+        }
+
+        this.#directSettled.set(workerId, status);
+
+        if (this.#directSettledScheduled) {
+            return;
+        }
+
+        this.#directSettledScheduled = true;
+        setImmediate(() => {
+            void this.#flushDirectSettled();
+        });
+    }
+
+    async #flushDirectSettled(): Promise<void> {
+        try {
+            while (this.#directSettled.size > 0) {
+                const entries = [...this.#directSettled.entries()];
+
+                this.#directSettled.clear();
+
+                for (const [workerId, status] of entries) {
+                    const leads = this.#workerLeads.get(workerId);
+
+                    if (leads === undefined) {
+                        continue;
+                    }
+
+                    for (const leadId of [...leads]) {
+                        await this.markHandoffSettled(leadId, workerId, status);
+                    }
+                }
+            }
+        } catch (error) {
+            if (!this.#app.isClosingError(error)) {
+                this.#app.log(`delegation direct settle failed: ${describe(error)}`);
+            }
+        } finally {
+            this.#directSettledScheduled = false;
+
+            if (this.#directSettled.size > 0) {
+                this.#directSettledScheduled = true;
+                setImmediate(() => {
+                    void this.#flushDirectSettled();
+                });
+            }
+        }
+    }
+
+    /** Marks any tracked lead handoff for `workerId` back to `running` when a new run begins. */
+    noteWorkerRunning(workerId: string): void {
+        const leads = this.#workerLeads.get(workerId);
+
+        if (leads === undefined || leads.size === 0) {
+            return;
+        }
+
+        const leadList = [...leads];
+
+        setImmediate(() => {
+            void this.#markLeadsRunning(leadList, workerId);
+        });
+    }
+
+    async #markLeadsRunning(leads: readonly ConversationId[], workerId: string): Promise<void> {
+        try {
+            for (const leadId of leads) {
+                const current = await this.#app.harness.snapshot(DelegationDoc, leadId, context);
+                const record = current?.handoffs?.[workerId];
+
+                if (record === undefined || record.status === "running") {
+                    continue;
+                }
+
+                await this.#app.harness.commit(async (tx) => {
+                    const doc = await tx.doc(DelegationDoc, leadId);
+
+                    markHandoffRunning(doc, workerId);
+                }, context);
+            }
+        } catch (error) {
+            if (!this.#app.isClosingError(error)) {
+                this.#app.log(`delegation running sync failed: ${describe(error)}`);
+            }
+        }
+    }
+
+    /** Schedules an async settled-idle check for a conversation tracked as a handoff worker. */
+    scheduleSettledCheck(workerConversationId: ConversationId): void {
+        const workerKey = String(workerConversationId);
+
+        if (!this.#workerLeads.has(workerKey)) {
+            return;
+        }
+
+        if (this.#settledChecks.has(workerConversationId)) {
+            return;
+        }
+
+        this.#settledChecks.add(workerConversationId);
+        setImmediate(() => {
+            void this.#runSettledCheck(workerConversationId);
+        });
+    }
+
+    async #runSettledCheck(workerId: ConversationId): Promise<void> {
+        this.#settledChecks.delete(workerId);
+
+        try {
+            if (!this.#app.isSettledIdle(workerId)) {
+                return;
+            }
+
+            const workerKey = String(workerId);
+            const leads = this.#workerLeads.get(workerKey);
+
+            if (leads === undefined || leads.size === 0) {
+                return;
+            }
+
+            const failed = this.#app.runFailed(workerId);
+            const stopped = this.#app.runStopped(workerId);
+            const status: "finished" | "failed" | "stopped" = failed
+                ? "failed"
+                : stopped
+                  ? "stopped"
+                  : "finished";
+
+            for (const leadId of [...leads]) {
+                // Re-check settled-idle right before committing in case a new message arrived.
+                if (!this.#app.isSettledIdle(workerId)) {
+                    return;
+                }
+
+                const snap = await this.#app.harness.snapshot(DelegationDoc, leadId, context);
+                const record = snap?.handoffs?.[workerKey];
+
+                if (
+                    record === undefined ||
+                    (record.status === status && record.activeWake === undefined)
+                ) {
+                    continue;
+                }
+
+                await this.#app.harness.commit(async (tx) => {
+                    if (!this.#app.isSettledIdle(workerId)) {
+                        return;
+                    }
+
+                    const doc = await tx.doc(DelegationDoc, leadId);
+
+                    markHandoffSettled(doc, workerKey, status, this.#app.now());
+                }, context);
+            }
+        } catch (error) {
+            if (!this.#app.isClosingError(error)) {
+                this.#app.log(`delegation settled check failed: ${describe(error)}`);
+            }
+        }
+    }
+
+    /** Formats a pending plan for relay delivery (inline, `plan-<id>.md` attachment, or `web_only`). */
+    async preparePlanForRelay(
+        id: ConversationId,
+        planId: string,
+        options: { supportsFiles: boolean; maxCoverChars?: number },
+    ): Promise<RelayPlanPayload & { plan: DelegationPlan }> {
+        return this.#app.harness.commit(async (tx) => {
+            const refsDoc = await tx.doc(RequestRefsDoc, id);
+            const delegationDoc = await tx.doc(DelegationDoc, id);
+            const plan = delegationDoc.plans?.[planId];
+
+            if (plan === undefined) {
+                throw new HttpError(404, `Unknown delegation plan "${planId}".`);
+            }
+
+            const { entryTexts } = await prepareStateInTx(tx, id, refsDoc);
+            const resolved =
+                plan.requestRefs.length > 0
+                    ? resolveExplicitRefs(
+                          refsDoc,
+                          delegationDoc,
+                          plan.requestRefs,
+                          (entryId) => entryTexts.get(entryId),
+                          String(id),
+                          (userId) => this.#app.config.userById(userId)?.role,
+                      ).messages
+                    : [];
+            const payload = preparePlanForRelay(plan, resolved, options);
+
+            return JSON.parse(JSON.stringify({ ...payload, plan })) as RelayPlanPayload & {
+                plan: DelegationPlan;
+            };
+        }, context);
+    }
+
+    /** Records a verified relay delivery receipt on a delegation plan. */
+    async confirmPlanRelay(
+        id: ConversationId,
+        planId: string,
+        receipt: {
+            connector: string;
+            routeRevision: string;
+            channel: string;
+            thread?: string;
+            msgId?: string;
+            deliveryMode: "inline" | "attachment" | "web_only";
+            attachmentsConfirmed: boolean;
+            sentAt?: number;
+        },
+    ): Promise<DelegationPlan> {
+        return this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, id);
+            const updated = confirmPlanRelay(doc, planId, {
+                ...receipt,
+                sentAt: receipt.sentAt ?? this.#app.now(),
+            });
+
+            return JSON.parse(JSON.stringify(updated)) as DelegationPlan;
+        }, context);
+    }
+
+    /** Evaluates an inbound relay message as a plan approve/cancel decision; wakes session if handled. */
+    async decidePlanFromRelay(
+        id: ConversationId,
+        input: Omit<RelayPlanDecisionInput, "now">,
+    ): Promise<RelayPlanDecisionOutcome> {
+        const outcome = await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(DelegationDoc, id);
+
+            return decidePlanFromRelay(doc, { ...input, now: this.#app.now() });
+        }, context);
+
+        if (outcome.handled && outcome.refused !== true) {
+            const ownerUser = this.#app.config.userById(input.ownerUserId);
+
+            if (ownerUser !== undefined) {
+                const verbPast = outcome.decision === "approve" ? "approved" : "cancelled";
+
+                await this.#app.collab.activity(
+                    id,
+                    ownerUser,
+                    `${verbPast} delegation plan ${outcome.planId} via relay`,
+                );
+                await this.#wakeAfterDecision(
+                    id,
+                    ownerUser,
+                    outcome.wakeMessage,
+                    `delegation-relay:${outcome.planId}:${outcome.decision}:${String(this.#app.now())}`,
+                );
+            }
+        }
+
+        return outcome;
+    }
+
+    async #wakeAfterDecision(
+        id: ConversationId,
+        user: User,
+        wakeText: string,
+        requestId: string,
+    ): Promise<void> {
+        try {
+            await this.#app.commands.submit(
+                id,
+                user,
+                { text: wakeText, requestId, mode: "followUp" },
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                { authoritative: false },
+            );
+        } catch (error) {
+            if (!this.#app.isClosingError(error)) {
+                this.#app.log(`delegation plan wake skipped: ${describe(error)}`);
+            }
+        }
+    }
+
+    /** Returns current active handoffs and recent delegation plans for `delegation(action: "status")`. */
+    async status(id: ConversationId): Promise<{
+        confirmNotes: boolean;
+        handoffs: HandoffRecord[];
+        plans: DelegationPlan[];
+    }> {
+        await this.reconcileAntigravityHandoffs(id);
+
+        const doc = await this.#app.harness.snapshot(DelegationDoc, id, context);
+
+        return {
+            confirmNotes: this.confirmNotesEnabled(),
+            handoffs: Object.values(doc?.handoffs ?? {}).sort((a, b) => b.startedAt - a.startedAt),
+            plans: Object.values(doc?.plans ?? {}).sort((a, b) => b.proposedAt - a.proposedAt),
+        };
+    }
+
+    /** Resolves and caches plan request texts for `Room` without async calls during synchronous `Room.push`. */
+    async loadPlanRequests(
+        id: ConversationId,
+        doc: DelegationState | undefined,
+    ): Promise<Map<string, DelegationCardRequest[]>> {
+        const result = new Map<string, DelegationCardRequest[]>();
+        const plans = Object.values(doc?.plans ?? {}).filter(
+            (plan) =>
+                plan.status === "pending" ||
+                (plan.status === "approved" &&
+                    plan.slots.some(
+                        (slot) => slot.status === "pending" || slot.status === "running",
+                    )),
+        );
+
+        if (plans.length === 0) {
+            return result;
+        }
+
+        const refsDoc = await this.#app.harness.snapshot(RequestRefsDoc, id, context);
+
+        if (refsDoc === undefined) {
+            return result;
+        }
+
+        await this.#app.harness.commit(async (tx) => {
+            const freshRefs = await tx.doc(RequestRefsDoc, id);
+            const freshDelegation = await tx.doc(DelegationDoc, id);
+            const { entryTexts } = await prepareStateInTx(tx, id, freshRefs);
+
+            for (const plan of plans) {
+                if (plan.requestRefs.length === 0) {
+                    result.set(plan.id, []);
+                    continue;
+                }
+
+                try {
+                    const resolved = resolveExplicitRefs(
+                        freshRefs,
+                        freshDelegation,
+                        plan.requestRefs,
+                        (entryId) => entryTexts.get(entryId),
+                        String(id),
+                        (userId) => this.#app.config.userById(userId)?.role,
+                    ).messages;
+
+                    result.set(
+                        plan.id,
+                        toCardRequests(
+                            redactResolvedMessages(resolved, (v) => this.#app.hidden.replace(v, id))
+                                .messages,
+                        ),
+                    );
+                } catch {
+                    result.set(plan.id, []);
+                }
+            }
+        }, context);
+
+        return result;
+    }
+
+    /** Synchronously projects cached plan requests and per-user capabilities for `Room.push`. */
+    projectPlansSync(
+        doc: DelegationState | undefined,
+        requestsByPlan: ReadonlyMap<string, DelegationCardRequest[]>,
+        user: User,
+    ): RoomDelegationPlanView[] {
+        const plans = Object.values(doc?.plans ?? {}).filter(
+            (plan) =>
+                plan.status === "pending" ||
+                (plan.status === "approved" &&
+                    plan.slots.some(
+                        (slot) => slot.status === "pending" || slot.status === "running",
+                    )),
+        );
+
+        if (plans.length === 0) {
+            return [];
+        }
+
+        const now = this.#app.now();
+        const role = user.role;
+        const canSteer = role === "owner" || role === "guest";
+        const out: RoomDelegationPlanView[] = [];
+
+        for (const plan of plans.sort((a, b) => b.proposedAt - a.proposedAt)) {
+            if (plan.status === "pending" && now > plan.expiresAt) {
+                continue;
+            }
+
+            const isDecider =
+                canSteer &&
+                (plan.ownerOnly === true
+                    ? role === "owner"
+                    : role === "owner" || user.id === plan.requestedBy);
+            const canApprove = plan.status === "pending" && isDecider;
+            const canCancel =
+                (plan.status === "pending" || plan.status === "approved") &&
+                canSteer &&
+                (role === "owner" || user.id === plan.requestedBy);
+
+            out.push({
+                id: plan.id,
+                status: plan.status,
+                summary: plan.summary,
+                planHash: plan.planHash,
+                ...(plan.ownerOnly === true ? { ownerOnly: true } : {}),
+                ...(plan.duplicateWarning === undefined
+                    ? {}
+                    : { duplicateWarning: plan.duplicateWarning }),
+                proposedAt: plan.proposedAt,
+                expiresAt: plan.expiresAt,
+                ...(plan.decidedAt === undefined ? {} : { decidedAt: plan.decidedAt }),
+                ...(plan.decidedByName === undefined ? {} : { decidedByName: plan.decidedByName }),
+                ...(plan.decidedVia === undefined ? {} : { decidedVia: plan.decidedVia }),
+                canApprove,
+                canCancel,
+                requests: requestsByPlan.get(plan.id) ?? [],
+                slots: plan.slots.map((slot) => ({
+                    slot: slot.slot,
+                    target: slot.target,
+                    title: slot.title,
+                    ...(slot.request === undefined ? {} : { request: slot.request }),
+                    ...(slot.notes === undefined ? {} : { notes: slot.notes }),
+                    ...(slot.dependsOn === undefined ? {} : { dependsOn: slot.dependsOn }),
+                    ...(slot.model === undefined ? {} : { model: slot.model }),
+                    ...(slot.folder === undefined ? {} : { folder: slot.folder }),
+                    ...(slot.worktree === true ? { worktree: true } : {}),
+                    status: slot.status,
+                    ...(slot.retries === undefined ? {} : { retries: slot.retries }),
+                })),
+                ...(plan.relay === undefined
+                    ? {}
+                    : {
+                          relay: {
+                              connector: plan.relay.connector,
+                              deliveryMode: plan.relay.deliveryMode,
+                              deliveredFull: plan.relay.deliveredFull,
+                          },
+                      }),
+            });
+        }
+
+        return out;
     }
 
     /** Prepares a Step 1 helper (`subagent`) envelope with bounded background context. */

@@ -2351,6 +2351,161 @@ kbd {
     margin-top: 6px;
 }
 
+.acard-plan-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--surface);
+    font-size: 12px;
+}
+
+.acard-plan-meta {
+    color: var(--muted);
+}
+
+.acard-plan-title {
+    width: 100%;
+    font-weight: 600;
+}
+
+/* Step 2 Delegation Plan confirmation card. */
+.delegation-plan-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 12px 0;
+    padding: 14px 16px;
+    border: 1px solid var(--hair);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--r-card);
+    background: var(--bg-elev, var(--surface));
+}
+
+.dplan-head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.dplan-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+}
+
+.dplan-status,
+.dplan-badge,
+.dplan-slot-status {
+    padding: 1px 6px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-pill, 4px);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: lowercase;
+}
+
+.dplan-status-pending {
+    color: var(--warn);
+}
+
+.dplan-status-approved,
+.dplan-status-finished {
+    color: var(--ok, var(--accent));
+}
+
+.dplan-status-failed,
+.dplan-status-stopped {
+    color: var(--err, var(--warn));
+}
+
+.dplan-warning,
+.dplan-error {
+    padding: 8px 10px;
+    border-radius: var(--r-card);
+    border: 1px solid var(--hair);
+    color: var(--warn);
+    font-size: 12.5px;
+}
+
+.dplan-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dplan-section-label {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+.dplan-slot {
+    padding: 10px 12px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dplan-slot-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+}
+
+.dplan-slot-slug {
+    font-family: var(--mono);
+    font-weight: 600;
+}
+
+.dplan-slot-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.dplan-no-req {
+    color: var(--warn);
+    font-weight: 600;
+}
+
+.dplan-quote {
+    margin: 0;
+    padding: 6px 10px;
+    border-left: 2px solid var(--hair);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+}
+
+.dplan-empty,
+.dplan-hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.dplan-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
 .acard-code {
     margin: 0;
     padding: 8px 10px;

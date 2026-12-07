@@ -28,6 +28,7 @@ const ALWAYS_ALLOWED = new Set([
     "tool_search",
     "codemode",
     "subagent",
+    "delegation",
     "ask",
     "ui",
 ]);

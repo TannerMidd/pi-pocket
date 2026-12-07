@@ -637,6 +637,7 @@ test("verified relay-owner messages stamp authoritative refs; untrusted, truncat
         assert.ok(relayHandoff.envelope.includes('verbatim="true"'));
         assert.ok(relayHandoff.envelope.includes("\nDeploy the fix to staging.\n</human-request>"));
         assert.ok(!relayHandoff.envelope.includes("event: e-abc123"));
+        await app.delegation.markHandoffSettled(id, relayHandoff.workerId!, "finished");
 
         // 2) Verified relay-owner message with cut, attachments, and hidden secret -> honest flags.
         const body2 = "Check relay-secret-4242 and files.";

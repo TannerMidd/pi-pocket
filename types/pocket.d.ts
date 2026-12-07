@@ -1216,6 +1216,9 @@ export interface LinkedSessions {
             message?: string;
             request?: readonly string[];
             notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;

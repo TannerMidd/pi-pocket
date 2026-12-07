@@ -8,7 +8,7 @@ import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { InboxApi } from "../../host.ts";
+import type { InboxApi, PocketHost } from "../../host.ts";
 import type { SurfacesRelayApi } from "../../surfaces/relay.ts";
 import { MAX_REPLY_BYTES } from "./files.ts";
 import { recoverRelay } from "./recovery.ts";
@@ -434,6 +434,8 @@ interface RelayOptions {
     inbox: () => { deliver: NonNullable<InboxApi["deliverCurrent"]> } | undefined;
     /** Cards Pi shows in a chat (`surfaces/relay.ts`): a message that acts on one is answered here and not sent to Pi. */
     surfaces?: () => SurfacesRelayApi | undefined;
+    /** Step 2 delegation plan confirmation over relay (`delegation-service.ts`). */
+    delegation?: () => PocketHost["delegation"] | undefined;
     log: (line: string) => void;
     onStatus: (id: string, status: Status) => void;
     hide: (values: { value: string; label: string }[]) => () => void;
@@ -1221,6 +1223,49 @@ export class Relay {
             );
 
             return "retry";
+        }
+
+        // Step 2: check exact relay approval/cancel replies to a pending (or approved-for-cancel) delegation plan
+        // before surfaces/triage/inbox delivery. Non-matching messages fall through untouched so no content is lost.
+        const delegation = this.#options.delegation?.();
+
+        if (
+            typeof delegation?.decidePlanFromRelay === "function" &&
+            trusted &&
+            account !== undefined
+        ) {
+            try {
+                const planOutcome = await delegation.decidePlanFromRelay(
+                    config.target as unknown as ConversationId,
+                    {
+                        connector: config.id,
+                        routeRevision: config.revision!,
+                        channel: event.channel ?? "",
+                        ...(event.thread === undefined ? {} : { thread: event.thread }),
+                        ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }),
+                        text: event.text,
+                        authorId: account,
+                        authorName: String(event.author.name ?? account),
+                        ownerIds: [account],
+                        trusted: true,
+                        ownerUserId: config.by,
+                    },
+                );
+
+                if (signal.aborted) {
+                    return "done";
+                }
+
+                if (planOutcome.handled) {
+                    await this.#say(config, event, planOutcome.reply);
+
+                    return finish("delivered");
+                }
+            } catch (error) {
+                this.log(
+                    `${config.name}: delegation plan decision failed: ${this.scrub(config, message(error))}`,
+                );
+            }
         }
 
         // A reply to a card Pi showed here (`3`, `1 2`, `5: text`) is an action on it: the relay answers it itself.

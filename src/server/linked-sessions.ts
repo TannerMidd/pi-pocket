@@ -64,6 +64,9 @@ type StartRequest = {
     message?: string;
     request?: readonly string[];
     notes?: string;
+    plan?: string;
+    slot?: string;
+    handoff?: string;
     model?: string;
     thinking?: string;
     cwd?: string;
@@ -1892,7 +1895,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         actor?.current();
 
         const useProvenance =
-            actor === undefined && (request.request !== undefined || request.notes !== undefined);
+            actor === undefined &&
+            (request.plan !== undefined ||
+                request.request !== undefined ||
+                request.notes !== undefined);
         const token = callKey(source, key);
         const previous = (
             await app.harness.snapshot(LinkedSessionCallsDoc, source, actor?.context ?? context)
@@ -1931,15 +1937,26 @@ export class LinkedSessions implements LinkedSessionsApi {
                 await this.#maySend(source, user, actor);
             }
 
-            rawHandoff = await app.delegation.prepareHandoff(source, {
-                callKey: key,
-                request: request.request ?? [],
-                ...(request.notes === undefined ? {} : { notes: request.notes }),
-            });
+            rawHandoff =
+                request.plan !== undefined
+                    ? await app.delegation.preparePlannedHandoff(source, {
+                          callKey: key,
+                          planId: request.plan,
+                          slot: request.slot ?? "",
+                          target: "team",
+                          ...(request.handoff === undefined ? {} : { handoff: request.handoff }),
+                      })
+                    : await app.delegation.prepareHandoff(source, {
+                          callKey: key,
+                          request: request.request ?? [],
+                          target: "team",
+                          ...(request.notes === undefined ? {} : { notes: request.notes }),
+                      });
 
             deliveredMessage = rawHandoff.envelope;
             childInherited = rawHandoff.inherited;
             defaultTitleSource =
+                rawHandoff.approvedPlan?.title ??
                 rawHandoff.notes?.split("\n")[0] ??
                 rawHandoff.messages[0]?.text.split("\n")[0] ??
                 "Linked session";
@@ -1979,84 +1996,125 @@ export class LinkedSessions implements LinkedSessionsApi {
             };
         }
 
-        const created =
-            previous?.conversationId === undefined
-                ? await this.#create(
-                      source,
-                      user,
-                      { ...request, title },
-                      token,
-                      actor,
-                      approved,
-                      childInherited,
-                  )
-                : {
-                      session: previous.conversationId as unknown as ConversationId,
-                      address: undefined,
-                      replyTo: undefined,
-                      fresh: false,
-                  };
-        const session = created.session;
-        const address = created.address ?? (await this.#address(source, Number(session), actor));
-        const worktree = app.sessionMeta(session)?.worktree;
+        let created: {
+            session: ConversationId;
+            address?: string;
+            replyTo?: string;
+            fresh: boolean;
+        };
+        let session: ConversationId;
+        let address: string;
+        let worktree: { path: string; branch: string } | undefined;
         let originDelegation: DelegationCardData | undefined;
 
-        if (rawHandoff !== undefined) {
-            const finalized = app.delegation.finalizeHandoffForDestination(session, rawHandoff);
+        try {
+            created =
+                previous?.conversationId === undefined
+                    ? await this.#create(
+                          source,
+                          user,
+                          { ...request, title },
+                          token,
+                          actor,
+                          approved,
+                          childInherited,
+                      )
+                    : {
+                          session: previous.conversationId as unknown as ConversationId,
+                          address: undefined,
+                          replyTo: undefined,
+                          fresh: false,
+                      };
+            session = created.session;
+            address = created.address ?? (await this.#address(source, Number(session), actor));
+            worktree = app.sessionMeta(session)?.worktree;
 
-            deliveredMessage = finalized.envelope;
+            if (rawHandoff !== undefined) {
+                const finalized = app.delegation.finalizeHandoffForDestination(session, rawHandoff);
 
-            if (finalized !== rawHandoff && finalized.inherited !== undefined) {
-                await app.delegation.setInherited(session, finalized.inherited);
+                deliveredMessage = finalized.envelope;
+
+                if (finalized !== rawHandoff && finalized.inherited !== undefined) {
+                    await app.delegation.setInherited(session, finalized.inherited);
+                }
+
+                const cardBase: Omit<DelegationCardData, "sender"> = {
+                    kind: "handoff",
+                    requests: toCardRequests(finalized.messages),
+                    ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
+                    ...(finalized.approvedPlan === undefined
+                        ? {}
+                        : {
+                              plan: {
+                                  id: finalized.approvedPlan.planId,
+                                  slot: finalized.approvedPlan.slot,
+                                  index: finalized.approvedPlan.index,
+                                  approvedBy: finalized.approvedPlan.approvedBy,
+                                  ...(finalized.approvedPlan.via === undefined
+                                      ? {}
+                                      : { via: finalized.approvedPlan.via }),
+                                  summary: finalized.approvedPlan.summary,
+                                  title: finalized.approvedPlan.title,
+                              },
+                          }),
+                    ...(finalized.stageHandoff === undefined
+                        ? {}
+                        : { stageHandoff: finalized.stageHandoff }),
+                    ...(finalized.omittedGuestCount > 0
+                        ? { omittedGuestCount: finalized.omittedGuestCount }
+                        : {}),
+                    ...(finalized.omittedInherited === undefined
+                        ? {}
+                        : {
+                              omittedInheritedCount: finalized.omittedInherited.messages,
+                              omittedInheritedChars: finalized.omittedInherited.chars,
+                          }),
+                    ...(finalized.droppedActiveCount === undefined
+                        ? {}
+                        : { droppedActiveCount: finalized.droppedActiveCount }),
+                };
+
+                deliveryDelegation = {
+                    preformatted: true,
+                    hasHumanRequest: finalized.messages.length > 0,
+                    card: cardBase,
+                };
+                originDelegation = app.delegation.redactCard(source, {
+                    ...cardBase,
+                    sender: { kind: "linked", address },
+                });
             }
 
-            const cardBase: Omit<DelegationCardData, "sender"> = {
-                kind: "handoff",
-                requests: toCardRequests(finalized.messages),
-                ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
-                ...(finalized.omittedGuestCount > 0
-                    ? { omittedGuestCount: finalized.omittedGuestCount }
-                    : {}),
-                ...(finalized.omittedInherited === undefined
-                    ? {}
-                    : {
-                          omittedInheritedCount: finalized.omittedInherited.messages,
-                          omittedInheritedChars: finalized.omittedInherited.chars,
-                      }),
-                ...(finalized.droppedActiveCount === undefined
-                    ? {}
-                    : { droppedActiveCount: finalized.droppedActiveCount }),
-            };
+            await this.#deliver(
+                source,
+                session,
+                user,
+                deliveredMessage,
+                false,
+                token,
+                undefined,
+                actor,
+                approved,
+                undefined,
+                undefined,
+                worktree === undefined
+                    ? undefined
+                    : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
+                created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
+                deliveryDelegation,
+            );
 
-            deliveryDelegation = {
-                preformatted: true,
-                hasHumanRequest: finalized.messages.length > 0,
-                card: cardBase,
-            };
-            originDelegation = app.delegation.redactCard(source, {
-                ...cardBase,
-                sender: { kind: "linked", address },
-            });
+            if (rawHandoff !== undefined) {
+                await app.delegation.bindHandoffWorker(source, key, String(session));
+            }
+        } catch (error) {
+            if (rawHandoff !== undefined && !rawHandoff.replayed) {
+                await app.delegation.releaseFailedHandoff(source, key).catch(() => {});
+            }
+
+            throw error;
         }
 
-        await this.#deliver(
-            source,
-            session,
-            user,
-            deliveredMessage,
-            false,
-            token,
-            undefined,
-            actor,
-            approved,
-            undefined,
-            undefined,
-            worktree === undefined
-                ? undefined
-                : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
-            created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
-            deliveryDelegation,
-        );
         actor?.current();
 
         return {
@@ -2475,12 +2533,23 @@ export class LinkedSessions implements LinkedSessionsApi {
         let deliveredMessage = request.message ?? "";
         let deliveryDelegation: DeliveryDelegation | undefined;
         let originDelegation: DelegationCardData | undefined;
+        let wakeRollback:
+            | { woke: boolean; previousHandoff: import("./docs.ts").HandoffRecord | undefined }
+            | undefined;
 
         if (useProvenance && !alreadySentOnTarget) {
             const rawFollowUp = await app.delegation.prepareFollowUp(source, {
                 ...(request.request === undefined ? {} : { request: request.request }),
                 ...(request.notes === undefined ? {} : { notes: request.notes }),
+                workerId: String(id),
+                target: "team",
+                allowUntrackedWorker: true,
             });
+
+            if (rawFollowUp.wokeWorker === true) {
+                wakeRollback = { woke: true, previousHandoff: rawFollowUp.previousHandoff };
+            }
+
             const followUp = app.delegation.finalizeFollowUpForDestination(id, rawFollowUp);
             const cardBase: Omit<DelegationCardData, "sender"> = {
                 kind: "followUp",
@@ -2509,118 +2578,135 @@ export class LinkedSessions implements LinkedSessionsApi {
             });
         }
 
-        // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
-        // (without triggering a stop report) before delivering the replacement order.
-        if (request.interrupt === true) {
-            this.#requireLead(source, id);
+        try {
+            // With `interrupt: true`, a lead stops the worker's current run and withdraws stale agent-queued messages
+            // (without triggering a stop report) before delivering the replacement order.
+            if (request.interrupt === true) {
+                this.#requireLead(source, id);
 
-            // Check whether this key's replacement order was already submitted before touching the worker or checking
-            // spend/send gates again: a replay after submission must never abort the replacement order.
-            const alreadySent = alreadySentOnTarget;
+                // Check whether this key's replacement order was already submitted before touching the worker or checking
+                // spend/send gates again: a replay after submission must never abort the replacement order.
+                const alreadySent = alreadySentOnTarget;
 
-            if (!alreadySent) {
-                await this.#maySend(source, user);
-                await app.requireDriver(id, user);
-                app.spend.check(user, id);
+                if (!alreadySent) {
+                    await this.#maySend(source, user);
+                    await app.requireDriver(id, user);
+                    app.spend.check(user, id);
 
-                // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
-                const handoff = await app.harness.commit(async (tx) => {
-                    const existing = await tx.submissionByRequest(id, requestId);
-                    const record = recordOf(
-                        await tx.doc(LinkedSessionCallsDoc, source),
-                        token,
-                        app.now(),
-                    );
-
-                    if (record.conversationId !== undefined && record.conversationId !== target) {
-                        throw new HttpError(
-                            409,
-                            "This call already refers to another linked session.",
+                    // Snapshot the intended run once before aborting so a crash after abort cannot cancel newer work.
+                    const handoff = await app.harness.commit(async (tx) => {
+                        const existing = await tx.submissionByRequest(id, requestId);
+                        const record = recordOf(
+                            await tx.doc(LinkedSessionCallsDoc, source),
+                            token,
+                            app.now(),
                         );
-                    }
 
-                    record.conversationId = target;
-                    record.by ??= user.id;
+                        if (
+                            record.conversationId !== undefined &&
+                            record.conversationId !== target
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "This call already refers to another linked session.",
+                            );
+                        }
 
-                    if (existing !== undefined) {
+                        record.conversationId = target;
+                        record.by ??= user.id;
+
+                        if (existing !== undefined) {
+                            return {
+                                alreadySent: true as const,
+                                targetRun: record.interruptRun ?? null,
+                            };
+                        }
+
+                        const live = await tx.doc(LiveDoc, id);
+                        const currentRun = runKey(live.run);
+                        const inbox = (await tx.doc(InboxDoc, id)).items.some(
+                            (item) => item.mode !== "write",
+                        );
+
+                        if (record.interruptRun === undefined) {
+                            record.interruptRun = currentRun;
+                        }
+
                         return {
-                            alreadySent: true as const,
-                            targetRun: record.interruptRun ?? null,
+                            alreadySent: false as const,
+                            targetRun: record.interruptRun,
+                            currentRun,
+                            inbox,
                         };
-                    }
+                    }, context);
 
-                    const live = await tx.doc(LiveDoc, id);
-                    const currentRun = runKey(live.run);
-                    const inbox = (await tx.doc(InboxDoc, id)).items.some(
-                        (item) => item.mode !== "write",
-                    );
+                    busy = handoff.targetRun !== null;
 
-                    if (record.interruptRun === undefined) {
-                        record.interruptRun = currentRun;
-                    }
+                    if (!handoff.alreadySent) {
+                        const shouldAbort =
+                            (handoff.targetRun !== null &&
+                                handoff.currentRun === handoff.targetRun) ||
+                            (handoff.targetRun === null &&
+                                handoff.currentRun === null &&
+                                handoff.inbox);
 
-                    return {
-                        alreadySent: false as const,
-                        targetRun: record.interruptRun,
-                        currentRun,
-                        inbox,
-                    };
-                }, context);
-
-                busy = handoff.targetRun !== null;
-
-                if (!handoff.alreadySent) {
-                    const shouldAbort =
-                        (handoff.targetRun !== null && handoff.currentRun === handoff.targetRun) ||
-                        (handoff.targetRun === null &&
-                            handoff.currentRun === null &&
-                            handoff.inbox);
-
-                    if (shouldAbort) {
-                        await app.commands.abort(id, user, {
-                            by: "lead",
-                            note: "replaced by new order",
-                        });
-                        await (await app.conversation(id)).abort(context);
+                        if (shouldAbort) {
+                            await app.commands.abort(id, user, {
+                                by: "lead",
+                                note: "replaced by new order",
+                            });
+                            await (await app.conversation(id)).abort(context);
+                        }
                     }
                 }
             }
-        }
 
-        await this.#deliver(
-            source,
-            id,
-            user,
-            deliveredMessage,
-            request.steer !== false,
-            token,
-            () =>
-                // Whom it acts for is kept before it is sent: someone else writing there later changes nothing on a repeat.
-                app.harness.commit(async (tx) => {
-                    const record = recordOf(
-                        await tx.doc(LinkedSessionCallsDoc, source),
-                        token,
-                        app.now(),
-                    );
-
-                    if (record.conversationId !== undefined && record.conversationId !== target) {
-                        throw new HttpError(
-                            409,
-                            "This call already refers to another linked session.",
+            await this.#deliver(
+                source,
+                id,
+                user,
+                deliveredMessage,
+                request.steer !== false,
+                token,
+                () =>
+                    // Whom it acts for is kept before it is sent: someone else writing there later changes nothing on a repeat.
+                    app.harness.commit(async (tx) => {
+                        const record = recordOf(
+                            await tx.doc(LinkedSessionCallsDoc, source),
+                            token,
+                            app.now(),
                         );
-                    }
 
-                    record.conversationId = target;
-                    record.by ??= user.id;
-                }, context),
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            deliveryDelegation,
-        );
+                        if (
+                            record.conversationId !== undefined &&
+                            record.conversationId !== target
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "This call already refers to another linked session.",
+                            );
+                        }
+
+                        record.conversationId = target;
+                        record.by ??= user.id;
+                    }, context),
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                deliveryDelegation,
+            );
+        } catch (error) {
+            if (wakeRollback?.woke === true) {
+                await app.delegation
+                    .rollbackFollowUpWake(source, String(id), wakeRollback.previousHandoff)
+                    .catch(() => {});
+            }
+
+            throw error;
+        }
 
         const sent = {
             busy,

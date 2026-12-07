@@ -93,9 +93,12 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
     }
 
-    const args = /^(?:\[from: [^\]]+\] )?ag (\{.*\})$/s.exec(text)?.[1];
+    const args = /^(?:\[from: [^\]]+\] )?(?:\[ref: m\d+\] )?ag (\{.*\})$/s.exec(text)?.[1];
     const fenced = /<outside-data[^>]*>\s*ag (\{.*\})\s*<\/outside-data>/s.exec(text)?.[1];
-    const matched = args ?? fenced;
+    const verified = /<verified-owner-message>\s*ag (\{.*\})\s*<\/verified-owner-message>/s.exec(
+        text,
+    )?.[1];
+    const matched = args ?? fenced ?? verified;
 
     if (matched !== undefined) {
         const parsed = JSON.parse(matched) as Record<string, unknown>;
@@ -631,14 +634,27 @@ test(
     async () => {
         const id = await session();
 
+        const relayPayload = `ag ${JSON.stringify({ action: "start", notes: "from chained turn" })}`;
+
         await settings({ approve: false });
-        await app.inbox.deliver(id, {
-            by: owner(app).id,
-            via: "relay-test",
-            payload: `ag ${JSON.stringify({ action: "start", request: [], notes: "from chained turn" })}`,
-            key: `relay-${crypto.randomUUID()}`,
-            sender: { name: "Automated", id: "ext-1", trusted: true },
-        });
+        await app.inbox.deliver(
+            id,
+            {
+                by: owner(app).id,
+                via: "relay-test",
+                payload: relayPayload,
+                key: `relay-${crypto.randomUUID()}`,
+                sender: { name: "Automated", id: "ext-1", trusted: true },
+            },
+            undefined,
+            {
+                connector: "relay-test",
+                textOffset: 0,
+                textLength: relayPayload.length,
+                cut: false,
+                attachmentCount: 0,
+            },
+        );
 
         await until(
             async () => (await runs(id)).some((item) => item.status === "exited"),
@@ -913,15 +929,23 @@ test(
         const id = await session();
 
         // Two runs there, so that the second has an id this session has no task of.
+        let expectedRuns = 0;
+
         for (const notes of ["elsewhere", "elsewhere again"]) {
+            expectedRuns++;
             await say(other, `ag ${JSON.stringify({ action: "start", notes })}`);
+            await until(
+                async () => {
+                    const there = await runs(other);
+
+                    return (
+                        there.length === expectedRuns &&
+                        there.every((run) => run.status === "exited")
+                    );
+                },
+                `other run ${String(expectedRuns)} to end`,
+            );
         }
-
-        await until(async () => {
-            const there = await runs(other);
-
-            return there.length === 2 && there.every((run) => run.status === "exited");
-        }, "the other runs to end");
 
         const foreign = (await runs(other)).find((run) => run.id !== "000001")!;
         const plain = await app.background.start(id, {

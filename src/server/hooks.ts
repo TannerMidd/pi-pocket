@@ -690,21 +690,27 @@ export class Hooks {
         // GitHub's event names are short: a longer one is not GitHub's, and does not get to fill the tag.
         const what = event === undefined ? "" : `GitHub ${attribute(event).slice(0, 60)}`;
         const { sent } = await app.inbox
-            .deliver(target, {
-                by: person.id,
-                via: `webhook ${label(hook.name)}`,
-                instructions: hook.instructions,
-                tag: PAYLOAD_TAG,
-                ...(what === "" ? {} : { attributes: { event: what } }),
-                // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
-                // words alone, so the sender's envelope does not reach the session.
-                payload:
-                    (asked.mode === undefined ? undefined : askedText(content)) ??
-                    payloadRaw(content),
-                key,
-                ...(asked.mode === undefined ? {} : { mode: asked.mode }),
-                limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
-            })
+            .deliver(
+                target,
+                {
+                    by: person.id,
+                    via: `webhook ${label(hook.name)}`,
+                    instructions: hook.instructions,
+                    tag: PAYLOAD_TAG,
+                    ...(what === "" ? {} : { attributes: { event: what } }),
+                    // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
+                    // words alone, so the sender's envelope does not reach the session.
+                    payload:
+                        (asked.mode === undefined ? undefined : askedText(content)) ??
+                        payloadRaw(content),
+                    key,
+                    ...(asked.mode === undefined ? {} : { mode: asked.mode }),
+                    limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
+                },
+                undefined,
+                undefined,
+                hook.instructions !== "" ? "webhook" : undefined,
+            )
             .catch((error: unknown) => {
                 // A webhook's own words for its limit, as before the inbox: a sender may match them.
                 if (error instanceof HttpError && error.status === 429) {

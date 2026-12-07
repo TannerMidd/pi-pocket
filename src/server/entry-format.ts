@@ -57,6 +57,17 @@ export type DelegationCardRequest = {
     omittedContext?: true;
 };
 
+/** Approved plan metadata attached to a planned handoff card. */
+export type DelegationCardPlan = {
+    id: string;
+    slot: string;
+    index: string;
+    approvedBy: string;
+    via?: "web" | "relay";
+    summary: string;
+    title: string;
+};
+
 /**
  * Server-authored structured card metadata recorded on `STAMPED_INPUT` / `UPLOAD_INPUT` `entry.data`
  * for delegated handoffs, follow-ups, and helpers. Projected verbatim by `projection.ts` so the
@@ -72,6 +83,8 @@ export type DelegationCardData = {
     requests: DelegationCardRequest[];
     notes?: string;
     task?: string;
+    plan?: DelegationCardPlan;
+    stageHandoff?: string;
     omittedGuestCount?: number;
     omittedInheritedCount?: number;
     omittedInheritedChars?: number;
@@ -226,6 +239,37 @@ function parseDelegationCardRequest(value: unknown): DelegationCardRequest | und
     };
 }
 
+function parseDelegationCardPlan(value: unknown): DelegationCardPlan | undefined {
+    if (typeof value !== "object" || value === null) {
+        return undefined;
+    }
+
+    const raw = value as Record<string, unknown>;
+
+    if (
+        typeof raw.id !== "string" ||
+        typeof raw.slot !== "string" ||
+        typeof raw.index !== "string" ||
+        typeof raw.approvedBy !== "string" ||
+        typeof raw.summary !== "string" ||
+        typeof raw.title !== "string"
+    ) {
+        return undefined;
+    }
+
+    const via = raw.via === "web" || raw.via === "relay" ? raw.via : undefined;
+
+    return {
+        id: raw.id,
+        slot: raw.slot,
+        index: raw.index,
+        approvedBy: raw.approvedBy,
+        ...(via === undefined ? {} : { via }),
+        summary: raw.summary,
+        title: raw.title,
+    };
+}
+
 function parseDelegationCard(value: unknown): DelegationCardData | undefined {
     if (typeof value !== "object" || value === null) {
         return undefined;
@@ -258,6 +302,8 @@ function parseDelegationCard(value: unknown): DelegationCardData | undefined {
         requests.push(parsed);
     }
 
+    const plan = raw.plan === undefined ? undefined : parseDelegationCardPlan(raw.plan);
+
     return {
         kind: raw.kind as DelegationCardData["kind"],
         sender: {
@@ -268,6 +314,8 @@ function parseDelegationCard(value: unknown): DelegationCardData | undefined {
         requests,
         ...(typeof raw.notes === "string" ? { notes: raw.notes } : {}),
         ...(typeof raw.task === "string" ? { task: raw.task } : {}),
+        ...(plan === undefined ? {} : { plan }),
+        ...(typeof raw.stageHandoff === "string" ? { stageHandoff: raw.stageHandoff } : {}),
         ...(typeof raw.omittedGuestCount === "number" && raw.omittedGuestCount > 0
             ? { omittedGuestCount: raw.omittedGuestCount }
             : {}),

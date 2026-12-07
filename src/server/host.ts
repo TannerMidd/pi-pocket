@@ -114,6 +114,9 @@ export interface LinkedSessionsApi {
             message?: string;
             request?: readonly string[];
             notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
@@ -907,10 +910,11 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
-    /** Authoritative human message refs and delegation provenance (`delegation-service.ts`). */
+    /** Authoritative human message refs, delegation provenance, and Step 2 plan confirmation (`delegation-service.ts`). */
     readonly delegation: Pick<
         Delegation,
         | "prepareHandoff"
+        | "preparePlannedHandoff"
         | "prepareFollowUp"
         | "prepareHelper"
         | "finalizeHandoffForDestination"
@@ -920,6 +924,21 @@ export interface PocketHost {
         | "setInherited"
         | "appendInherited"
         | "listRefs"
+        | "proposePlan"
+        | "cancelPlanByAgent"
+        | "bindHandoffWorker"
+        | "releaseFailedHandoff"
+        | "rollbackFollowUpWake"
+        | "markHandoffSettled"
+        | "noteWorkerSettled"
+        | "registerAntigravityOutcome"
+        | "reconcileAntigravityHandoffs"
+        | "preparePlanForRelay"
+        | "confirmPlanRelay"
+        | "decidePlanFromRelay"
+        | "status"
+        | "setConfirmNotes"
+        | "confirmNotesEnabled"
     >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a

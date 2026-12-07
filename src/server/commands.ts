@@ -93,11 +93,20 @@ export type RelaySubmitAuthority = {
     readonly normalized?: true;
 };
 
+/** Human-authored standing-instruction prefix for schedule, webhook, and repo-watch ref stamping. */
+export type StandingSubmitAuthority = {
+    readonly channel: "schedule" | "webhook" | "watch";
+    readonly body: string;
+    readonly afterBody: string;
+};
+
 export type SubmitOptions = {
     /** Set `false` for non-human server/extension sends that use `via === undefined` (never stamp a ref). */
     readonly authoritative?: boolean;
     /** Present only for verified owner relay deliveries from `Inbox.deliver`. */
     readonly relayAuthority?: RelaySubmitAuthority;
+    /** Present only for human-authored standing instructions (webhooks / non-Pi repo watches). */
+    readonly standingAuthority?: StandingSubmitAuthority;
     /** Server-authored structured card metadata attached atomically to the admitted entry. */
     readonly delegationCard?: DelegationCardData;
     /** Follow-up provenance additions merged atomically into the target conversation's `DelegationDoc`. */
@@ -285,6 +294,46 @@ export class Commands {
             throw new HttpError(400, "Nothing to send");
         }
 
+        // Step 2: intercept exact typed `yes`/`approve`/`no`/`cancel` in the app when exactly one
+        // pending delegation plan waits and this person is authorized to decide it. Never matches
+        // bare `1`/`2`, attachments, Ask-PiP context, expanded commands, or extra instructions.
+        if (
+            app.delegation !== undefined &&
+            via === undefined &&
+            options?.authoritative !== false &&
+            attachments.length === 0 &&
+            request.about === undefined &&
+            !wasExpanded &&
+            request.mode !== "interrupt"
+        ) {
+            const decided = await app.delegation.tryDecidePendingByTypedText(id, user, typed);
+
+            if (decided.decided) {
+                const verbPast = decided.decision === "approve" ? "approved" : "cancelled";
+
+                await app.collab.activity(
+                    id,
+                    user,
+                    `${verbPast} delegation plan ${decided.plan.id}`,
+                );
+
+                return this.submit(
+                    id,
+                    user,
+                    {
+                        text: decided.wakeText,
+                        requestId: request.requestId,
+                        mode: request.mode ?? "followUp",
+                    },
+                    undefined,
+                    admission,
+                    checkCurrent,
+                    checkPolicy,
+                    { authoritative: false },
+                );
+            }
+        }
+
         const agent = await app.agentState(id);
         const model =
             agent?.model === undefined
@@ -352,6 +401,8 @@ export class Commands {
 
         let stampPlan: StampPlan;
 
+        const standingAuthority = options?.standingAuthority;
+
         if (relayAuthority !== undefined && via !== undefined && user.role === "owner") {
             const safeBeforeRef = app.hidden.replace(relayAuthority.beforeRef, id);
             const safeAfterRefBeforeBody = app.hidden.replace(
@@ -377,6 +428,28 @@ export class Commands {
                 ...(relayRedacted ? { redacted: true } : {}),
                 ...(relayAuthority.trimmed === true ? { trimmed: true } : {}),
                 ...(relayAuthority.normalized === true ? { normalized: true } : {}),
+            };
+        } else if (
+            standingAuthority !== undefined &&
+            via !== undefined &&
+            standingAuthority.body !== "" &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            const safeBody = app.hidden.replace(standingAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(standingAuthority.afterBody, id);
+
+            stampPlan = {
+                kind: "standing",
+                channel: standingAuthority.channel,
+                by: user.id,
+                name: user.name,
+                role: user.role as DelegationRole,
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: fromPrefix,
+                afterRefBeforeBody: viaPrefix,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                ...(safeBody !== standingAuthority.body ? { redacted: true } : {}),
             };
         } else if (
             via === undefined &&
