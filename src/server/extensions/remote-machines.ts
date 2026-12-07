@@ -59,12 +59,18 @@ function extractResultError(result: ToolExecutionResult): string | undefined {
 function createRemoteAuditHook(host: PocketHost, runtime: RemoteMachinesRuntime) {
     return hook(ToolTask, {
         beforeTool: async (call, api, context) => {
+            const knownCwd = host.cwdOf?.(api.conversationId);
+
+            if (knownCwd !== undefined && knownCwd.startsWith("ssh://")) {
+                runtime.trackSession(Number(api.conversationId), knownCwd, undefined, Date.now());
+            }
+
             if (call.name !== "bash") {
                 return undefined;
             }
 
             const agent = await api.snapshot(AgentDoc, api.conversationId, context);
-            const cwd = agent?.cwd ?? host.cwdOf?.(api.conversationId);
+            const cwd = agent?.cwd ?? knownCwd;
 
             if (cwd === undefined || !cwd.startsWith("ssh://")) {
                 return undefined;
@@ -235,7 +241,7 @@ export default function createRemoteMachines(
         });
         const auditHook = createRemoteAuditHook(host, runtime);
 
-        const unsubscribeSessions =
+        const unsubscribeCreated =
             typeof host.on === "function"
                 ? host.on("session.created", (event) => {
                       if (!event.cwd.startsWith("ssh://")) {
@@ -250,12 +256,27 @@ export default function createRemoteMachines(
                           return;
                       }
 
+                      runtime.trackSession(event.conversationId, event.cwd, false, Date.now());
                       void runtime.recordSessionStart(
                           event.conversationId,
                           parsed.id,
                           parsed.path,
                           runtime.resolveActor(event.createdBy),
                       );
+                  })
+                : () => {};
+
+        const unsubscribeArchived =
+            typeof host.on === "function"
+                ? host.on("session.archived", (event) => {
+                      runtime.setSessionArchived(event.conversationId, event.archived);
+                  })
+                : () => {};
+
+        const unsubscribeRemoved =
+            typeof host.on === "function"
+                ? host.on("session.removed", (event) => {
+                      runtime.untrackSession(event.conversationId);
                   })
                 : () => {};
 
@@ -266,7 +287,9 @@ export default function createRemoteMachines(
         });
 
         web.onDispose(() => {
-            unsubscribeSessions();
+            unsubscribeCreated();
+            unsubscribeArchived();
+            unsubscribeRemoved();
             prompt.clearCache();
             disposeRoutes();
             unregisterProvider();

@@ -142,7 +142,10 @@ test(
     "rule 2 (user-config jump hop): accept-new and UpdateHostKeys yes never write to user known_hosts; unknown hop fails closed",
     { skip: skipReason },
     async () => {
-        const jumpSshd = await startSshd({ baseDir: root });
+        const jumpSshd = await startSshd({
+            baseDir: root,
+            keyOptions: "restrict,port-forwarding",
+        });
         const destSshd = await startSshd({ baseDir: root });
         const workDir = join(root, "rule2-user-hop");
         const userKnownHosts = join(workDir, "user_known_hosts");
@@ -286,7 +289,11 @@ test(
     "rule 5 (every hop, real connect): hostile user config forwarding/tunnel/ControlMaster/LocalCommand are all blocked on hop and destination",
     { skip: skipReason },
     async () => {
-        const jumpSshd = await startSshd({ baseDir: root, logLevel: "DEBUG1" });
+        const jumpSshd = await startSshd({
+            baseDir: root,
+            logLevel: "DEBUG1",
+            keyOptions: "restrict,port-forwarding",
+        });
         const destSshd = await startSshd({ baseDir: root, logLevel: "DEBUG1" });
         const workDir = join(root, "rule5-every-hop");
         const controlDir = join(workDir, "cm");

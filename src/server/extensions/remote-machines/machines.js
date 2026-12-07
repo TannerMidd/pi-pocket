@@ -367,6 +367,23 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                           html`<div class="small muted rm-wrap">${routeText}</div>`
                                       }
                                       <div class=${statusClass}>${status.label}</div>
+                                      ${
+                                          machine.ca === true &&
+                                          html`<div class="small muted rm-wrap">
+                                              <span>Trusted through a certificate authority</span>
+                                              ${
+                                                  Array.isArray(machine.fingerprints) &&
+                                                  machine.fingerprints.length > 0 &&
+                                                  html`<span> · </span>
+                                                      <span class="mono rm-wrap">
+                                                          ${machine.fingerprints
+                                                              .map((fp) => fp.sha256)
+                                                              .filter(Boolean)
+                                                              .join(", ")}
+                                                      </span>`
+                                              }
+                                          </div>`
+                                      }
                                   </div>
                                   <div class="rm-actions">
                                       ${

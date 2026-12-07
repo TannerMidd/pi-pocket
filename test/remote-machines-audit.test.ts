@@ -1,6 +1,7 @@
 import {
     type App,
     cleanUp,
+    context,
     loadTools,
     modelTexts,
     openApp,
@@ -27,6 +28,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { ChatDoc } from "../src/server/docs.ts";
 import {
     AuditLog,
     type AuditRecord,
@@ -953,6 +955,222 @@ test(
         } finally {
             chmodSync(remoteDir, 0o700);
             chmodSync(auditFile, 0o600);
+            await ctx.close();
+        }
+    },
+);
+
+test(
+    "machine events post activity lines to up to 20 newest unarchived sessions on that machine",
+    { skip },
+    async () => {
+        const sshd = fixture!;
+        const dataDir = join(root, "activity-lines-data");
+        const workDir = join(sshd.home, "activity-work");
+
+        mkdirSync(workDir, { recursive: true });
+
+        const ctx = await openHttpApp(dataDir, directiveModel());
+        const ownerUser = owner(ctx.app);
+
+        try {
+            await ctx.call(ctx.ownerToken, "/api/x/remote-machines/machines", {
+                method: "POST",
+                body: {
+                    id: "actbox",
+                    name: "Activity Box",
+                    host: "127.0.0.1",
+                    port: sshd.port,
+                    user: currentUser,
+                    identityFile: sshd.userKeyFile,
+                },
+            });
+            const scanned = await ctx.call(
+                ctx.ownerToken,
+                "/api/x/remote-machines/machines/actbox/scan",
+                { method: "POST", body: {} },
+            );
+
+            assert.equal(scanned.status, 200);
+            const accepted = await ctx.call(
+                ctx.ownerToken,
+                "/api/x/remote-machines/machines/actbox/accept",
+                {
+                    method: "POST",
+                    body: { token: (scanned.data as { token: string }).token },
+                },
+            );
+
+            assert.equal(accepted.status, 200);
+            const tested = await ctx.call(
+                ctx.ownerToken,
+                "/api/x/remote-machines/machines/actbox/test",
+                { method: "POST", body: {} },
+            );
+
+            assert.equal(tested.status, 200);
+
+            // Create 1 archived session and 22 unarchived sessions on actbox (total 23).
+            const createdIds: ConversationId[] = [];
+
+            for (let i = 0; i < 23; i += 1) {
+                const res = await ctx.call(
+                    ctx.ownerToken,
+                    "/api/x/remote-machines/machines/actbox/sessions",
+                    { method: "POST", body: { path: workDir, title: `Session ${i}` } },
+                );
+
+                assert.equal(res.status, 200);
+                createdIds.push((res.data as { id: number }).id as unknown as ConversationId);
+                // Ensure strictly increasing updatedAt across sessions.
+                await new Promise((resolve) => setTimeout(resolve, 2));
+            }
+
+            const archivedId = createdIds[0]!;
+            const oldestUnarchived = createdIds[1]!;
+            const secondOldestUnarchived = createdIds[2]!;
+            const newest20 = createdIds.slice(3);
+
+            assert.equal(newest20.length, 20);
+            await ctx.app.commands.updateSession(archivedId, ownerUser, { archived: true });
+
+            const newestSession = newest20[newest20.length - 1]!;
+            const readEvents = async (id: ConversationId) =>
+                ((await ctx.app.harness.snapshot(ChatDoc, id, context))?.messages ?? []).filter(
+                    (m) => m.kind === "event",
+                );
+
+            // Trigger disable -> enable -> key-changed-seen -> key-forget -> key-accept -> remove.
+            assert.equal(
+                (
+                    await ctx.call(
+                        ctx.ownerToken,
+                        "/api/x/remote-machines/machines/actbox/enabled",
+                        {
+                            method: "POST",
+                            body: { on: false },
+                        },
+                    )
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    await ctx.call(
+                        ctx.ownerToken,
+                        "/api/x/remote-machines/machines/actbox/enabled",
+                        {
+                            method: "POST",
+                            body: { on: true },
+                        },
+                    )
+                ).status,
+                200,
+            );
+
+            // Rotate fixture host key and test -> triggers key-changed-seen (the app's own line, no `by`).
+            await sshd.rotateHostKey();
+            const changedTest = await ctx.call(
+                ctx.ownerToken,
+                "/api/x/remote-machines/machines/actbox/test",
+                { method: "POST", body: {} },
+            );
+
+            assert.equal(changedTest.status, 200);
+            assert.equal((changedTest.data as { kind: string }).kind, "host-key-changed");
+
+            await until(
+                async () =>
+                    (await readEvents(newestSession)).some((event) =>
+                        /host key of Activity Box changed/i.test(event.text),
+                    ),
+                "key-changed-seen activity line",
+            );
+
+            // Forget host key -> key-forget
+            assert.equal(
+                (
+                    await ctx.call(
+                        ctx.ownerToken,
+                        "/api/x/remote-machines/machines/actbox/forget",
+                        {
+                            method: "POST",
+                            body: {},
+                        },
+                    )
+                ).status,
+                200,
+            );
+
+            // Scan + accept new host key -> key-accept
+            const scanned2 = await ctx.call(
+                ctx.ownerToken,
+                "/api/x/remote-machines/machines/actbox/scan",
+                { method: "POST", body: {} },
+            );
+
+            assert.equal(scanned2.status, 200);
+            assert.equal(
+                (
+                    await ctx.call(
+                        ctx.ownerToken,
+                        "/api/x/remote-machines/machines/actbox/accept",
+                        {
+                            method: "POST",
+                            body: { token: (scanned2.data as { token: string }).token },
+                        },
+                    )
+                ).status,
+                200,
+            );
+
+            // Remove machine -> remove
+            assert.equal(
+                (
+                    await ctx.call(ctx.ownerToken, "/api/x/remote-machines/machines/actbox", {
+                        method: "DELETE",
+                    })
+                ).status,
+                200,
+            );
+
+            // Newest 20 unarchived sessions received all 6 activity lines.
+            const newestEvents = await readEvents(newestSession);
+            const texts = newestEvents.map((e) => e.text);
+
+            assert.equal(texts.length, 6, `expected 6 activity lines, got: ${texts.join(" | ")}`);
+            assert.equal(newestEvents[0]!.userId, ownerUser.id);
+            assert.match(texts[0]!, /turned Activity Box off/i);
+            assert.equal(newestEvents[1]!.userId, ownerUser.id);
+            assert.match(texts[1]!, /turned Activity Box on/i);
+            assert.equal(newestEvents[2]!.userId, "pi");
+            assert.equal(newestEvents[2]!.name, "Pi Pocket");
+            assert.match(texts[2]!, /Host key of Activity Box changed/i);
+            assert.equal(newestEvents[3]!.userId, ownerUser.id);
+            assert.match(texts[3]!, /forgot the host key for Activity Box/i);
+            assert.equal(newestEvents[4]!.userId, ownerUser.id);
+            assert.match(texts[4]!, /accepted the host key for Activity Box/i);
+            assert.equal(newestEvents[5]!.userId, ownerUser.id);
+            assert.match(texts[5]!, /removed Activity Box/i);
+
+            // All 20 newest unarchived sessions received the lines.
+            for (const id of newest20) {
+                const count = (await readEvents(id)).length;
+
+                assert.equal(count, 6, `session ${id} should have 6 activity lines`);
+            }
+
+            // Archived session only has its own "archived the session" line and zero machine-event lines;
+            // the 2 oldest unarchived sessions beyond the cap of 20 got none.
+            const archivedEvents = await readEvents(archivedId);
+
+            assert.ok(
+                archivedEvents.every((event) => !/Activity Box/.test(event.text)),
+                `archived session should get no machine activity lines, got: ${archivedEvents.map((e) => e.text).join(" | ")}`,
+            );
+            assert.equal((await readEvents(oldestUnarchived)).length, 0);
+            assert.equal((await readEvents(secondOldestUnarchived)).length, 0);
+        } finally {
             await ctx.close();
         }
     },

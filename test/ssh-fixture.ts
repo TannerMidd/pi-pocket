@@ -187,6 +187,11 @@ export interface StartSshdOptions {
     hostKeyFile?: string;
     /** Optional signed OpenSSH host certificate path (`HostCertificate`). */
     hostCertificateFile?: string;
+    /**
+     * The options of the key's `authorized_keys` line. Default `restrict`: no forwarding of any kind, no terminal, no
+     * `~/.ssh/rc`. A machine that others jump through needs `restrict,port-forwarding`: `ProxyJump` is a forward.
+     */
+    keyOptions?: string;
 }
 
 export interface SshdFixture {
@@ -228,7 +233,13 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
     }
 
     runKeygen(userKeyFile);
-    writeFileSync(authorizedKeysFile, readFileSync(`${userKeyFile}.pub`), { mode: 0o600 });
+    // `restrict` (no forwarding of any kind, no terminal, no `~/.ssh/rc`) is what the docs tell owners to write: every
+    // test with a real `sshd` proves that Pi Pocket works with it.
+    writeFileSync(
+        authorizedKeysFile,
+        `${options.keyOptions ?? "restrict"} ${readFileSync(`${userKeyFile}.pub`, "utf8")}`,
+        { mode: 0o600 },
+    );
 
     const port = await allocatePort();
     const config = [

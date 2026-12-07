@@ -322,6 +322,11 @@
     color: var(--text);
 }
 
+.rm-textarea {
+    min-height: 76px;
+    resize: vertical;
+}
+
 .rm-code {
     margin: 0;
     padding: 10px;

@@ -723,6 +723,14 @@ export interface PocketHost {
      */
     closing(): boolean;
     /**
+     * Add one activity line to a session's chat (`ChatDoc`), never sending push notifications and working even when
+     * the session's workspace is unavailable. `text` is cleaned to one line of at most 200 characters. With `by`, the
+     * line belongs to that person (who must exist and see the session, else returns `false`); without `by`, the line is
+     * the app's own ("Pi Pocket").
+     * @experimental @since 0.34.0
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
+    /**
      * Shape the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. Returns how to stop shaping. Only the modules
      * the owner turned on shape requests.

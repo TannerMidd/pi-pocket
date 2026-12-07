@@ -372,8 +372,11 @@ export function registerMachineRoutes(
                 : { allowed: false, reason: jumpPathRefusalReason("proxyJump") };
 
             const sessionCounts = new Map<string, number>();
+            const sessions = request.sessions();
 
-            for (const session of request.sessions()) {
+            runtime.syncSessions(sessions);
+
+            for (const session of sessions) {
                 try {
                     const parsed = parseAddress(session.cwd);
 
@@ -546,6 +549,12 @@ export function registerMachineRoutes(
                     by,
                 });
 
+                await runtime.postMachineActivity(
+                    id,
+                    updated.enabled ? `turned ${updated.name} on` : `turned ${updated.name} off`,
+                    { by: by.id, sessions: request.sessions() },
+                );
+
                 web.send("changed");
 
                 return updated;
@@ -656,8 +665,7 @@ export function registerMachineRoutes(
         "machines/:id/accept",
         async (request) => {
             const id = requireMachineId(request.params.id);
-
-            await requireMachine(id);
+            const machine = await requireMachine(id);
 
             const token = request.body.token;
 
@@ -729,6 +737,11 @@ export function registerMachineRoutes(
                 detail,
             });
 
+            await runtime.postMachineActivity(id, `accepted the host key for ${machine.name}`, {
+                by: by.id,
+                sessions: request.sessions(),
+            });
+
             web.send("changed");
 
             return { ok: true, fingerprints };
@@ -745,7 +758,7 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            await requireMachine(id);
+            const machine = await requireMachine(id);
 
             const connections = runtime.connections();
 
@@ -762,6 +775,11 @@ export function registerMachineRoutes(
                 kind: "key-forget",
                 machine: id,
                 by,
+            });
+
+            await runtime.postMachineActivity(id, `forgot the host key for ${machine.name}`, {
+                by: by.id,
+                sessions: request.sessions(),
             });
 
             web.send("changed");
@@ -782,6 +800,7 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
+            runtime.syncSessions(request.sessions());
             await requireMachine(id);
             request.signal.throwIfAborted();
 
@@ -1080,6 +1099,7 @@ export function registerMachineRoutes(
                 }
 
                 await runtime.recordSessionStart(created.id, id, remoteFolder, by);
+                runtime.trackSession(created.id, resolvedCwd, false, now());
 
                 return { id: created.id };
             } catch (error) {
@@ -1133,6 +1153,11 @@ export function registerMachineRoutes(
                 kind: "remove",
                 machine: id,
                 by,
+            });
+
+            await runtime.postMachineActivity(id, `removed ${machine.name}`, {
+                by: by.id,
+                sessions: request.sessions(),
             });
 
             const authorizedKey = readAuthorizedPublicKey(machine.identityFile);
@@ -1256,7 +1281,7 @@ export function registerMachineRoutes(
             const by = actorOf(request);
 
             runtime.rememberUser(by);
-            await requireMachine(id);
+            const machine = await requireMachine(id);
 
             const token = request.body.token;
 
@@ -1315,6 +1340,12 @@ export function registerMachineRoutes(
                 by,
                 detail: `certificate authority (${pending.type} ${pending.fingerprint})`,
             });
+
+            await runtime.postMachineActivity(
+                id,
+                `trusted a certificate authority for ${machine.name}`,
+                { by: by.id, sessions: request.sessions() },
+            );
 
             web.send("changed");
 

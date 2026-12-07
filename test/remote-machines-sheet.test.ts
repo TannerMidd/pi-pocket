@@ -1241,3 +1241,224 @@ test("U4, U5, U6, U7, U8: ISO audit rows, subview focus, useBack, muted-to-warn 
         harness.disposeAll();
     }
 });
+
+test("host-key helpers: known_hosts copy (including 404), SSH CA trust, and ca=true row display", async () => {
+    const mod = (await import(moduleUrl)) as {
+        default: (pocket: Record<string, unknown>) => void;
+    };
+
+    function assertSafeTree(tree: ResolvedChild[], label: string) {
+        walkNodes(tree, (node) => {
+            assert.notEqual(node.type, "img", `${label}: must not render <img>`);
+            assert.equal(
+                "dangerouslySetInnerHTML" in node.props,
+                false,
+                `${label}: must not use dangerouslySetInnerHTML`,
+            );
+        });
+    }
+
+    let knownHosts404 = true;
+    const calls: { path: string; body: unknown; method: string | undefined }[] = [];
+    const harness = createPocketHarness((path, body, options) => {
+        calls.push({ path, body, method: options?.method as string | undefined });
+
+        if (path === "machines") {
+            return {
+                machines: [
+                    {
+                        id: "box",
+                        name: "Build Box",
+                        mode: "managed",
+                        host: "build.example.net",
+                        enabled: true,
+                        key: "none",
+                        ca: false,
+                        fingerprints: [],
+                        route: ["box"],
+                        unavailable: "The host key is not trusted yet.",
+                        sessions: 0,
+                        log: [],
+                    },
+                    {
+                        id: "cabox",
+                        name: "CA Box",
+                        mode: "managed",
+                        host: "ca.example.net",
+                        enabled: true,
+                        key: "accepted",
+                        ca: true,
+                        fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:ca-root-fp-123" }],
+                        route: ["cabox"],
+                        unavailable: null,
+                        sessions: 0,
+                        platform: { platform: "linux", arch: "x64", home: "/home/bot" },
+                        log: [],
+                    },
+                ],
+                ssh: { version: "OpenSSH_10.1p1", state: "ok", advice: null },
+                jump: { allowed: true },
+                problems: [],
+            };
+        }
+
+        if (path === "machines/box/scan") {
+            return {
+                token: "scan-tok-1",
+                fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:scanned-fp" }],
+                route: [{ id: "box", name: "Build Box", host: "build.example.net" }],
+                command: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
+            };
+        }
+
+        if (path === "machines/box/known-hosts") {
+            if (knownHosts404) {
+                const err = new Error(
+                    "No matching host keys were found in your known_hosts file.",
+                ) as Error & { status: number };
+
+                err.status = 404;
+
+                throw err;
+            }
+
+            return {
+                token: "kh-tok-42",
+                lines: 2,
+                fingerprints: [
+                    { type: "ssh-ed25519", sha256: "SHA256:kh-ed25519" },
+                    { type: "ssh-rsa", sha256: "SHA256:kh-rsa" },
+                ],
+            };
+        }
+
+        if (path === "machines/box/accept") {
+            return { ok: true, fingerprints: [] };
+        }
+
+        if (path === "machines/box/ca") {
+            return {
+                token: "ca-tok-99",
+                type: "ssh-ed25519",
+                fingerprint: "SHA256:ca-inspected-fp",
+            };
+        }
+
+        if (path === "machines/box/ca/accept") {
+            return {
+                ok: true,
+                type: "ssh-ed25519",
+                fingerprint: "SHA256:ca-inspected-fp",
+                fingerprints: [{ type: "ssh-ed25519", sha256: "SHA256:ca-inspected-fp" }],
+            };
+        }
+
+        return { pockets: [] };
+    });
+
+    try {
+        mod.default(harness.pocket);
+        const Sheet = harness.sheets[0]!.component as (props: Record<string, unknown>) => unknown;
+        const listTree = await harness.flush(Sheet, { close: () => {} });
+
+        // Machine row with ca: true shows CA label and CA fingerprint as plain text.
+        const listText = collectText(listTree);
+
+        assert.ok(listText.includes("Trusted through a certificate authority"));
+        assert.ok(listText.includes("SHA256:ca-root-fp-123"));
+        assertSafeTree(listTree, "machine list with ca=true");
+
+        // Open HostKeyView for Build Box.
+        (findButtons(listTree, "Check host key")[0]!.props.onClick as () => void)();
+        const keyTree = await harness.flush(Sheet, { close: () => {} });
+
+        // 1. Copy from my known_hosts -> 404 shows calm message.
+        const khBtn = findButtons(keyTree, "Copy from my known_hosts")[0];
+
+        assert.ok(khBtn !== undefined, "expected Copy from my known_hosts button");
+        (khBtn.props.onClick as () => void)();
+        const kh404Tree = await harness.flush(Sheet, { close: () => {} });
+
+        assert.ok(
+            collectText(kh404Tree).includes(
+                "No matching host keys were found in your known_hosts file.",
+            ),
+            "404 known_hosts lookup should show calm message",
+        );
+
+        // 2. Copy from my known_hosts -> success shows count + fingerprints; accept sends ONLY { token }.
+        knownHosts404 = false;
+        (findButtons(kh404Tree, "Copy from my known_hosts")[0]!.props.onClick as () => void)();
+        const khFoundTree = await harness.flush(Sheet, { close: () => {} });
+        const khText = collectText(khFoundTree);
+
+        assert.ok(khText.includes("Found 2 keys in your known_hosts file."));
+        assert.ok(khText.includes("SHA256:kh-ed25519"));
+        assert.ok(khText.includes("SHA256:kh-rsa"));
+        assertSafeTree(khFoundTree, "known_hosts review");
+
+        const acceptKhBtn = findButtons(khFoundTree, "Accept these keys")[0];
+
+        assert.ok(acceptKhBtn !== undefined, "expected Accept these keys button");
+        (acceptKhBtn.props.onClick as () => void)();
+        await harness.flush(Sheet, { close: () => {} });
+
+        const acceptCall = calls.find((c) => c.path === "machines/box/accept");
+
+        assert.ok(acceptCall !== undefined);
+        assert.deepEqual(acceptCall.body, { token: "kh-tok-42" });
+
+        // 3. Re-open Check host key and use "Trust an SSH certificate authority".
+        const listTree2 = await harness.flush(Sheet, { close: () => {} });
+
+        (findButtons(listTree2, "Check host key")[0]!.props.onClick as () => void)();
+        const keyTree2 = await harness.flush(Sheet, { close: () => {} });
+
+        (
+            findButtons(keyTree2, "Trust an SSH certificate authority")[0]!.props
+                .onClick as () => void
+        )();
+        const caFormTree = await harness.flush(Sheet, { close: () => {} });
+        const caFormText = collectText(caFormTree);
+
+        assert.ok(caFormText.includes("pocket-box"), "CA help text must mention pocket-<id>");
+        assert.ok(
+            caFormText.includes("ssh-keygen -s ca_key"),
+            "CA help text must show ssh-keygen signing example",
+        );
+
+        let textarea: ResolvedNode | undefined;
+
+        walkNodes(caFormTree, (node) => {
+            if (node.type === "textarea") {
+                textarea = node;
+            }
+        });
+        assert.ok(textarea !== undefined, "expected CA public key textarea");
+        (textarea.props.onInput as (ev: { currentTarget: { value: string } }) => void)({
+            currentTarget: { value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCaKey" },
+        });
+        const caTypedTree = await harness.flush(Sheet, { close: () => {} });
+
+        (findButtons(caTypedTree, "Review CA key")[0]!.props.onClick as () => void)();
+        const caReviewTree = await harness.flush(Sheet, { close: () => {} });
+        const caReviewText = collectText(caReviewTree);
+
+        assert.ok(caReviewText.includes("ssh-ed25519"));
+        assert.ok(caReviewText.includes("SHA256:ca-inspected-fp"));
+        assertSafeTree(caReviewTree, "CA review");
+
+        (
+            findButtons(caReviewTree, "Trust this certificate authority")[0]!.props
+                .onClick as () => void
+        )();
+        await harness.flush(Sheet, { close: () => {} });
+
+        const caAcceptCall = calls.find((c) => c.path === "machines/box/ca/accept");
+
+        assert.ok(caAcceptCall !== undefined);
+        assert.deepEqual(caAcceptCall.body, { token: "ca-tok-99" });
+    } finally {
+        harness.disposeAll();
+    }
+});

@@ -1,7 +1,7 @@
 // Files to mention with @ in the message box ("look at @src/app.ts"). The session folder's list comes from the server
 // once and is checked again in the background (an unchanged list costs one short reply); matching happens here as
 // people type, so suggestions never wait on the network. Pi gets the text as written and reads what it names.
-import { api, store } from "./store.js";
+import { api, isWorkspaceUri, store } from "./store.js";
 
 /** How old a list may be before a new mention checks it again. */
 const RECHECK_MS = 5_000;
@@ -34,9 +34,6 @@ function prepare(files) {
 
     return { paths, lower, bases, dirs: dirs.size };
 }
-
-/** A workspace address (`ssh://host/path`, `gondolin://...`), whose files are not listed by `/files`. */
-const isWorkspaceUri = (path) => typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
 
 const cwd = () => store.state.view.agent?.cwd;
 

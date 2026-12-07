@@ -9,7 +9,7 @@ import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
+import { actions, attempt, canSteer, isWorkspaceUri, notify, openSheet, store } from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
 // ─── Preferences ────────────────────────────────────────────────────────────────────
@@ -793,9 +793,6 @@ const BUSY_MAX = 8000;
 
 /** What changed, per conversation: the last answer, and the request on its way, shared by everything that shows it. */
 const changesCache = new Map();
-
-/** A workspace address (`ssh://host/path`, `gondolin://...`), whose git changes are not fetched via `/changes`. */
-const isWorkspaceUri = (path) => typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
 
 /** Ask again for what changed in a conversation's folder, at most once at a time. */
 export function reloadChanges(id = store.state.conversationId) {

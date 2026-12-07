@@ -85,3 +85,18 @@ location / {
 ```
 
 Sign-in works as it does on a port: the owner's link, invites, the `HttpOnly` cookie, and the `X-Pocket` header on every change. Pi Pocket trusts no client address, on a port or on a socket, so the socket lets nobody past sign-in. Invite links and the cookie's `Secure` flag come from the `X-Forwarded-Host` (else `Host`) and `X-Forwarded-Proto` headers. Caddy sets them by itself, and nginx needs the lines above. Let the proxy set them, and not pass on a client's: a wrong value gives wrong invite links, not access.
+
+### Reaching remote machines
+
+When you use the **Remote machines** extension ([guide](extensions/remote-machines.md)) to run Pi's tools on another machine over SSH:
+
+- **Prefer a private network.** Reach the machine over Tailscale or WireGuard rather than exposing port 22 on the public internet.
+- **Use a dedicated user.** Create a low-privilege account on the remote machine for Pi Pocket instead of signing in as root or your primary admin account.
+- **Lock down `authorized_keys`.** Prefix the key line in `~/.ssh/authorized_keys` on the remote machine with `restrict` and a `from="…"` address filter. `restrict` is compatible with Pi Pocket because Pi Pocket requests no PTY and no port, agent, or X11 forwarding (Pi Pocket's own tests run against such a line):
+
+```text
+restrict,from="100.64.0.10" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePlaceholderKeyDoNotUseInProduction pi-pocket
+```
+
+- **Use a jump machine when needed.** Add the bastion as a managed machine first, accept its host key, and set it as **Jump through** on the target machine. The key's line on the bastion needs `restrict,port-forwarding` (a jump is a forward); add `permitopen="<target>:22"` to let it reach only the target.
+- **Want the agent itself on that machine?** Run Pi Pocket directly on that machine with `--access tailscale-serve` and add its address to **Other Pi Pockets** in the Machines sheet. That gives you local Files, Changes, uploads, and the built-in browser on that machine.

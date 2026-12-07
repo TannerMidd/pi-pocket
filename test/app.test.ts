@@ -38,7 +38,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, InboxDoc, LiveDoc, type Storage } from "@earendil-works/pi-durable";
 import type { Attachment } from "../src/server/commands.ts";
-import { HeldDoc, InterruptsDoc, TurnsDoc } from "../src/server/docs.ts";
+import { ChatDoc, HeldDoc, InterruptsDoc, TurnsDoc } from "../src/server/docs.ts";
 import type { Interrupt } from "../src/server/resend.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
 import type { PocketHost } from "../src/server/host.ts";
@@ -3551,4 +3551,102 @@ test("an Interrupt stops the run it was made for, not one that started after tha
 
     assert.notEqual(status.status, "unanswered", "the second run goes on");
     await app.commands.abort(id, owner());
+});
+
+test("host.activity writes cleaned activity lines, respects visibility, never notifies, and works on unavailable workspaces", async () => {
+    const { createPocketHost } = await import("../src/server/app/host-factory.ts");
+    const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
+    const moduleHost = createPocketHost(app, { snapshot: () => ({ tools: () => [] }) } as never, {
+        registerModelProvider: () => () => {},
+        shapers: [],
+        restoredThrough: () => 0,
+    });
+
+    assert.equal(typeof moduleHost.activity, "function");
+
+    const id = await newSession();
+    const other = await newSession();
+    const tab = fakeTab(id, owner());
+    const guest = app.config.addUser("Nora", "guest", [String(other)]);
+    let available = true;
+    const unregister = app.registerWorkspaceProvider("offline", {
+        env: () => new NodeExecutionEnv({ cwd: work }),
+        resolveCwd: async (cwd) => cwd,
+        unavailable: () => (available ? undefined : "machine is turned off"),
+    });
+
+    try {
+        await app.attach(tab.client);
+        const beforeEvents = tab.events.length;
+
+        // 1. Without `by`, the line is the app's own ("Pi Pocket"); cleaned of control/bidi chars and newlines.
+        const wroteModule = await moduleHost.activity!(
+            id,
+            "Host key\u202E changed:\n\r\x07machine\tstopped",
+        );
+
+        assert.equal(wroteModule, true);
+
+        // 2. With valid `by` who can see the session, attributed to that person.
+        const wroteOwner = await moduleHost.activity!(id, "turned Build box off", owner().id);
+
+        assert.equal(wroteOwner, true);
+
+        // 3. Long text is capped at 200 characters; control-only/empty text returns false and writes nothing.
+        const longText = "x".repeat(260);
+        const wroteLong = await moduleHost.activity!(id, longText);
+
+        assert.equal(wroteLong, true);
+        assert.equal(await moduleHost.activity!(id, " \n\r\u202E\x00 "), false);
+
+        // 4. Unknown person or person who cannot see the session returns false and writes nothing.
+        assert.equal(await moduleHost.activity!(id, "cannot post", "no-such-person"), false);
+        assert.equal(await moduleHost.activity!(id, "private session", guest.user.id), false);
+
+        // 5. Nonexistent session returns false.
+        assert.equal(
+            await moduleHost.activity!(999_999 as unknown as ConversationId, "missing session"),
+            false,
+        );
+
+        const chat = await app.harness.snapshot(ChatDoc, id, context);
+        const lines = (chat?.messages ?? []).filter((m) => m.kind === "event");
+
+        assert.equal(lines.length, 3);
+        assert.equal(lines[0]!.userId, "pi");
+        assert.equal(lines[0]!.name, "Pi Pocket");
+        assert.equal(lines[0]!.text, "Host key changed: machine stopped");
+        assert.equal(lines[1]!.userId, owner().id);
+        assert.equal(lines[1]!.name, owner().name);
+        assert.equal(lines[1]!.text, "turned Build box off");
+        assert.equal(lines[2]!.text.length, 200);
+
+        // Never sends toast/push notices to open tabs.
+        assert.ok(
+            !tab.events.slice(beforeEvents).some((event) => event.event === "notice"),
+            "host.activity never notifies open tabs",
+        );
+
+        // 6. Works even when the session's workspace is unavailable.
+        const remoteId = await startSession(app, "offline://box/srv/app");
+
+        available = false;
+        assert.equal(app.workspaceUnavailable("offline://box/srv/app"), "machine is turned off");
+        const wroteUnavailable = await moduleHost.activity!(
+            remoteId,
+            "removed Build box",
+            owner().id,
+        );
+
+        assert.equal(wroteUnavailable, true);
+        const remoteChat = await app.harness.snapshot(ChatDoc, remoteId, context);
+        const remoteLines = (remoteChat?.messages ?? []).filter((m) => m.kind === "event");
+
+        assert.equal(remoteLines.length, 1);
+        assert.equal(remoteLines[0]!.text, "removed Build box");
+    } finally {
+        unregister();
+        app.detach(tab.client);
+        app.config.removeUser(guest.user.id);
+    }
 });

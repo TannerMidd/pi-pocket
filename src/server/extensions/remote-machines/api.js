@@ -279,6 +279,28 @@ export function createMachinesApi(pocket) {
                 opt("POST", signal),
             );
         },
+        lookupKnownHosts(id, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/known-hosts`,
+                {},
+                opt("POST", signal),
+            );
+        },
+        inspectCertAuthority(id, line, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/ca`,
+                { line },
+                opt("POST", signal),
+            );
+        },
+        acceptCertAuthority(id, token, signal) {
+            // Security rule 3: CA accept sends only the one-use review token.
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/ca/accept`,
+                { token },
+                opt("POST", signal),
+            );
+        },
         forgetHostKey(id, signal) {
             return pocket.api(`machines/${encodeURIComponent(id)}/forget`, {}, opt("POST", signal));
         },

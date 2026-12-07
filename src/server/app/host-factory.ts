@@ -106,6 +106,7 @@ export function createPocketHost(
                       options?.open === true,
                   ),
         notice: (level, message, conversationId) => app.notice(level, message, conversationId),
+        activity: (conversationId, text, by) => app.collab.moduleActivity(conversationId, text, by),
         stopToolCall: (conversationId, callId) => app.stopToolCall(conversationId, callId),
         waitsForLimit: (conversationId) =>
             app.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),

@@ -20,8 +20,9 @@ import {
     type Result,
     type ShellExecResult,
 } from "@earendil-works/pi-durable/env";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../../errors.ts";
-import type { PocketHost, WorkspaceProvider } from "../../host.ts";
+import type { PocketHost, WebSession, WorkspaceProvider } from "../../host.ts";
 import { displayPath, formatAddress, MAX_REMOTE_PATH_LENGTH, parseAddress } from "./address.ts";
 import { type AuditActor, AuditLog, ToolExecTracker, wrapAuditEnv } from "./audit.ts";
 import {
@@ -50,6 +51,8 @@ const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 const REGISTRY_STAMP_INTERVAL_MS = 1_000;
 /** Maximum cleaned stderr/diagnostic lines kept in memory per machine for the owner's sheet (rule 20). */
 const MAX_MACHINE_LOG_LINES = 20;
+/** Maximum unarchived sessions notified with an activity line on one machine event. */
+const MAX_ACTIVITY_SESSIONS = 20;
 
 /** Message returned when a remote machine supplies a hostile or malformed canonical path (F1 / rule 23). */
 export const INVALID_REMOTE_PATH_MESSAGE = "The machine gave a path that is not valid.";
@@ -99,6 +102,15 @@ export interface RemoteMachinesRuntime {
         by?: AuditActor,
     ): Promise<void>;
     cwdOf(conversationId: number): string | undefined;
+    syncSessions(sessions: readonly WebSession[]): void;
+    trackSession(conversationId: number, cwd: string, archived?: boolean, updatedAt?: number): void;
+    setSessionArchived(conversationId: number, archived: boolean): void;
+    untrackSession(conversationId: number): void;
+    postMachineActivity(
+        machineId: string,
+        text: string,
+        options?: { readonly by?: string; readonly sessions?: readonly WebSession[] },
+    ): Promise<void>;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
     close(flushExecFallbacks?: boolean): void;
@@ -309,7 +321,7 @@ function toMachineEntry(machine: StoredMachine): MachineEntry {
  */
 export function createRemoteMachinesRuntime(
     host: Pick<PocketHost, "dataDir"> &
-        Partial<Pick<PocketHost, "redactHidden" | "notice" | "roleOf" | "cwdOf">>,
+        Partial<Pick<PocketHost, "redactHidden" | "notice" | "roleOf" | "cwdOf" | "activity">>,
     options?: RemoteMachinesOptions,
 ): RemoteMachinesRuntime {
     const folder = join(host.dataDir, "x.pocket-remote");
@@ -336,6 +348,10 @@ export function createRemoteMachinesRuntime(
     const machineLogs = new Map<string, string[]>();
     const userNames = new Map<string, string>();
     const recordedSessionStarts = new Map<number, Promise<void>>();
+    const trackedSessions = new Map<
+        number,
+        { machineId: string; archived: boolean; updatedAt: number }
+    >();
     let lastFileStamp: string | undefined;
     let lastStampCheckAt = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
@@ -428,6 +444,89 @@ export function createRemoteMachinesRuntime(
 
     const machineLog = (id: string): string[] => [...(machineLogs.get(id) ?? [])];
 
+    const trackSession = (
+        conversationId: number,
+        cwd: string,
+        archived?: boolean,
+        updatedAt?: number,
+    ): void => {
+        if (!cwd.startsWith("ssh://")) {
+            return;
+        }
+
+        let parsed;
+
+        try {
+            parsed = parseAddress(cwd);
+        } catch {
+            return;
+        }
+
+        const existing = trackedSessions.get(conversationId);
+
+        trackedSessions.set(conversationId, {
+            machineId: parsed.id,
+            archived: archived ?? existing?.archived ?? false,
+            updatedAt: updatedAt ?? existing?.updatedAt ?? Date.now(),
+        });
+    };
+
+    const syncSessions = (sessions: readonly WebSession[]): void => {
+        trackedSessions.clear();
+
+        for (const session of sessions) {
+            trackSession(session.id, session.cwd, session.archived, session.updatedAt);
+        }
+    };
+
+    const setSessionArchived = (conversationId: number, archived: boolean): void => {
+        const existing = trackedSessions.get(conversationId);
+
+        if (existing !== undefined) {
+            existing.archived = archived;
+        }
+    };
+
+    const untrackSession = (conversationId: number): void => {
+        trackedSessions.delete(conversationId);
+    };
+
+    const postMachineActivity = async (
+        machineId: string,
+        text: string,
+        activityOptions?: { readonly by?: string; readonly sessions?: readonly WebSession[] },
+    ): Promise<void> => {
+        if (typeof host.activity !== "function") {
+            return;
+        }
+
+        if (activityOptions?.sessions !== undefined) {
+            syncSessions(activityOptions.sessions);
+        }
+
+        const targets: { id: number; updatedAt: number }[] = [];
+
+        for (const [id, entry] of trackedSessions) {
+            if (entry.machineId === machineId && !entry.archived) {
+                targets.push({ id, updatedAt: entry.updatedAt });
+            }
+        }
+
+        targets.sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
+
+        for (const target of targets.slice(0, MAX_ACTIVITY_SESSIONS)) {
+            try {
+                await host.activity(
+                    target.id as unknown as ConversationId,
+                    text,
+                    activityOptions?.by,
+                );
+            } catch {
+                // Activity lines are best-effort and never block machine actions.
+            }
+        }
+    };
+
     const readFileStamp = (): string => {
         try {
             const stat = lstatSync(registry.file);
@@ -499,6 +598,13 @@ export function createRemoteMachinesRuntime(
                         machine: machineId,
                         error: message,
                     });
+
+                    const label = machinesById.get(machineId)?.name ?? machineId;
+
+                    void postMachineActivity(
+                        machineId,
+                        `Host key of ${label} changed: the machine is stopped until the owner checks it`,
+                    );
                 },
                 ...(options?.userConfigFile === undefined
                     ? {}
@@ -872,6 +978,11 @@ export function createRemoteMachinesRuntime(
         recordSessionStart,
         cwdOf: (conversationId: number) =>
             host.cwdOf?.(conversationId as unknown as Parameters<PocketHost["cwdOf"]>[0]),
+        syncSessions,
+        trackSession,
+        setSessionArchived,
+        untrackSession,
+        postMachineActivity,
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);

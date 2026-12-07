@@ -248,6 +248,16 @@ Since 0.34.0 · Experimental
 
 Returns `true` from the moment server shutdown (`app.close()`) begins, and `false` while running. Lets a module's `web.onDispose` distinguish a live reload (close connections now) from server shutdown (leave connections for `WorkspaceProvider.shutdown()` so in-flight remote tool calls resume as interrupted). Check that it is there on older servers: `host.closing?.()`.
 
+### `activity`
+
+```ts
+activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
+```
+
+Since 0.34.0 · Experimental
+
+Appends one activity line to a session's chat through the same path the app uses. `text` is cleaned of control and direction characters, collapsed to one line, and capped at 200 characters; an empty result writes nothing and returns `false`. When `by` is a person's id, the line is attributed to them if they exist and can see the session; otherwise nothing is written and it returns `false`. Without `by`, the line is the app's own ("Pi Pocket"): name your module in the text. Never notifies people by push, and works even while the session's workspace is unavailable. Check that it is there on older servers: `host.activity?.(id, text, by)`.
+
 ### `requesterOf`
 
 ```ts

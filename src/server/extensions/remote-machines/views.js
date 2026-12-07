@@ -25,8 +25,6 @@ const REMOVE_WARNING =
     "Connections to this machine will close, running commands will stop, its host key will be forgotten, and its sessions will stay read-only.";
 const NO_PUBKEY_NOTE =
     "No matching .pub file was found on this server. If you added a public key to ~/.ssh/authorized_keys on the remote machine, remove it there.";
-const OTHER_WAYS_NOTE =
-    "Other ways: trusting an SSH certificate authority or copying from your known_hosts will appear here.";
 const REVOKE_PUBKEY_NOTE =
     "Remove this line from ~/.ssh/authorized_keys on the remote machine to revoke access for this key:";
 
@@ -493,9 +491,27 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
     const [forgetError, setForgetError] = useState("");
     const [copied, setCopied] = useState(false);
     const [scanTrigger, setScanTrigger] = useState(0);
+    const [otherWay, setOtherWay] = useState(null);
+    const [khLoading, setKhLoading] = useState(false);
+    const [khResult, setKhResult] = useState(null);
+    const [khNotice, setKhNotice] = useState("");
+    const [khError, setKhError] = useState("");
+    const [khAccepting, setKhAccepting] = useState(false);
+    const [caLine, setCaLine] = useState("");
+    const [caLoading, setCaLoading] = useState(false);
+    const [caResult, setCaResult] = useState(null);
+    const [caError, setCaError] = useState("");
+    const [caAccepting, setCaAccepting] = useState(false);
 
     const scanAbortRef = useRef(null);
+    const otherAbortRef = useRef(null);
     const blockingHop = machine.key === "none" ? unacceptedJumpHop(machine, byId) : null;
+
+    useEffect(() => {
+        return () => {
+            otherAbortRef.current?.abort();
+        };
+    }, []);
 
     useEffect(() => {
         if (machine.key !== "none" || blockingHop !== null) {
@@ -583,6 +599,113 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
         if (ok) {
             setCopied(true);
             setTimeout(() => setCopied(false), 1800);
+        }
+    }
+
+    async function handleLookupKnownHosts() {
+        otherAbortRef.current?.abort();
+        const controller = new AbortController();
+
+        otherAbortRef.current = controller;
+        setOtherWay("known-hosts");
+        setKhLoading(true);
+        setKhResult(null);
+        setKhNotice("");
+        setKhError("");
+
+        try {
+            const answer = await api.lookupKnownHosts(machine.id, controller.signal);
+
+            if (!controller.signal.aborted) {
+                setKhResult(answer);
+            }
+        } catch (error) {
+            if (!controller.signal.aborted && !isAbortError(error)) {
+                const status = error && typeof error === "object" ? error.status : undefined;
+
+                if (status === 404) {
+                    setKhNotice(
+                        errorMessage(error) ||
+                            "No matching host keys were found in your known_hosts file.",
+                    );
+                } else {
+                    setKhError(errorMessage(error));
+                }
+            }
+        } finally {
+            if (otherAbortRef.current === controller) {
+                otherAbortRef.current = null;
+                setKhLoading(false);
+            }
+        }
+    }
+
+    async function handleAcceptKnownHosts() {
+        if (!khResult?.token || khAccepting) {
+            return;
+        }
+
+        setKhAccepting(true);
+        setKhError("");
+
+        try {
+            await api.acceptHostKey(machine.id, khResult.token);
+            onDone();
+        } catch (error) {
+            setKhError(errorMessage(error));
+        } finally {
+            setKhAccepting(false);
+        }
+    }
+
+    async function handleInspectCa() {
+        const trimmed = caLine.trim();
+
+        if (trimmed === "" || caLoading) {
+            return;
+        }
+
+        otherAbortRef.current?.abort();
+        const controller = new AbortController();
+
+        otherAbortRef.current = controller;
+        setCaLoading(true);
+        setCaResult(null);
+        setCaError("");
+
+        try {
+            const answer = await api.inspectCertAuthority(machine.id, trimmed, controller.signal);
+
+            if (!controller.signal.aborted) {
+                setCaResult(answer);
+            }
+        } catch (error) {
+            if (!controller.signal.aborted && !isAbortError(error)) {
+                setCaError(errorMessage(error));
+            }
+        } finally {
+            if (otherAbortRef.current === controller) {
+                otherAbortRef.current = null;
+                setCaLoading(false);
+            }
+        }
+    }
+
+    async function handleAcceptCa() {
+        if (!caResult?.token || caAccepting) {
+            return;
+        }
+
+        setCaAccepting(true);
+        setCaError("");
+
+        try {
+            await api.acceptCertAuthority(machine.id, caResult.token);
+            onDone();
+        } catch (error) {
+            setCaError(errorMessage(error));
+        } finally {
+            setCaAccepting(false);
         }
     }
 
@@ -687,6 +810,11 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
 
     const route = Array.isArray(scanResult?.route) ? scanResult.route : [];
     const fingerprints = Array.isArray(scanResult?.fingerprints) ? scanResult.fingerprints : [];
+    const khFingerprints = Array.isArray(khResult?.fingerprints) ? khResult.fingerprints : [];
+    const khCount = typeof khResult?.lines === "number" ? khResult.lines : khFingerprints.length;
+    const caPrincipalHost =
+        typeof machine.host === "string" && machine.host !== "" ? machine.host : "<host>";
+    const caSignExample = `ssh-keygen -s ca_key -I ${machine.id} -h -n pocket-${machine.id},${caPrincipalHost} host_key.pub`;
 
     return html`<div class="rm-subview">
         <${SubviewHeader}
@@ -792,7 +920,6 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
                                   ${accepting ? "Accepting…" : "Accept this key"}
                               </button>
                           </div>
-                          <p class="small muted">${OTHER_WAYS_NOTE}</p>
                       </div>`
                     : html`<div class="rm-actions">
                           <button
@@ -805,6 +932,173 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
                           <button type="button" class="button" onClick=${onBack}>Cancel</button>
                       </div>`
         }
+        <div class="rm-card">
+            <div class="rm-card-title small">Other ways</div>
+            <div class="rm-actions">
+                <button
+                    type="button"
+                    class="button"
+                    disabled=${khLoading}
+                    onClick=${() => void handleLookupKnownHosts()}
+                >
+                    Copy from my known_hosts
+                </button>
+                <button
+                    type="button"
+                    class="button"
+                    onClick=${() => {
+                        otherAbortRef.current?.abort();
+                        setOtherWay(otherWay === "ca" ? null : "ca");
+                        setCaError("");
+                    }}
+                >
+                    Trust an SSH certificate authority
+                </button>
+            </div>
+            ${
+                otherWay === "known-hosts" &&
+                html`<div class="rm-form">
+                    ${
+                        khLoading
+                            ? html`<${LoaderOrText}
+                                  pocket=${pocket}
+                                  label="Looking up known_hosts"
+                              />`
+                            : khNotice !== ""
+                              ? html`<p class="small muted">${khNotice}</p>`
+                              : khError !== ""
+                                ? html`<div class="error-box">${khError}</div>`
+                                : khResult !== null &&
+                                  html`<div class="rm-form">
+                                      <p class="small">
+                                          ${
+                                              khCount === 1
+                                                  ? "Found 1 key in your known_hosts file."
+                                                  : `Found ${khCount} keys in your known_hosts file.`
+                                          }
+                                      </p>
+                                      <ul class="rm-fp-list">
+                                          ${khFingerprints.map(
+                                              (fp, index) =>
+                                                  html`<li
+                                                      key=${`${fp.type}-${index}`}
+                                                      class="rm-fp-row"
+                                                  >
+                                                      <span class="small muted">${fp.type}</span>
+                                                      <span class="mono rm-wrap">
+                                                          ${fp.sha256}
+                                                      </span>
+                                                  </li>`,
+                                          )}
+                                      </ul>
+                                      <div class="rm-actions rm-end">
+                                          <button
+                                              type="button"
+                                              class="button"
+                                              disabled=${khAccepting}
+                                              onClick=${() => {
+                                                  setOtherWay(null);
+                                                  setKhResult(null);
+                                              }}
+                                          >
+                                              Cancel
+                                          </button>
+                                          <button
+                                              type="button"
+                                              class="button primary"
+                                              disabled=${khAccepting || !khResult.token}
+                                              onClick=${() => void handleAcceptKnownHosts()}
+                                          >
+                                              ${khAccepting ? "Accepting…" : "Accept these keys"}
+                                          </button>
+                                      </div>
+                                  </div>`
+                    }
+                </div>`
+            }
+            ${
+                otherWay === "ca" &&
+                html`<div class="rm-form">
+                    <p class="small muted">
+                        ${`The machine's host certificate must list pocket-${machine.id} among its principals, because Pi Pocket connects with HostKeyAlias pocket-${machine.id}.`}
+                    </p>
+                    <pre class="rm-code mono">${caSignExample}</pre>
+                    <label class="rm-field">
+                        <span class="small">CA public key</span>
+                        <textarea
+                            class="rm-input rm-textarea mono"
+                            rows="3"
+                            autocapitalize="none"
+                            autocorrect="off"
+                            spellcheck=${false}
+                            placeholder="ssh-ed25519 AAAA..."
+                            value=${caLine}
+                            onInput=${(event) => {
+                                setCaLine(event.currentTarget.value);
+                                setCaResult(null);
+                                setCaError("");
+                            }}
+                        />
+                    </label>
+                    ${caError !== "" && html`<div class="error-box">${caError}</div>`}
+                    ${
+                        caResult !== null
+                            ? html`<div class="rm-form">
+                                  <div class="rm-fp-row">
+                                      <span class="small muted">${caResult.type}</span>
+                                      <span class="mono rm-wrap">${caResult.fingerprint}</span>
+                                  </div>
+                                  <div class="rm-actions rm-end">
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          disabled=${caAccepting}
+                                          onClick=${() => {
+                                              setCaResult(null);
+                                              setCaError("");
+                                          }}
+                                      >
+                                          Cancel
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button primary"
+                                          disabled=${caAccepting || !caResult.token}
+                                          onClick=${() => void handleAcceptCa()}
+                                      >
+                                          ${
+                                              caAccepting
+                                                  ? "Trusting…"
+                                                  : "Trust this certificate authority"
+                                          }
+                                      </button>
+                                  </div>
+                              </div>`
+                            : html`<div class="rm-actions rm-end">
+                                  <button
+                                      type="button"
+                                      class="button"
+                                      disabled=${caLoading}
+                                      onClick=${() => {
+                                          setOtherWay(null);
+                                          setCaError("");
+                                      }}
+                                  >
+                                      Cancel
+                                  </button>
+                                  <button
+                                      type="button"
+                                      class="button primary"
+                                      disabled=${caLoading || caLine.trim() === ""}
+                                      onClick=${() => void handleInspectCa()}
+                                  >
+                                      ${caLoading ? "Checking…" : "Review CA key"}
+                                  </button>
+                              </div>`
+                    }
+                </div>`
+            }
+        </div>
     </div>`;
 }
 

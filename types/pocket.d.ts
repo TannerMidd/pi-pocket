@@ -324,6 +324,16 @@ export interface Host {
      */
     closing(): boolean;
     /**
+     * Appends one activity line to a session's chat through the same path the app uses. `text` is cleaned of control
+     * and direction characters, collapsed to one line, and capped at 200 characters. With `by` (a person's id), the
+     * line is theirs if that person exists and can see the session; otherwise nothing is written and it returns
+     * `false`. Without `by`, the line is the app's own ("Pi Pocket"). Never sends push notifications.
+     * Works even when the session's workspace is unavailable.
+     * @since 0.34.0
+     * @experimental
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
+    /**
      * Shapes the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. The return value stops the shaping.
      * @since 0.18.0

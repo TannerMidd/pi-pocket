@@ -2,11 +2,8 @@
 // session's project has either and nobody decided yet; /trust shows and changes the decision shared with Pi's CLI.
 // Trusting model defaults affects only later new sessions, never the open session.
 import { useEffect } from "preact/hooks";
-import { actions, attempt, closeSheet, notify, openSheet, store } from "./store.js";
+import { actions, attempt, closeSheet, isWorkspaceUri, notify, openSheet, store } from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
-
-/** A workspace address (`ssh://host/path`, `gondolin://...`): local project trust does not apply. */
-const isWorkspaceUri = (path) => typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
 
 /** Only the owner decides which projects Pi trusts: the answer goes into Pi's own settings. */
 export const trustAvailable = () =>

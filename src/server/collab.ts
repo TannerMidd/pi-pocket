@@ -27,10 +27,23 @@ import type { TypingPlace } from "./room.ts";
 const context = BACKGROUND_CONTEXT;
 
 const MAX_CHAT_TEXT = 4000;
+const MAX_MODULE_ACTIVITY_CHARS = 200;
 const MAX_NOTES = 20_000;
 const MAX_PINS = 100;
 /** The same activity line from the same person within this time is one line, not many. */
 const ACTIVITY_MERGE_MS = 10 * 60_000;
+
+/** Whose line it is when a module names no person: the app's own, as a schedule's line is "Schedules". */
+const MODULE_ACTOR = { id: "pi", name: "Pi Pocket" };
+
+/** Clean a module activity line: single line, no control or bidi chars, at most 200 characters. */
+function cleanActivityText(text: string): string {
+    return text
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "")
+        .trim()
+        .slice(0, MAX_MODULE_ACTIVITY_CHARS);
+}
 
 /** Reactions people can leave on a message. */
 export const REACTIONS = ["👍", "❤️", "🎉", "👀", "❓", "👎"];
@@ -242,6 +255,53 @@ export class Collab {
 
         if (notify) {
             this.#tell(id, user.id, `${user.name} ${text}`);
+        }
+    }
+
+    /**
+     * Add one activity line to a session's chat from an extension module (`host.activity`). Never sends push or toast
+     * notices, and works even when the session's workspace is unavailable.
+     */
+    async moduleActivity(id: ConversationId, text: string, by?: string): Promise<boolean> {
+        if (typeof text !== "string") {
+            return false;
+        }
+
+        const cleaned = cleanActivityText(text);
+
+        if (cleaned === "") {
+            return false;
+        }
+
+        if (this.#app.sessionMeta(id) === undefined) {
+            return false;
+        }
+
+        let actor: Pick<User, "id" | "name">;
+
+        if (by !== undefined) {
+            const person = this.#app.config.userById(by);
+
+            if (person === undefined || !this.#app.canSee(person, id)) {
+                return false;
+            }
+
+            actor = { id: person.id, name: person.name };
+        } else {
+            actor = MODULE_ACTOR;
+        }
+
+        try {
+            await this.#app.harness.commit(
+                async (tx) => addActivity(await tx.doc(ChatDoc, id), actor, cleaned),
+                context,
+            );
+
+            return true;
+        } catch (error) {
+            this.#app.log(`module activity not recorded: ${describe(error)}`);
+
+            return false;
         }
     }
 
