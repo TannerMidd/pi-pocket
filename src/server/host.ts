@@ -698,6 +698,25 @@ export class Approvals {
         return true;
     }
 
+    /**
+     * Atomically resolve ONLY if `expectedRequest` is still the exact live pending object under
+     * `expectedRequest.id` (never consumes a replacement or restarted request with the same id).
+     */
+    answerExact(expectedRequest: ApprovalRequest, answer: ApprovalAnswer): boolean {
+        const pending = this.#pending.get(expectedRequest.id);
+
+        if (pending === undefined || pending.request !== expectedRequest) {
+            return false;
+        }
+
+        return this.answer(expectedRequest.id, answer);
+    }
+
+    /** Exact live pending `ApprovalRequest` by id, if currently waiting. */
+    getPending(id: string): ApprovalRequest | undefined {
+        return this.#pending.get(id)?.request;
+    }
+
     forConversation(conversationId: ConversationId): ApprovalRequest[] {
         return [...this.#pending.values()]
             .map((pending) => pending.request)

@@ -24,6 +24,8 @@ export const DOMAIN_PAIR_SIG_A = "pi-pocket-peer-v1:pair-sig-a";
 export const DOMAIN_PAIR_SIG_B = "pi-pocket-peer-v1:pair-sig-b";
 export const DOMAIN_OPERATION_KEY = "pi-pocket-peer-v1:op-key";
 export const DOMAIN_OPERATION_INTENT = "pi-pocket-peer-v1:op-intent";
+export const DOMAIN_APPROVAL_PAYLOAD = "pi-pocket-peer-v1:approval-payload";
+export const DOMAIN_APPROVAL_CHALLENGE = "pi-pocket-peer-v1:approval-challenge";
 
 export type CanonicalValue = string | Uint8Array | number | boolean | null | readonly string[];
 

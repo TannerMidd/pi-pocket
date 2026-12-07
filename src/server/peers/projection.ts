@@ -1046,6 +1046,17 @@ export class PeerEventFeed {
                     ...(hasFailure ? { hasFailure: true } : {}),
                 });
             }),
+            // Wake human relay pollers with a payload-free `session.updated` event when a top-level
+            // session gains or clears a pending approval (still strictly filtered by `#visibleTo`).
+            app.approvals.observe((change) => {
+                const cid = change.request.conversationId;
+
+                if (app.rootOf(cid) !== cid) {
+                    return;
+                }
+
+                this.#push(cid, "session.updated", {});
+            }),
         );
     }
 

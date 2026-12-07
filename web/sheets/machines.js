@@ -95,6 +95,16 @@ function OutgoingPeerCard({
                 <span>${scopeSummary(ceiling)}</span>
             </div>
             <div>
+                <span class="muted">Remote approvals: </span>
+                <span>
+                    ${
+                        ceiling.scopes?.includes("approve")
+                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
+                            : "Local on peer only (Open on machine)"
+                    }
+                </span>
+            </div>
+            <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
             </div>
@@ -305,6 +315,16 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
             <div>
                 <span class="muted">Permissions: </span>
                 <span>${scopeSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Remote approvals: </span>
+                <span>
+                    ${
+                        ceiling.scopes?.includes("approve")
+                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
+                            : "Local on peer only (Open on machine)"
+                    }
+                </span>
             </div>
             <div>
                 <span class="muted">Limits: </span>

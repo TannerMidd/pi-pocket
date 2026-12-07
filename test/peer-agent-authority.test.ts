@@ -573,10 +573,11 @@ describe("M4/P2 slice 1: ceilings, A-owner switch, legacy P1 links, and capabili
             defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
             true,
         );
-        assert.equal(
-            defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_APPROVE_V1),
-            true,
-        );
+        // `peer.approve.v1` is implemented and advertised, yet Drive preset has `approve` off by default,
+        // so capability claims NEVER widen `human.canApprove` or `agent.canApprove`.
+        assert.equal(defaultNeg.commonCapabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
+        assert.equal(defaultNeg.human.canApprove, false);
+        assert.equal(defaultNeg.agent.canApprove, false);
 
         // When remote advertises only `peer.agent.read.v1` (no sessions/orchestrate), mutations stay off.
         const readOnlyRemoteNeg = negotiatePeerCapabilities({

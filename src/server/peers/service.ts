@@ -1633,9 +1633,9 @@ export class PeerService {
         }
     }
 
-    /** Record a bounded/redacted outgoing audit event with a fixed allowlisted operation label. */
-    recordOutgoingAudit(input: {
-        readonly event: "pairing.failed" | "request.verified" | "request.refused";
+    /** Record a bounded/redacted incoming audit event with a fixed allowlisted operation label. */
+    recordIncomingAudit(input: {
+        readonly event: "approval.decided" | "request.verified" | "request.refused";
         readonly op: PeerAuditOp;
         readonly method?: PeerHttpMethod;
         readonly role?: PeerCallerRole;
@@ -1643,6 +1643,85 @@ export class PeerService {
         readonly peerId?: PeerId;
         readonly peerName?: string;
         readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
+    }): void {
+        if (this.#active === null || this.#storageFault !== null) {
+            return;
+        }
+
+        try {
+            this.#active.audit.record({
+                event: input.event,
+                op: input.op,
+                direction: "incoming",
+                ...(input.method === undefined ? {} : { method: input.method }),
+                ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
+                ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
+                ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
+                ...(input.role === undefined ? {} : { role: input.role }),
+                ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+        } catch {
+            this.#latchFault("Failed to record incoming peer audit entry.");
+        }
+    }
+
+    /**
+     * Record a bounded/redacted incoming audit event and fail closed (`STORAGE_DAMAGED`) if
+     * peer storage is unavailable or the audit write fails.
+     */
+    recordIncomingAuditStrict(input: {
+        readonly event: "approval.decided" | "request.verified" | "request.refused";
+        readonly op: PeerAuditOp;
+        readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
+        readonly linkId?: string;
+        readonly peerId?: PeerId;
+        readonly peerName?: string;
+        readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
+    }): void {
+        if (this.#active === null) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        if (this.#storageFault !== null) {
+            throw new PeerProtocolError("STORAGE_DAMAGED", 503, "Peer storage is unavailable.");
+        }
+
+        try {
+            this.#active.audit.record({
+                event: input.event,
+                op: input.op,
+                direction: "incoming",
+                ...(input.method === undefined ? {} : { method: input.method }),
+                ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
+                ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
+                ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
+                ...(input.role === undefined ? {} : { role: input.role }),
+                ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+        } catch {
+            this.#latchFault("Failed to record incoming peer audit entry.");
+
+            throw new PeerProtocolError("STORAGE_DAMAGED", 503, "Peer storage is unavailable.");
+        }
+    }
+
+    /** Record a bounded/redacted outgoing audit event with a fixed allowlisted operation label. */
+    recordOutgoingAudit(input: {
+        readonly event:
+            "pairing.failed" | "request.verified" | "request.refused" | "approval.decided";
+        readonly op: PeerAuditOp;
+        readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
+        readonly linkId?: string;
+        readonly peerId?: PeerId;
+        readonly peerName?: string;
+        readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
     }): void {
         if (this.#active === null || this.#storageFault !== null) {
             return;
@@ -1659,10 +1738,11 @@ export class PeerService {
                 ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
                 ...(input.role !== undefined
                     ? { role: input.role }
-                    : input.event === "request.verified"
+                    : input.event === "request.verified" || input.event === "approval.decided"
                       ? { role: "person" as const }
                       : {}),
                 ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
             });
         } catch {
             this.#latchFault("Failed to record outgoing peer audit entry.");

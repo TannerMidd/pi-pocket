@@ -17,6 +17,20 @@
  *   discovered models intersect with `link.ceiling.models`.
  */
 import type { PeerRunStopBy } from "../docs.ts";
+import type { HiddenValues } from "../hidden.ts";
+import {
+    computePeerApprovalPayloadHash,
+    evaluateExactSafeApprovalDisplay,
+    PEER_APPROVAL_LOCAL_ONLY_REASONS,
+    PEER_APPROVAL_TOOLS,
+    type PeerApprovalDecideRequest,
+    type PeerApprovalDecideResponse,
+    type PeerApprovalDecision,
+    type PeerApprovalItem,
+    type PeerApprovalLocalOnlyReason,
+    type PeerApprovalsListResponse,
+    type PeerApprovalTool,
+} from "./approvals.ts";
 import {
     parsePeerOperationKey,
     type PeerArchivePayload,
@@ -41,10 +55,14 @@ import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
     FORBIDDEN_PEER_TEXT,
+    isLowerHex64,
     isPlainRecord,
     MAX_EVENT_BYTES,
     MAX_FOLDERS,
     MAX_MODELS,
+    MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+    MAX_PEER_APPROVALS_LIST,
+    MAX_PEER_APPROVALS_RESPONSE_BYTES,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_ENTRIES_PAGE,
@@ -242,7 +260,7 @@ export interface PeerEffectiveActions {
     readonly canMessage: boolean;
     readonly canStop: boolean;
     readonly canArchive: boolean;
-    readonly canApprove: false;
+    readonly canApprove: boolean;
     readonly canWorktree: false;
 }
 
@@ -276,6 +294,7 @@ export interface RelayedPeerSessionSummary extends PeerSessionSummary {
         readonly canMessage: boolean;
         readonly canStop: boolean;
         readonly canArchive: boolean;
+        readonly canApprove: boolean;
     };
 }
 
@@ -478,6 +497,17 @@ const REMOTE_ERROR_MAP: Readonly<
         status: 409,
         message: "Remote peer cancelled the wait.",
     },
+    APPROVAL_STALE: {
+        code: "APPROVAL_STALE",
+        status: 409,
+        message: "That approval is no longer pending on the remote peer.",
+    },
+    APPROVAL_LOCAL_ONLY: {
+        code: "APPROVAL_LOCAL_ONLY",
+        status: 409,
+        message:
+            "This approval cannot be displayed safely in full here and must be answered on the remote peer.",
+    },
 });
 
 /** Fail-closed helper for any malformed or policy-violating reply from B (even when signed). */
@@ -643,7 +673,7 @@ export function computePeerEffectiveActions(
         canMessage: negotiated.human.canMessage,
         canStop: negotiated.human.canStop,
         canArchive: negotiated.human.canArchive,
-        canApprove: false,
+        canApprove: negotiated.human.canApprove,
         canWorktree: false,
     });
 }
@@ -691,6 +721,7 @@ export function enrichRelayedSessionSummary(
             canMessage: actions.canMessage && inReach,
             canStop: actions.canStop && inReach,
             canArchive: actions.canArchive && inReach,
+            canApprove: actions.canApprove && summary.ownOrigin,
         }),
     });
 }
@@ -2030,5 +2061,309 @@ export function parseVerifiedSpendReply(
         messagesInHour,
         maxMessagesPerHour,
         observedAt,
+    });
+}
+
+const APPROVALS_RESPONSE_KEYS = new Set(["approvals", "truncated"]);
+const DISPLAYABLE_APPROVAL_ITEM_KEYS = new Set([
+    "displayable",
+    "challenge",
+    "payloadHash",
+    "sessionId",
+    "tool",
+    "subject",
+    "reason",
+    "score",
+    "createdAt",
+]);
+const LOCAL_ONLY_APPROVAL_ITEM_KEYS = new Set([
+    "displayable",
+    "sessionId",
+    "tool",
+    "createdAt",
+    "localOnlyReason",
+]);
+const APPROVAL_DECIDE_INPUT_KEYS = new Set(["sessionId", "decision", "payloadHash"]);
+const APPROVAL_DECIDE_REPLY_KEYS = new Set(["ok", "sessionId", "decision", "status"]);
+const APPROVAL_TOOL_SET = new Set<string>(PEER_APPROVAL_TOOLS);
+const LOCAL_ONLY_REASON_SET = new Set<string>(PEER_APPROVAL_LOCAL_ONLY_REASONS);
+
+/** Build canonical query string for `GET /peer/v1/approvals?sessionId=`. */
+export function buildCanonicalApprovalsQuery(
+    options: { readonly sessionId?: number } = {},
+): string {
+    if (options.sessionId === undefined) {
+        return "";
+    }
+
+    return `sessionId=${validatePositiveSessionId(options.sessionId)}`;
+}
+
+/** Validate owner-supplied approval decision input on A before signing and sending to B. */
+export function validateRelayApprovalDecideInput(
+    challenge: unknown,
+    rawInput: unknown,
+): PeerApprovalDecideRequest {
+    if (!isLowerHex64(challenge)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval challenge.");
+    }
+
+    if (!isPlainRecord(rawInput)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Approval decision must be an object.");
+    }
+
+    assertAllowedKeys(rawInput, APPROVAL_DECIDE_INPUT_KEYS, "Approval decision");
+
+    const sessionId = validatePositiveSessionId(rawInput.sessionId);
+
+    if (rawInput.decision !== "allow" && rawInput.decision !== "deny") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval decision must be 'allow' or 'deny'.",
+        );
+    }
+
+    if (!isLowerHex64(rawInput.payloadHash)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval payload hash.");
+    }
+
+    return Object.freeze({
+        challenge,
+        sessionId,
+        decision: rawInput.decision,
+        payloadHash: rawInput.payloadHash,
+    });
+}
+
+/**
+ * Validate a signed `GET /peer/v1/approvals` reply fail-closed on A (rules 43, 48).
+ * Independently verifies exact safe display and exact `payloadHash` match; downgrades to
+ * `displayable: false` if A's own `HiddenValues` would redact the text.
+ */
+export function parseVerifiedApprovalsReply(
+    rawBody: Uint8Array,
+    options: {
+        readonly expectedSessionId?: number;
+        readonly hidden?: Pick<HiddenValues, "replace">;
+        readonly maxBytes?: number;
+    } = {},
+): PeerApprovalsListResponse {
+    const parsed = parseReplyObject(
+        rawBody,
+        options.maxBytes ?? MAX_PEER_APPROVALS_RESPONSE_BYTES,
+        APPROVALS_RESPONSE_KEYS,
+        "Peer approvals response",
+    );
+
+    if (!Array.isArray(parsed.approvals)) {
+        unverified("Peer approvals response must contain an approvals array.");
+    }
+
+    if (parsed.approvals.length > MAX_PEER_APPROVALS_LIST) {
+        unverified(`Peer approvals list exceeds the ${MAX_PEER_APPROVALS_LIST}-item cap.`);
+    }
+
+    const truncated = requireBool(parsed.truncated, "Peer approvals truncated");
+    const items: PeerApprovalItem[] = [];
+
+    for (const rawItem of parsed.approvals) {
+        if (!isPlainRecord(rawItem)) {
+            unverified("Peer approval item must be a JSON object.");
+        }
+
+        const displayable = requireBool(rawItem.displayable, "Approval displayable");
+
+        if (displayable) {
+            try {
+                assertAllowedKeys(
+                    rawItem,
+                    DISPLAYABLE_APPROVAL_ITEM_KEYS,
+                    "Displayable peer approval",
+                );
+            } catch {
+                unverified("Displayable peer approval contains an unexpected field.");
+            }
+
+            if (!isLowerHex64(rawItem.challenge)) {
+                unverified("Peer approval challenge is invalid.");
+            }
+
+            if (!isLowerHex64(rawItem.payloadHash)) {
+                unverified("Peer approval payloadHash is invalid.");
+            }
+
+            const sessionId = requirePositiveInt(rawItem.sessionId, "Approval sessionId");
+
+            if (
+                options.expectedSessionId !== undefined &&
+                sessionId !== options.expectedSessionId
+            ) {
+                unverified("Peer approval sessionId does not match requested session.");
+            }
+
+            if (typeof rawItem.tool !== "string" || !APPROVAL_TOOL_SET.has(rawItem.tool)) {
+                unverified("Peer approval tool is invalid.");
+            }
+
+            const tool = rawItem.tool as PeerApprovalTool;
+            const subject = requireString(rawItem.subject, "Approval subject");
+            const reason = requireString(rawItem.reason, "Approval reason");
+            const createdAt = requireNonNegInt(rawItem.createdAt, "Approval createdAt");
+            let score: number | null;
+
+            if (rawItem.score === null) {
+                score = null;
+            } else if (typeof rawItem.score === "number" && Number.isFinite(rawItem.score)) {
+                score = Math.round(rawItem.score * 1_000_000) / 1_000_000;
+            } else {
+                unverified("Peer approval score is invalid.");
+            }
+
+            // Independently enforce exact safe display on A (fail closed on unsafe wire payloads).
+            const safeWire = evaluateExactSafeApprovalDisplay({ subject, reason });
+
+            if (!safeWire.ok) {
+                unverified(
+                    `Peer sent a displayable approval that failed exact safe display (${safeWire.reason}).`,
+                );
+            }
+
+            // Independently verify B's exact payloadHash matches the exact displayed fields.
+            const expectedHash = computePeerApprovalPayloadHash({
+                sessionId,
+                tool,
+                subject,
+                reason,
+                score,
+                createdAt,
+            });
+
+            if (expectedHash !== rawItem.payloadHash) {
+                unverified("Peer approval payloadHash does not match displayed payload.");
+            }
+
+            // If A's own HiddenValues would redact the text, refuse remote display and direct to B.
+            if (options.hidden !== undefined) {
+                if (
+                    options.hidden.replace(subject, 0) !== subject ||
+                    options.hidden.replace(reason, 0) !== reason
+                ) {
+                    items.push(
+                        Object.freeze({
+                            displayable: false,
+                            sessionId,
+                            tool,
+                            createdAt,
+                            localOnlyReason: "hidden_value",
+                        }),
+                    );
+                    continue;
+                }
+            }
+
+            const item: PeerApprovalItem = Object.freeze({
+                displayable: true,
+                challenge: rawItem.challenge,
+                payloadHash: rawItem.payloadHash,
+                sessionId,
+                tool,
+                subject,
+                reason,
+                score,
+                createdAt,
+            });
+
+            assertItemByteBound(item, "Peer approval item");
+            items.push(item);
+        } else {
+            try {
+                assertAllowedKeys(
+                    rawItem,
+                    LOCAL_ONLY_APPROVAL_ITEM_KEYS,
+                    "Local-only peer approval",
+                );
+            } catch {
+                unverified("Local-only peer approval contains an unexpected field.");
+            }
+
+            const sessionId = requirePositiveInt(rawItem.sessionId, "Approval sessionId");
+
+            if (
+                options.expectedSessionId !== undefined &&
+                sessionId !== options.expectedSessionId
+            ) {
+                unverified("Peer approval sessionId does not match requested session.");
+            }
+
+            if (typeof rawItem.tool !== "string" || !APPROVAL_TOOL_SET.has(rawItem.tool)) {
+                unverified("Peer approval tool is invalid.");
+            }
+
+            const tool = rawItem.tool as PeerApprovalTool;
+            const createdAt = requireNonNegInt(rawItem.createdAt, "Approval createdAt");
+
+            if (
+                typeof rawItem.localOnlyReason !== "string" ||
+                !LOCAL_ONLY_REASON_SET.has(rawItem.localOnlyReason)
+            ) {
+                unverified("Peer approval localOnlyReason is invalid.");
+            }
+
+            items.push(
+                Object.freeze({
+                    displayable: false,
+                    sessionId,
+                    tool,
+                    createdAt,
+                    localOnlyReason: rawItem.localOnlyReason as PeerApprovalLocalOnlyReason,
+                }),
+            );
+        }
+    }
+
+    return Object.freeze({
+        approvals: Object.freeze(items),
+        truncated,
+    });
+}
+
+/** Validate a signed `POST /peer/v1/approvals/:challenge` reply fail-closed on A. */
+export function parseVerifiedApprovalDecideReply(
+    rawBody: Uint8Array,
+    expectedSessionId: number,
+    expectedDecision: PeerApprovalDecision,
+    maxBytes = MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+): PeerApprovalDecideResponse {
+    const parsed = parseReplyObject(
+        rawBody,
+        maxBytes,
+        APPROVAL_DECIDE_REPLY_KEYS,
+        "Peer approval decision reply",
+    );
+
+    if (parsed.ok !== true) {
+        unverified("Peer approval decision reply ok must be true.");
+    }
+
+    const sessionId = requirePositiveInt(parsed.sessionId, "Approval decision sessionId");
+
+    if (sessionId !== expectedSessionId) {
+        unverified("Peer approval decision sessionId does not match request.");
+    }
+
+    if (parsed.decision !== expectedDecision) {
+        unverified("Peer approval decision reply does not match requested decision.");
+    }
+
+    if (parsed.status !== "decided") {
+        unverified("Peer approval decision reply status must be 'decided'.");
+    }
+
+    return Object.freeze({
+        ok: true,
+        sessionId,
+        decision: expectedDecision,
+        status: "decided",
     });
 }

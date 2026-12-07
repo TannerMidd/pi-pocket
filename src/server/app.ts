@@ -78,6 +78,7 @@ import {
     PeerAuditLog,
     type PeerAuditRecord,
     PeerClient,
+    PeerApprovalsBridge,
     PeerEventFeed,
     type PeerId,
     peerIdsEqual,
@@ -624,6 +625,7 @@ export class PocketApp {
     readonly peerAgentRead = new PeerAgentReadService(this);
     readonly peerAgentSessions: PeerAgentSessionsService;
     #peerEvents: PeerEventFeed | undefined;
+    #peerApprovals: PeerApprovalsBridge | undefined;
     #peerRunOutcomes: PeerRunOutcomesJournal | undefined;
     /** Active `LiveDoc.run.inputs` submission IDs tracked per busy conversation for durable run-end journaling. */
     readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
@@ -1326,6 +1328,7 @@ export class PocketApp {
             try {
                 this.#ensurePeerService().enable();
                 this.#peerEvents = new PeerEventFeed(this);
+                this.#peerApprovals = new PeerApprovalsBridge(this);
                 this.#peerRunOutcomes = new PeerRunOutcomesJournal(
                     this,
                     this.#peerRunOutcomesOptions,
@@ -1334,6 +1337,8 @@ export class PocketApp {
             } catch (error) {
                 this.#peerEvents?.dispose();
                 this.#peerEvents = undefined;
+                this.#peerApprovals?.dispose();
+                this.#peerApprovals = undefined;
                 this.#peerRunOutcomes?.dispose();
                 this.#peerRunOutcomes = undefined;
                 this.#peersStartupError = describe(error);
@@ -5541,13 +5546,27 @@ export class PocketApp {
 
             await this.harness
                 .commit(async (tx) => {
-                    (await tx.doc(DecisionsDoc, conversationId)).calls[callId] = {
+                    const decisions = await tx.doc(DecisionsDoc, conversationId);
+
+                    decisions.calls[callId] = {
                         allow,
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
+
+                    if (decisions.peerIntents !== undefined) {
+                        for (const [challenge, intent] of Object.entries(decisions.peerIntents)) {
+                            if (intent.approvalId === request.id || intent.callId === callId) {
+                                delete decisions.peerIntents[challenge];
+                            }
+                        }
+
+                        if (Object.keys(decisions.peerIntents).length === 0) {
+                            delete decisions.peerIntents;
+                        }
+                    }
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
         }
@@ -6613,6 +6632,11 @@ export class PocketApp {
         return this.peersEnabled ? this.#peerEvents : undefined;
     }
 
+    /** Active B-side human approval relay bridge when Peers is enabled, or `undefined` when off. */
+    peerApprovals(): PeerApprovalsBridge | undefined {
+        return this.peersEnabled ? this.#peerApprovals : undefined;
+    }
+
     /** Active durable B-side peer run-outcomes journal when Peers is enabled, or `undefined` when off. */
     peerRunOutcomes(): PeerRunOutcomesJournal | undefined {
         return this.peersEnabled ? this.#peerRunOutcomes : undefined;
@@ -6901,6 +6925,8 @@ export class PocketApp {
 
         this.#peerEvents?.dispose();
         this.#peerEvents = new PeerEventFeed(this);
+        this.#peerApprovals?.dispose();
+        this.#peerApprovals = new PeerApprovalsBridge(this);
         this.#peerRunOutcomes?.dispose();
         this.#peerRunOutcomes = new PeerRunOutcomesJournal(this, this.#peerRunOutcomesOptions);
 
@@ -6959,6 +6985,7 @@ export class PocketApp {
         }
 
         this.#peerEvents?.abortLinkPollers(updated.linkId);
+        this.#peerApprovals?.invalidateLink(updated.linkId);
         this.#peerRunOutcomes?.abortLinkPollers(updated.linkId);
 
         const cleanupFailures: ("queue_prune" | "pending_recovery")[] = [];
@@ -7061,6 +7088,7 @@ export class PocketApp {
         }
 
         this.#peerEvents?.abortLinkPollers(linkId);
+        this.#peerApprovals?.invalidateLink(linkId);
         this.#peerRunOutcomes?.abortLinkPollers(linkId);
 
         let stoppedRuns = 0;
@@ -7179,6 +7207,7 @@ export class PocketApp {
         if (expired.incoming.length > 0) {
             for (const link of expired.incoming) {
                 this.#peerEvents?.abortLinkPollers(link.linkId);
+                this.#peerApprovals?.invalidateLink(link.linkId);
                 this.#peerRunOutcomes?.abortLinkPollers(link.linkId);
             }
 
@@ -7204,6 +7233,8 @@ export class PocketApp {
             this.#peersStartupError = undefined;
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;
             this.#peerClient?.clearCaches();
@@ -7313,6 +7344,8 @@ export class PocketApp {
         if (event.kind === "service.disabled") {
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;
             void this.#trackPeerLifecycleOp(async () => {
@@ -7337,6 +7370,8 @@ export class PocketApp {
 
         if (event.kind === "service.faulted") {
             this.#peerEvents?.abortAllPollers();
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.abortAllPollers();
             void this.#trackPeerLifecycleOp(async () => {
                 if (
@@ -7366,6 +7401,7 @@ export class PocketApp {
 
         if (event.kind === "link.narrowed" || event.kind === "link.revoked") {
             this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
             this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
 
             if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
@@ -7387,6 +7423,7 @@ export class PocketApp {
 
         if (event.kind === "link.expired") {
             this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
             this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
 
             if (!this.#inExplicitPeerExpiry) {
@@ -7485,6 +7522,8 @@ export class PocketApp {
             this.localClassifier.close();
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
             await this.#peerRunOutcomes?.flushPendingWrites();
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;

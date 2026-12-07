@@ -119,7 +119,7 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         );
     });
 
-    test("ceilings enforce presets, allowAgents narrowing, forbid unfinished approve, and block widening (rule 40)", () => {
+    test("ceilings enforce presets (approve off by default), allowAgents/approve narrowing, and block widening (rule 40)", () => {
         const watch = ceilingFromPreset("watch");
         const orchestrate = ceilingFromPreset("orchestrate", {
             folders: ["repo"],
@@ -136,8 +136,17 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             models: ["anthropic/claude-sonnet-4-5"],
             allowAgents: false,
         });
+        const driveWithApprove = ceilingFromPreset("drive", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            allowApprove: true,
+        });
 
         assert.deepEqual(watch.scopes, ["list", "read"]);
+        assert.equal(watch.scopes.includes("approve"), false);
+        assert.equal(orchestrate.scopes.includes("approve"), false);
+        assert.equal(drive.scopes.includes("approve"), false);
+        assert.equal(driveWithApprove.scopes.includes("approve"), true);
         assert.equal(watch.reach, "all");
         assert.equal(watch.allowAgents, false);
         assert.equal(orchestrate.reach, "own");
@@ -146,8 +155,19 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         assert.equal(drive.allowAgents, true);
         assert.equal(driveNoAgents.allowAgents, false);
 
+        // Existing links without `approve` cannot widen to add `approve`; links WITH `approve` can narrow it off.
         assert.throws(
-            () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "approve"] }),
+            () => assertNarrowedCeiling(drive, { ...drive, scopes: [...drive.scopes, "approve"] }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "CEILING_WIDENING",
+        );
+        const narrowedOffApprove = assertNarrowedCeiling(driveWithApprove, {
+            ...driveWithApprove,
+            scopes: driveWithApprove.scopes.filter((s) => s !== "approve"),
+        });
+
+        assert.equal(narrowedOffApprove.scopes.includes("approve"), false);
+        assert.throws(
+            () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "exec"] }),
             (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
         );
         assert.throws(

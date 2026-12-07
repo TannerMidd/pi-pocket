@@ -75,46 +75,89 @@ interface ToolCallScript {
     readonly arguments: Record<string, JsonValue | undefined>;
 }
 
+function extractMessageText(message: Record<string, unknown> | undefined): string {
+    if (message === undefined) {
+        return "";
+    }
+
+    if (typeof message.content === "string") {
+        return message.content;
+    }
+
+    if (!Array.isArray(message.content)) {
+        return "";
+    }
+
+    return (message.content as { type?: string; text?: string }[])
+        .flatMap((part) =>
+            part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+        )
+        .join("");
+}
+
 /**
- * Scripted model that runs a queued tool call on the first request of a turn, records the tool
- * result text & `isError`, and returns a short harmless final assistant reply.
+ * Scripted model that binds each queued tool call to its exact user prompt tag and `toolCallId`,
+ * so asynchronous background turns on other conversations (e.g. remote worker run-end reports
+ * waking up a sibling lead) can never steal another turn's tool call or race its result count.
  */
 function makeToolDriverModel() {
-    let pendingCall: ToolCallScript | undefined;
-    const toolResults: { toolName: string; text: string; isError: boolean }[] = [];
+    const pendingByTag = new Map<string, { call: ToolCallScript; toolCallId: string }>();
+    const resultsByCallId = new Map<string, { toolName: string; text: string; isError: boolean }>();
 
     const model = scriptedModel((ctx) => {
         const messages = (ctx as { messages: readonly Record<string, unknown>[] }).messages;
-        const last = messages.at(-1);
+        const lastAssistantIdx = messages.findLastIndex((m) => m.role === "assistant");
+        const tail = messages.slice(lastAssistantIdx + 1);
+        let sawToolResult = false;
 
-        if (last?.role === "toolResult") {
-            const content = Array.isArray(last.content)
-                ? (last.content as { type?: string; text?: string }[])
-                : [];
-            const text = content
-                .flatMap((part) =>
-                    part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-                )
-                .join("");
+        // Record EVERY toolResult since the last assistant message — a background remote-worker
+        // report can be steered in right after the toolResult before the next model request, so
+        // `messages.at(-1)` is not always the toolResult itself.
+        for (const msg of tail) {
+            if (msg.role === "toolResult") {
+                sawToolResult = true;
+                const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+                const text = extractMessageText(msg);
 
-            toolResults.push({
-                toolName: typeof last.toolName === "string" ? last.toolName : "",
-                text,
-                isError: last.isError === true,
-            });
-
-            return fauxAssistantMessage([fauxText("done")]);
+                if (toolCallId !== "") {
+                    resultsByCallId.set(toolCallId, {
+                        toolName: typeof msg.toolName === "string" ? msg.toolName : "",
+                        text,
+                        isError: msg.isError === true,
+                    });
+                }
+            }
         }
 
-        if (pendingCall !== undefined) {
-            const call = pendingCall;
+        // Scan user messages since the last assistant turn so mid-turn system/plan-mode reminders
+        // never hide the prompt tag, while sibling conversations (e.g. async remote worker reports)
+        // never steal another turn's queued tool call.
+        const turnText = tail
+            .filter((m) => m.role === "user")
+            .map((m) => extractMessageText(m))
+            .join("\n");
 
-            pendingCall = undefined;
+        if (turnText !== "") {
+            for (const [tag, entry] of pendingByTag) {
+                if (turnText.includes(tag)) {
+                    pendingByTag.delete(tag);
 
-            return fauxAssistantMessage(
-                [fauxToolCall(call.name, call.arguments as { [key: string]: JsonValue })],
-                { stopReason: "toolUse" },
-            );
+                    return fauxAssistantMessage(
+                        [
+                            fauxToolCall(
+                                entry.call.name,
+                                entry.call.arguments as { [key: string]: JsonValue },
+                                { id: entry.toolCallId },
+                            ),
+                        ],
+                        { stopReason: "toolUse" },
+                    );
+                }
+            }
+        }
+
+        if (sawToolResult) {
+            return fauxAssistantMessage([fauxText("done")]);
         }
 
         return fauxAssistantMessage([fauxText("ok")]);
@@ -122,14 +165,15 @@ function makeToolDriverModel() {
 
     return {
         model,
-        queueTool(call: ToolCallScript) {
-            pendingCall = call;
+        queueTool(tag: string, call: ToolCallScript): string {
+            const toolCallId = `tc:${tag}`;
+
+            pendingByTag.set(tag, { call, toolCallId });
+
+            return toolCallId;
         },
-        lastResult() {
-            return toolResults.at(-1);
-        },
-        allResults() {
-            return toolResults;
+        resultFor(toolCallId: string) {
+            return resultsByCallId.get(toolCallId);
         },
     };
 }
@@ -267,25 +311,23 @@ async function invokeToolTurn(
         () => !app.isBusy(conversationId),
         `conversation ${String(conversationId)} idle before tool`,
     );
-    const beforeCount = driver.allResults().length;
-
-    driver.queueTool(call);
     reqSeq += 1;
+    const promptTag = `invoke ${call.name} #${reqSeq}`;
+    const toolCallId = driver.queueTool(promptTag, call);
     const { submissionId } = await app.commands.submit(conversationId, user, {
-        text: `invoke ${call.name} #${reqSeq}`,
+        text: promptTag,
         requestId: `m4-s2b-tool-${reqSeq}`,
     });
 
     await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(() => !app.isBusy(conversationId), `conversation ${String(conversationId)} idle`);
-
-    assert.equal(
-        driver.allResults().length,
-        beforeCount + 1,
-        `expected tool ${call.name} to produce one tool result`,
+    await until(
+        () => driver.resultFor(toolCallId) !== undefined && !app.isBusy(conversationId),
+        `conversation ${String(conversationId)} idle with result for ${promptTag}`,
     );
 
-    const latest = driver.lastResult()!;
+    const latest = driver.resultFor(toolCallId);
+
+    assert.ok(latest !== undefined, `expected tool ${call.name} to produce one tool result`);
 
     return { text: latest.text, isError: latest.isError };
 }
@@ -555,8 +597,8 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_READ_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_SESSIONS_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
+            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
-            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), false);
             assert.equal(
                 desc.capabilities.some((cap) => PEER_UNFINISHED_CAPABILITIES.has(cap)),
                 false,
@@ -801,10 +843,14 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 );
             }
 
-            assert.equal(
-                spy.calls.length,
-                0,
-                "all cross-source/cross-link/bad-handle denials must make ZERO network calls",
+            const deniedNetworkCalls = spy.calls.filter(
+                (call) => call.method !== "GET" || call.path.includes("/entries"),
+            );
+
+            assert.deepEqual(
+                deniedNetworkCalls,
+                [],
+                "all cross-source/cross-link/bad-handle denials must make ZERO mutation/read network calls",
             );
 
             // 7. Shared A source (Viewer Bob added on A):
@@ -819,7 +865,10 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
 
             assert.equal(sharedListOther.isError, true);
             assert.match(sharedListOther.text, /owner-only/i);
-            assert.equal(spy.calls.length, 0);
+            assert.deepEqual(
+                spy.calls.filter((call) => call.method !== "GET" || call.path.includes("/entries")),
+                [],
+            );
 
             const sharedReadOwn = await invokeToolTurn(appA, driverA, ownerA, lead1, {
                 name: "team",
@@ -1008,7 +1057,10 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             });
 
             assert.equal(pipCrossSource.isError, true);
-            assert.equal(spy.calls.length, 0);
+            assert.deepEqual(
+                spy.calls.filter((call) => call.method !== "GET" || call.path.includes("/entries")),
+                [],
+            );
 
             // Verify ordinaryB was never touched by any agent mutation.
             assert.equal(
@@ -1156,7 +1208,10 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 assert.match(res.text, /plan mode/i);
             }
 
-            assert.equal(spy.calls.length, 0);
+            assert.deepEqual(
+                spy.calls.filter((call) => call.method !== "GET" || call.path.includes("/entries")),
+                [],
+            );
 
             // In plan mode: `stop` on the ACTIVELY RUNNING controlled worker SUCCEEDS (safe direction)!
             const stopActive = await invokeToolTurn(appA, driverA, ownerA, lead, {

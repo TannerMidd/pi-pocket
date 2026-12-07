@@ -294,6 +294,23 @@ export const peersApi = {
         api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/stop`, payload),
     archiveSession: (linkId, sessionId, payload) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/archive`, payload),
+    approvals: (linkId, { sessionId } = {}, options) => {
+        const qs =
+            sessionId !== undefined && sessionId !== null
+                ? `?sessionId=${encodeURIComponent(String(sessionId))}`
+                : "";
+
+        return api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/approvals${qs}`,
+            undefined,
+            options,
+        );
+    },
+    decideApproval: (linkId, challenge, payload) =>
+        api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/approvals/${encodeURIComponent(challenge)}`,
+            payload,
+        ),
 };
 
 // ─── Non-blocking background peer list state (owner-only, memory-only) ──────────

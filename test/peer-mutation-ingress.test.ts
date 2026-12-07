@@ -38,6 +38,7 @@ import {
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
+    PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_PAIR_V1,
@@ -1090,7 +1091,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             b1.app.hidden.add({ value: secretValue, label: "Secret Token" });
             b1.app.config.subagentModels = [ALLOWED_MODEL];
 
-            // Descriptor advertises peer.sessions.v1 and required P1 capabilities ONLY (no worktree/approve/agent/version).
+            // Descriptor advertises peer.sessions.v1, peer.approve.v1, and required capabilities (no worktree/version).
             const descRes = await rawHttp(b1.port, {
                 method: "GET",
                 rawPath: "/peer/v1/descriptor",
@@ -1107,6 +1108,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
                 PEER_CAPABILITY_AGENT_READ_V1,
                 PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                PEER_CAPABILITY_APPROVE_V1,
                 PEER_CAPABILITY_EVENTS_V1,
                 PEER_CAPABILITY_FENCE_V1,
                 PEER_CAPABILITY_PAIR_V1,

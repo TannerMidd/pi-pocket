@@ -24957,6 +24957,38 @@ button.live-why.open {
     justify-content: space-between;
 }
 
+.peer-approval-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 10px 14px 0;
+    flex-shrink: 0;
+    max-height: 45vh;
+    overflow-y: auto;
+}
+
+.peer-approval-stack .peer-approval-notice {
+    margin: 0;
+}
+
+.peer-approval-card {
+    margin: 0;
+}
+
+.peer-approval-cmd {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-height: 280px;
+    overflow-y: auto;
+}
+
+.peer-approval-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
 .peer-error-banner {
     margin: 10px 14px 0;
     padding: 8px 12px;

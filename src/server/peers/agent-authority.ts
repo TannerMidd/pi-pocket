@@ -806,7 +806,7 @@ export type IncomingPeerAuthorityDecision =
           readonly allowed: true;
           readonly principal: PeerPrincipal;
           readonly effectiveRole: PeerCallerRole;
-          readonly operation: Exclude<PeerOperationIntent, "approve" | "manage">;
+          readonly operation: Exclude<PeerOperationIntent, "manage">;
           readonly serviceGeneration: number;
           readonly policyGeneration: number;
           readonly linkPolicyGeneration: number;

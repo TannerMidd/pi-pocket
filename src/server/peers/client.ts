@@ -30,18 +30,20 @@
 import type { HiddenValues } from "../hidden.ts";
 import { hashPeerMutationIntent, validatePositiveSessionId } from "./admission-codec.ts";
 import type { PeerAuditOp } from "./audit.ts";
+import type { PeerApprovalDecision, PeerApprovalItem } from "./approvals.ts";
 import {
-    type P1PeerScope,
     parseUntrustedDescriptor,
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
+    PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
     type PeerCeiling,
+    type PeerScope,
     pinPeerDescriptor,
 } from "./descriptor.ts";
 import { normalizePeerEndpoint, type PeerHeaderMap, type PeerHttpMethod } from "./endpoint.ts";
@@ -55,6 +57,8 @@ import {
     isPlainRecord,
     MAX_DESCRIPTOR_BYTES,
     MAX_PAIR_RESPONSE_BYTES,
+    MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+    MAX_PEER_APPROVALS_RESPONSE_BYTES,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_EVENT_POLL_WAIT_MS,
@@ -96,6 +100,7 @@ import type {
     PeerTranscriptEntry,
 } from "./projection.ts";
 import {
+    buildCanonicalApprovalsQuery,
     buildCanonicalEntriesQuery,
     buildCanonicalEventsQuery,
     buildPeerOpenOnMachine,
@@ -103,6 +108,8 @@ import {
     enrichRelayedSessionSummary,
     mapRemoteErrorResponse,
     parsePeerRetryAfterMs,
+    parseVerifiedApprovalDecideReply,
+    parseVerifiedApprovalsReply,
     parseVerifiedArchiveReply,
     parseVerifiedEntriesReply,
     parseVerifiedEventsReply,
@@ -118,6 +125,7 @@ import {
     type PeerObservedSpend,
     type PeerOpenOnMachine,
     type RelayedPeerSessionSummary,
+    validateRelayApprovalDecideInput,
     validateRelayArchiveInput,
     validateRelayMessageInput,
     validateRelayStartInput,
@@ -318,7 +326,30 @@ export interface RelayedPeerEntriesResponse {
         readonly canMessage: boolean;
         readonly canStop: boolean;
         readonly canArchive: boolean;
+        readonly canApprove: boolean;
     };
+}
+
+export type RelayedPeerApprovalItem = PeerApprovalItem & {
+    readonly openOnMachine: PeerOpenOnMachine;
+};
+
+export interface RelayedPeerApprovalsResponse {
+    readonly linkId: string;
+    readonly peerId: PeerId;
+    readonly peerName: string;
+    readonly approvals: readonly RelayedPeerApprovalItem[];
+    readonly truncated: boolean;
+}
+
+export interface RelayedPeerApprovalDecideResponse {
+    readonly ok: true;
+    readonly linkId: string;
+    readonly peerId: PeerId;
+    readonly peerName: string;
+    readonly sessionId: number;
+    readonly decision: PeerApprovalDecision;
+    readonly status: "decided";
 }
 
 export interface RelayedPeerEventsResponse {
@@ -1815,6 +1846,7 @@ export class PeerClient {
                 canMessage: actions.canMessage,
                 canStop: actions.canStop,
                 canArchive: actions.canArchive,
+                canApprove: actions.canApprove,
             }),
         });
     }
@@ -2598,6 +2630,145 @@ export class PeerClient {
         });
     }
 
+    /**
+     * Relay human-owner-only `GET /peer/v1/approvals?sessionId=` (rule 48).
+     * Never exposed to agents; requires BOTH `peer.approve.v1` capability AND `approve` scope.
+     */
+    async listApprovals(
+        linkId: string,
+        options: PeerClientCallOptions & { readonly sessionId?: number } = {},
+    ): Promise<RelayedPeerApprovalsResponse> {
+        const expectedSessionId =
+            options.sessionId === undefined
+                ? undefined
+                : validatePositiveSessionId(options.sessionId);
+        const query = buildCanonicalApprovalsQuery({
+            ...(expectedSessionId === undefined ? {} : { sessionId: expectedSessionId }),
+        });
+        const maxBytes = Math.min(MAX_PEER_APPROVALS_RESPONSE_BYTES, this.#maxResponseBytes);
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "person",
+            operation: "approvals.list",
+            auditOp: "peer.approvals.list",
+            method: "GET",
+            path: "/peer/v1/approvals",
+            query,
+            rawBody: new Uint8Array(0),
+            requiredScope: "approve",
+            requiredCapability: PEER_CAPABILITY_APPROVE_V1,
+            maxResponseBytes: maxBytes,
+            timeoutMs: options.timeoutMs ?? this.#listTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: false,
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.approvals.list",
+            () =>
+                parseVerifiedApprovalsReply(result.rawBody, {
+                    ...(expectedSessionId === undefined ? {} : { expectedSessionId }),
+                    ...(this.#hiddenValues === undefined ? {} : { hidden: this.#hiddenValues }),
+                    maxBytes,
+                }),
+        );
+        const approvals: RelayedPeerApprovalItem[] = parsed.approvals.map((item) =>
+            Object.freeze({
+                ...item,
+                openOnMachine: buildPeerOpenOnMachine(
+                    result.view,
+                    item.sessionId,
+                    result.service.allowLoopbackHttp,
+                ),
+            }),
+        );
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            approvals: Object.freeze(approvals),
+            truncated: parsed.truncated,
+        });
+    }
+
+    /**
+     * Relay human-owner-only `POST /peer/v1/approvals/:challenge` (rule 48).
+     * Single explicit attempt (no auto-retry, no auto-allow, no browser credentials forwarded).
+     */
+    async decideApproval(
+        linkId: string,
+        challenge: string,
+        rawInput: unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerApprovalDecideResponse> {
+        const validated = validateRelayApprovalDecideInput(challenge, rawInput);
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                challenge: validated.challenge,
+                sessionId: validated.sessionId,
+                decision: validated.decision,
+                payloadHash: validated.payloadHash,
+            }),
+            "utf8",
+        );
+        const maxBytes = Math.min(MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES, this.#maxResponseBytes);
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "person",
+            operation: "approvals.decide",
+            auditOp: "peer.approvals.decide",
+            method: "POST",
+            path: `/peer/v1/approvals/${validated.challenge}`,
+            query: "",
+            rawBody: wireBody,
+            requiredScope: "approve",
+            requiredCapability: PEER_CAPABILITY_APPROVE_V1,
+            maxResponseBytes: maxBytes,
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: false,
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.approvals.decide",
+            () =>
+                parseVerifiedApprovalDecideReply(
+                    result.rawBody,
+                    validated.sessionId,
+                    validated.decision,
+                    maxBytes,
+                ),
+        );
+
+        result.service.recordOutgoingAudit({
+            event: "approval.decided",
+            op: "peer.approvals.decide",
+            method: "POST",
+            role: "person",
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            reason: `${parsed.decision === "allow" ? "allowed" : "denied"}:session=${parsed.sessionId}`,
+        });
+
+        return Object.freeze({
+            ok: true,
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            sessionId: parsed.sessionId,
+            decision: parsed.decision,
+            status: parsed.status,
+        });
+    }
+
     // ─── Scoped P2 Agent Read Operations (Slice 2a, read-only) ──────────────
 
     /**
@@ -2980,6 +3151,7 @@ export class PeerClient {
                 canMessage: actions.canMessage,
                 canStop: actions.canStop,
                 canArchive: actions.canArchive,
+                canApprove: actions.canApprove,
             }),
         });
     }
@@ -3359,7 +3531,7 @@ export class PeerClient {
         readonly path: string;
         readonly query: string;
         readonly rawBody: Uint8Array;
-        readonly requiredScope: P1PeerScope;
+        readonly requiredScope: PeerScope;
         readonly requiredCapability?: string;
         readonly requiredCapabilities?: readonly string[];
         readonly maxResponseBytes: number;
@@ -4112,7 +4284,7 @@ export class PeerClient {
     #requireReadyLinkView(
         service: PeerService,
         linkId: string,
-        requiredScope: P1PeerScope,
+        requiredScope: PeerScope,
         auditOp: PeerAuditOp,
     ): OutgoingLinkView {
         const view = service.outgoingLinkView(linkId);

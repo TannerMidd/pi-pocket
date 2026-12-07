@@ -497,8 +497,8 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_READ_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_READ_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
+        assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
-        assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), false);
         assert.equal(
             desc.capabilities.some((cap) => PEER_UNFINISHED_CAPABILITIES.has(cap)),
             false,

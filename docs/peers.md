@@ -45,6 +45,7 @@ Pairing starts on peer server **B** (the machine being accessed) and finishes wi
         - **Drive** (suggested for your own machines): `list`, `read`, `start`, `message`, `stop`, reaching **all ordinary sessions** on **B** (never PiP, workspace sessions, or another link's sessions).
         - **Orchestrate**: `list`, `read`, `start`, `message`, `stop`, fenced to **only sessions this link starts** (`peerOrigin`).
         - **Watch**: `list`, `read` on all ordinary sessions — read-only, changes nothing.
+    - **Remote Lancet Guard approvals (`approve`, off in every preset by default):** Opt in explicitly only at new pairing if you want **A**'s authenticated human owner to answer Lancet Guard approvals for sessions started by this link on **B**. Existing links never silently gain `approve`, and unchecking it in **Narrow permissions** revokes it immediately without re-pairing.
     - Set allowed models (defaults to **B**'s subagent models), spend limit (USD, optional), max running sessions (default `4`), starts/hour (default `20`), messages/hour (default `120`), and offer lifetime (up to 15 minutes).
     - Select **Create pairing string**. The one-time secret is kept **in memory only** on **B** (never written to disk, ends on first use, expiry, restart, or 5 failed proofs).
 3. **Connect on home server A:**
@@ -67,7 +68,12 @@ Everything on **A** stays strictly **single-origin** (`connect-src 'self'` is un
     - All peer titles, steps, tool summaries, and transcript text render strictly as **escaped plain text** — no peer HTML, scripts, iframes, artifacts, Files, Changes, uploads, or browser panels.
     - **Open on `<machine>`** is a plain external link (`target="_blank" rel="noopener noreferrer"`) to **B**'s own origin and sign-in, carrying no credentials.
     - Live updates stream via bounded long-polling with explicit **Load more entries** pagination.
-    - **Approvals (P1):** Lancet Guard approvals cannot be answered through a P1 peer link. When a session waits on **B**, the row, Peek tile, and read view show **"Waiting for approval on `<machine>`"** with an **Open on `<machine>`** link.
+    - **Approvals (explicit opt-in `approve`):**
+        - Without `approve` (the default for every preset and all existing links), Lancet Guard approvals cannot be answered through the relay. The row, Peek tile, and read view show **"Waiting for approval on `<machine>`"** with an **Open on `<machine>`** link.
+        - When **B** explicitly granted `approve` at pairing and **B** advertises `peer.approve.v1`, **A**'s authenticated human owner (never an agent, tool, guest, viewer, or one-session invitee) sees a plain-text approval card inside the relayed session view **only for current Lancet Guard requests in sessions started by that link (`peerOrigin`) during an active authorized peer turn**.
+        - **Distinction from home-machine approvals:** Decisions on **A** are never local approvals on **B**'s owner account. **A** sends a signed `as: "person"` request over the paired link (no browser cookie or remote approval token is forwarded); **B** verifies the canonical challenge, exact payload hash, session, task/call, and live grant/turn, establishes a durable peer-attributed intent before releasing the guard (failing closed on storage or audit faults so **B**-local recovery stays intact; pending intents are never effective grants on restart or replay), re-checks all live invariants synchronously, atomically consumes the pending request once, and lets **B**'s own Lancet Guard hook and normal tool lifecycle act on it. **B** records the decision in `DecisionsDoc`, session activity, and `x.pocket-peers/audit.jsonl` as the **peer principal** (`peer: <name> (<shortId>)`), never as **B**'s local owner, and never writes commands or guard reasons to audit logs or approval replies. **B**-local approval stays usable at the same time — whichever side answers first wins atomically and stale cards clear on the other side.
+        - **Exact safe display or local-only fallback:** **A** renders the exact command/target and guard reason strictly as inert plain text with zero truncation. If exact safe display is impossible (the text matches a hidden value, looks like a secret/credential, contains control/invisible/bidi/non-ASCII-space characters, or exceeds exact display bounds), **B** withholds the payload and mints no challenge, and **A** offers no Allow/Deny buttons and directs you to **Open on `<machine>`**.
+        - **No auto-accept or auto-retry:** Each **Allow** or **Deny** is a single explicit human action (with CSRF protection on **A**). There is no "always allow", no guard-setting control over the relay, and no automatic retry on timeout, stale challenge, restart, narrowing, or revocation.
     - **Driving:** When granted, you can **Start** a new session (choosing from **B**'s canonical folder labels and allowed models; no worktree starts in P1), send **Follow up** or **Steer** plain-text messages, **Stop** a run (**Stop** works even past spend or rate limits), and **Archive / Unarchive**.
 - **Explicit retry reconciliation:** Every start, message/steer, stop, and archive carries a caller-generated `operationKey`. If a call times out or loses transport, **A** never blind-retries. Instead, the UI keeps the exact request and offers **Retry same request** (reusing the same `operationKey` so **B** replays/recovers without duplicating) or **Discard**.
 
@@ -84,9 +90,11 @@ Everything on **A** stays strictly **single-origin** (`connect-src 'self'` is un
     - If files under `x.pocket-peers/` are damaged or have unsafe permissions, Peers fails closed until repaired.
 - **Activity log:** Open **Activity** in **Machines → Peers** to inspect recent redacted events from `x.pocket-peers/audit.jsonl` (mode `0600`, rotates at 5 MiB keeping `audit.jsonl.1`).
 
-## Explicit P1 limits
+## Explicit limits
 
-- **Owner only, own machines only:** Guests, viewers, and one-session invitees never see or use Peers.
-- **No agent orchestration in P1:** Agent Teams / PiP cross-machine delegation, peer-relay approval answering (`approve`), and sandbox-only peer levels are planned for later phases (P2/P3).
+- **Owner only, own machines only:** Guests, viewers, and one-session invitees never see or use Peers or remote approvals.
+- **No agent approvals:** Agents and tools on **A** or **B** can never list, inspect, or answer Lancet Guard approvals through a peer link, even when `allowAgents` and `approve` are both enabled.
+- **Own peer-started ordinary sessions only for `approve`:** Remote approvals never cover unrelated local sessions on **B** (even under **Drive** with reach `all`), another link's sessions, PiP, workspace sessions (`ssh://`, `gondolin://`, `remote://`), schedules, subagents, interactive `host.ask` forms, `ownerOnly` prompts, guard settings, or always-allow rules.
+- **No worktree starts yet:** Peer worktree starts (`peer.worktree.v1`) and sandbox-only peer levels are not enabled in this build.
 - **No raw remote workspace or files:** Peers exposes only bounded session JSON — no `peer://` workspace scheme, no raw `exec`, no file browser, no uploads, and no generic HTTP proxy.
-- **Each server keeps its own model sign-ins:** No provider credentials or cookies ever cross a link.
+- **Each server keeps its own model sign-ins:** No provider credentials, browser cookies, or remote approval tokens ever cross a link.

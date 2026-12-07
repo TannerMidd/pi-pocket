@@ -15,7 +15,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { PeerOrigin } from "../docs.ts";
-import type { P1PeerScope, PeerCeiling } from "./descriptor.ts";
+import type { PeerCeiling, PeerScope } from "./descriptor.ts";
 import type { PeerId } from "./identity.ts";
 import type { PeerCallerRole } from "./wire.ts";
 import {
@@ -90,13 +90,14 @@ export type PeerIncomingOperationDenialReason =
     | "manage_forbidden"
     | "scope_forbidden"
     | "agent_write_requires_own_origin"
-    | "start_target_not_own_origin";
+    | "start_target_not_own_origin"
+    | "approve_requires_own_origin";
 
 export type PeerIncomingOperationDecision =
     | {
           readonly allowed: true;
           readonly effectiveRole: PeerCallerRole;
-          readonly operation: Exclude<PeerOperationIntent, "approve" | "manage">;
+          readonly operation: Exclude<PeerOperationIntent, "manage">;
       }
     | {
           readonly allowed: false;
@@ -188,12 +189,12 @@ export function createPeerPrincipal(link: StoredIncomingLink): PeerPrincipal {
 }
 
 /** True iff the link's ceiling grants `scope`. */
-export function hasPeerScope(principal: PeerPrincipal, scope: P1PeerScope): boolean {
+export function hasPeerScope(principal: PeerPrincipal, scope: PeerScope): boolean {
     return principal.ceiling.scopes.includes(scope);
 }
 
 /** Enforce that the link's ceiling grants `scope`, else throw `403 SCOPE_FORBIDDEN`. */
-export function assertPeerScope(principal: PeerPrincipal, scope: P1PeerScope): void {
+export function assertPeerScope(principal: PeerPrincipal, scope: PeerScope): void {
     if (!hasPeerScope(principal, scope)) {
         throw new PeerProtocolError(
             "SCOPE_FORBIDDEN",
@@ -312,9 +313,7 @@ export function assertPeerSessionAccess(
     throw new PeerProtocolError(decision.code, decision.status, message);
 }
 
-function requiredScopeForIntent(
-    operation: Exclude<PeerOperationIntent, "approve" | "manage">,
-): P1PeerScope {
+function requiredScopeForIntent(operation: Exclude<PeerOperationIntent, "manage">): PeerScope {
     if (operation === "archive") {
         return "stop";
     }
@@ -375,17 +374,60 @@ export function evaluatePeerIncomingOperationAccess(
     }
 
     if (operation === "approve") {
-        return Object.freeze({
-            allowed: false,
-            effectiveRole,
-            status: 403,
-            code: "ROLE_FORBIDDEN",
-            reason: "approve_forbidden",
-            message:
-                effectiveRole === "agent"
-                    ? "Agents cannot approve Lancet Guard requests."
-                    : "Approval relay is not enabled for this link.",
-        });
+        if (effectiveRole !== "person") {
+            return Object.freeze({
+                allowed: false,
+                effectiveRole,
+                status: 403,
+                code: "ROLE_FORBIDDEN",
+                reason: "approve_forbidden",
+                message: "Agents cannot approve Lancet Guard requests.",
+            });
+        }
+
+        if (!hasPeerScope(principal, "approve")) {
+            return Object.freeze({
+                allowed: false,
+                effectiveRole,
+                status: 403,
+                code: "SCOPE_FORBIDDEN",
+                reason: "scope_forbidden",
+                message: "Peer link does not grant the required 'approve' scope.",
+            });
+        }
+
+        if (subject !== undefined) {
+            const base = evaluatePeerSessionAccess(principal, subject);
+
+            if (!base.allowed) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: base.status,
+                    code: base.code,
+                    reason: base.reason,
+                    message:
+                        base.reason === "pip"
+                            ? "PiP conversations cannot be accessed through a peer link."
+                            : base.reason === "workspace"
+                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                              : "Session not found.",
+                });
+            }
+
+            if (!isOwnOriginSubject(principal, subject)) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: 403,
+                    code: "SESSION_FORBIDDEN",
+                    reason: "approve_requires_own_origin",
+                    message: "Remote approvals are limited to sessions started by this peer link.",
+                });
+            }
+        }
+
+        return Object.freeze({ allowed: true, effectiveRole, operation });
     }
 
     if (effectiveRole === "agent" && principal.ceiling.allowAgents !== true) {

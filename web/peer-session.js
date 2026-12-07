@@ -4,7 +4,10 @@
 //   iframes, artifacts, files, changes, uploads, browser, approvals, or agent tooling).
 // - All requests stay strictly on A's single origin (`/api/peers/outgoing/:linkId/...`).
 // - Safe "Open on <machine>" link uses `target="_blank" rel="noopener noreferrer"` with zero credentials.
-// - Approvals are notice-only in P1 (never Allow/Deny).
+// - Approvals: when B explicitly granted `approve` (off in all presets by default) and the session
+//   is this link's own peer-started session, displays ONLY exact safe-to-display pending Lancet
+//   Guard requests as inert plain text with explicit one-shot Allow / Deny and safe Open-on-peer
+//   escape hatch (no always-allow, no auto-retry, no command in logs). Otherwise notice-only.
 // - Keyed mutations (message/steer, stop, archive) preserve the exact `{ operationKey, payload }`
 //   on ambiguous failures for explicit owner retry/reconciliation (never auto-retried).
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -137,6 +140,112 @@ function PlainEntry({ entry }) {
     </article>`;
 }
 
+function localOnlyReasonText(reason) {
+    switch (reason) {
+        case "hidden_value":
+            return "it references a hidden value";
+        case "likely_secret":
+            return "it may contain a credential or secret";
+        case "ambiguous_text":
+            return "it contains control or visually ambiguous characters";
+        case "oversize":
+            return "it exceeds the exact safe display limit";
+        default:
+            return "it cannot be verified for exact plain-text display";
+    }
+}
+
+function PeerApprovalCard({ item, peerName, fallbackHref, deciding, onDecide }) {
+    const openHref = safePeerHref(item.openOnMachine?.url ?? fallbackHref ?? null);
+
+    if (item.displayable !== true) {
+        return html`<div
+            class="peer-approval-notice peer-approval-local-only"
+            data-part="peer-approval-local-only"
+            data-local-only-reason=${item.localOnlyReason ?? "unknown"}
+            role="status"
+        >
+            <div>
+                <strong>Approval required on ${peerName}.</strong>
+                <span class="small">
+                    ${" "}This Lancet Guard ${item.tool} request cannot be displayed safely in full
+                    here (${localOnlyReasonText(item.localOnlyReason)}). Review and answer it
+                    directly on ${peerName}.
+                </span>
+            </div>
+            ${
+                openHref !== null &&
+                html`<a
+                    class="button small primary"
+                    href=${openHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Open on ${peerName}
+                </a>`
+            }
+        </div>`;
+    }
+
+    const busy = deciding !== null;
+    const isThis = deciding === item.challenge;
+
+    return html`<div
+        class="approval peer-approval-card"
+        data-part="peer-approval"
+        data-peer-approval-challenge=${item.challenge}
+        role="region"
+        aria-label=${`Lancet Guard approval on ${peerName}`}
+    >
+        <div class="approval-head">
+            <span class="approval-shield" aria-hidden="true">
+                <${Icon} name="shield" size=${16} />
+            </span>
+            <div class="approval-title">
+                <span class="approval-ask">
+                    Lancet Guard asks before this ${item.tool} call on ${peerName}
+                </span>
+                <span class="approval-reason peer-approval-reason">${item.reason}</span>
+            </div>
+        </div>
+        <pre class="cmd peer-approval-cmd">${
+            (item.tool === "bash" || item.tool === "background") &&
+            html`<span class="cmd-sign">$ </span>`
+        }${item.subject}</pre>
+        <div class="approval-actions peer-approval-actions">
+            <button
+                type="button"
+                class="button deny"
+                data-peer-approval-action="deny"
+                disabled=${busy}
+                onClick=${() => onDecide(item, "deny")}
+            >
+                ${isThis ? "Sending…" : "Deny"}
+            </button>
+            <button
+                type="button"
+                class="button primary"
+                data-peer-approval-action="allow"
+                disabled=${busy}
+                onClick=${() => onDecide(item, "allow")}
+            >
+                ${isThis ? "Sending…" : "Allow"}
+            </button>
+            ${
+                openHref !== null &&
+                html`<a
+                    class="button ghost"
+                    href=${openHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Open on ${peerName}
+                </a>`
+            }
+        </div>
+    </div>`;
+}
+
 export function PeerSessionView({ linkId, sessionId }) {
     const active = peersRelayActive(store.state);
     const { group, session: storeSession } = findRelayedSession(linkId, sessionId, store.state);
@@ -153,9 +262,16 @@ export function PeerSessionView({ linkId, sessionId }) {
         canMessage: false,
         canStop: false,
         canArchive: false,
+        canApprove: false,
     });
     const [liveState, setLiveState] = useState("connecting");
     const [removedNotice, setRemovedNotice] = useState(false);
+
+    // Explicit human-only remote approval state (cleared on switch, stale, revoke, or narrow)
+    const [approvals, setApprovals] = useState([]);
+    const [approvalsError, setApprovalsError] = useState("");
+    const [approvalNotice, setApprovalNotice] = useState("");
+    const [decidingChallenge, setDecidingChallenge] = useState(null);
 
     // Composer & keyed mutation state
     const [draft, setDraft] = useState("");
@@ -168,6 +284,9 @@ export function PeerSessionView({ linkId, sessionId }) {
     const nextAfterRef = useRef(0);
     const mountedRef = useRef(true);
     const entriesInFlightRef = useRef(null);
+    const approvalsInFlightRef = useRef(null);
+    const canApproveRef = useRef(false);
+    const ownOriginRef = useRef(true);
 
     useBack(true, closePeerSession);
 
@@ -226,14 +345,20 @@ export function PeerSessionView({ linkId, sessionId }) {
                 setNextAfter(next);
                 setHasMore(res?.hasMore === true);
                 setOpenMeta(res?.openOnMachine ?? null);
-                setActions(
-                    res?.actions ?? {
-                        canMessage: false,
-                        canStop: false,
-                        canArchive: false,
-                    },
-                );
+                const nextActions = res?.actions ?? {
+                    canMessage: false,
+                    canStop: false,
+                    canArchive: false,
+                    canApprove: false,
+                };
+
+                setActions(nextActions);
+                canApproveRef.current = nextActions.canApprove === true;
                 setRemovedNotice(false);
+
+                if (nextActions.canApprove !== true || !ownOriginRef.current) {
+                    setApprovals([]);
+                }
             } catch (err) {
                 if (!mountedRef.current || err?.name === "AbortError") {
                     return;
@@ -260,6 +385,84 @@ export function PeerSessionView({ linkId, sessionId }) {
         }
     }
 
+    async function loadApprovals({ allowApprove, signal } = {}) {
+        const permitted =
+            allowApprove === true || (canApproveRef.current === true && ownOriginRef.current);
+
+        if (!active || !permitted) {
+            if (mountedRef.current) {
+                setApprovals([]);
+            }
+
+            return;
+        }
+
+        if (approvalsInFlightRef.current !== null) {
+            await approvalsInFlightRef.current.catch(() => {});
+
+            return;
+        }
+
+        const run = (async () => {
+            try {
+                const res = await peersApi.approvals(
+                    linkId,
+                    { sessionId },
+                    signal ? { signal } : undefined,
+                );
+
+                if (!mountedRef.current || signal?.aborted) {
+                    return;
+                }
+
+                const items = Array.isArray(res?.approvals) ? res.approvals : [];
+
+                setApprovals(items);
+                setApprovalsError("");
+            } catch (err) {
+                if (!mountedRef.current || signal?.aborted || err?.name === "AbortError") {
+                    return;
+                }
+
+                if (
+                    err?.code === "SCOPE_FORBIDDEN" ||
+                    err?.code === "CAPABILITY_REQUIRED" ||
+                    err?.code === "SESSION_FORBIDDEN" ||
+                    err?.status === 403
+                ) {
+                    setApprovals([]);
+                    setApprovalsError("");
+
+                    if (err?.code === "SCOPE_FORBIDDEN" || err?.code === "CAPABILITY_REQUIRED") {
+                        canApproveRef.current = false;
+                        setActions((prev) =>
+                            prev.canApprove ? { ...prev, canApprove: false } : prev,
+                        );
+                    }
+
+                    return;
+                }
+
+                if (err?.code === "RATE_LIMITED" || err?.status === 429) {
+                    return;
+                }
+
+                setApprovals([]);
+                setApprovalsError(err instanceof Error ? err.message : String(err));
+            }
+        })();
+
+        approvalsInFlightRef.current = run;
+
+        try {
+            await run;
+        } finally {
+            if (approvalsInFlightRef.current === run) {
+                approvalsInFlightRef.current = null;
+            }
+        }
+    }
+
     // Coordinated initial transcript load followed by bounded single-origin event long-poll
     // so opening a session paces reads instead of bursting entries + events simultaneously.
     useEffect(() => {
@@ -267,9 +470,20 @@ export function PeerSessionView({ linkId, sessionId }) {
         setNextAfter(0);
         nextAfterRef.current = 0;
         setHasMore(false);
+        setActions({
+            canMessage: false,
+            canStop: false,
+            canArchive: false,
+            canApprove: false,
+        });
+        canApproveRef.current = false;
         setPendingReconcile(null);
         setMutationError("");
         setRemovedNotice(false);
+        setApprovals([]);
+        setApprovalsError("");
+        setApprovalNotice("");
+        setDecidingChallenge(null);
 
         if (!active) {
             return undefined;
@@ -297,15 +511,52 @@ export function PeerSessionView({ linkId, sessionId }) {
         }
 
         async function loop() {
+            // Bootstrap the event cursor BEFORE initial entries/approvals load so we never miss an
+            // event arriving mid-load and never fire a redundant double-fetch on session open.
+            try {
+                const bootstrap = await peersApi.events(
+                    linkId,
+                    { cursor: "", limit: 50, waitMs: 0 },
+                    { signal: controller.signal },
+                );
+
+                if (stopped || controller.signal.aborted) {
+                    return;
+                }
+
+                initial = false;
+                setLiveState("live");
+
+                if (typeof bootstrap?.nextCursor === "string") {
+                    cursor = bootstrap.nextCursor;
+                }
+            } catch (err) {
+                if (stopped || controller.signal.aborted || err?.name === "AbortError") {
+                    return;
+                }
+
+                setLiveState("offline");
+            }
+
             await loadEntries({ after: 0, append: false, signal: controller.signal });
+
+            if (
+                !stopped &&
+                !controller.signal.aborted &&
+                canApproveRef.current &&
+                ownOriginRef.current
+            ) {
+                await loadApprovals({ allowApprove: true, signal: controller.signal });
+            }
 
             while (!stopped && !controller.signal.aborted) {
                 const startedAt = Date.now();
 
                 try {
+                    const wasInitial = initial;
                     const reply = await peersApi.events(
                         linkId,
-                        { cursor, limit: 50, waitMs: initial ? 0 : EVENT_WAIT_MS },
+                        { cursor, limit: 50, waitMs: wasInitial ? 0 : EVENT_WAIT_MS },
                         { signal: controller.signal },
                     );
 
@@ -324,8 +575,9 @@ export function PeerSessionView({ linkId, sessionId }) {
 
                     const events = Array.isArray(reply?.events) ? reply.events : [];
                     const relevant =
-                        reply?.reset === true ||
-                        events.some((ev) => ev.sessionId === Number(sessionId));
+                        !wasInitial &&
+                        (reply?.reset === true ||
+                            events.some((ev) => ev.sessionId === Number(sessionId)));
 
                     if (
                         events.some(
@@ -334,6 +586,7 @@ export function PeerSessionView({ linkId, sessionId }) {
                         )
                     ) {
                         setRemovedNotice(true);
+                        setApprovals([]);
                     }
 
                     if (relevant) {
@@ -342,6 +595,15 @@ export function PeerSessionView({ linkId, sessionId }) {
                             append: true,
                             signal: controller.signal,
                         });
+
+                        if (
+                            !stopped &&
+                            !controller.signal.aborted &&
+                            canApproveRef.current &&
+                            ownOriginRef.current
+                        ) {
+                            await loadApprovals({ allowApprove: true, signal: controller.signal });
+                        }
 
                         if (!stopped && !controller.signal.aborted) {
                             await refreshPeerSessions();
@@ -384,10 +646,6 @@ export function PeerSessionView({ linkId, sessionId }) {
         };
     }, [linkId, sessionId, active]);
 
-    if (!active) {
-        return null;
-    }
-
     const peerName = openMeta?.machineName ?? storeSession?.peerName ?? group?.peerName ?? "Peer";
     const title = storeSession?.title ?? `Session #${sessionId}`;
     const openHref = safePeerHref(openMeta?.url ?? storeSession?.openOnMachine?.url ?? null);
@@ -398,6 +656,122 @@ export function PeerSessionView({ linkId, sessionId }) {
     const isArchived = storeSession?.archived === true;
     const isBusy = storeSession?.busy === true || storeSession?.status === "working";
     const statusText = statusBadgeText(storeSession);
+    const isOwnOrigin = storeSession === null ? true : storeSession.ownOrigin === true;
+    const linkCanApprove =
+        actions.canApprove === true ||
+        storeSession?.actions?.canApprove === true ||
+        group?.status?.actions?.canApprove === true;
+    const effectiveCanApprove = linkCanApprove && isOwnOrigin;
+
+    canApproveRef.current = linkCanApprove;
+    ownOriginRef.current = isOwnOrigin;
+
+    useEffect(() => {
+        if (!active || !isOwnOrigin || !effectiveCanApprove) {
+            setApprovals([]);
+        }
+    }, [active, effectiveCanApprove, isOwnOrigin, linkId, sessionId]);
+
+    if (!active) {
+        return null;
+    }
+
+    async function handleApprovalDecision(item, decision) {
+        if (
+            decidingChallenge !== null ||
+            !effectiveCanApprove ||
+            item?.displayable !== true ||
+            (decision !== "allow" && decision !== "deny")
+        ) {
+            return;
+        }
+
+        setDecidingChallenge(item.challenge);
+        setApprovalsError("");
+        setApprovalNotice("");
+
+        try {
+            // Single explicit human decision bound to canonical challenge + payloadHash (never auto-retried).
+            await peersApi.decideApproval(linkId, item.challenge, {
+                sessionId: item.sessionId,
+                decision,
+                payloadHash: item.payloadHash,
+            });
+
+            if (!mountedRef.current) {
+                return;
+            }
+
+            setApprovals((prev) => prev.filter((each) => each.challenge !== item.challenge));
+            notify(
+                "info",
+                decision === "allow"
+                    ? `Allowed ${item.tool} call on ${peerName}.`
+                    : `Denied ${item.tool} call on ${peerName}.`,
+            );
+
+            if (liveState !== "live") {
+                void (async () => {
+                    await loadApprovals();
+                    await loadEntries({ after: nextAfterRef.current, append: true });
+
+                    if (mountedRef.current) {
+                        await refreshPeerSessions({ force: true });
+                    }
+                })();
+            }
+        } catch (err) {
+            if (!mountedRef.current) {
+                return;
+            }
+
+            const code = err?.code;
+            const status = err?.status;
+
+            if (
+                code === "APPROVAL_STALE" ||
+                code === "APPROVAL_LOCAL_ONLY" ||
+                code === "SCOPE_FORBIDDEN" ||
+                code === "SESSION_FORBIDDEN" ||
+                code === "GENERATION_MISMATCH" ||
+                status === 409 ||
+                status === 404 ||
+                status === 403
+            ) {
+                setApprovals((prev) => prev.filter((each) => each.challenge !== item.challenge));
+
+                if (code === "APPROVAL_LOCAL_ONLY") {
+                    setApprovalNotice(
+                        `This approval can no longer be displayed safely in full here. Open on ${peerName} to answer it directly.`,
+                    );
+                } else if (
+                    code === "SCOPE_FORBIDDEN" ||
+                    code === "GENERATION_MISMATCH" ||
+                    status === 403
+                ) {
+                    setApprovalNotice(
+                        `Remote approval permissions changed on ${peerName}. Open on ${peerName} to handle pending approvals.`,
+                    );
+                } else {
+                    setApprovalNotice(
+                        `That approval is no longer pending — it may have been answered on ${peerName}, cancelled, or the peer restarted.`,
+                    );
+                }
+
+                if (code !== "SCOPE_FORBIDDEN" && status !== 403) {
+                    void loadApprovals();
+                }
+
+                void refreshPeerSessions({ force: true });
+            } else {
+                setApprovalsError(err instanceof Error ? err.message : String(err));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setDecidingChallenge(null);
+            }
+        }
+    }
 
     async function executeKeyedMutation(op, label, payload, runner, onSuccess) {
         setMutating(op);
@@ -634,7 +1008,18 @@ export function PeerSessionView({ linkId, sessionId }) {
                     type="button"
                     class="button small ghost"
                     disabled=${loading}
-                    onClick=${() => void loadEntries({ after: 0, append: false })}
+                    onClick=${() =>
+                        void (async () => {
+                            await loadEntries({ after: 0, append: false });
+
+                            if (
+                                mountedRef.current &&
+                                canApproveRef.current &&
+                                ownOriginRef.current
+                            ) {
+                                await loadApprovals({ allowApprove: true });
+                            }
+                        })()}
                 >
                     Refresh
                 </button>
@@ -642,18 +1027,83 @@ export function PeerSessionView({ linkId, sessionId }) {
         </header>
         <div class="peer-session-banner small muted">
             <span>
-                Relayed plain-text view from <strong>${peerName}</strong>. Files, Changes, uploads,
-                HTML previews, artifacts, and approval answering are disabled here — use
-                ${" "}<strong>Open on ${peerName}</strong> for full local controls.
+                ${
+                    effectiveCanApprove
+                        ? html`Relayed plain-text view from <strong>${peerName}</strong>. Files,
+                          Changes, uploads, HTML previews, and artifacts are disabled here.
+                          Explicit Lancet Guard approvals for this link's own sessions are enabled
+                          — use <strong>Open on ${peerName}</strong> for full local controls.`
+                        : html`Relayed plain-text view from <strong>${peerName}</strong>. Files,
+                          Changes, uploads, HTML previews, artifacts, and approval answering are
+                          disabled here — use <strong>Open on ${peerName}</strong> for full local
+                          controls.`
+                }
             </span>
         </div>
         ${
+            approvalNotice !== "" &&
+            html`<div
+                class="peer-approval-notice peer-approval-status"
+                data-part="peer-approval-notice"
+                role="status"
+            >
+                <span class="small">${approvalNotice}</span>
+                <button
+                    type="button"
+                    class="button small ghost"
+                    onClick=${() => setApprovalNotice("")}
+                >
+                    Dismiss
+                </button>
+            </div>`
+        }
+        ${
+            approvalsError !== "" &&
+            html`<div
+                class="peer-error-banner small"
+                data-part="peer-approval-error"
+                role="alert"
+            >
+                <span>Approval relay error: ${approvalsError}</span>
+                <button
+                    type="button"
+                    class="button small"
+                    onClick=${() => void loadApprovals()}
+                >
+                    Refresh approvals
+                </button>
+            </div>`
+        }
+        ${
+            effectiveCanApprove &&
+            approvals.length > 0 &&
+            html`<div class="peer-approval-stack" data-part="peer-approval-stack">
+                ${approvals.map(
+                    (item, index) => html`<${PeerApprovalCard}
+                        key=${item.displayable ? item.challenge : `local:${item.sessionId}:${item.createdAt}:${index}`}
+                        item=${item}
+                        peerName=${peerName}
+                        fallbackHref=${openHref}
+                        deciding=${decidingChallenge}
+                        onDecide=${handleApprovalDecision}
+                    />`,
+                )}
+            </div>`
+        }
+        ${
             waitingApproval &&
-            html`<div class="peer-approval-notice" role="status">
+            (!effectiveCanApprove || approvals.length === 0) &&
+            html`<div class="peer-approval-notice" data-part="peer-approval-fallback" role="status">
                 <div>
                     <strong>Waiting for approval on ${peerName}.</strong>
                     <span class="small">
-                        ${" "}Approvals cannot be answered through a P1 peer link.
+                        ${" "}${
+                            !linkCanApprove
+                                ? `Remote approval is not granted for this peer link. Open on ${peerName} to review and answer it there.`
+                                : !isOwnOrigin
+                                  ? `Remote approval applies only to sessions started by this peer link. Open on ${peerName} to review and answer it there.`
+                                  : `Open on ${peerName} to review and answer it directly.`
+                        }
                     </span>
                 </div>
                 ${
@@ -719,7 +1169,18 @@ export function PeerSessionView({ linkId, sessionId }) {
                                 <button
                                     type="button"
                                     class="button primary"
-                                    onClick=${() => void loadEntries({ after: 0, append: false })}
+                                    onClick=${() =>
+                                        void (async () => {
+                                            await loadEntries({ after: 0, append: false });
+
+                                            if (
+                                                mountedRef.current &&
+                                                canApproveRef.current &&
+                                                ownOriginRef.current
+                                            ) {
+                                                await loadApprovals({ allowApprove: true });
+                                            }
+                                        })()}
                                 >
                                     Retry
                                 </button>

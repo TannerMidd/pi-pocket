@@ -33,6 +33,9 @@ import {
     MAX_DESCRIPTOR_BYTES,
     MAX_PAIR_REQUEST_BYTES,
     MAX_PAIR_RESPONSE_BYTES,
+    MAX_PEER_APPROVAL_ANSWER_BYTES,
+    MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+    MAX_PEER_APPROVALS_RESPONSE_BYTES,
     MAX_PEER_CONTROL_BODY_BYTES,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_MESSAGE_BODY_BYTES,
@@ -62,7 +65,9 @@ export type PeerWireOperation =
     | "sessions.start"
     | "sessions.message"
     | "sessions.stop"
-    | "sessions.archive";
+    | "sessions.archive"
+    | "approvals.list"
+    | "approvals.decide";
 
 interface WireOperationSpec {
     readonly method: PeerHttpMethod;
@@ -78,8 +83,10 @@ const SESSION_ENTRIES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/entr
 const SESSION_MESSAGES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/messages$/;
 const SESSION_STOP_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/stop$/;
 const SESSION_ARCHIVE_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/archive$/;
+const APPROVAL_DECIDE_PATH_RE = /^\/peer\/v1\/approvals\/([a-f0-9]{64})$/;
 const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
+const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 
 export const PEER_WIRE_OPERATIONS: Readonly<Record<PeerWireOperation, WireOperationSpec>> =
     Object.freeze({
@@ -182,6 +189,21 @@ export const PEER_WIRE_OPERATIONS: Readonly<Record<PeerWireOperation, WireOperat
             allowQuery: false,
             maxRequestBytes: MAX_PEER_CONTROL_BODY_BYTES,
             maxResponseBytes: MAX_PEER_MUTATION_RESPONSE_BYTES,
+        }),
+        "approvals.list": Object.freeze({
+            method: "GET",
+            path: "/peer/v1/approvals",
+            allowQuery: true,
+            allowedQueryKeys: APPROVALS_QUERY_KEYS,
+            maxRequestBytes: 0,
+            maxResponseBytes: MAX_PEER_APPROVALS_RESPONSE_BYTES,
+        }),
+        "approvals.decide": Object.freeze({
+            method: "POST",
+            pathPattern: APPROVAL_DECIDE_PATH_RE,
+            allowQuery: false,
+            maxRequestBytes: MAX_PEER_APPROVAL_ANSWER_BYTES,
+            maxResponseBytes: MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
         }),
     });
 

@@ -620,8 +620,33 @@ export const TurnsDoc = defineDoc<Turns>({
 /** `ask`: an extension's question (`host.ask`), answered or declined rather than allowed or denied. Since 0.22.0. */
 export type Decision = { allow: boolean; by: string; userId: string; at: number; ask?: true };
 
+/**
+ * Durable pre-consume intent for an in-flight remote peer approval decision.
+ * NOT an effective grant on replay, restart, replacement, or revocation: binds the exact
+ * challenge, origin, session, task, call, and peer principal before releasing the live guard,
+ * and is cleared once settled. Never carries command text, guard reason, or secrets.
+ */
+export type PeerApprovalIntent = {
+    readonly challenge: string;
+    readonly linkId: string;
+    readonly peerId: string;
+    readonly principalId: string;
+    readonly by: string;
+    readonly sessionId: number;
+    readonly approvalId: string;
+    readonly taskId: number;
+    readonly callId: string;
+    readonly tool: string;
+    readonly allow: boolean;
+    readonly payloadHash: string;
+    readonly at: number;
+};
+
 /** Who allowed or denied each tool call Lancet Guard asked about, by tool call id. */
-export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({
+export const DecisionsDoc = defineDoc<{
+    calls: Record<string, Decision>;
+    peerIntents?: Record<string, PeerApprovalIntent>;
+}>({
     kind: "pocket.decisions",
     version: 1,
     ...rebased,

@@ -71,7 +71,8 @@ export type PeerAuditEvent =
     | "link.revoked"
     | "link.expired"
     | "request.verified"
-    | "request.refused";
+    | "request.refused"
+    | "approval.decided";
 
 const ALLOWED_EVENTS = new Set<string>([
     "peers.enabled",
@@ -90,6 +91,7 @@ const ALLOWED_EVENTS = new Set<string>([
     "link.expired",
     "request.verified",
     "request.refused",
+    "approval.decided",
 ]);
 
 export type PeerAuditOp =
@@ -107,6 +109,8 @@ export type PeerAuditOp =
     | "peer.folders"
     | "peer.models"
     | "peer.spend"
+    | "peer.approvals.list"
+    | "peer.approvals.decide"
     | "peer.unknown";
 
 const ALLOWED_AUDIT_OPS = new Set<string>([
@@ -124,6 +128,8 @@ const ALLOWED_AUDIT_OPS = new Set<string>([
     "peer.folders",
     "peer.models",
     "peer.spend",
+    "peer.approvals.list",
+    "peer.approvals.decide",
     "peer.unknown",
 ]);
 

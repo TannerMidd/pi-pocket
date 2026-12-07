@@ -32,8 +32,10 @@ import {
     DEFAULT_LOCAL_PEER_CAPABILITIES,
     DEFAULT_PEER_ENTRIES_PAGE,
     DEFAULT_PEER_EVENTS_PAGE,
+    isLowerHex64,
     isPlainRecord,
     MAX_PAIR_REQUEST_BYTES,
+    MAX_PEER_APPROVAL_ANSWER_BYTES,
     MAX_PEER_CONTROL_BODY_BYTES,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_ENTRIES_PAGE,
@@ -42,8 +44,8 @@ import {
     MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_START_BODY_BYTES,
     MAX_RESPONSE_BYTES,
-    type P1PeerScope,
     parseBoundedJson,
+    type PeerApprovalDecideRequest,
     type PeerArchiveRequest,
     type PeerAuditOp,
     type PeerHttpMethod,
@@ -53,6 +55,7 @@ import {
     type PeerMutationDelivery,
     PeerProtocolError,
     type PeerProtocolErrorCode,
+    type PeerScope,
     type PeerStartRequest,
     type PeerStopRequest,
     projectPeerFolders,
@@ -65,9 +68,8 @@ import {
 /**
  * Capabilities implemented and advertised on B.
  * Capability advertisement is NOT a grant; each link remains bounded by its B-owner ceiling.
- * Advertises P1 human capabilities plus finished P2 `peer.agent.read.v1` and
- * `peer.agent.sessions.v1`; unfinished P2 operations (durable follow/report orchestration,
- * worktree, approval relay) remain unadvertised.
+ * Advertises finished P1/P2 capabilities (`peer.approve.v1` included now that both ends implement
+ * the opt-in human approval relay); unfinished P2 operations (`peer.worktree.v1`) stay unadvertised.
  */
 export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = DEFAULT_LOCAL_PEER_CAPABILITIES;
 
@@ -135,6 +137,8 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     RATE_LIMITED: "Peer rate limit exceeded.",
     SPEND_LIMIT_EXCEEDED: "Peer spend limit exceeded.",
     OPERATION_PENDING: "Operation is already in progress.",
+    APPROVAL_STALE: "Approval request is no longer pending or valid.",
+    APPROVAL_LOCAL_ONLY: "Approval request must be answered locally on the peer.",
 });
 
 function publicPeerErrorMessage(code: PeerProtocolErrorCode): string {
@@ -169,6 +173,13 @@ export interface PeerIngressLimits {
     ) => Promise<void> | void;
     /** Optional test-only hook invoked after async entries read and BEFORE post-read revalidation. */
     readonly afterEntriesRead?: (sessionId: number, linkId: string) => Promise<void> | void;
+    /** Optional test-only hook invoked after signature verify and BEFORE atomic approval decision. */
+    readonly beforeApprovalDecide?: (linkId: string, challenge: string) => Promise<void> | void;
+    /** Optional test-only hook invoked right after durable intent commit and BEFORE atomic guard consume. */
+    readonly afterApprovalIntentPersisted?: (
+        linkId: string,
+        challenge: string,
+    ) => Promise<void> | void;
 }
 
 export const DEFAULT_PEER_INGRESS_LIMITS: PeerIngressLimits = Object.freeze({
@@ -186,10 +197,11 @@ interface PeerOperationSpec {
     readonly path: string;
     readonly method: PeerHttpMethod;
     readonly auth: "public" | "pair" | "signed";
-    readonly scope?: P1PeerScope;
+    readonly scope?: PeerScope;
     readonly maxBodyBytes: number;
     readonly allowQuery: boolean;
     readonly sessionId?: number;
+    readonly challenge?: string;
 }
 
 /** Fixed exact-path Slice 2b.1 + 3a + 3b.3b operations (no generic proxy/relay). */
@@ -328,13 +340,28 @@ const STATIC_PEER_OPERATIONS: ReadonlyMap<
             },
         },
     ],
+    [
+        "/peer/v1/approvals",
+        {
+            GET: {
+                op: "peer.approvals.list",
+                path: "/peer/v1/approvals",
+                method: "GET",
+                auth: "signed",
+                scope: "approve",
+                maxBodyBytes: 0,
+                allowQuery: true,
+            },
+        },
+    ],
 ]);
 
-/** Exact raw matchers for per-session `/peer/v1/sessions/:id/*` routes (strict positive integer id, no encoding). */
+/** Exact raw matchers for per-session `/peer/v1/sessions/:id/*` and `/peer/v1/approvals/:challenge` routes. */
 const SESSION_ENTRIES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/entries$/;
 const SESSION_MESSAGES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/messages$/;
 const SESSION_STOP_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/stop$/;
 const SESSION_ARCHIVE_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/archive$/;
+const APPROVAL_DECIDE_PATH_RE = /^\/peer\/v1\/approvals\/([a-f0-9]{64})$/;
 
 type MatchedPeerRoute =
     | { readonly kind: "matched"; readonly spec: PeerOperationSpec }
@@ -422,6 +449,23 @@ function matchDynamicSessionSpec(rawPath: string): PeerOperationSpec | undefined
         }
     }
 
+    const approvalMatch = APPROVAL_DECIDE_PATH_RE.exec(rawPath);
+
+    if (approvalMatch !== null) {
+        const challenge = approvalMatch[1]!;
+
+        return {
+            op: "peer.approvals.decide",
+            path: rawPath,
+            method: "POST",
+            auth: "signed",
+            scope: "approve",
+            maxBodyBytes: MAX_PEER_APPROVAL_ANSWER_BYTES,
+            allowQuery: false,
+            challenge,
+        };
+    }
+
     return undefined;
 }
 
@@ -479,6 +523,12 @@ const HTTP_STOP_BODY_KEYS = new Set([
     "requireControlledRun",
 ]);
 const HTTP_ARCHIVE_BODY_KEYS = new Set(["operationKey", "archived"]);
+const HTTP_APPROVAL_DECIDE_BODY_KEYS = new Set([
+    "challenge",
+    "sessionId",
+    "decision",
+    "payloadHash",
+]);
 
 function parseSignedJsonObject(
     rawBody: Uint8Array,
@@ -599,6 +649,53 @@ function parseArchiveHttpRequest(rawBody: Uint8Array, sessionId: number): PeerAr
     return validated;
 }
 
+function parseApprovalDecideHttpRequest(
+    rawBody: Uint8Array,
+    expectedChallenge: string,
+): PeerApprovalDecideRequest {
+    const body = parseSignedJsonObject(
+        rawBody,
+        MAX_PEER_APPROVAL_ANSWER_BYTES,
+        HTTP_APPROVAL_DECIDE_BODY_KEYS,
+        "Approval decision request",
+    );
+
+    if (!isLowerHex64(body.challenge) || body.challenge !== expectedChallenge) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval challenge in body must match route challenge.",
+        );
+    }
+
+    if (
+        typeof body.sessionId !== "number" ||
+        !Number.isSafeInteger(body.sessionId) ||
+        body.sessionId < 1
+    ) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval session id.");
+    }
+
+    if (body.decision !== "allow" && body.decision !== "deny") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval decision must be allow or deny.",
+        );
+    }
+
+    if (!isLowerHex64(body.payloadHash)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval payload hash.");
+    }
+
+    return Object.freeze({
+        challenge: body.challenge,
+        sessionId: body.sessionId,
+        decision: body.decision,
+        payloadHash: body.payloadHash,
+    });
+}
+
 /** Parse a verified canonical query string strictly against an allowlist of parameter keys. */
 function parseAllowedQuery(
     canonicalQuery: string,
@@ -667,6 +764,7 @@ function parseBoundedLimitParam(raw: string | undefined, fallback: number, max: 
 
 const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
+const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 
 interface RateBucket {
     count: number;
@@ -1350,6 +1448,90 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 const models = projectPeerModels(app, principal);
 
                 return sendSigned(200, models);
+            }
+
+            if (spec.op === "peer.approvals.list") {
+                const bridge = app.peerApprovals();
+
+                if (bridge === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                const params = parseAllowedQuery(verified.route.query, APPROVALS_QUERY_KEYS);
+                const rawSessionId = params.get("sessionId");
+                let sessionId: number | undefined;
+
+                if (rawSessionId !== undefined && rawSessionId !== "") {
+                    if (!/^[1-9][0-9]{0,14}$/.test(rawSessionId)) {
+                        throw new PeerProtocolError(
+                            "INVALID_INPUT",
+                            400,
+                            "Invalid sessionId query parameter.",
+                        );
+                    }
+
+                    sessionId = Number(rawSessionId);
+
+                    if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+                        throw new PeerProtocolError(
+                            "INVALID_INPUT",
+                            400,
+                            "Invalid sessionId query parameter.",
+                        );
+                    }
+                }
+
+                const list = bridge.listForPrincipal({
+                    principal,
+                    role: verified.role,
+                    service,
+                    serviceGeneration,
+                    linkPolicyGeneration,
+                    ...(sessionId === undefined ? {} : { sessionId }),
+                });
+
+                return sendSigned(200, list);
+            }
+
+            if (spec.op === "peer.approvals.decide") {
+                const bridge = app.peerApprovals();
+
+                if (bridge === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                const decideRequest = parseApprovalDecideHttpRequest(rawBody, spec.challenge!);
+                const work = service.registerLinkWork(link.linkId);
+
+                try {
+                    await limits.beforeApprovalDecide?.(link.linkId, spec.challenge!);
+
+                    const outcome = await bridge.decide({
+                        principal,
+                        role: verified.role,
+                        service,
+                        serviceGeneration,
+                        linkPolicyGeneration,
+                        request: decideRequest,
+                        ...(limits.afterApprovalIntentPersisted === undefined
+                            ? {}
+                            : {
+                                  afterIntentPersisted: () =>
+                                      limits.afterApprovalIntentPersisted!(
+                                          link.linkId,
+                                          spec.challenge!,
+                                      ),
+                              }),
+                    });
+
+                    if (app.peerService() !== service) {
+                        return sendPeerJson(response, 404, { error: "Not found" });
+                    }
+
+                    return sendSigned(200, outcome);
+                } finally {
+                    work.release();
+                }
             }
 
             if (spec.op === "peer.spend") {

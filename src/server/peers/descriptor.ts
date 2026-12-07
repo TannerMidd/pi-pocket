@@ -60,6 +60,7 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
+    PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_PAIR_V1,
@@ -71,7 +72,6 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
 /** Unfinished P2 capability names that MUST NOT be advertised until implemented end-to-end. */
 export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([
     PEER_CAPABILITY_WORKTREE_V1,
-    PEER_CAPABILITY_APPROVE_V1,
 ]);
 
 const CAPABILITY_RE = new RegExp(`^[a-z][a-z0-9._-]{0,${MAX_CAPABILITY_LENGTH - 1}}$`);
@@ -101,11 +101,15 @@ export interface PinnedPeerDescriptor extends PeerDescriptorWire {
     readonly pinnedAt: number;
 }
 
-/** Allowed P1 scopes (`approve` is deferred to P2 per owner decision / OPEN-12). */
+/** P1 peer scopes (presets only ever select from these; `approve` is strictly explicit opt-in). */
 export const P1_PEER_SCOPES = ["list", "read", "start", "message", "stop"] as const;
 export type P1PeerScope = (typeof P1_PEER_SCOPES)[number];
 
-const P1_SCOPE_SET = new Set<string>(P1_PEER_SCOPES);
+/** Full §D peer scopes (`approve` is explicit human-owner opt-in at new pairing only, off in all presets). */
+export const PEER_SCOPES = ["list", "read", "start", "message", "stop", "approve"] as const;
+export type PeerScope = (typeof PEER_SCOPES)[number];
+
+const PEER_SCOPE_SET = new Set<string>(PEER_SCOPES);
 
 /** Session reach setting (§D, OPEN-6). */
 export type PeerReach = "own" | "all";
@@ -115,7 +119,7 @@ export type PeerPreset = "watch" | "orchestrate" | "drive";
 
 /** Permission ceiling set by B's owner at pairing; narrows only, never widens (§D, rule 40). */
 export interface PeerCeiling {
-    readonly scopes: readonly P1PeerScope[];
+    readonly scopes: readonly PeerScope[];
     readonly reach: PeerReach;
     readonly folders: readonly string[];
     readonly models: readonly string[];
@@ -339,18 +343,18 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Ceiling scopes must be a list.");
     }
 
-    const scopeSet = new Set<P1PeerScope>();
+    const scopeSet = new Set<PeerScope>();
 
     for (const item of input.scopes) {
-        if (typeof item !== "string" || !P1_SCOPE_SET.has(item)) {
+        if (typeof item !== "string" || !PEER_SCOPE_SET.has(item)) {
             throw new PeerProtocolError(
                 "INVALID_INPUT",
                 400,
-                "Ceiling contains an unsupported or disallowed P1 scope.",
+                "Ceiling contains an unsupported peer scope.",
             );
         }
 
-        scopeSet.add(item as P1PeerScope);
+        scopeSet.add(item as PeerScope);
     }
 
     if (scopeSet.size === 0) {
@@ -428,7 +432,7 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
     }
 
     return Object.freeze({
-        scopes: Object.freeze(P1_PEER_SCOPES.filter((scope) => scopeSet.has(scope))),
+        scopes: Object.freeze(PEER_SCOPES.filter((scope) => scopeSet.has(scope))),
         reach: input.reach,
         folders,
         models,
@@ -448,14 +452,18 @@ export interface PresetCeilingOverrides {
     readonly maxStartsPerHour?: number;
     readonly maxMessagesPerHour?: number;
     readonly allowAgents?: boolean;
+    /** Explicit opt-in for remote human owner Lancet Guard approval; ALWAYS false by default in every preset. */
+    readonly allowApprove?: boolean;
 }
 
 /**
  * Construct a validated ceiling from one of the three §D presets (`watch`, `orchestrate`, `drive`).
  *
  * Defaults `allowAgents` to `false` for `watch` and `true` for `orchestrate` and `drive` unless
- * explicitly overridden by B's owner. When `overrides.models` is omitted, non-watch presets
- * snapshot `defaultModels`; an explicit `[]` authorizes zero models.
+ * explicitly overridden by B's owner. `approve` is ALWAYS off by default in every preset and is
+ * granted ONLY when B's owner explicitly sets `allowApprove: true` at new pairing. When
+ * `overrides.models` is omitted, non-watch presets snapshot `defaultModels`; an explicit `[]`
+ * authorizes zero models.
  */
 export function ceilingFromPreset(
     preset: PeerPreset,
@@ -465,9 +473,16 @@ export function ceilingFromPreset(
     const isWatch = preset === "watch";
     const models = overrides.models !== undefined ? overrides.models : isWatch ? [] : defaultModels;
     const allowAgents = overrides.allowAgents !== undefined ? overrides.allowAgents : !isWatch;
+    const baseScopes: PeerScope[] = isWatch
+        ? ["list", "read"]
+        : ["list", "read", "start", "message", "stop"];
+
+    if (overrides.allowApprove === true) {
+        baseScopes.push("approve");
+    }
 
     return validatePeerCeiling({
-        scopes: isWatch ? ["list", "read"] : ["list", "read", "start", "message", "stop"],
+        scopes: baseScopes,
         reach: preset === "orchestrate" ? "own" : "all",
         folders: overrides.folders ?? [],
         models,
@@ -655,6 +670,7 @@ export function negotiatePeerCapabilities(
     const hasSessions = hasFence && commonSet.has(PEER_CAPABILITY_SESSIONS_V1);
     const hasStartMaterials = ceiling.folders.length > 0 && ceiling.models.length > 0;
     const hasWorktree = hasSessions && commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
+    const hasApprove = hasFence && commonSet.has(PEER_CAPABILITY_APPROVE_V1);
     const canHumanStart = hasSessions && scopes.has("start") && hasStartMaterials;
 
     const agentReadCap =
@@ -696,8 +712,7 @@ export function negotiatePeerCapabilities(
             canStop: hasSessions && scopes.has("stop"),
             canArchive: hasSessions && scopes.has("stop"),
             canWorktree: canHumanStart && hasWorktree,
-            // Approval scope is not yet enabled in P1/S1 ceilings; cannot widen from capability claims.
-            canApprove: false,
+            canApprove: hasApprove && scopes.has("approve"),
         }),
         agent: Object.freeze({
             enabled: agentEnabled,

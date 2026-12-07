@@ -108,6 +108,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [allowTunnel, setAllowTunnel] = useState(false);
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
+    const [allowApprove, setAllowApprove] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
     const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
     const [folderRows, setFolderRows] = useState(() =>
@@ -144,6 +145,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
 
         setPreset(chosen.id);
         setScopes([...chosen.scopes]);
+        setAllowApprove(false);
         setReach(chosen.reach);
         setAllowAgents(chosen.allowAgents === true);
     }
@@ -258,12 +260,16 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setSubmitting(true);
         setError("");
 
+        const effectiveScopes = allowApprove
+            ? [...scopes.filter((item) => item !== "approve"), "approve"]
+            : scopes.filter((item) => item !== "approve");
+
         try {
             const reply = await peersApi.createOffer({
                 endpoint: endpoint.trim(),
                 allowTlsTerminatingTunnel: tunnelLabel !== null && allowTunnel,
                 ceiling: {
-                    scopes,
+                    scopes: effectiveScopes,
                     reach,
                     folders: selectedFolderLabels,
                     models: selectedModels,
@@ -436,9 +442,27 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                         </label>`,
                     )}
                 </div>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Remote Lancet Guard approvals (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-approve-opt-in="true"
+                        checked=${allowApprove}
+                        onChange=${(event) => setAllowApprove(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow the paired server's human owner to answer Lancet Guard approvals
+                        (<code>approve</code>)
+                    </span>
+                </label>
                 <p class="muted small">
-                    Approvals through the relay are not available in P1 (shown as a notice with an
-                    Open link).
+                    Off in every preset by default. Grants only the paired server's authenticated
+                    human owner (never agents or guests) the ability to Allow or Deny Lancet Guard
+                    requests in sessions started by this link when the exact command and reason can
+                    be displayed safely. Existing links never gain this; you can turn it off
+                    immediately via Narrow permissions.
                 </p>
             </fieldset>
             <fieldset class="peer-fieldset">
@@ -1063,6 +1087,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                         (scope) => html`<label key=${scope} class="peer-check-row">
                             <input
                                 type="checkbox"
+                                data-narrow-scope=${scope}
                                 checked=${scopes.includes(scope)}
                                 onChange=${() =>
                                     setScopes((prev) =>
@@ -1071,10 +1096,23 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                                             : [...prev, scope],
                                     )}
                             />
-                            <span class="small">${scope}</span>
+                            <span class="small">
+                                ${
+                                    scope === "approve"
+                                        ? "approve (Lancet Guard approvals — unchecking revokes immediately)"
+                                        : scope
+                                }
+                            </span>
                         </label>`,
                     )}
                 </div>
+                ${
+                    !c.scopes.includes("approve") &&
+                    html`<p class="muted small">
+                        Remote Lancet Guard approvals are off on this link (cannot be added without
+                        a new pairing).
+                    </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Reach</legend>
