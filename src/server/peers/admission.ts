@@ -99,7 +99,11 @@ import {
 } from "./limits.ts";
 import type { PeerService } from "./service.ts";
 import type { PeerCallerRole } from "./wire.ts";
-import { enqueuePeerInputInTx, isPeerQueueCourierWorking } from "./queue.ts";
+import {
+    enqueuePeerInputInTx,
+    isPeerQueueCourierWorking,
+    verifyExclusivePeerRunInTx,
+} from "./queue.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -1187,6 +1191,7 @@ export class PeerMutationAdmission {
                 validatedCaller.callerPeerId,
                 await handlers.captureAndWithdraw(tx, prepared.txContext),
                 validatedCaller.role,
+                request.payload.expectedSubmissionIds,
             );
 
             if (stage.targetRunTaskId === null) {
@@ -1274,10 +1279,12 @@ export class PeerMutationAdmission {
             };
         }
 
-        const targetTaskId = commit1.targetRunTaskId;
+        let targetTaskId = commit1.targetRunTaskId;
         let stopped = false;
+        const expectedSubmissionIds = request.payload.expectedSubmissionIds;
+        const maxSuccessorHops = expectedSubmissionIds === undefined ? 1 : 5;
 
-        if (targetTaskId !== null) {
+        for (let hop = 0; hop < maxSuccessorHops && targetTaskId !== null; hop += 1) {
             const taskId = targetTaskId as unknown as TaskId;
             const before = await this.#app.harness.getTask(taskId, context);
 
@@ -1321,9 +1328,40 @@ export class PeerMutationAdmission {
 
             const after = await this.#app.harness.getTask(taskId, context);
 
-            stopped =
+            if (
                 after?.abortRequested === true ||
-                (after?.state.status === "terminal" && after.state.outcome.status === "aborted");
+                (after?.state.status === "terminal" && after.state.outcome.status === "aborted")
+            ) {
+                stopped = true;
+                break;
+            }
+
+            if (expectedSubmissionIds === undefined) {
+                break;
+            }
+
+            // If the captured generation task handed over to a successor round of the EXACT SAME
+            // controlled run before abort landed, follow only that verified controlled run (never
+            // a replacement or other requester's run).
+            const nextTaskId = await this.#app.harness.commit(
+                (tx) =>
+                    this.#findActiveControlledSuccessorInTx(
+                        tx,
+                        request.sessionId,
+                        validatedCaller.linkId,
+                        validatedCaller.callerPeerId,
+                        validatedCaller.role,
+                        expectedSubmissionIds,
+                        targetTaskId!,
+                    ),
+                context,
+            );
+
+            if (nextTaskId === null) {
+                break;
+            }
+
+            targetTaskId = nextTaskId;
         }
 
         const commit2 = await this.#app.harness.commit(
@@ -1383,6 +1421,43 @@ export class PeerMutationAdmission {
         }
     }
 
+    async #findActiveControlledSuccessorInTx(
+        tx: Tx,
+        sessionId: number,
+        linkId: string,
+        callerPeerId: string,
+        role: PeerCallerRole,
+        expectedSubmissionIds: readonly string[],
+        previousTaskId: number,
+    ): Promise<number | null> {
+        const cid = sessionId as unknown as ConversationId;
+        const live = await tx.doc(LiveDoc, cid);
+
+        if (live.run === undefined || Number(live.run.taskId) === previousTaskId) {
+            return null;
+        }
+
+        const expectedSet = new Set(expectedSubmissionIds);
+        const verified = await verifyExclusivePeerRunInTx(tx, this.#app, cid, live.run, {
+            expected: {
+                linkId,
+                principalId: `peer:${linkId}`,
+                callerPeerId,
+                role,
+            },
+        });
+
+        if (
+            verified === undefined ||
+            live.run.inputs.length === 0 ||
+            !live.run.inputs.every((subId) => expectedSet.has(String(subId)))
+        ) {
+            return null;
+        }
+
+        return Number(live.run.taskId);
+    }
+
     async #tryRepairPendingStopInTx(
         tx: Tx,
         linkState: PeerLinkAdmissionState,
@@ -1421,6 +1496,35 @@ export class PeerMutationAdmission {
             taskRecord?.abortRequested === true ||
             (taskRecord?.state.status === "terminal" &&
                 taskRecord.state.outcome.status === "aborted");
+
+        if (
+            !stopped &&
+            pending.expectedSubmissionIds !== undefined &&
+            pending.callerPeerId !== undefined
+        ) {
+            const linkId = linkState.principalId.startsWith("peer:")
+                ? linkState.principalId.slice("peer:".length)
+                : "";
+            const successorTaskId =
+                linkId === ""
+                    ? null
+                    : await this.#findActiveControlledSuccessorInTx(
+                          tx,
+                          pending.sessionId,
+                          linkId,
+                          pending.callerPeerId,
+                          pending.role ?? receipt.role ?? "person",
+                          pending.expectedSubmissionIds,
+                          pending.targetRunTaskId,
+                      );
+
+            if (successorTaskId !== null) {
+                pending.targetRunTaskId = successorTaskId;
+
+                return undefined;
+            }
+        }
+
         const result: PeerStopReceiptResult = {
             op: "stop",
             sessionId: pending.sessionId,

@@ -1291,6 +1291,8 @@ export type PeerPendingRecovery =
           callerPeerId?: string;
           /** Pinned caller role (`"person"` or `"agent"`) bound to this pending stop. */
           role?: "person" | "agent";
+          /** Exact controlled submission IDs bound to this stop (for successor-round verification). */
+          expectedSubmissionIds?: string[];
       };
 
 /** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
@@ -1474,9 +1476,27 @@ export type PeerWorkerProxy = {
     archived?: boolean;
     /**
      * Whether this source initiated a run that may still be active on B. Always cross-checked
-     * against live B status before allowing the controlled-run Stop exception in plan mode.
+     * against live B run identity (`controlledSubmissionIds`) before allowing controlled-run Stop.
      */
     controlledRunActive?: boolean;
+    /** Exact unsettled B submission IDs originated by this source (verifiable run identity). */
+    controlledSubmissionIds?: string[];
+    /** Submission IDs explicitly stopped by manual lead `team stop` (suppresses redundant stop report). */
+    suppressedStopSubmissionIds?: string[];
+    /** Durable A-side follower task id (`pocket.peer-worker-follow`), when live. */
+    followTaskId?: number;
+    /** Durable B event cursor persisted by this worker's follower across restarts. */
+    followCursor?: string;
+    /** Whether automatic run-end reports are enabled for this worker. */
+    reportEnabled?: boolean;
+    /** Monotonic cumulative B-attributed USD spend already counted against this source's budget on A. */
+    countedSpendUsd?: number;
+    /** Bounded recent durable report delivery keys already delivered to this source (once-only dedup). */
+    deliveredReportKeys?: string[];
+    /** Durable terminal follower failure reason once ended permanently (e.g. 401/revoke or 24h offline). */
+    followTerminalError?: string;
+    /** Timestamp when this worker's peer first became unreachable in the current outage streak. */
+    offlineSince?: number;
     /** Best-effort cached status from the last live observation. */
     lastStatus?: "working" | "waiting" | "failed" | "stopped" | "idle";
 };
@@ -1568,4 +1588,71 @@ export const PeerWorkerCallsDoc = defineDoc<{
     history: "latest",
     fork: "initial",
     initial: () => ({ items: {} }),
+});
+
+/** Safe closed enum describing why a remote worker run was aborted on server B. */
+export type PeerRunStopBy =
+    "person" | "lead" | "spend" | "interrupt" | "access" | "deadline" | "unknown";
+
+/**
+ * One durable B-side terminal run outcome retained per link (7 days / newest 500 per link) for
+ * agent orchestration followers (§F, rules 43, 45, 46). Never stores raw tool outputs, tool args,
+ * thinking blocks, host paths, or raw provider error strings.
+ */
+export type PeerDurableRunOutcome = {
+    /** Monotonic per-link sequence number (1, 2, ...), durable across B restarts. */
+    seq: number;
+    /** Remote session id on B (own-origin only for agent followers). */
+    sessionId: number;
+    /** Effective monotone timestamp when the run ended. */
+    at: number;
+    outcome: "done" | "failed" | "aborted";
+    /** Stable entry anchor on B (answer entry id or last input entry id) for once-only delivery keys. */
+    entryId: number | null;
+    /** Exact B submission IDs that belonged to this run (verifiable run identity). */
+    submissionIds: string[];
+    /** Safe closed stop-actor enum when `outcome === "aborted"`. */
+    stopBy?: PeerRunStopBy;
+    /** Bounded assistant text captured at run end (re-redacted against current HiddenValues at read time). */
+    finalText?: string;
+    /** Whether `finalText` exceeded the bounded capture cap. */
+    finalTextTruncated?: boolean;
+    /** Non-negative attributed USD cost spent during this run. */
+    runCostUsd: number;
+    /** Monotonic cumulative B-attributed USD spend of this session for this link as of run end. */
+    sessionSpendUsd: number;
+};
+
+/** Per-link durable terminal run-outcome journal on server B. */
+export type PeerLinkRunOutcomeJournal = {
+    /** Durable random epoch per link lifetime (survives B restarts). */
+    epoch: string;
+    /** Last assigned sequence number for this link (starts at 0). */
+    nextSeq: number;
+    /** Highest sequence number evicted by retention (7-day TTL or 500-entry cap); 0 if none. */
+    prunedThroughSeq: number;
+    /** Retained terminal outcomes, ascending by `seq`. */
+    items: PeerDurableRunOutcome[];
+    /** Per-session cumulative peer-attributed USD spend tracked for non-negative deltas. */
+    sessionSpend: Record<string, number>;
+    /** Bounded recent recorded run anchors (`<sessionId>:<anchor>`) preventing duplicate recovery writes. */
+    recordedRuns: string[];
+};
+
+export type PeerRunOutcomesState = {
+    /** Persisted server-side monotone clock watermark (immune to backward clock jumps). */
+    monotoneNowMs: number;
+    links: Record<string, PeerLinkRunOutcomeJournal>;
+};
+
+/**
+ * Durable B-side per-link terminal run outcomes, spend watermarks, and cursor state (7 days /
+ * newest 500 per link). Stored data: never rename the kind or change its scope.
+ */
+export const PeerRunOutcomesDoc = defineDoc<PeerRunOutcomesState>({
+    kind: "pocket.peer-run-outcomes",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ monotoneNowMs: 0, links: {} }),
 });

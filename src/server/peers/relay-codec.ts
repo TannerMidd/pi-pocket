@@ -16,6 +16,7 @@
  *   with `link.ceiling.scopes`, discovered folders intersect with `link.ceiling.folders`, and
  *   discovered models intersect with `link.ceiling.models`.
  */
+import type { PeerRunStopBy } from "../docs.ts";
 import {
     parsePeerOperationKey,
     type PeerArchivePayload,
@@ -24,14 +25,16 @@ import {
     type PeerMessageRequest,
     type PeerStartPayload,
     type PeerStartRequest,
+    type PeerStopPayload,
     type PeerStopRequest,
     validatePeerArchivePayload,
     validatePeerMessagePayload,
     validatePeerStartPayload,
+    validatePeerStopPayload,
     validatePositiveSessionId,
 } from "./admission-codec.ts";
 import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
-import { normalizePeerEndpoint } from "./endpoint.ts";
+import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
 import type { PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
 import {
@@ -49,6 +52,7 @@ import {
     MAX_PEER_ERROR_RESPONSE_BYTES,
     MAX_PEER_EVENTS_PAGE,
     MAX_PEER_MUTATION_RESPONSE_BYTES,
+    MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SESSIONS_LIST,
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
@@ -72,6 +76,7 @@ import {
     type PeerFoldersResponse,
     type PeerModelDescriptor,
     type PeerModelsResponse,
+    type PeerSessionSpendPoint,
     type PeerSessionsListResponse,
     type PeerSessionSummary,
     type PeerStateEvent,
@@ -104,8 +109,25 @@ const SESSION_SUMMARY_KEYS = new Set([
     "step",
     "failure",
     "endedAt",
+    "activeRunSubmissionIds",
+    "spendUsd",
+    "stopBy",
 ]);
 const SESSION_STATUSES = new Set<string>(["working", "waiting", "failed", "stopped", "idle"]);
+const STOP_BY_VALUES = new Set<string>([
+    "person",
+    "lead",
+    "spend",
+    "interrupt",
+    "access",
+    "deadline",
+    "unknown",
+]);
+const POSITIVE_INT_STRING_RE = /^[1-9][0-9]{0,14}$/;
+const MAX_SUBMISSION_IDS_PER_EVENT = 32;
+const MAX_SESSION_SPEND_POINTS = 100;
+const MAX_FINAL_TEXT_CHARS = 6_000;
+const MAX_FINAL_TEXT_BYTES = 24 * 1024;
 
 const ENTRIES_RESPONSE_KEYS = new Set(["sessionId", "entries", "nextAfter", "hasMore"]);
 const USER_ENTRY_KEYS = new Set(["id", "kind", "text", "truncated", "hasAttachments", "at"]);
@@ -133,7 +155,8 @@ const TOOL_SUMMARY_ENTRY_KEYS = new Set([
 const NOTICE_ENTRY_KEYS = new Set(["id", "kind", "category", "text", "truncated", "at"]);
 const NOTICE_CATEGORIES = new Set<string>(["compaction", "reset", "note", "command", "shell"]);
 
-const EVENTS_RESPONSE_KEYS = new Set(["events", "nextCursor", "hasMore", "reset"]);
+const EVENTS_RESPONSE_KEYS = new Set(["events", "nextCursor", "hasMore", "reset", "sessionSpend"]);
+const SESSION_SPEND_POINT_KEYS = new Set(["sessionId", "spendUsd"]);
 const EVENT_ITEM_KEYS = new Set([
     "seq",
     "type",
@@ -143,6 +166,13 @@ const EVENT_ITEM_KEYS = new Set([
     "archived",
     "outcome",
     "failure",
+    "entryId",
+    "submissionIds",
+    "stopBy",
+    "finalText",
+    "finalTextTruncated",
+    "runCostUsd",
+    "sessionSpendUsd",
 ]);
 const EVENT_TYPES = new Set<string>([
     "session.created",
@@ -186,7 +216,11 @@ const RELAY_START_INPUT_KEYS = new Set([
     "worktree",
 ]);
 const RELAY_MESSAGE_INPUT_KEYS = new Set(["operationKey", "text", "mode"]);
-const RELAY_STOP_INPUT_KEYS = new Set(["operationKey"]);
+const RELAY_STOP_INPUT_KEYS = new Set([
+    "operationKey",
+    "expectedSubmissionIds",
+    "requireControlledRun",
+]);
 const RELAY_ARCHIVE_INPUT_KEYS = new Set(["operationKey", "archived"]);
 
 /** Safe locally synthesized link to open the remote Pi Pocket or one session in B's own origin (rule 49). */
@@ -662,6 +696,49 @@ export function enrichRelayedSessionSummary(
 }
 
 /**
+ * Parse a `Retry-After` response header (delta-seconds or HTTP-date) into bounded milliseconds.
+ * Clamped to `[0, MAX_PEER_RETRY_AFTER_MS]` so a malicious or misconfigured peer cannot pin A forever.
+ */
+export function parsePeerRetryAfterMs(headers: PeerHeaderMap, nowMs: number): number | undefined {
+    let rawHeader: string | undefined;
+
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === "retry-after" && value !== undefined) {
+            rawHeader = Array.isArray(value) ? value[0] : value;
+            break;
+        }
+    }
+
+    if (typeof rawHeader !== "string") {
+        return undefined;
+    }
+
+    const trimmed = rawHeader.trim();
+
+    if (trimmed.length === 0 || trimmed.length > 64) {
+        return undefined;
+    }
+
+    if (/^\d+$/.test(trimmed)) {
+        const seconds = Number(trimmed);
+
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            return undefined;
+        }
+
+        return Math.min(MAX_PEER_RETRY_AFTER_MS, Math.round(seconds * 1_000));
+    }
+
+    const parsedDate = Date.parse(trimmed);
+
+    if (!Number.isFinite(parsedDate)) {
+        return undefined;
+    }
+
+    return Math.min(MAX_PEER_RETRY_AFTER_MS, Math.max(0, Math.round(parsedDate - nowMs)));
+}
+
+/**
  * Map a non-200/201 response from B to a typed `PeerProtocolError` with a static redacted A-side
  * message. Never forwards raw remote error strings to A's owner or browser.
  */
@@ -669,12 +746,14 @@ export function mapRemoteErrorResponse(
     status: number,
     rawBody: Uint8Array,
     signed: boolean,
+    retryAfterMs?: number,
 ): {
     readonly error: PeerProtocolError;
     readonly invalidateDiscovery: boolean;
     readonly linkRejected: boolean;
     readonly protocolDefect: boolean;
 } {
+    const retryOpts = retryAfterMs === undefined ? undefined : { retryAfterMs };
     let remoteCode: PeerProtocolErrorCode | undefined;
 
     if (rawBody.byteLength > 0 && rawBody.byteLength <= MAX_PEER_ERROR_RESPONSE_BYTES) {
@@ -701,7 +780,12 @@ export function mapRemoteErrorResponse(
         const mapped = REMOTE_ERROR_MAP[remoteCode]!;
 
         return {
-            error: new PeerProtocolError(mapped.code, mapped.status, mapped.message),
+            error: new PeerProtocolError(
+                mapped.code,
+                mapped.status,
+                mapped.message,
+                mapped.status === 429 || mapped.status === 503 ? retryOpts : undefined,
+            ),
             invalidateDiscovery: mapped.invalidateDiscovery === true,
             linkRejected: mapped.linkRejected === true,
             protocolDefect: false,
@@ -765,7 +849,12 @@ export function mapRemoteErrorResponse(
 
     if (status === 429) {
         return {
-            error: new PeerProtocolError("RATE_LIMITED", 429, "Remote peer rate limit exceeded."),
+            error: new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit exceeded.",
+                retryOpts,
+            ),
             invalidateDiscovery: false,
             linkRejected: false,
             protocolDefect: false,
@@ -791,6 +880,7 @@ export function mapRemoteErrorResponse(
                 "REMOTE_REJECTED",
                 503,
                 "Remote peer is temporarily unavailable.",
+                retryOpts,
             ),
             invalidateDiscovery: false,
             linkRejected: false,
@@ -874,12 +964,20 @@ export function validateRelayStopInput(sessionId: unknown, raw: unknown): PeerSt
     assertAllowedKeys(raw, RELAY_STOP_INPUT_KEYS, "Stop request");
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
+    const payload: PeerStopPayload = validatePeerStopPayload({
+        ...(raw.expectedSubmissionIds === undefined
+            ? {}
+            : { expectedSubmissionIds: raw.expectedSubmissionIds }),
+        ...(raw.requireControlledRun === undefined
+            ? {}
+            : { requireControlledRun: raw.requireControlledRun }),
+    });
 
     return Object.freeze({
         op: "stop",
         sessionId: validSessionId,
         operationKey,
-        payload: Object.freeze({}),
+        payload,
     });
 }
 
@@ -984,6 +1082,53 @@ export function parseVerifiedSessionsListReply(
         }
 
         const endedAt = requireNullableNonNegInt(rawItem.endedAt, "session.endedAt");
+        let activeRunSubmissionIds: readonly string[] | undefined;
+
+        if (rawItem.activeRunSubmissionIds !== undefined) {
+            if (
+                !Array.isArray(rawItem.activeRunSubmissionIds) ||
+                rawItem.activeRunSubmissionIds.length > MAX_SUBMISSION_IDS_PER_EVENT
+            ) {
+                unverified("Peer session activeRunSubmissionIds is invalid or oversized.");
+            }
+
+            const ids: string[] = [];
+
+            for (const sub of rawItem.activeRunSubmissionIds) {
+                if (typeof sub !== "string" || !POSITIVE_INT_STRING_RE.test(sub)) {
+                    unverified("Peer session activeRunSubmissionIds entry is invalid.");
+                }
+
+                ids.push(sub);
+            }
+
+            activeRunSubmissionIds = Object.freeze(ids);
+        }
+
+        let spendUsd: number | undefined;
+
+        if (rawItem.spendUsd !== undefined) {
+            if (
+                typeof rawItem.spendUsd !== "number" ||
+                !Number.isFinite(rawItem.spendUsd) ||
+                rawItem.spendUsd < 0 ||
+                rawItem.spendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer session spendUsd is invalid or negative.");
+            }
+
+            spendUsd = Math.round(rawItem.spendUsd * 1_000_000) / 1_000_000;
+        }
+
+        let stopBy: PeerRunStopBy | undefined;
+
+        if (rawItem.stopBy !== undefined) {
+            if (typeof rawItem.stopBy !== "string" || !STOP_BY_VALUES.has(rawItem.stopBy)) {
+                unverified("Peer session stopBy is invalid.");
+            }
+
+            stopBy = rawItem.stopBy as PeerRunStopBy;
+        }
 
         sessions.push(
             Object.freeze({
@@ -1000,6 +1145,9 @@ export function parseVerifiedSessionsListReply(
                 step,
                 failure,
                 endedAt,
+                ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
+                ...(spendUsd === undefined ? {} : { spendUsd }),
+                ...(stopBy === undefined ? {} : { stopBy }),
             }),
         );
     }
@@ -1296,6 +1444,100 @@ export function parseVerifiedEventsReply(
             }
         }
 
+        let entryId: number | null | undefined;
+
+        if (rawItem.entryId !== undefined) {
+            entryId =
+                rawItem.entryId === null
+                    ? null
+                    : requirePositiveInt(rawItem.entryId, "event.entryId");
+        }
+
+        let submissionIds: readonly string[] | undefined;
+
+        if (rawItem.submissionIds !== undefined) {
+            if (
+                !Array.isArray(rawItem.submissionIds) ||
+                rawItem.submissionIds.length > MAX_SUBMISSION_IDS_PER_EVENT
+            ) {
+                unverified("Peer event submissionIds is invalid or oversized.");
+            }
+
+            const ids: string[] = [];
+
+            for (const sub of rawItem.submissionIds) {
+                if (typeof sub !== "string" || !POSITIVE_INT_STRING_RE.test(sub)) {
+                    unverified("Peer event submissionIds entry is invalid.");
+                }
+
+                ids.push(sub);
+            }
+
+            submissionIds = Object.freeze(ids);
+        }
+
+        let stopBy: PeerRunStopBy | undefined;
+
+        if (rawItem.stopBy !== undefined) {
+            if (typeof rawItem.stopBy !== "string" || !STOP_BY_VALUES.has(rawItem.stopBy)) {
+                unverified("Peer event stopBy is invalid.");
+            }
+
+            stopBy = rawItem.stopBy as PeerRunStopBy;
+        }
+
+        let finalText: string | undefined;
+        let finalTextTruncated =
+            rawItem.finalTextTruncated === undefined
+                ? undefined
+                : requireBool(rawItem.finalTextTruncated, "event.finalTextTruncated");
+
+        if (rawItem.finalText !== undefined) {
+            const rawFinal = requireString(rawItem.finalText, "event.finalText");
+            const sanitized = sanitizePeerPlainText(rawFinal, MAX_FINAL_TEXT_BYTES, redact);
+            const chars = [...sanitized.text];
+            const clipped =
+                chars.length > MAX_FINAL_TEXT_CHARS
+                    ? chars.slice(0, MAX_FINAL_TEXT_CHARS).join("")
+                    : sanitized.text;
+
+            finalText = clipped;
+
+            if (sanitized.truncated || chars.length > MAX_FINAL_TEXT_CHARS) {
+                finalTextTruncated = true;
+            }
+        }
+
+        let runCostUsd: number | undefined;
+
+        if (rawItem.runCostUsd !== undefined) {
+            if (
+                typeof rawItem.runCostUsd !== "number" ||
+                !Number.isFinite(rawItem.runCostUsd) ||
+                rawItem.runCostUsd < 0 ||
+                rawItem.runCostUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer event runCostUsd is invalid or negative.");
+            }
+
+            runCostUsd = Math.round(rawItem.runCostUsd * 1_000_000) / 1_000_000;
+        }
+
+        let sessionSpendUsd: number | undefined;
+
+        if (rawItem.sessionSpendUsd !== undefined) {
+            if (
+                typeof rawItem.sessionSpendUsd !== "number" ||
+                !Number.isFinite(rawItem.sessionSpendUsd) ||
+                rawItem.sessionSpendUsd < 0 ||
+                rawItem.sessionSpendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer event sessionSpendUsd is invalid or negative.");
+            }
+
+            sessionSpendUsd = Math.round(rawItem.sessionSpendUsd * 1_000_000) / 1_000_000;
+        }
+
         events.push(
             Object.freeze({
                 seq,
@@ -1306,8 +1548,60 @@ export function parseVerifiedEventsReply(
                 ...(archived === undefined ? {} : { archived }),
                 ...(outcome === undefined ? {} : { outcome }),
                 ...(failure === undefined ? {} : { failure }),
+                ...(entryId === undefined ? {} : { entryId }),
+                ...(submissionIds === undefined ? {} : { submissionIds }),
+                ...(stopBy === undefined ? {} : { stopBy }),
+                ...(finalText === undefined ? {} : { finalText }),
+                ...(finalTextTruncated === undefined ? {} : { finalTextTruncated }),
+                ...(runCostUsd === undefined ? {} : { runCostUsd }),
+                ...(sessionSpendUsd === undefined ? {} : { sessionSpendUsd }),
             }),
         );
+    }
+
+    let sessionSpend: readonly PeerSessionSpendPoint[] | undefined;
+
+    if (parsed.sessionSpend !== undefined) {
+        if (
+            !Array.isArray(parsed.sessionSpend) ||
+            parsed.sessionSpend.length > MAX_SESSION_SPEND_POINTS
+        ) {
+            unverified("Peer events sessionSpend is invalid or oversized.");
+        }
+
+        const points: PeerSessionSpendPoint[] = [];
+
+        for (const rawPoint of parsed.sessionSpend) {
+            if (!isPlainRecord(rawPoint)) {
+                unverified("Peer events sessionSpend point must be an object.");
+            }
+
+            try {
+                assertAllowedKeys(rawPoint, SESSION_SPEND_POINT_KEYS, "Peer session spend point");
+            } catch {
+                unverified("Peer events sessionSpend point contains an unexpected field.");
+            }
+
+            const sessionId = requirePositiveInt(rawPoint.sessionId, "sessionSpend.sessionId");
+
+            if (
+                typeof rawPoint.spendUsd !== "number" ||
+                !Number.isFinite(rawPoint.spendUsd) ||
+                rawPoint.spendUsd < 0 ||
+                rawPoint.spendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer events sessionSpend.spendUsd is invalid or negative.");
+            }
+
+            points.push(
+                Object.freeze({
+                    sessionId,
+                    spendUsd: Math.round(rawPoint.spendUsd * 1_000_000) / 1_000_000,
+                }),
+            );
+        }
+
+        sessionSpend = Object.freeze(points);
     }
 
     return Object.freeze({
@@ -1315,6 +1609,7 @@ export function parseVerifiedEventsReply(
         nextCursor,
         hasMore,
         reset,
+        ...(sessionSpend === undefined ? {} : { sessionSpend }),
     });
 }
 

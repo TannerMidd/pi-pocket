@@ -52,6 +52,7 @@ import {
 } from "./peers/agent-read.ts";
 import type {
     PeerAgentArchiveResult,
+    PeerAgentFollowResult,
     PeerAgentSendResult,
     PeerAgentStartResult,
     PeerAgentStopResult,
@@ -1012,6 +1013,7 @@ export class Pip {
             model?: string;
             thinking?: string;
             worktree?: boolean;
+            report?: boolean;
         },
         key: string,
         signal?: AbortSignal,
@@ -1033,7 +1035,13 @@ export class Pip {
     /** Send a bounded message to an owned remote worker proxy (honors PiP hourly action cap). */
     async sendPeer(
         pipId: ConversationId,
-        request: { on?: string; handle: string; message: string; steer?: boolean },
+        request: {
+            on?: string;
+            handle: string;
+            message: string;
+            steer?: boolean;
+            report?: boolean;
+        },
         key: string,
         signal?: AbortSignal,
     ): Promise<PeerAgentSendResult> {
@@ -1046,12 +1054,29 @@ export class Pip {
                 to: request.handle,
                 message: request.message,
                 ...(request.steer === undefined ? {} : { steer: request.steer }),
+                ...(request.report === undefined ? {} : { report: request.report }),
                 surface: "pip",
                 signal,
                 onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
             },
             key,
         );
+    }
+
+    /** Follow an owned remote worker proxy using its single durable follow task. */
+    async followPeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentFollowResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.followOwnWorker(pipId, {
+            ...(request.on === undefined ? {} : { on: request.on }),
+            to: request.handle,
+            surface: "pip",
+            signal,
+        });
     }
 
     /** Stop an owned remote worker proxy (controlled-run Stop exception applies in plan mode). */

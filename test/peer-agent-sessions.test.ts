@@ -141,18 +141,19 @@ interface ResourceBag {
 }
 
 async function disposeBag(bag: ResourceBag): Promise<void> {
+    for (const app of bag.apps.splice(0).reverse()) {
+        await app.close().catch(() => {});
+    }
+
     for (const server of bag.servers.splice(0).reverse()) {
         await new Promise<void>((resolve) => {
             try {
+                server.closeAllConnections?.();
                 server.close(() => resolve());
             } catch {
                 resolve();
             }
         });
-    }
-
-    for (const app of bag.apps.splice(0).reverse()) {
-        await app.close().catch(() => {});
     }
 
     for (const fn of bag.cleanups.splice(0).reverse()) {
@@ -262,6 +263,10 @@ async function invokeToolTurn(
     conversationId: ConversationId,
     call: ToolCallScript,
 ): Promise<{ text: string; isError: boolean }> {
+    await until(
+        () => !app.isBusy(conversationId),
+        `conversation ${String(conversationId)} idle before tool`,
+    );
     const beforeCount = driver.allResults().length;
 
     driver.queueTool(call);
@@ -549,7 +554,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_SESSIONS_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_READ_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_SESSIONS_V1), true);
-            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), false);
+            assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
             assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), false);
             assert.equal(
@@ -628,7 +633,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             const addr1 = extractWorkerAddress(start1.text);
 
             assert.equal(isPeerWorkerAddress(addr1), true);
-            assert.match(start1.text, /Automatic run-end reports.*not enabled yet/i);
+            assert.match(start1.text, /final answer comes to you by itself/i);
 
             // Inspect durable proxy on A and verify raw B session ID never leaked into tool result.
             const proxies1 = await appA.harness.snapshot(PeerWorkerProxiesDoc, lead1, context);

@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import {
     type PeerMutationOp,
@@ -28,6 +28,7 @@ import {
     type PeerWorkerCallRecord,
     type PeerWorkerCallResult,
     type PeerWorkerProxy,
+    SessionsDoc,
 } from "../docs.ts";
 import { quoted } from "../fence.ts";
 import { isThinkingLevel } from "../models.ts";
@@ -60,11 +61,17 @@ import {
     FORBIDDEN_PEER_TEXT,
     MAX_PEER_MUTATION_MESSAGE_BYTES,
     MAX_PEER_START_TITLE_LENGTH,
+    MAX_SPEND_USD_LIMIT,
     PeerProtocolError,
     type PeerProtocolErrorCode,
     validatePeerDisplayName,
     validatePeerModelId,
 } from "./limits.ts";
+import {
+    negotiatePeerCapabilities,
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
+    PEER_CAPABILITY_EVENTS_V1,
+} from "./descriptor.ts";
 import {
     GENERIC_PEER_RUN_FAILURE,
     type PeerTranscriptEntry,
@@ -82,6 +89,17 @@ const DOMAIN_AGENT_CALL_INTENT = "pocket-peer-agent-intent:v1";
 const MAX_CALL_RECEIPTS_PER_SOURCE = 1_000;
 const CALL_RECEIPT_TTL_MS = 30 * 24 * 3_600_000;
 const STATUS_REFRESH_TIMEOUT_MS = 2_500;
+const MAX_CONTROLLED_SUBMISSION_IDS = 16;
+const STOP_PENDING_HEADROOM = 8;
+
+/** Default real admission caps on unresolved calls and proxy records per source conversation. */
+export const DEFAULT_MAX_PENDING_CALLS_PER_SOURCE = 32;
+export const DEFAULT_MAX_PROXIES_PER_SOURCE = 64;
+
+export interface PeerAgentSessionsLimits {
+    readonly maxPendingCallsPerSource?: number;
+    readonly maxProxiesPerSource?: number;
+}
 
 /** Verified pre-effect rejection codes where clearing a freshly-created pending call record is safe. */
 const DEFINITE_PRE_EFFECT_ERROR_CODES: ReadonlySet<PeerProtocolErrorCode> = new Set([
@@ -114,6 +132,7 @@ export interface PeerAgentStartRequest {
     readonly model?: string;
     readonly thinking?: string;
     readonly worktree?: boolean;
+    readonly report?: boolean;
     readonly surface: PeerAgentReadSurface;
     readonly signal?: AbortSignal;
     /** Optional hook invoked ONLY for a genuinely fresh non-replay call (e.g. PiP hourly cap). */
@@ -128,8 +147,8 @@ export interface PeerAgentStartResult {
     readonly title: string;
     readonly submissionId?: string;
     readonly replayed: boolean;
-    /** Remote run-end automatic reports are deferred to Slice 3. */
-    readonly answers: false;
+    /** True when durable run-end automatic reporting is armed for this remote worker. */
+    readonly answers: boolean;
 }
 
 export interface PeerAgentSendRequest {
@@ -137,6 +156,7 @@ export interface PeerAgentSendRequest {
     readonly to: string;
     readonly message: string;
     readonly steer?: boolean;
+    readonly report?: boolean;
     readonly surface: PeerAgentReadSurface;
     readonly signal?: AbortSignal;
     readonly onBeforeFreshCall?: () => void;
@@ -147,7 +167,21 @@ export interface PeerAgentSendResult {
     readonly machine: string;
     readonly submissionId: string;
     readonly replayed: boolean;
-    readonly answers: false;
+    readonly answers: boolean;
+}
+
+export interface PeerAgentFollowRequest {
+    readonly on?: string;
+    readonly to: string;
+    readonly surface: PeerAgentReadSurface;
+    readonly signal?: AbortSignal;
+}
+
+export interface PeerAgentFollowResult {
+    readonly address: string;
+    readonly machine: string;
+    readonly following: boolean;
+    readonly now?: string;
 }
 
 export interface PeerAgentStopRequest {
@@ -548,11 +582,380 @@ export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string
  * Core A-side durable source-bound remote worker proxy and bounded session lifecycle coordinator
  * shared by Agent Teams (`team`) and PiP (`session_start`/`send`/`stop`/`archive`/`read`).
  */
+function clampReportedSpendUsd(raw: number | undefined): number {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+        return 0;
+    }
+
+    return Math.min(MAX_SPEND_USD_LIMIT, Math.round(raw * 1_000_000) / 1_000_000);
+}
+
+function appendControlledSubmissionId(
+    existing: readonly string[] | undefined,
+    submissionId: string | undefined,
+): string[] {
+    const out = [...(existing ?? [])];
+
+    if (submissionId !== undefined && !out.includes(submissionId)) {
+        out.push(submissionId);
+    }
+
+    if (out.length > MAX_CONTROLLED_SUBMISSION_IDS) {
+        out.splice(0, out.length - MAX_CONTROLLED_SUBMISSION_IDS);
+    }
+
+    return out;
+}
+
+function activeRunMatchesControlled(
+    activeRunSubmissionIds: readonly string[] | undefined,
+    controlledSubmissionIds: readonly string[] | undefined,
+): boolean {
+    if (
+        activeRunSubmissionIds === undefined ||
+        activeRunSubmissionIds.length === 0 ||
+        controlledSubmissionIds === undefined ||
+        controlledSubmissionIds.length === 0
+    ) {
+        return false;
+    }
+
+    const controlledSet = new Set(controlledSubmissionIds);
+
+    return activeRunSubmissionIds.every((subId) => controlledSet.has(subId));
+}
+
+async function isFollowTaskAliveInTx(tx: Tx, taskId: number | undefined): Promise<boolean> {
+    if (taskId === undefined || !Number.isSafeInteger(taskId) || taskId < 1) {
+        return false;
+    }
+
+    const status = (await tx.task(taskId as unknown as TaskId))?.state.status;
+
+    return (
+        status === "pending" ||
+        status === "running" ||
+        status === "waiting" ||
+        status === "sleeping"
+    );
+}
+
 export class PeerAgentSessionsService {
     readonly #app: PocketApp;
+    readonly #maxPendingCallsPerSource: number;
+    readonly #maxProxiesPerSource: number;
+    readonly #activeBudgetStops = new Set<string>();
 
-    constructor(app: PocketApp) {
+    constructor(app: PocketApp, limits: PeerAgentSessionsLimits = {}) {
         this.#app = app;
+        this.#maxPendingCallsPerSource = Math.max(
+            1,
+            Math.min(
+                limits.maxPendingCallsPerSource ?? DEFAULT_MAX_PENDING_CALLS_PER_SOURCE,
+                DEFAULT_MAX_PENDING_CALLS_PER_SOURCE,
+            ),
+        );
+        this.#maxProxiesPerSource = Math.max(
+            1,
+            Math.min(
+                limits.maxProxiesPerSource ?? DEFAULT_MAX_PROXIES_PER_SOURCE,
+                DEFAULT_MAX_PROXIES_PER_SOURCE,
+            ),
+        );
+    }
+
+    /** Whether a link has negotiated `peer.agent.orchestrate.v1` + `peer.events.v1` + `list` scope. */
+    #canFollowLink(linkId: string): boolean {
+        const service = this.#app.peerService();
+        const link = service?.getOutgoingLink(linkId);
+
+        if (
+            link === undefined ||
+            link.agentsEnabled !== true ||
+            link.ceiling.allowAgents !== true
+        ) {
+            return false;
+        }
+
+        let remoteCapabilities: readonly string[] | null = null;
+
+        try {
+            remoteCapabilities = this.#app.peerClient().linkStatus(linkId).capabilities;
+        } catch {
+            return false;
+        }
+
+        const negotiated = negotiatePeerCapabilities({
+            remoteAdvertised: remoteCapabilities,
+            ceiling: link.ceiling,
+            agentsEnabled: link.agentsEnabled,
+        });
+
+        return (
+            negotiated.hasFence &&
+            negotiated.commonCapabilities.includes(PEER_CAPABILITY_EVENTS_V1) &&
+            negotiated.commonCapabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1) &&
+            link.ceiling.scopes.includes("list")
+        );
+    }
+
+    /**
+     * Promptly send an exact-controlled-run Stop to B for an owned remote worker when A's lead or
+     * team budget is exceeded. Never stops another requester's or replacement run.
+     */
+    async stopForBudgetOverrun(
+        sourceConversationId: ConversationId,
+        proxyAddress: string,
+    ): Promise<boolean> {
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerProxiesDoc,
+            sourceConversationId,
+            context,
+        );
+        const proxy =
+            doc !== undefined && Object.hasOwn(doc.items, proxyAddress)
+                ? doc.items[proxyAddress]
+                : undefined;
+
+        if (proxy === undefined) {
+            return false;
+        }
+
+        const controlled = proxy.controlledSubmissionIds ?? [];
+
+        if (controlled.length === 0) {
+            return false;
+        }
+
+        if (this.#app.spend.heldBack(sourceConversationId, proxy.requesterId) === undefined) {
+            return false;
+        }
+
+        const service = this.#app.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return false;
+        }
+
+        const link = service.getOutgoingLink(proxy.linkId);
+
+        if (
+            link === undefined ||
+            !peerIdsEqual(link.peerId, proxy.peerId as PeerId) ||
+            link.agentsEnabled !== true ||
+            link.ceiling.allowAgents !== true ||
+            !link.ceiling.scopes.includes("stop")
+        ) {
+            return false;
+        }
+
+        const sortedSubs = [...controlled].sort();
+        const dedupKey = `${String(sourceConversationId)}:${proxy.address}:${sortedSubs.join(",")}`;
+
+        if (this.#activeBudgetStops.has(dedupKey)) {
+            return false;
+        }
+
+        this.#activeBudgetStops.add(dedupKey);
+
+        try {
+            const localPeerId = service.publicIdentity().id;
+            const opKeyId = derivePeerOpKeyId(
+                localPeerId,
+                sourceConversationId,
+                proxy.sourceClass === "pip" ? "pip" : "team",
+                "stop",
+                `budget-stop:${proxy.address}:${sortedSubs.join(",")}`,
+            );
+            const operationKey = formatPeerOperationKey(this.#app.now(), opKeyId);
+            const relayed = await this.#app
+                .peerClient()
+                .stopSessionAsAgent(proxy.linkId, proxy.remoteSessionId, {
+                    operationKey,
+                    expectedSubmissionIds: sortedSubs,
+                    requireControlledRun: true,
+                });
+
+            await this.#updateProxyCache(sourceConversationId, proxy.address, {
+                controlledRunActive: false,
+                lastStatus: relayed.stopped ? "stopped" : "idle",
+            });
+
+            return relayed.stopped;
+        } catch (error) {
+            if (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED") {
+                // Run already finished or changed hands on B: untouched, clear local active flag.
+                await this.#updateProxyCache(sourceConversationId, proxy.address, {
+                    controlledRunActive: false,
+                });
+            }
+
+            return false;
+        } finally {
+            this.#activeBudgetStops.delete(dedupKey);
+        }
+    }
+
+    /**
+     * Scan owned remote workers across live source conversations and promptly request
+     * exact-controlled-run Stop for any active remote worker whose lead/team exceeded its budget.
+     */
+    async stopOverBudgetWorkers(): Promise<void> {
+        const sessions = this.#app.sessionCatalogue();
+
+        for (const sidStr of Object.keys(sessions)) {
+            const sidNum = Number(sidStr);
+
+            if (!Number.isSafeInteger(sidNum) || sidNum < 1) {
+                continue;
+            }
+
+            const cid = sidNum as unknown as ConversationId;
+            const doc = await this.#app.harness
+                .snapshot(PeerWorkerProxiesDoc, cid, context)
+                .catch(() => undefined);
+
+            if (doc === undefined) {
+                continue;
+            }
+
+            for (const proxy of Object.values(doc.items)) {
+                if (
+                    proxy.controlledRunActive === true &&
+                    (proxy.controlledSubmissionIds?.length ?? 0) > 0 &&
+                    this.#app.spend.heldBack(cid, proxy.requesterId) !== undefined
+                ) {
+                    void this.stopForBudgetOverrun(cid, proxy.address).catch(() => {});
+                }
+            }
+        }
+    }
+
+    /**
+     * Ensure an owned remote worker is followed by its single durable follow task with reports
+     * enabled (used by PiP `session_follow` for `peerw:...` handles).
+     */
+    async followOwnWorker(
+        sourceConversationId: ConversationId,
+        request: PeerAgentFollowRequest,
+    ): Promise<PeerAgentFollowResult> {
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        const { proxy, link } = await this.#requireOwnedProxy(
+            sourceConversationId,
+            request.to,
+            request.on,
+        );
+        const verifyOwn = (target: {
+            readonly sourceConversationId: ConversationId;
+            readonly linkId: string;
+            readonly remoteSessionId?: number;
+        }) => this.verifyOwnWorkerOwnership(target);
+
+        await this.#authorizeWithPinnedCapabilities(sourceConversationId, link.linkId, "list", {
+            targetScope: "own_worker",
+            remoteSessionId: proxy.remoteSessionId,
+            verifyOwnWorkerOwnership: verifyOwn,
+            signal: request.signal,
+        });
+
+        if (!this.#canFollowLink(link.linkId)) {
+            throw new PeerProtocolError(
+                "CAPABILITY_REQUIRED",
+                400,
+                "Remote peer does not support durable orchestration event following.",
+            );
+        }
+
+        const listed = await this.#app.peerClient().listSessionsAsAgent(link.linkId, {
+            timeoutMs: STATUS_REFRESH_TIMEOUT_MS,
+            signal: request.signal,
+        });
+        const summary = listed.sessions.find((item) => item.id === proxy.remoteSessionId);
+        const machineName =
+            sanitizePeerOneLine(listed.peerName, MAX_MACHINE_NAME_LENGTH) || link.peerName;
+        const controlledNow = activeRunMatchesControlled(
+            summary?.activeRunSubmissionIds,
+            proxy.controlledSubmissionIds,
+        );
+
+        if (summary === undefined) {
+            return Object.freeze({
+                address: proxy.address,
+                machine: machineName,
+                following: false,
+                now: `Remote worker ${proxy.address} on ${quoted(machineName, 80)} is no longer present on the peer.`,
+            });
+        }
+
+        if (!controlledNow && !(summary.busy || summary.waiting)) {
+            await this.#updateProxyCache(sourceConversationId, proxy.address, {
+                controlledRunActive: false,
+                lastStatus: summary.status,
+                archived: summary.archived,
+                ...(summary.spendUsd === undefined
+                    ? {}
+                    : {
+                          countedSpendUsd: Math.max(
+                              clampReportedSpendUsd(proxy.countedSpendUsd),
+                              clampReportedSpendUsd(summary.spendUsd),
+                          ),
+                      }),
+            });
+
+            return Object.freeze({
+                address: proxy.address,
+                machine: machineName,
+                following: false,
+                now: `Remote worker ${proxy.address} on ${quoted(machineName, 80)} is currently ${summary.status}; use ${request.surface === "pip" ? "session_read" : "team read"} with ${proxy.address} to read its latest entries.`,
+            });
+        }
+
+        await this.#app.harness.commit(async (tx) => {
+            const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+            const current = proxiesDoc.items[proxy.address];
+
+            if (current === undefined) {
+                return;
+            }
+
+            current.reportEnabled = true;
+            current.peerName = machineName;
+            current.updatedAt = this.#app.now();
+
+            if (controlledNow) {
+                current.controlledRunActive = true;
+            }
+
+            const alive = await isFollowTaskAliveInTx(tx, current.followTaskId);
+
+            if (!alive) {
+                const taskId = await tx.createTask(
+                    this.#app.peerWorkerFollowTask,
+                    {
+                        proxyAddress: current.address,
+                        linkId: current.linkId,
+                        peerId: current.peerId,
+                        remoteSessionId: current.remoteSessionId,
+                        sourceClass: current.sourceClass,
+                        requesterId: current.requesterId,
+                    },
+                    {
+                        ownership: { kind: "conversation" },
+                        background: true,
+                        conversationId: sourceConversationId,
+                    },
+                );
+
+                current.followTaskId = Number(taskId);
+            }
+        }, context);
+
+        return Object.freeze({
+            address: proxy.address,
+            machine: machineName,
+            following: true,
+        });
     }
 
     /**
@@ -563,12 +966,16 @@ export class PeerAgentSessionsService {
         readonly sourceConversationId: ConversationId;
         readonly linkId: string;
         readonly remoteSessionId?: number;
+        readonly tx?: Tx;
     }): Promise<boolean> {
-        const doc = await this.#app.harness.snapshot(
-            PeerWorkerProxiesDoc,
-            target.sourceConversationId,
-            context,
-        );
+        const doc =
+            target.tx !== undefined
+                ? await target.tx.doc(PeerWorkerProxiesDoc, target.sourceConversationId)
+                : await this.#app.harness.snapshot(
+                      PeerWorkerProxiesDoc,
+                      target.sourceConversationId,
+                      context,
+                  );
 
         if (doc === undefined) {
             return false;
@@ -636,24 +1043,43 @@ export class PeerAgentSessionsService {
                 peerIdsEqual(link.peerId, proxy.peerId as PeerId),
         );
 
-        if (matched === undefined || matched.controlledRunActive !== true) {
+        if (
+            matched === undefined ||
+            matched.controlledRunActive !== true ||
+            (matched.controlledSubmissionIds?.length ?? 0) === 0
+        ) {
             return false;
         }
 
-        // Cross-check live B status so status drift to idle/removed revokes the plan-mode stop exception.
+        // Cross-check live B run identity (`activeRunSubmissionIds` MUST prove this exact source
+        // controls the active run — a busy session owned by a local person or replacement run fails closed).
         try {
             const relayed = await this.#app.peerClient().listSessionsAsAgent(target.linkId, {
                 timeoutMs: STATUS_REFRESH_TIMEOUT_MS,
                 signal,
             });
             const summary = relayed.sessions.find((item) => item.id === target.remoteSessionId);
-            const activeNow = summary !== undefined && (summary.busy || summary.waiting);
+            const controlledActiveNow =
+                summary !== undefined &&
+                (summary.busy || summary.waiting) &&
+                activeRunMatchesControlled(
+                    summary.activeRunSubmissionIds,
+                    matched.controlledSubmissionIds,
+                );
 
-            if (!activeNow) {
+            if (!controlledActiveNow) {
                 await this.#updateProxyCache(target.sourceConversationId, matched.address, {
                     controlledRunActive: false,
                     lastStatus: summary?.status ?? "idle",
                     ...(summary === undefined ? {} : { archived: summary.archived }),
+                    ...(summary?.spendUsd === undefined
+                        ? {}
+                        : {
+                              countedSpendUsd: Math.max(
+                                  clampReportedSpendUsd(matched.countedSpendUsd),
+                                  clampReportedSpendUsd(summary.spendUsd),
+                              ),
+                          }),
                 });
 
                 return false;
@@ -763,6 +1189,37 @@ export class PeerAgentSessionsService {
                 };
             }
 
+            // Real admission caps BEFORE accepting fresh work (never evicts live/pending records;
+            // replays of an existing `callToken` were already handled above to preserve replay safety).
+            const pendingCount = Object.values(callsDoc.items).filter(
+                (record) => record.status === "pending",
+            ).length;
+
+            if (pendingCount >= this.#maxPendingCallsPerSource) {
+                throw new PeerProtocolError(
+                    "RECEIPT_CAPACITY",
+                    429,
+                    "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
+                );
+            }
+
+            const reservedProxyCount =
+                Object.keys(proxiesDoc.items).length +
+                Object.values(callsDoc.items).filter(
+                    (record) =>
+                        record.status === "pending" &&
+                        record.op === "start" &&
+                        !Object.hasOwn(proxiesDoc.items, record.proxyAddress),
+                ).length;
+
+            if (reservedProxyCount >= this.#maxProxiesPerSource) {
+                throw new PeerProtocolError(
+                    "RECEIPT_CAPACITY",
+                    429,
+                    "This session has reached its maximum number of remote worker proxies.",
+                );
+            }
+
             request.onBeforeFreshCall?.();
 
             const now = this.#app.now();
@@ -797,6 +1254,11 @@ export class PeerAgentSessionsService {
         }, context);
 
         if (reserved.kind === "replayed") {
+            const reportEnabled =
+                request.surface === "pip"
+                    ? request.report !== false
+                    : this.#app.sessionMeta(sourceConversationId)?.linkedReports !== false;
+
             return Object.freeze({
                 address: reserved.result.address,
                 machine: reserved.result.machine,
@@ -807,7 +1269,7 @@ export class PeerAgentSessionsService {
                     ? {}
                     : { submissionId: reserved.result.submissionId }),
                 replayed: true,
-                answers: false,
+                answers: reportEnabled && this.#canFollowLink(preGrant.linkId),
             });
         }
 
@@ -858,12 +1320,24 @@ export class PeerAgentSessionsService {
             ...(relayed.submissionId === undefined ? {} : { submissionId: relayed.submissionId }),
         };
 
+        const canFollow = this.#canFollowLink(preGrant.linkId);
+        const pipReportEnabled = request.surface === "pip" ? request.report !== false : true;
+        let answers = false;
+
         await this.#app.harness.commit(async (tx) => {
             const now = this.#app.now();
             const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
             const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
-
-            proxiesDoc.items[reserved.proxyAddress] = {
+            const sessionsDoc = await tx.doc(SessionsDoc);
+            const sourceMeta = sessionsDoc.items[String(sourceConversationId)];
+            const existingProxy = proxiesDoc.items[reserved.proxyAddress];
+            const followAlive = await isFollowTaskAliveInTx(tx, existingProxy?.followTaskId);
+            const controlledIds = appendControlledSubmissionId(
+                existingProxy?.controlledSubmissionIds,
+                relayed.submissionId,
+            );
+            const proxy: PeerWorkerProxy = {
+                ...(existingProxy ?? {}),
                 address: reserved.proxyAddress,
                 sourceClass: preGrant.sourceClass,
                 requesterId: preGrant.requesterId,
@@ -874,12 +1348,38 @@ export class PeerAgentSessionsService {
                 folder,
                 model,
                 title: displayTitle,
-                createdAt: now,
+                createdAt: existingProxy?.createdAt ?? now,
                 updatedAt: now,
                 archived: false,
-                controlledRunActive: true,
+                controlledRunActive: controlledIds.length > 0,
+                controlledSubmissionIds: controlledIds,
+                reportEnabled: pipReportEnabled,
+                countedSpendUsd: existingProxy?.countedSpendUsd ?? 0,
                 lastStatus: "working",
             };
+
+            if (canFollow && !followAlive && controlledIds.length > 0) {
+                const taskId = await tx.createTask(
+                    this.#app.peerWorkerFollowTask,
+                    {
+                        proxyAddress: proxy.address,
+                        linkId: proxy.linkId,
+                        peerId: proxy.peerId,
+                        remoteSessionId: proxy.remoteSessionId,
+                        sourceClass: proxy.sourceClass,
+                        requesterId: proxy.requesterId,
+                    },
+                    {
+                        ownership: { kind: "conversation" },
+                        background: true,
+                        conversationId: sourceConversationId,
+                    },
+                );
+
+                proxy.followTaskId = Number(taskId);
+            }
+
+            proxiesDoc.items[reserved.proxyAddress] = proxy;
 
             const callRecord = callsDoc.items[callToken];
 
@@ -889,6 +1389,12 @@ export class PeerAgentSessionsService {
                 callRecord.updatedAt = now;
                 callRecord.result = settledResult;
             }
+
+            answers =
+                canFollow &&
+                (request.surface === "pip"
+                    ? pipReportEnabled
+                    : sourceMeta?.linkedReports !== false);
         }, context);
 
         // 7. Post-await authority recheck (durable state stays consistent even if authority drifted).
@@ -922,7 +1428,7 @@ export class PeerAgentSessionsService {
                 ? {}
                 : { submissionId: settledResult.submissionId }),
             replayed: relayed.status === "replayed",
-            answers: false,
+            answers,
         });
     }
 
@@ -994,12 +1500,17 @@ export class PeerAgentSessionsService {
         );
 
         if (reserved.kind === "replayed" && reserved.result.op === "message") {
+            const reportEnabled =
+                request.surface === "pip"
+                    ? request.report !== false
+                    : this.#app.sessionMeta(sourceConversationId)?.linkedReports !== false;
+
             return Object.freeze({
                 address: reserved.result.address,
                 machine: reserved.result.machine,
                 submissionId: reserved.result.submissionId,
                 replayed: true,
-                answers: false,
+                answers: reportEnabled && this.#canFollowLink(preGrant.linkId),
             });
         }
 
@@ -1041,18 +1552,68 @@ export class PeerAgentSessionsService {
             submissionId: relayed.submissionId,
         };
 
-        await this.#completeTargetedCall(
-            sourceConversationId,
-            callToken,
-            intentHash,
-            proxy.address,
-            settledResult,
-            {
-                peerName: machineName,
-                controlledRunActive: true,
-                lastStatus: "working",
-            },
-        );
+        const canFollow = this.#canFollowLink(preGrant.linkId);
+        let answers = false;
+
+        await this.#app.harness.commit(async (tx) => {
+            const now = this.#app.now();
+            const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+            const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+            const sessionsDoc = await tx.doc(SessionsDoc);
+            const sourceMeta = sessionsDoc.items[String(sourceConversationId)];
+            const existingProxy = proxiesDoc.items[proxy.address];
+            const followAlive = await isFollowTaskAliveInTx(tx, existingProxy?.followTaskId);
+            const record = callsDoc.items[callToken];
+
+            if (record !== undefined && record.intentHash === intentHash) {
+                record.status = "completed";
+                record.updatedAt = now;
+                record.result = settledResult;
+            }
+
+            if (existingProxy !== undefined) {
+                existingProxy.peerName = machineName;
+                existingProxy.controlledRunActive = true;
+                existingProxy.controlledSubmissionIds = appendControlledSubmissionId(
+                    existingProxy.controlledSubmissionIds,
+                    relayed.submissionId,
+                );
+                delete existingProxy.followTerminalError;
+                existingProxy.lastStatus = "working";
+
+                if (request.surface === "pip" && request.report !== undefined) {
+                    existingProxy.reportEnabled = request.report !== false;
+                }
+
+                if (canFollow && !followAlive) {
+                    const taskId = await tx.createTask(
+                        this.#app.peerWorkerFollowTask,
+                        {
+                            proxyAddress: existingProxy.address,
+                            linkId: existingProxy.linkId,
+                            peerId: existingProxy.peerId,
+                            remoteSessionId: existingProxy.remoteSessionId,
+                            sourceClass: existingProxy.sourceClass,
+                            requesterId: existingProxy.requesterId,
+                        },
+                        {
+                            ownership: { kind: "conversation" },
+                            background: true,
+                            conversationId: sourceConversationId,
+                        },
+                    );
+
+                    existingProxy.followTaskId = Number(taskId);
+                }
+
+                existingProxy.updatedAt = now;
+                answers =
+                    canFollow &&
+                    (request.surface === "pip"
+                        ? existingProxy.reportEnabled !== false
+                        : sourceMeta?.linkedReports !== false);
+            }
+        }, context);
 
         const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
             sourceConversationId,
@@ -1080,7 +1641,7 @@ export class PeerAgentSessionsService {
             machine: settledResult.machine,
             submissionId: settledResult.submissionId,
             replayed: relayed.status === "replayed",
-            answers: false,
+            answers,
         });
     }
 
@@ -1117,6 +1678,8 @@ export class PeerAgentSessionsService {
         const service = this.#app.peerService()!;
         const localPeerId = service.publicIdentity().id;
         const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
+        const expectedSubmissionIds = [...(proxy.controlledSubmissionIds ?? [])].sort();
+        const requireControlledRun = preGrant.stopExceptionApplied;
         const intentHash = hashAgentCallIntent([
             localPeerId,
             String(sourceConversationId),
@@ -1126,6 +1689,8 @@ export class PeerAgentSessionsService {
             "stop",
             proxy.address,
             proxy.remoteSessionId,
+            requireControlledRun,
+            expectedSubmissionIds.join(","),
         ]);
 
         const reserved = await this.#reserveTargetedCall(sourceConversationId, callToken, {
@@ -1139,6 +1704,9 @@ export class PeerAgentSessionsService {
             intentHash,
             localPeerId,
             callKey: validKey,
+            ...(request.surface === "team" && expectedSubmissionIds.length > 0
+                ? { suppressStopSubmissionIds: expectedSubmissionIds }
+                : {}),
         });
 
         if (reserved.kind === "replayed" && reserved.result.op === "stop") {
@@ -1162,17 +1730,25 @@ export class PeerAgentSessionsService {
         let relayed: Awaited<ReturnType<ReturnType<PocketApp["peerClient"]>["stopSessionAsAgent"]>>;
 
         try {
-            relayed = await this.#app
-                .peerClient()
-                .stopSessionAsAgent(
-                    preGrant.linkId,
-                    proxy.remoteSessionId,
-                    { operationKey: reserved.operationKey },
-                    { signal: request.signal },
-                );
+            relayed = await this.#app.peerClient().stopSessionAsAgent(
+                preGrant.linkId,
+                proxy.remoteSessionId,
+                {
+                    operationKey: reserved.operationKey,
+                    expectedSubmissionIds,
+                    ...(requireControlledRun ? { requireControlledRun: true } : {}),
+                },
+                { signal: request.signal },
+            );
         } catch (error) {
             if (reserved.fresh && isDefinitePreEffectRejection(error)) {
                 await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
+            }
+
+            if (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED") {
+                await this.#updateProxyCache(sourceConversationId, proxy.address, {
+                    controlledRunActive: false,
+                });
             }
 
             throw error;
@@ -1197,6 +1773,10 @@ export class PeerAgentSessionsService {
             {
                 peerName: machineName,
                 controlledRunActive: false,
+                controlledSubmissionIds: [],
+                ...(request.surface === "team" && expectedSubmissionIds.length > 0
+                    ? { suppressedStopSubmissionIds: expectedSubmissionIds }
+                    : {}),
                 lastStatus: relayed.stopped ? "stopped" : "idle",
             },
         );
@@ -1551,6 +2131,8 @@ export class PeerAgentSessionsService {
                           readonly step: string | null;
                           readonly updatedAt: number;
                           readonly title: string;
+                          readonly activeRunSubmissionIds?: readonly string[];
+                          readonly spendUsd?: number;
                       }
                   >;
               }
@@ -1610,6 +2192,8 @@ export class PeerAgentSessionsService {
                                 readonly step: string | null;
                                 readonly updatedAt: number;
                                 readonly title: string;
+                                readonly activeRunSubmissionIds?: readonly string[];
+                                readonly spendUsd?: number;
                             }
                         >();
 
@@ -1628,6 +2212,15 @@ export class PeerAgentSessionsService {
                                         sanitizePeerOneLine(summary.title, 120, (t) =>
                                             this.#app.hidden.replace(t, 0),
                                         ) || "Remote worker",
+                                    ...(summary.activeRunSubmissionIds === undefined
+                                        ? {}
+                                        : {
+                                              activeRunSubmissionIds:
+                                                  summary.activeRunSubmissionIds,
+                                          }),
+                                    ...(summary.spendUsd === undefined
+                                        ? {}
+                                        : { spendUsd: summary.spendUsd }),
                                 });
                             }
                         }
@@ -1652,7 +2245,12 @@ export class PeerAgentSessionsService {
             readonly patch: Partial<
                 Pick<
                     PeerWorkerProxy,
-                    "peerName" | "title" | "archived" | "controlledRunActive" | "lastStatus"
+                    | "peerName"
+                    | "title"
+                    | "archived"
+                    | "controlledRunActive"
+                    | "countedSpendUsd"
+                    | "lastStatus"
                 >
             >;
         }[] = [];
@@ -1691,20 +2289,32 @@ export class PeerAgentSessionsService {
                         }),
                     );
                 } else {
-                    const activeNow = summary.busy || summary.waiting;
+                    // Never treat a local person's or another requester's busy turn on B as controlled by this source.
+                    const controlledActiveNow =
+                        (summary.busy || summary.waiting) &&
+                        activeRunMatchesControlled(
+                            summary.activeRunSubmissionIds,
+                            proxy.controlledSubmissionIds,
+                        );
+                    const nextSpend = Math.max(
+                        clampReportedSpendUsd(proxy.countedSpendUsd),
+                        clampReportedSpendUsd(summary.spendUsd),
+                    );
 
                     if (
-                        proxy.controlledRunActive !== activeNow ||
+                        proxy.controlledRunActive !== controlledActiveNow ||
                         proxy.lastStatus !== summary.status ||
                         proxy.archived !== summary.archived ||
-                        proxy.peerName !== live.peerName
+                        proxy.peerName !== live.peerName ||
+                        nextSpend > clampReportedSpendUsd(proxy.countedSpendUsd)
                     ) {
                         cacheUpdates.push({
                             address: proxy.address,
                             patch: {
                                 peerName: live.peerName,
                                 archived: summary.archived,
-                                controlledRunActive: activeNow,
+                                controlledRunActive: controlledActiveNow,
+                                countedSpendUsd: nextSpend,
                                 lastStatus: summary.status,
                             },
                         });
@@ -1921,6 +2531,7 @@ export class PeerAgentSessionsService {
             readonly intentHash: string;
             readonly localPeerId: PeerId;
             readonly callKey: string;
+            readonly suppressStopSubmissionIds?: readonly string[];
         },
         onBeforeFreshCall?: () => void,
     ): Promise<
@@ -1929,6 +2540,10 @@ export class PeerAgentSessionsService {
     > {
         return this.#app.harness.commit(async (tx) => {
             const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
+            const proxiesDoc =
+                input.suppressStopSubmissionIds !== undefined
+                    ? await tx.doc(PeerWorkerProxiesDoc, sourceConversationId)
+                    : undefined;
             const existing = Object.hasOwn(callsDoc.items, callToken)
                 ? callsDoc.items[callToken]
                 : undefined;
@@ -1956,6 +2571,22 @@ export class PeerAgentSessionsService {
                 }
 
                 return { kind: "send" as const, fresh: false, operationKey: existing.operationKey };
+            }
+
+            // Real admission cap on pending call records before accepting fresh work (preserving
+            // replays above and giving emergency stops small dedicated headroom).
+            const pendingCount = Object.values(callsDoc.items).filter(
+                (record) => record.status === "pending",
+            ).length;
+            const pendingLimit =
+                this.#maxPendingCallsPerSource + (input.op === "stop" ? STOP_PENDING_HEADROOM : 0);
+
+            if (pendingCount >= pendingLimit) {
+                throw new PeerProtocolError(
+                    "RECEIPT_CAPACITY",
+                    429,
+                    "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
+                );
             }
 
             onBeforeFreshCall?.();
@@ -1988,6 +2619,26 @@ export class PeerAgentSessionsService {
                 updatedAt: now,
             };
 
+            // Mark manual Team `team stop` submissions suppressed BEFORE sending Stop to B so the
+            // follower never races ahead of Commit 2 with a redundant stop report.
+            if (
+                proxiesDoc !== undefined &&
+                input.suppressStopSubmissionIds !== undefined &&
+                input.suppressStopSubmissionIds.length > 0
+            ) {
+                const targetProxy = proxiesDoc.items[input.proxyAddress];
+
+                if (targetProxy !== undefined) {
+                    const merged = new Set<string>(targetProxy.suppressedStopSubmissionIds ?? []);
+
+                    for (const id of input.suppressStopSubmissionIds) {
+                        merged.add(id);
+                    }
+
+                    targetProxy.suppressedStopSubmissionIds = [...merged];
+                }
+            }
+
             return { kind: "send" as const, fresh: true, operationKey };
         }, context);
     }
@@ -1999,7 +2650,16 @@ export class PeerAgentSessionsService {
         proxyAddress: string,
         result: PeerWorkerCallResult,
         proxyPatch: Partial<
-            Pick<PeerWorkerProxy, "peerName" | "archived" | "controlledRunActive" | "lastStatus">
+            Pick<
+                PeerWorkerProxy,
+                | "peerName"
+                | "archived"
+                | "controlledRunActive"
+                | "controlledSubmissionIds"
+                | "suppressedStopSubmissionIds"
+                | "countedSpendUsd"
+                | "lastStatus"
+            >
         >,
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
@@ -2047,7 +2707,12 @@ export class PeerAgentSessionsService {
     async #updateProxyCache(
         sourceConversationId: ConversationId,
         proxyAddress: string,
-        patch: Partial<Pick<PeerWorkerProxy, "archived" | "controlledRunActive" | "lastStatus">>,
+        patch: Partial<
+            Pick<
+                PeerWorkerProxy,
+                "archived" | "controlledRunActive" | "countedSpendUsd" | "lastStatus"
+            >
+        >,
     ): Promise<void> {
         await this.#app.harness
             .commit(async (tx) => {

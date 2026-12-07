@@ -543,9 +543,9 @@ describe("M4/P2 slice 1: ceilings, A-owner switch, legacy P1 links, and capabili
             "peer.superadmin.v9",
         ];
 
-        // 1. With Slice 2b default local capabilities, ONLY finished `peer.agent.read.v1` and
-        //    `peer.agent.sessions.v1` are enabled; unfinished P2 ops (full orchestrate, worktree,
-        //    approve) stay unadvertised and off even if B lies.
+        // 1. With Slice 3 default local capabilities, finished `peer.agent.read.v1`,
+        //    `peer.agent.sessions.v1`, and `peer.agent.orchestrate.v1` are enabled; unfinished P2 ops
+        //    (worktree, approve) stay unadvertised and off even if B lies.
         const defaultNeg = negotiatePeerCapabilities({
             remoteAdvertised: lyingPeerCaps,
             ceiling: driveCeiling,
@@ -563,13 +563,18 @@ describe("M4/P2 slice 1: ceilings, A-owner switch, legacy P1 links, and capabili
         assert.equal(defaultNeg.agent.canMessage, true);
         assert.equal(defaultNeg.agent.canStop, true);
         assert.equal(defaultNeg.agent.canArchive, true);
+        assert.equal(defaultNeg.agent.canOrchestrate, true);
         assert.equal(defaultNeg.agent.canWorktree, false);
         assert.equal(defaultNeg.agent.canApprove, false);
         assert.equal(defaultNeg.agent.canManage, false);
         assert.equal(defaultNeg.agent.writeReach, "own");
         assert.equal(defaultNeg.ignoredRemoteCapabilities.includes("peer.superadmin.v9"), true);
         assert.equal(
-            defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1),
+            defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_WORKTREE_V1),
+            true,
+        );
+        assert.equal(
+            defaultNeg.ignoredRemoteCapabilities.includes(PEER_CAPABILITY_APPROVE_V1),
             true,
         );
 

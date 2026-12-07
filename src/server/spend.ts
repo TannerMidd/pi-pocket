@@ -19,7 +19,13 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { PeerQueueDoc, RunFailureDoc, SessionsDoc, SpendDoc } from "./docs.ts";
+import {
+    PeerQueueDoc,
+    PeerWorkerProxiesDoc,
+    RunFailureDoc,
+    SessionsDoc,
+    SpendDoc,
+} from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { isPeerPrincipalId, PEER_PRINCIPAL_PREFIX } from "./peers/fence.ts";
 import { peerDisplayName } from "./peers/mutations.ts";
@@ -48,6 +54,8 @@ export class Spend {
     readonly #app: PocketApp;
     /** Each conversation's spend so far. */
     readonly #costs = new Map<ConversationId, number>();
+    /** Attributed remote peer worker spend per A source conversation (monotonically non-decreasing). */
+    readonly #remoteWorkerCosts = new Map<ConversationId, number>();
     /** Spend added to people but not stored yet, per conversation and person. */
     readonly #owed = new Map<ConversationId, Map<string, number>>();
     /** Spend batch currently being flushed to `SpendDoc` so effective totals have no gap or double count. */
@@ -81,6 +89,9 @@ export class Spend {
 
         for (const id of ids) {
             this.#costs.set(id, usageCost(await harness.snapshot(UsageDoc, id, context)));
+            const proxies = await harness.snapshot(PeerWorkerProxiesDoc, id, context);
+
+            this.#setRemoteWorkerCost(id, proxies ?? null);
         }
 
         if ((await harness.snapshot(SpendDoc, context)) === undefined) {
@@ -164,7 +175,18 @@ export class Spend {
         this.#costs.set(id, cost);
 
         if (added > 0) {
-            this.#owe(id, this.payer(id), added);
+            const payer = this.payer(id);
+
+            this.#owe(id, payer, added);
+
+            if (isPeerPrincipalId(payer)) {
+                const linkId = payer.slice(PEER_PRINCIPAL_PREFIX.length);
+                const root = this.#app.rootOf(id);
+
+                if (this.#app.peerOriginOf(root)?.linkId === linkId) {
+                    this.#app.peerRunOutcomes()?.recordLivePeerUsage(Number(root), linkId, added);
+                }
+            }
         }
 
         this.#timer ??= setTimeout(() => {
@@ -237,6 +259,18 @@ export class Spend {
             spend.counted[String(id)] = (spend.counted[String(id)] ?? 0) + usage.cost.total;
             spend.people[payer] = (spend.people[payer] ?? 0) + usage.cost.total;
         }, context);
+
+        if (message.usage.cost.total > 0 && isPeerPrincipalId(payer)) {
+            const linkId = payer.slice(PEER_PRINCIPAL_PREFIX.length);
+            const root = this.#app.rootOf(id);
+
+            if (this.#app.peerOriginOf(root)?.linkId === linkId) {
+                this.#app
+                    .peerRunOutcomes()
+                    ?.recordLivePeerUsage(Number(root), linkId, message.usage.cost.total);
+            }
+        }
+
         this.#stopOverLimit();
     }
 
@@ -380,13 +414,58 @@ export class Spend {
         }
     }
 
-    /** What a linked family spent: its top session and every session linked under it, subagents included. */
+    /** Follow durable attributed remote worker spend on `PeerWorkerProxiesDoc` commits. */
+    remoteSpendChanged(
+        id: ConversationId,
+        doc: { items?: Readonly<Record<string, { countedSpendUsd?: number }>> } | null,
+    ): void {
+        if (this.#setRemoteWorkerCost(id, doc)) {
+            this.#stopOverLimit();
+        }
+    }
+
+    #setRemoteWorkerCost(
+        id: ConversationId,
+        doc: { items?: Readonly<Record<string, { countedSpendUsd?: number }>> } | null,
+    ): boolean {
+        let total = 0;
+
+        if (doc?.items !== undefined) {
+            for (const proxy of Object.values(doc.items)) {
+                const amount = proxy.countedSpendUsd;
+
+                if (typeof amount === "number" && Number.isFinite(amount) && amount > 0) {
+                    total += amount;
+                }
+            }
+        }
+
+        const prev = this.#remoteWorkerCosts.get(id) ?? 0;
+        // Remote worker spend is monotonically non-decreasing (never negative refunds).
+        const next = Math.max(prev, total);
+
+        if (next > 0) {
+            this.#remoteWorkerCosts.set(id, next);
+        } else {
+            this.#remoteWorkerCosts.delete(id);
+        }
+
+        return next > prev;
+    }
+
+    /** What a linked family spent: its top session and every session linked under it, subagents and remote workers included. */
     #teamSpent(top: ConversationId): number {
         let spent = 0;
 
         for (const [id, cost] of this.#costs) {
             if (this.teamRoot(this.#app.rootOf(id)) === top) {
                 spent += cost;
+            }
+        }
+
+        for (const [sourceId, remoteCost] of this.#remoteWorkerCosts) {
+            if (remoteCost > 0 && this.teamRoot(this.#app.rootOf(sourceId)) === top) {
+                spent += remoteCost;
             }
         }
 
@@ -722,6 +801,9 @@ export class Spend {
                     app.log(`could not prune peer queue ${String(id)}: ${describe(error)}`),
                 );
         }
+
+        // Promptly request exact-controlled-run Stop for active remote workers whose lead/team crossed budget.
+        void app.peerAgentSessions?.stopOverBudgetWorkers().catch(() => {});
     }
 
     /** The owner limits what Pi may spend in a session (`null`: no limit). */
@@ -743,6 +825,7 @@ export class Spend {
             }
         }, context);
         this.#limitsChanged();
+        this.#stopOverLimit();
         await this.#app.collab.activity(
             id,
             user,
@@ -769,6 +852,7 @@ export class Spend {
 
         this.#app.config.updateUser(userId, { budget: amount });
         this.#limitsChanged();
+        this.#stopOverLimit();
     }
 
     /** Spend as this person may see it: the owner sees everything, others their own sessions and themselves. */
@@ -838,7 +922,7 @@ export class Spend {
             sessions.push({
                 id: Number(pip),
                 title: "PiP",
-                spent: byRoot.get(pip) ?? 0,
+                spent: this.budgetSpent(pip),
                 ...(budget === undefined ? {} : { budget }),
             });
         }

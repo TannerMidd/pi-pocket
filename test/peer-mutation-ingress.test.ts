@@ -35,6 +35,7 @@ import {
     PAIRING_STRING_PREFIX,
     parsePairingString,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
     PEER_CAPABILITY_EVENTS_V1,
@@ -1103,6 +1104,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             };
 
             assert.deepEqual(desc.capabilities, [
+                PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
                 PEER_CAPABILITY_AGENT_READ_V1,
                 PEER_CAPABILITY_AGENT_SESSIONS_V1,
                 PEER_CAPABILITY_EVENTS_V1,

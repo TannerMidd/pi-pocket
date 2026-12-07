@@ -581,12 +581,6 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     );
                 }
 
-                if (args.report === true) {
-                    throw new Error(
-                        "Automatic run-end reports (report: true) are not enabled yet for remote peer workers; omit report or pass report: false and use session_read.",
-                    );
-                }
-
                 if (args.message === undefined || args.message.trim() === "") {
                     throw new Error(
                         "Starting a remote peer worker requires a non-empty task message.",
@@ -609,13 +603,17 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                         ...(args.model === undefined ? {} : { model: args.model }),
                         ...(args.thinking === undefined ? {} : { thinking: args.thinking }),
                         ...(args.worktree === undefined ? {} : { worktree: args.worktree }),
+                        ...(args.report === undefined ? {} : { report: args.report }),
                     },
                     key(api),
                     context.abortSignal,
                 );
+                const reportNote = started.answers
+                    ? "A report comes back when its run ends."
+                    : `Reports are off for this call; use session_read with handle=${JSON.stringify(started.address)} to check progress.`;
 
                 return reply(
-                    `Started remote worker ${started.address} on ${quoted(started.machine, 80)} (folder ${quoted(started.folder, 80)}, model ${started.model}) and sent the message. Automatic run-end reports from remote workers are not enabled yet; use session_read with handle=${JSON.stringify(started.address)} to check progress.`,
+                    `Started remote worker ${started.address} on ${quoted(started.machine, 80)} (folder ${quoted(started.folder, 80)}, model ${started.model}) and sent the message. ${reportNote}`,
                 );
             }
 
@@ -699,12 +697,6 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                     );
                 }
 
-                if (args.report === true) {
-                    throw new Error(
-                        "Automatic run-end reports (report: true) are not enabled yet for remote peer workers; omit report or pass report: false and use session_read.",
-                    );
-                }
-
                 if (typeof host.pip.sendPeer !== "function") {
                     throw new Error(
                         "Messaging remote peer workers needs a server restart: tell your person.",
@@ -718,13 +710,17 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                         handle: args.handle,
                         message: args.message,
                         steer: args.steer === true,
+                        ...(args.report === undefined ? {} : { report: args.report }),
                     },
                     key(api),
                     context.abortSignal,
                 );
+                const reportNote = sent.answers
+                    ? "A report comes back when its run ends."
+                    : `Reports are off for this call; use session_read with handle=${JSON.stringify(sent.address)} to check progress.`;
 
                 return reply(
-                    `Sent to remote worker ${sent.address} on ${quoted(sent.machine, 80)}. Automatic run-end reports from remote workers are not enabled yet; use session_read to check progress.`,
+                    `Sent to remote worker ${sent.address} on ${quoted(sent.machine, 80)}. ${reportNote}`,
                 );
             }
 
@@ -757,11 +753,65 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const follow = defineTool({
         name: "session_follow",
         description:
-            "Get a report when a session's current run ends, with Pi's last answer. If it is idle now, you get its last answer at once instead.",
-        parameters: obj({ session }, { open: true }),
+            "Get a report when a session's current run ends (or an owned remote peer worker via 'handle'), with Pi's last answer. If it is idle now, you get its current state at once instead.",
+        parameters: obj(
+            {
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (optional with peerw:...)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Owned remote worker handle (peerw:...) from session_start(on: ...)",
+                    }),
+                ),
+            },
+            { open: true },
+        ),
         replay: "safe",
-        execute: async (args, api) => {
-            rejectRemoteOnNonReadTool(args as Record<string, unknown>);
+        execute: async (args, api, context) => {
+            if (
+                args.on !== undefined ||
+                args.handle !== undefined ||
+                looksLikePeerAddress(args.session)
+            ) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_follow uses 'handle' (peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined || !isPeerWorkerAddress(args.handle)) {
+                    throw new Error(
+                        "Remote session_follow requires an owned remote worker 'handle' (peerw:...).",
+                    );
+                }
+
+                if (typeof host.pip.followPeer !== "function") {
+                    throw new Error(
+                        "Following remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const followed = await host.pip.followPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                    },
+                    context.abortSignal,
+                );
+
+                return reply(
+                    followed.now ??
+                        `Following remote worker ${followed.address} on ${quoted(followed.machine, 80)}; a report comes back when its run ends.`,
+                );
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_follow needs a session id (or 'handle' for an owned remote peer worker).",
+                );
+            }
 
             const followed = await host.pip.follow(
                 api.conversationId,

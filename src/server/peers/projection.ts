@@ -20,7 +20,8 @@ import { randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
-import type { PeerOrigin } from "../docs.ts";
+import type { PeerOrigin, PeerRunStopBy } from "../docs.ts";
+import type { PeerCallerRole } from "./wire.ts";
 import {
     COMMAND_ENTRY,
     CONTEXT_BLOCK,
@@ -101,6 +102,12 @@ export interface PeerSessionSummary {
     readonly step: string | null;
     readonly failure: string | null;
     readonly endedAt: number | null;
+    /** Exact active submission IDs ONLY when `ownOrigin` and active run exclusively matches caller link+role. */
+    readonly activeRunSubmissionIds?: readonly string[];
+    /** Monotonic B-observed peer-attributed USD spend ONLY when `ownOrigin === true`. */
+    readonly spendUsd?: number;
+    /** Safe closed stop-actor enum ONLY when `status === "stopped"`. */
+    readonly stopBy?: PeerRunStopBy;
 }
 
 export interface PeerSessionsListResponse {
@@ -166,6 +173,11 @@ export type PeerStateEventType =
     | "run.started"
     | "run.ended";
 
+export interface PeerSessionSpendPoint {
+    readonly sessionId: number;
+    readonly spendUsd: number;
+}
+
 export interface PeerStateEvent {
     readonly seq: number;
     readonly type: PeerStateEventType;
@@ -175,6 +187,13 @@ export interface PeerStateEvent {
     readonly archived?: boolean;
     readonly outcome?: "done" | "failed" | "aborted";
     readonly failure?: string;
+    readonly entryId?: number | null;
+    readonly submissionIds?: readonly string[];
+    readonly stopBy?: PeerRunStopBy;
+    readonly finalText?: string;
+    readonly finalTextTruncated?: boolean;
+    readonly runCostUsd?: number;
+    readonly sessionSpendUsd?: number;
 }
 
 export interface PeerEventsResponse {
@@ -182,6 +201,7 @@ export interface PeerEventsResponse {
     readonly nextCursor: string;
     readonly hasMore: boolean;
     readonly reset: boolean;
+    readonly sessionSpend?: readonly PeerSessionSpendPoint[];
 }
 
 export interface PeerModelDescriptor {
@@ -597,7 +617,11 @@ export function projectRawEntryToPeer(
 export function projectPeerSessionsList(
     app: PocketApp,
     principal: PeerPrincipal,
-    options: { readonly maxResponseBytes?: number; readonly maxSessions?: number } = {},
+    options: {
+        readonly maxResponseBytes?: number;
+        readonly maxSessions?: number;
+        readonly callerRole?: PeerCallerRole;
+    } = {},
 ): PeerSessionsListResponse {
     assertPeerScope(principal, "list");
 
@@ -638,20 +662,46 @@ export function projectPeerSessionsList(
             row.failed === true || (typeof row.failure === "string" && row.failure.trim() !== "")
                 ? GENERIC_PEER_RUN_FAILURE
                 : null;
+        const ownOrigin = subject.peerOrigin?.linkId === principal.linkId;
+        const status = peerSessionStatus(row);
+        const exclusiveRun = ownOrigin ? app.attribution.activeExclusivePeerRun(convId) : undefined;
+        const expectedRole = options.callerRole ?? "person";
+        const activeRunSubmissionIds =
+            ownOrigin &&
+            (row.busy === true || row.waiting === true) &&
+            exclusiveRun !== undefined &&
+            exclusiveRun.linkId === principal.linkId &&
+            exclusiveRun.role === expectedRole
+                ? exclusiveRun.submissionIds
+                : undefined;
+        const rawSpend = ownOrigin
+            ? app.peerRunOutcomes()?.livePeerSessionSpend(principal.linkId, row.id)
+            : undefined;
+        const spendUsd =
+            rawSpend !== undefined && Number.isFinite(rawSpend) && rawSpend >= 0
+                ? Math.round(rawSpend * 1_000_000) / 1_000_000
+                : undefined;
+        const stopBy =
+            status === "stopped"
+                ? ((row.stopped as { by?: PeerRunStopBy } | undefined)?.by ?? "unknown")
+                : undefined;
         const item: PeerSessionSummary = Object.freeze({
             id: row.id,
             title,
-            ownOrigin: subject.peerOrigin?.linkId === principal.linkId,
+            ownOrigin,
             archived: row.archived === true,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
-            status: peerSessionStatus(row),
+            status,
             busy: row.busy === true,
             waiting: row.waiting === true,
             model,
             step,
             failure,
             endedAt: typeof row.endedAt === "number" ? row.endedAt : null,
+            ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
+            ...(spendUsd === undefined ? {} : { spendUsd }),
+            ...(stopBy === undefined ? {} : { stopBy }),
         });
         const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
 

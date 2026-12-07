@@ -1097,6 +1097,7 @@ export interface PocketHost {
         | "countSchedule"
         | "cancelSchedule"
         | "follow"
+        | "followPeer"
         | "watchPr"
         | "prWatch"
         | "addRepoWatch"

@@ -1396,8 +1396,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         context.abortSignal,
                     );
 
+                    const reportNote = started.answers
+                        ? "Its final answer comes to you by itself when its run ends; do not poll. Send to that address only for more work or a question."
+                        : "Automatic run-end reports are off for this worker; use team list or team read to check its status or output.";
+
                     return reply(
-                        `Started remote worker ${started.address} on ${text.quoted(started.machine, 80)} (folder ${text.quoted(started.folder, 80)}, model ${started.model}) and sent its first message. Automatic run-end reports from remote workers are not enabled yet; use team list or team read to check its status or output.`,
+                        `Started remote worker ${started.address} on ${text.quoted(started.machine, 80)} (folder ${text.quoted(started.folder, 80)}, model ${started.model}) and sent its first message. ${reportNote}`,
                         {
                             remote: true,
                             address: started.address,
@@ -1493,8 +1497,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     context.abortSignal,
                 );
 
+                const reportNote = sent.answers
+                    ? "Its final answer comes to you by itself when its run ends; do not poll."
+                    : "Automatic run-end reports are off for this worker; use team list or team read to check its status or output.";
+
                 return reply(
-                    `Sent to remote worker ${sent.address} on ${text.quoted(sent.machine, 80)}. Automatic run-end reports from remote workers are not enabled yet; use team list or team read to check its status or output.`,
+                    `Sent to remote worker ${sent.address} on ${text.quoted(sent.machine, 80)}. ${reportNote}`,
                     {
                         remote: true,
                         address: sent.address,

@@ -677,13 +677,81 @@ export class PeerMutationDelivery {
                     subagents.sending === undefined
                         ? undefined
                         : await tx.submissionByRequest(cid, subagents.sending.request);
-                const targetRunTaskId = live.run === undefined ? null : Number(live.run.taskId);
+                const expectedSubmissionIds = request.payload.expectedSubmissionIds;
+                const expectedSet =
+                    expectedSubmissionIds === undefined
+                        ? undefined
+                        : new Set(expectedSubmissionIds);
+                const verifiedControlledRun =
+                    expectedSet !== undefined && live.run !== undefined
+                        ? await verifyExclusivePeerRunInTx(tx, this.#app, cid, live.run, {
+                              expected: {
+                                  linkId: ctx.principal.linkId,
+                                  principalId: ctx.effectivePayer,
+                                  callerPeerId: ctx.principal.peerId,
+                                  role: ctx.role,
+                              },
+                          })
+                        : undefined;
+                const activeRunMatchesExpected =
+                    expectedSet !== undefined &&
+                    live.run !== undefined &&
+                    verifiedControlledRun !== undefined &&
+                    live.run.inputs.length > 0 &&
+                    live.run.inputs.every((subId) => expectedSet.has(String(subId)));
+
+                // When stop is bound to verifiable controlled submission IDs, NEVER stop a local
+                // person's, another requester's, or a replacement run — even in the same B session.
+                if (expectedSet !== undefined) {
+                    if (live.run !== undefined && !activeRunMatchesExpected) {
+                        throw new PeerProtocolError(
+                            "OPERATION_CANCELLED",
+                            409,
+                            "Active run on peer session is not controlled by this requester.",
+                        );
+                    }
+
+                    const hasMatchingQueuedPeer = peerQueue.items.some(
+                        (queuedPeer) =>
+                            queuedPeer.linkId === ctx.principal.linkId &&
+                            (queuedPeer.role ?? "person") === ctx.role &&
+                            expectedSet.has(String(queuedPeer.submissionId)),
+                    );
+
+                    if (
+                        request.payload.requireControlledRun === true &&
+                        !activeRunMatchesExpected &&
+                        !hasMatchingQueuedPeer
+                    ) {
+                        throw new PeerProtocolError(
+                            "OPERATION_CANCELLED",
+                            409,
+                            "No active controlled run to stop on peer session.",
+                        );
+                    }
+                }
+
+                const targetRunTaskId =
+                    live.run === undefined
+                        ? null
+                        : expectedSet !== undefined && !activeRunMatchesExpected
+                          ? null
+                          : Number(live.run.taskId);
                 const taken = new Set<SubmissionId>();
                 const targetQueuedIds: number[] = [];
                 const heldAdding: HeldMessage[] = [];
                 let withdrawn = 0;
 
                 for (const queuedPeer of peerQueue.items) {
+                    if (
+                        expectedSet !== undefined &&
+                        (queuedPeer.linkId !== ctx.principal.linkId ||
+                            (queuedPeer.role ?? "person") !== ctx.role ||
+                            !expectedSet.has(String(queuedPeer.submissionId)))
+                    ) {
+                        continue;
+                    }
+
                     const subId = queuedPeer.submissionId as unknown as SubmissionId;
 
                     taken.add(subId);
@@ -693,6 +761,10 @@ export class PeerMutationDelivery {
 
                 for (const item of inbox.items) {
                     if (item.mode === "write" || item.onAbort === "keep") {
+                        continue;
+                    }
+
+                    if (expectedSet !== undefined && !expectedSet.has(String(item.id))) {
                         continue;
                     }
 
@@ -735,7 +807,10 @@ export class PeerMutationDelivery {
 
                 if (taken.size > 0) {
                     if (peerQueue.items.length > 0) {
-                        peerQueue.items = [];
+                        peerQueue.items = peerQueue.items.filter(
+                            (queuedPeer) =>
+                                !taken.has(queuedPeer.submissionId as unknown as SubmissionId),
+                        );
                     }
 
                     for (let at = inbox.items.length - 1; at >= 0; at--) {
@@ -753,7 +828,11 @@ export class PeerMutationDelivery {
                     }
                 }
 
-                if (subagents.sending !== undefined && subagents.sending.discarded !== true) {
+                if (
+                    expectedSet === undefined &&
+                    subagents.sending !== undefined &&
+                    subagents.sending.discarded !== true
+                ) {
                     subagents.sending = { ...subagents.sending, discarded: true };
                 }
 
@@ -761,7 +840,7 @@ export class PeerMutationDelivery {
                     (await tx.doc(RunFailureDoc, cid)).stop = {
                         by: ctx.role === "agent" ? "lead" : "person",
                         who: peerDisplayName(ctx.principal),
-                        at: ctx.effectiveNowMs,
+                        at: Date.now(),
                     };
                 }
 

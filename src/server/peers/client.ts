@@ -33,6 +33,7 @@ import type { PeerAuditOp } from "./audit.ts";
 import {
     type P1PeerScope,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
     PEER_CAPABILITY_EVENTS_V1,
@@ -49,13 +50,17 @@ import { type PeerFingerprint, type PeerId, peerIdsEqual } from "./identity.ts";
 import {
     assertAllowedKeys,
     type Clock,
+    decodeBase64Url,
+    isLowerHex32,
     isPlainRecord,
     MAX_DESCRIPTOR_BYTES,
     MAX_PAIR_RESPONSE_BYTES,
+    MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_EVENT_POLL_WAIT_MS,
     MAX_PEER_MUTATION_RESPONSE_BYTES,
     MAX_PEER_RELAY_CACHE_ENTRIES,
+    MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_PROBE_RESPONSE_BYTES,
     MAX_RELAY_IN_FLIGHT_GLOBAL,
@@ -84,7 +89,12 @@ import {
     type StoredOutgoingLink,
 } from "./links.ts";
 import { parsePairingString } from "./pairing.ts";
-import type { PeerModelDescriptor, PeerStateEvent, PeerTranscriptEntry } from "./projection.ts";
+import type {
+    PeerModelDescriptor,
+    PeerSessionSpendPoint,
+    PeerStateEvent,
+    PeerTranscriptEntry,
+} from "./projection.ts";
 import {
     buildCanonicalEntriesQuery,
     buildCanonicalEventsQuery,
@@ -92,6 +102,7 @@ import {
     computePeerEffectiveActions,
     enrichRelayedSessionSummary,
     mapRemoteErrorResponse,
+    parsePeerRetryAfterMs,
     parseVerifiedArchiveReply,
     parseVerifiedEntriesReply,
     parseVerifiedEventsReply,
@@ -191,6 +202,7 @@ export type OutboundProbeResult =
           readonly signed: boolean;
           readonly code: PeerProtocolErrorCode;
           readonly message: string;
+          readonly retryAfterMs?: number;
       }
     | {
           readonly ok: false;
@@ -317,6 +329,7 @@ export interface RelayedPeerEventsResponse {
     readonly nextCursor: string;
     readonly hasMore: boolean;
     readonly reset: boolean;
+    readonly sessionSpend?: readonly PeerSessionSpendPoint[];
 }
 
 export interface RelayedPeerFoldersResponse {
@@ -404,11 +417,169 @@ interface PartitionedLinkState {
     folders?: { readonly list: readonly PeerFolderDescriptor[]; readonly fetchedAt: number };
     models?: { readonly list: readonly PeerModelDescriptor[]; readonly fetchedAt: number };
     observedSpend?: { readonly spend: PeerObservedSpend; readonly fetchedAt: number };
+    agentSessionsCache?: {
+        readonly response: RelayedPeerSessionsResponse;
+        readonly fetchedAt: number;
+    };
     lastReachableAt: number | null;
     health: "ready" | "offline" | "rejected" | "degraded";
     defectCount: number;
     backoffUntil: number | null;
+    rateLimitUntil: number | null;
+    lastAgentPollEmptyAt: number | null;
+    recentAgentOutboundAt: number[];
     lastError: PeerLinkStatusError | null;
+}
+
+interface CoalescedFlight<T> {
+    readonly controller: AbortController;
+    readonly promise: Promise<T>;
+    waiters: number;
+}
+
+interface ParsedV2EventCursor {
+    readonly epoch: string;
+    readonly seq: number;
+}
+
+interface AgentEventMuxWaiter {
+    readonly rawCursor: string | undefined;
+    readonly parsedCursor: ParsedV2EventCursor | undefined;
+    readonly limit: number | undefined;
+    readonly waitMs: number;
+    readonly timeoutMs: number | undefined;
+    readonly resolve: (value: RelayedPeerEventsResponse) => void;
+    readonly reject: (error: unknown) => void;
+    readonly cleanup: () => void;
+    settled: boolean;
+}
+
+interface AgentEventMuxActive {
+    readonly rawCursor: string | undefined;
+    readonly parsedCursor: ParsedV2EventCursor | undefined;
+    readonly controller: AbortController;
+    readonly waiters: Set<AgentEventMuxWaiter>;
+}
+
+interface AgentEventMuxPending {
+    timer: ReturnType<typeof setTimeout> | undefined;
+    readonly waiters: Set<AgentEventMuxWaiter>;
+    readonly cancel: () => void;
+}
+
+interface AgentEventLinkMux {
+    active: AgentEventMuxActive | undefined;
+    pending: AgentEventMuxPending | undefined;
+}
+
+const DURABLE_V2_CURSOR_KEYS = new Set(["v", "e", "l", "s"]);
+const EPOCH_RE = /^[a-f0-9]{16,64}$/;
+const AGENT_PACER_WINDOW_MS = 60_000;
+const AGENT_PACER_SOFT_LIMIT = 20;
+const AGENT_PACER_HARD_LIMIT = 26;
+
+function parseDurableV2Cursor(
+    raw: string | undefined,
+    expectedLinkId: string,
+): ParsedV2EventCursor | undefined {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_PEER_CURSOR_LENGTH) {
+        return undefined;
+    }
+
+    try {
+        const bytes = decodeBase64Url(raw, "Event cursor", {
+            minBytes: 8,
+            maxBytes: MAX_PEER_CURSOR_LENGTH,
+        });
+        const parsed = parseBoundedJson(bytes, MAX_PEER_CURSOR_LENGTH, "Event cursor");
+
+        if (!isPlainRecord(parsed)) {
+            return undefined;
+        }
+
+        assertAllowedKeys(parsed, DURABLE_V2_CURSOR_KEYS, "Event cursor");
+
+        if (
+            parsed.v !== 2 ||
+            typeof parsed.e !== "string" ||
+            !EPOCH_RE.test(parsed.e) ||
+            !isLowerHex32(parsed.l) ||
+            parsed.l !== expectedLinkId ||
+            typeof parsed.s !== "number" ||
+            !Number.isSafeInteger(parsed.s) ||
+            parsed.s < 0
+        ) {
+            return undefined;
+        }
+
+        return { epoch: parsed.e, seq: parsed.s };
+    } catch {
+        return undefined;
+    }
+}
+
+function isCompatibleMuxCursor(
+    activeRaw: string | undefined,
+    activeParsed: ParsedV2EventCursor | undefined,
+    waiterRaw: string | undefined,
+    waiterParsed: ParsedV2EventCursor | undefined,
+): boolean {
+    if (waiterRaw === activeRaw) {
+        return true;
+    }
+
+    if (activeRaw === undefined && waiterParsed !== undefined) {
+        return true;
+    }
+
+    return (
+        activeParsed !== undefined &&
+        waiterParsed !== undefined &&
+        activeParsed.epoch === waiterParsed.epoch &&
+        waiterParsed.seq >= activeParsed.seq
+    );
+}
+
+function projectMuxEventsForWaiter(
+    response: RelayedPeerEventsResponse,
+    activeRaw: string | undefined,
+    waiterRaw: string | undefined,
+    waiterParsed: ParsedV2EventCursor | undefined,
+    linkId: string,
+): RelayedPeerEventsResponse {
+    if (waiterRaw === activeRaw || waiterParsed === undefined) {
+        return response;
+    }
+
+    const nextParsed = parseDurableV2Cursor(response.nextCursor, linkId);
+
+    if (nextParsed === undefined || nextParsed.epoch !== waiterParsed.epoch) {
+        return response;
+    }
+
+    if (waiterParsed.seq > nextParsed.seq) {
+        if (response.hasMore) {
+            return Object.freeze({
+                ...response,
+                events: Object.freeze([]),
+                nextCursor: waiterRaw!,
+                reset: false,
+            });
+        }
+
+        return response;
+    }
+
+    const filteredEvents = Object.freeze(response.events.filter((ev) => ev.seq > waiterParsed.seq));
+    const reset =
+        response.reset &&
+        !(response.events.length > 0 && response.events[0]!.seq <= waiterParsed.seq + 1);
+
+    return Object.freeze({
+        ...response,
+        events: filteredEvents,
+        reset,
+    });
 }
 
 function combineSignals(
@@ -602,9 +773,16 @@ export class PeerClient {
     readonly #partitions = new Map<string, PartitionedLinkState>();
     readonly #inFlightByLink = new Map<string, number>();
     readonly #pollersByLink = new Map<string, number>();
+    readonly #agentPollersByLink = new Map<string, number>();
     readonly #inFlightMutations = new Map<string, string>();
+    readonly #inFlightProbes = new Map<string, CoalescedFlight<OutboundProbeResult>>();
+    readonly #inFlightCapabilities = new Map<string, CoalescedFlight<readonly string[]>>();
+    readonly #inFlightAgentLists = new Map<string, CoalescedFlight<RelayedPeerSessionsResponse>>();
+    readonly #inFlightAgentCatchups = new Map<string, CoalescedFlight<RelayedPeerEventsResponse>>();
+    readonly #agentEventMux = new Map<string, AgentEventLinkMux>();
     #inFlightGlobal = 0;
     #pollersGlobal = 0;
+    #agentPollersGlobal = 0;
 
     constructor(options: PeerClientOptions) {
         this.#getService = options.getService;
@@ -654,6 +832,7 @@ export class PeerClient {
 
     /** Wipe all volatile partitioned caches and runtime peer statuses (called on disable/close). */
     clearCaches(): void {
+        this.#abortAllCoalesced();
         this.#partitions.clear();
     }
 
@@ -820,6 +999,44 @@ export class PeerClient {
      * address. Never auto-deletes a pending link on initial refusal.
      */
     async probe(linkId: string, options: PeerClientCallOptions = {}): Promise<OutboundProbeResult> {
+        const service = this.#requireHealthyService();
+        const serviceGeneration = service.generation;
+        const localPeerId = service.publicIdentity().id;
+        const initialLink = service.outgoingLinkView(linkId);
+
+        if (initialLink === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        const partKey = makePartitionKey(localPeerId, serviceGeneration, initialLink);
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            return Object.freeze({
+                ok: false,
+                outcome: "rejected",
+                link: initialLink,
+                endpointGeneration: initialLink.endpointGeneration,
+                status: 429,
+                signed: false,
+                code: "RATE_LIMITED",
+                message: "Remote peer rate limit cooldown active.",
+                retryAfterMs: rateLimitRemaining,
+            });
+        }
+
+        return this.#coalesceFlight(this.#inFlightProbes, partKey, options.signal, (sharedSignal) =>
+            this.#probeOnce(linkId, {
+                signal: sharedSignal,
+                timeoutMs: options.timeoutMs,
+            }),
+        );
+    }
+
+    async #probeOnce(
+        linkId: string,
+        options: PeerClientCallOptions = {},
+    ): Promise<OutboundProbeResult> {
         const service = this.#requireHealthyService();
         const serviceGeneration = service.generation;
         const localPeerId = service.publicIdentity().id;
@@ -1082,6 +1299,40 @@ export class PeerClient {
                     endpointGeneration: expectedEndpointGeneration,
                     message:
                         "Remote peer has not confirmed this link yet. Confirm it on the peer machine and probe again.",
+                });
+            }
+
+            const retryAfterMs = parsePeerRetryAfterMs(res.headers, this.#clock.now());
+
+            if (res.status === 429 || (res.status === 503 && retryAfterMs !== undefined)) {
+                const code: PeerProtocolErrorCode =
+                    res.status === 429 ? "RATE_LIMITED" : "REMOTE_REJECTED";
+                const message =
+                    res.status === 429
+                        ? "Remote peer rate limit exceeded."
+                        : "Remote peer is temporarily unavailable.";
+
+                service.recordOutgoingAudit({
+                    event: "request.refused",
+                    op: "peer.probe",
+                    method: "POST",
+                    linkId: current.linkId,
+                    peerId: current.peerId,
+                    peerName: current.peerName,
+                    code,
+                });
+                this.#recordRateLimited(localPeerId, serviceGeneration, current, retryAfterMs);
+
+                return Object.freeze({
+                    ok: false,
+                    outcome: "rejected",
+                    link: current,
+                    endpointGeneration: expectedEndpointGeneration,
+                    status: res.status,
+                    signed: signedReply,
+                    code,
+                    message,
+                    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
                 });
             }
 
@@ -1621,6 +1872,210 @@ export class PeerClient {
             nextCursor: parsed.nextCursor,
             hasMore: parsed.hasMore,
             reset: parsed.reset,
+            ...(parsed.sessionSpend === undefined ? {} : { sessionSpend: parsed.sessionSpend }),
+        });
+    }
+
+    /**
+     * Scoped agent durable long-poll `GET /peer/v1/events?cursor=&limit=&waitMs=` for remote
+     * worker followers (§F, rules 45, 46). Multiplexes and paces all concurrent followers on the
+     * same verified link partition onto at most one shared long-poll and honors 429/Retry-After.
+     */
+    async pollEventsAsAgent(
+        linkId: string,
+        options: PeerClientCallOptions & {
+            readonly cursor?: string;
+            readonly limit?: number;
+            readonly waitMs?: number;
+        } = {},
+    ): Promise<RelayedPeerEventsResponse> {
+        const { waitMs } = buildCanonicalEventsQuery(
+            {
+                cursor: options.cursor,
+                limit: options.limit,
+                waitMs: options.waitMs,
+            },
+            MAX_PEER_EVENT_POLL_WAIT_MS,
+        );
+        const service = this.#requireHealthyService();
+        const serviceGeneration = service.generation;
+        const localPeerId = service.publicIdentity().id;
+
+        this.#pruneStalePartitions(service, localPeerId);
+
+        const initialView = this.#requireReadyLinkView(service, linkId, "list", "peer.events");
+
+        if (initialView.ceiling.allowAgents !== true) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Peer ceiling does not allow agent access on this link.",
+            );
+        }
+
+        if (initialView.agentsEnabled !== true) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Agent access is switched off for this peer link.",
+            );
+        }
+
+        const partKey = makePartitionKey(localPeerId, serviceGeneration, initialView);
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            throw new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit cooldown active.",
+                { retryAfterMs: rateLimitRemaining },
+            );
+        }
+
+        const expectedEndpointGeneration = initialView.endpointGeneration;
+        const expectedEndpoint = initialView.endpoint;
+        const expectedPeerId = initialView.peerId;
+
+        const verifyAfterAwait = (): void => {
+            this.#assertServiceGeneration(service, serviceGeneration);
+
+            const current = service.outgoingLinkView(initialView.linkId);
+
+            if (current === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            if (
+                !peerIdsEqual(current.peerId, expectedPeerId) ||
+                current.endpointGeneration !== expectedEndpointGeneration ||
+                current.endpoint !== expectedEndpoint ||
+                !current.endpointProbed
+            ) {
+                throw new PeerProtocolError(
+                    "GENERATION_MISMATCH",
+                    409,
+                    "Outgoing peer endpoint or probe state changed while polling.",
+                );
+            }
+
+            if (current.ceiling.allowAgents !== true || current.agentsEnabled !== true) {
+                throw new PeerProtocolError(
+                    "ROLE_FORBIDDEN",
+                    403,
+                    "Agent access is disabled for this peer link.",
+                );
+            }
+        };
+
+        const rawCursor =
+            options.cursor !== undefined && options.cursor !== "" ? options.cursor : undefined;
+        let response: RelayedPeerEventsResponse;
+
+        if (waitMs === 0) {
+            const catchupKey = `${partKey}:c:${rawCursor ?? ""}`;
+
+            response = await this.#coalesceFlight(
+                this.#inFlightAgentCatchups,
+                catchupKey,
+                options.signal,
+                (sharedSignal) =>
+                    this.#pollEventsAsAgentDirect(initialView.linkId, {
+                        ...(rawCursor === undefined ? {} : { cursor: rawCursor }),
+                        ...(options.limit === undefined ? {} : { limit: options.limit }),
+                        waitMs: 0,
+                        timeoutMs: options.timeoutMs,
+                        signal: sharedSignal,
+                    }),
+            );
+        } else {
+            response = await this.#pollAgentEventsMultiplexed({
+                service,
+                serviceGeneration,
+                localPeerId,
+                view: initialView,
+                partKey,
+                rawCursor,
+                limit: options.limit,
+                waitMs,
+                timeoutMs: options.timeoutMs,
+                signal: options.signal,
+            });
+        }
+
+        verifyAfterAwait();
+
+        return response;
+    }
+
+    async #pollEventsAsAgentDirect(
+        linkId: string,
+        options: PeerClientCallOptions & {
+            readonly cursor?: string;
+            readonly limit?: number;
+            readonly waitMs?: number;
+        } = {},
+    ): Promise<RelayedPeerEventsResponse> {
+        const { query, waitMs } = buildCanonicalEventsQuery(
+            {
+                cursor: options.cursor,
+                limit: options.limit,
+                waitMs: options.waitMs,
+            },
+            MAX_PEER_EVENT_POLL_WAIT_MS,
+        );
+        const defaultTimeout =
+            waitMs > 0
+                ? Math.min(PEER_MAX_TIMEOUT_MS, waitMs + Math.min(this.#actionTimeoutMs, 10_000))
+                : this.#listTimeoutMs;
+        const { service, localPeerId, view, rawBody } = await this.#executeSignedRelay({
+            linkId,
+            role: "agent",
+            operation: "events",
+            auditOp: "peer.events",
+            method: "GET",
+            path: "/peer/v1/events",
+            query,
+            rawBody: new Uint8Array(0),
+            requiredScope: "list",
+            requiredCapabilities: [PEER_CAPABILITY_EVENTS_V1, PEER_CAPABILITY_AGENT_ORCHESTRATE_V1],
+            maxResponseBytes: this.#maxResponseBytes,
+            timeoutMs: Math.min(options.timeoutMs ?? defaultTimeout, PEER_MAX_TIMEOUT_MS),
+            signal: options.signal,
+            isPoller: waitMs > 0,
+            isAgentPoller: waitMs > 0,
+            auditSuccess: false,
+            preCheckLink: (linkView) => {
+                if (linkView.ceiling.allowAgents !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Peer ceiling does not allow agent access on this link.",
+                    );
+                }
+
+                if (linkView.agentsEnabled !== true) {
+                    throw new PeerProtocolError(
+                        "ROLE_FORBIDDEN",
+                        403,
+                        "Agent access is switched off for this peer link.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(localPeerId, service, view, "peer.events", () =>
+            parseVerifiedEventsReply(rawBody, this.#redactFn(), this.#maxResponseBytes),
+        );
+
+        return Object.freeze({
+            linkId: view.linkId,
+            peerId: view.peerId,
+            peerName: view.peerName,
+            events: parsed.events,
+            nextCursor: parsed.nextCursor,
+            hasMore: parsed.hasMore,
+            reset: parsed.reset,
+            ...(parsed.sessionSpend === undefined ? {} : { sessionSpend: parsed.sessionSpend }),
         });
     }
 
@@ -1944,6 +2399,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2008,6 +2465,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2062,6 +2521,8 @@ export class PeerClient {
                     Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
                 ),
         );
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
 
         return Object.freeze({
             linkId: result.view.linkId,
@@ -2122,6 +2583,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2176,6 +2639,7 @@ export class PeerClient {
         const expectedEndpointGeneration = initialView.endpointGeneration;
         const expectedEndpoint = initialView.endpoint;
         const expectedPeerId = initialView.peerId;
+        const partKey = makePartitionKey(localPeerId, serviceGeneration, initialView);
         const existingPart = this.#getPartition(localPeerId, serviceGeneration, initialView);
         const nowBefore = this.#clock.now();
 
@@ -2196,6 +2660,17 @@ export class PeerClient {
             nowBefore - existingPart.capabilities.fetchedAt <= this.#capabilityCacheTtlMs
         ) {
             return existingPart.capabilities.list;
+        }
+
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            throw new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit cooldown active.",
+                { retryAfterMs: rateLimitRemaining },
+            );
         }
 
         const releaseSlot = this.#acquireRelaySlot(initialView.linkId, false);
@@ -2255,73 +2730,174 @@ export class PeerClient {
      * Scoped read-only agent `GET /peer/v1/sessions`: signs with `role: "agent"`, requires both
      * B-owner `ceiling.allowAgents === true` and A-owner `agentsEnabled === true`, confirmed +
      * probed endpoint, and pinned `peer.fence.v1` + `peer.read.v1` + `peer.agent.read.v1`.
+     * Coalesces concurrent in-flight refreshes per verified link partition and honors 429 cooldowns.
      */
     async listSessionsAsAgent(
         linkId: string,
-        options: PeerClientCallOptions = {},
+        options: PeerClientCallOptions & { readonly maxAgeMs?: number } = {},
     ): Promise<RelayedPeerSessionsResponse> {
-        const { service, localPeerId, view, actions, rawBody } = await this.#executeSignedRelay({
-            linkId,
-            role: "agent",
-            operation: "sessions.list",
-            auditOp: "peer.sessions.list",
-            method: "GET",
-            path: "/peer/v1/sessions",
-            query: "",
-            rawBody: new Uint8Array(0),
-            requiredScope: "list",
-            requiredCapabilities: [PEER_CAPABILITY_READ_V1, PEER_CAPABILITY_AGENT_READ_V1],
-            maxResponseBytes: this.#maxResponseBytes,
-            timeoutMs: options.timeoutMs ?? this.#listTimeoutMs,
-            signal: options.signal,
-            isPoller: false,
-            auditSuccess: false,
-            preCheckLink: (current) => {
-                if (current.ceiling.allowAgents !== true) {
-                    throw new PeerProtocolError(
-                        "ROLE_FORBIDDEN",
-                        403,
-                        "Peer ceiling does not allow agent access on this link.",
-                    );
-                }
+        const service = this.#requireHealthyService();
+        const serviceGeneration = service.generation;
+        const localPeerId = service.publicIdentity().id;
 
-                if (current.agentsEnabled !== true) {
-                    throw new PeerProtocolError(
-                        "ROLE_FORBIDDEN",
-                        403,
-                        "Agent access is switched off for this peer link.",
-                    );
-                }
-            },
-        });
-        const parsed = this.#parseReplyOrDefect(
-            localPeerId,
+        this.#pruneStalePartitions(service, localPeerId);
+
+        const initialView = this.#requireReadyLinkView(
             service,
-            view,
+            linkId,
+            "list",
             "peer.sessions.list",
-            () =>
-                parseVerifiedSessionsListReply(
-                    rawBody,
-                    view,
-                    this.#redactFn(),
-                    this.#maxResponseBytes,
-                ),
-        );
-        const sessions = Object.freeze(
-            parsed.sessions.map((summary) =>
-                enrichRelayedSessionSummary(summary, view, actions, service.allowLoopbackHttp),
-            ),
         );
 
-        return Object.freeze({
-            linkId: view.linkId,
-            peerId: view.peerId,
-            peerName: view.peerName,
-            status: this.#buildStatusSnapshot(service, localPeerId, view),
-            sessions,
-            truncated: parsed.truncated,
-            fetchedAt: this.#clock.now(),
-        });
+        if (initialView.ceiling.allowAgents !== true) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Peer ceiling does not allow agent access on this link.",
+            );
+        }
+
+        if (initialView.agentsEnabled !== true) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Agent access is switched off for this peer link.",
+            );
+        }
+
+        const partKey = makePartitionKey(localPeerId, serviceGeneration, initialView);
+        const existingPart = this.#partitions.get(partKey);
+        const maxAgeMs =
+            typeof options.maxAgeMs === "number" && options.maxAgeMs > 0 ? options.maxAgeMs : 0;
+
+        if (
+            maxAgeMs > 0 &&
+            existingPart?.agentSessionsCache !== undefined &&
+            this.#clock.now() - existingPart.agentSessionsCache.fetchedAt <= maxAgeMs
+        ) {
+            return existingPart.agentSessionsCache.response;
+        }
+
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            throw new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit cooldown active.",
+                { retryAfterMs: rateLimitRemaining },
+            );
+        }
+
+        const expectedEndpointGeneration = initialView.endpointGeneration;
+        const expectedEndpoint = initialView.endpoint;
+        const expectedPeerId = initialView.peerId;
+        const response = await this.#coalesceFlight(
+            this.#inFlightAgentLists,
+            partKey,
+            options.signal,
+            async (sharedSignal) => {
+                const {
+                    service: svc,
+                    localPeerId: lpid,
+                    view,
+                    actions,
+                    rawBody,
+                } = await this.#executeSignedRelay({
+                    linkId: initialView.linkId,
+                    role: "agent",
+                    operation: "sessions.list",
+                    auditOp: "peer.sessions.list",
+                    method: "GET",
+                    path: "/peer/v1/sessions",
+                    query: "",
+                    rawBody: new Uint8Array(0),
+                    requiredScope: "list",
+                    requiredCapabilities: [PEER_CAPABILITY_READ_V1, PEER_CAPABILITY_AGENT_READ_V1],
+                    maxResponseBytes: this.#maxResponseBytes,
+                    timeoutMs: options.timeoutMs ?? this.#listTimeoutMs,
+                    signal: sharedSignal,
+                    isPoller: false,
+                    auditSuccess: false,
+                    preCheckLink: (current) => {
+                        if (current.ceiling.allowAgents !== true) {
+                            throw new PeerProtocolError(
+                                "ROLE_FORBIDDEN",
+                                403,
+                                "Peer ceiling does not allow agent access on this link.",
+                            );
+                        }
+
+                        if (current.agentsEnabled !== true) {
+                            throw new PeerProtocolError(
+                                "ROLE_FORBIDDEN",
+                                403,
+                                "Agent access is switched off for this peer link.",
+                            );
+                        }
+                    },
+                });
+                const parsed = this.#parseReplyOrDefect(lpid, svc, view, "peer.sessions.list", () =>
+                    parseVerifiedSessionsListReply(
+                        rawBody,
+                        view,
+                        this.#redactFn(),
+                        this.#maxResponseBytes,
+                    ),
+                );
+                const sessions = Object.freeze(
+                    parsed.sessions.map((summary) =>
+                        enrichRelayedSessionSummary(summary, view, actions, svc.allowLoopbackHttp),
+                    ),
+                );
+                const fetchedAt = this.#clock.now();
+                const result = Object.freeze({
+                    linkId: view.linkId,
+                    peerId: view.peerId,
+                    peerName: view.peerName,
+                    status: this.#buildStatusSnapshot(svc, lpid, view),
+                    sessions,
+                    truncated: parsed.truncated,
+                    fetchedAt,
+                });
+                const part = this.#getOrCreatePartition(lpid, svc.generation, view);
+
+                part.agentSessionsCache = { response: result, fetchedAt };
+
+                return result;
+            },
+        );
+
+        this.#assertServiceGeneration(service, serviceGeneration);
+
+        const currentView = service.outgoingLinkView(initialView.linkId);
+
+        if (currentView === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (
+            !peerIdsEqual(currentView.peerId, expectedPeerId) ||
+            currentView.endpointGeneration !== expectedEndpointGeneration ||
+            currentView.endpoint !== expectedEndpoint ||
+            !currentView.endpointProbed
+        ) {
+            throw new PeerProtocolError(
+                "GENERATION_MISMATCH",
+                409,
+                "Outgoing peer endpoint or probe state changed while listing sessions.",
+            );
+        }
+
+        if (currentView.ceiling.allowAgents !== true || currentView.agentsEnabled !== true) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Agent access is disabled for this peer link.",
+            );
+        }
+
+        return response;
     }
 
     /**
@@ -2503,6 +3079,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2589,6 +3167,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2613,7 +3193,15 @@ export class PeerClient {
         const validated = validateRelayStopInput(sessionId, rawInput);
         const intentHash = hashPeerMutationIntent(validated, "agent");
         const wireBody = Buffer.from(
-            JSON.stringify({ operationKey: validated.operationKey }),
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                ...(validated.payload.expectedSubmissionIds === undefined
+                    ? {}
+                    : { expectedSubmissionIds: validated.payload.expectedSubmissionIds }),
+                ...(validated.payload.requireControlledRun === undefined
+                    ? {}
+                    : { requireControlledRun: validated.payload.requireControlledRun }),
+            }),
             "utf8",
         );
         const result = await this.#executeSignedRelay({
@@ -2663,6 +3251,8 @@ export class PeerClient {
                     Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
                 ),
         );
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
 
         return Object.freeze({
             linkId: result.view.linkId,
@@ -2743,6 +3333,8 @@ export class PeerClient {
                 ),
         );
 
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
         return Object.freeze({
             linkId: result.view.linkId,
             peerId: result.view.peerId,
@@ -2774,6 +3366,7 @@ export class PeerClient {
         readonly timeoutMs: number;
         readonly signal?: AbortSignal;
         readonly isPoller: boolean;
+        readonly isAgentPoller?: boolean;
         readonly auditSuccess: boolean;
         readonly acceptStatuses?: ReadonlySet<number>;
         readonly mutationDedup?: { readonly operationKey: string; readonly intentHash: string };
@@ -2880,7 +3473,11 @@ export class PeerClient {
             }
         }
 
-        const releaseSlot = this.#acquireRelaySlot(initialView.linkId, input.isPoller);
+        const releaseSlot = this.#acquireRelaySlot(
+            initialView.linkId,
+            input.isPoller,
+            input.isAgentPoller === true,
+        );
         const work = service.registerLinkWork(initialView.linkId);
         const combined = combineSignals(work.signal, input.signal);
 
@@ -2979,6 +3576,10 @@ export class PeerClient {
                     ? { ...signed.headers, "content-type": "application/json" }
                     : { ...signed.headers };
             let res: PeerTransportResponse;
+
+            if (callerRole === "agent") {
+                this.#recordAgentOutbound(localPeerId, serviceGeneration, postCapView);
+            }
 
             try {
                 res = await this.#sendBounded(service, {
@@ -3177,7 +3778,20 @@ export class PeerClient {
                 }
             }
 
-            const mapped = mapRemoteErrorResponse(res.status, res.rawBody, signedReply);
+            const retryAfterMs = parsePeerRetryAfterMs(res.headers, this.#clock.now());
+            const mapped = mapRemoteErrorResponse(
+                res.status,
+                res.rawBody,
+                signedReply,
+                retryAfterMs,
+            );
+
+            if (
+                (res.status === 429 && (retryAfterMs !== undefined || !signedReply)) ||
+                (res.status === 503 && retryAfterMs !== undefined)
+            ) {
+                this.#recordRateLimited(localPeerId, serviceGeneration, current, retryAfterMs);
+            }
 
             if (mapped.invalidateDiscovery) {
                 this.#invalidateDiscovery(localPeerId, serviceGeneration, current);
@@ -3245,6 +3859,45 @@ export class PeerClient {
             return existing.capabilities.list;
         }
 
+        const partKey = makePartitionKey(input.localPeerId, input.serviceGeneration, input.view);
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            throw new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit cooldown active.",
+                { retryAfterMs: rateLimitRemaining },
+            );
+        }
+
+        const caps = await this.#coalesceFlight(
+            this.#inFlightCapabilities,
+            partKey,
+            input.signal,
+            (sharedSignal) =>
+                this.#fetchPinnedCapabilitiesOnce({
+                    ...input,
+                    signal: sharedSignal,
+                }),
+        );
+
+        input.revalidateLink();
+
+        return caps;
+    }
+
+    async #fetchPinnedCapabilitiesOnce(input: {
+        readonly service: PeerService;
+        readonly serviceGeneration: number;
+        readonly localPeerId: PeerId;
+        readonly view: OutgoingLinkView;
+        readonly endpoint: ReturnType<typeof normalizePeerEndpoint>;
+        readonly timeoutMs: number;
+        readonly signal: AbortSignal;
+        readonly callerSignal?: AbortSignal;
+        readonly revalidateLink: () => OutgoingLinkView;
+    }): Promise<readonly string[]> {
         let descRes: PeerTransportResponse;
 
         try {
@@ -3314,6 +3967,40 @@ export class PeerClient {
         const current = input.revalidateLink();
 
         if (descRes.status !== 200) {
+            const retryAfterMs = parsePeerRetryAfterMs(descRes.headers, this.#clock.now());
+
+            if (descRes.status === 429 || (descRes.status === 503 && retryAfterMs !== undefined)) {
+                const code: PeerProtocolErrorCode =
+                    descRes.status === 429 ? "RATE_LIMITED" : "REMOTE_REJECTED";
+                const message =
+                    descRes.status === 429
+                        ? "Remote peer rate limit exceeded."
+                        : "Remote peer is temporarily unavailable.";
+
+                input.service.recordOutgoingAudit({
+                    event: "request.refused",
+                    op: "peer.descriptor",
+                    method: "GET",
+                    linkId: current.linkId,
+                    peerId: current.peerId,
+                    peerName: current.peerName,
+                    code,
+                });
+                this.#recordRateLimited(
+                    input.localPeerId,
+                    input.serviceGeneration,
+                    current,
+                    retryAfterMs,
+                );
+
+                throw new PeerProtocolError(
+                    code,
+                    descRes.status === 429 ? 429 : 503,
+                    message,
+                    retryAfterMs === undefined ? undefined : { retryAfterMs },
+                );
+            }
+
             const code: PeerProtocolErrorCode = "REMOTE_REJECTED";
             const message =
                 descRes.status === 404
@@ -3488,7 +4175,42 @@ export class PeerClient {
         return view;
     }
 
-    #acquireRelaySlot(linkId: string, isPoller: boolean): () => void {
+    #acquireRelaySlot(linkId: string, isPoller: boolean, isAgentPoller = false): () => void {
+        if (isAgentPoller) {
+            const maxPerLink = Math.max(8, this.#maxPollersPerLink);
+            const maxGlobal = Math.max(32, this.#maxPollersGlobal);
+            const linkCount = this.#agentPollersByLink.get(linkId) ?? 0;
+
+            if (this.#agentPollersGlobal >= maxGlobal || linkCount >= maxPerLink) {
+                throw new PeerProtocolError(
+                    "RATE_LIMITED",
+                    429,
+                    "Too many concurrent peer agent event polls are open.",
+                );
+            }
+
+            this.#agentPollersGlobal += 1;
+            this.#agentPollersByLink.set(linkId, linkCount + 1);
+
+            let released = false;
+
+            return () => {
+                if (released) {
+                    return;
+                }
+
+                released = true;
+                this.#agentPollersGlobal = Math.max(0, this.#agentPollersGlobal - 1);
+                const next = (this.#agentPollersByLink.get(linkId) ?? 1) - 1;
+
+                if (next > 0) {
+                    this.#agentPollersByLink.set(linkId, next);
+                } else {
+                    this.#agentPollersByLink.delete(linkId);
+                }
+            };
+        }
+
         if (isPoller) {
             const linkCount = this.#pollersByLink.get(linkId) ?? 0;
 
@@ -3661,6 +4383,9 @@ export class PeerClient {
             health: "ready",
             defectCount: 0,
             backoffUntil: null,
+            rateLimitUntil: null,
+            lastAgentPollEmptyAt: null,
+            recentAgentOutboundAt: [],
             lastError: null,
         };
         this.#partitions.set(key, existing);
@@ -3677,6 +4402,7 @@ export class PeerClient {
 
         for (const key of [...this.#partitions.keys()]) {
             if (!activeKeys.has(key)) {
+                this.#abortPartitionCoalesced(key);
                 this.#partitions.delete(key);
             }
         }
@@ -3685,6 +4411,7 @@ export class PeerClient {
     #purgeLinkPartitions(linkId: string): void {
         for (const [key, entry] of [...this.#partitions.entries()]) {
             if (entry.linkId === linkId) {
+                this.#abortPartitionCoalesced(key);
                 this.#partitions.delete(key);
             }
         }
@@ -3701,7 +4428,659 @@ export class PeerClient {
         part.health = "ready";
         part.defectCount = 0;
         part.backoffUntil = null;
+        part.rateLimitUntil = null;
         part.lastError = null;
+    }
+
+    #recordRateLimited(
+        localPeerId: PeerId,
+        serviceGeneration: number,
+        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        retryAfterMs: number | undefined,
+    ): void {
+        const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
+        const now = this.#clock.now();
+        const delayMs = Math.min(
+            MAX_PEER_RETRY_AFTER_MS,
+            Math.max(50, retryAfterMs ?? this.#defectBackoffBaseMs),
+        );
+
+        part.rateLimitUntil = Math.max(part.rateLimitUntil ?? 0, now + delayMs);
+    }
+
+    #activeRateLimitRemainingMs(partKey: string): number | undefined {
+        const part = this.#partitions.get(partKey);
+
+        if (part === undefined || part.rateLimitUntil === null) {
+            return undefined;
+        }
+
+        const remaining = part.rateLimitUntil - this.#clock.now();
+
+        if (remaining <= 0) {
+            part.rateLimitUntil = null;
+
+            return undefined;
+        }
+
+        return remaining;
+    }
+
+    #recordAgentOutbound(
+        localPeerId: PeerId,
+        serviceGeneration: number,
+        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+    ): void {
+        const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
+        const now = this.#clock.now();
+        const cutoff = now - AGENT_PACER_WINDOW_MS;
+
+        part.recentAgentOutboundAt = part.recentAgentOutboundAt.filter((ts) => ts > cutoff);
+        part.recentAgentOutboundAt.push(now);
+
+        if (part.recentAgentOutboundAt.length > 64) {
+            part.recentAgentOutboundAt.splice(0, part.recentAgentOutboundAt.length - 64);
+        }
+    }
+
+    #invalidateAgentListCache(
+        localPeerId: PeerId,
+        serviceGeneration: number,
+        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+    ): void {
+        const part = this.#getPartition(localPeerId, serviceGeneration, link);
+
+        if (part !== undefined) {
+            part.agentSessionsCache = undefined;
+        }
+    }
+
+    #computeAgentPollDelayMs(part: PartitionedLinkState, waitMs: number): number {
+        const now = this.#clock.now();
+        const cutoff = now - AGENT_PACER_WINDOW_MS;
+
+        part.recentAgentOutboundAt = part.recentAgentOutboundAt.filter((ts) => ts > cutoff);
+
+        let delayMs = Math.min(20, Math.max(5, Math.floor(waitMs / 6)));
+
+        if (part.lastAgentPollEmptyAt !== null) {
+            const minEmptyGapMs = Math.min(1_500, Math.max(80, Math.floor(waitMs)));
+            const elapsed = now - part.lastAgentPollEmptyAt;
+
+            if (elapsed < minEmptyGapMs) {
+                delayMs = Math.max(delayMs, minEmptyGapMs - elapsed);
+            }
+        }
+
+        const recentCount = part.recentAgentOutboundAt.length;
+
+        if (recentCount >= AGENT_PACER_SOFT_LIMIT) {
+            const oldest = part.recentAgentOutboundAt[0]!;
+            const windowRemaining = Math.max(100, oldest + AGENT_PACER_WINDOW_MS - now);
+
+            if (recentCount >= AGENT_PACER_HARD_LIMIT) {
+                delayMs = Math.max(delayMs, Math.min(5_000, windowRemaining));
+            } else {
+                const slotsLeft = Math.max(1, AGENT_PACER_HARD_LIMIT - recentCount);
+
+                delayMs = Math.max(
+                    delayMs,
+                    Math.min(2_500, Math.max(300, Math.ceil(windowRemaining / slotsLeft))),
+                );
+            }
+        }
+
+        return delayMs;
+    }
+
+    #coalesceFlight<T>(
+        map: Map<string, CoalescedFlight<T>>,
+        key: string,
+        callerSignal: AbortSignal | undefined,
+        factory: (sharedSignal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+        if (callerSignal?.aborted) {
+            return Promise.reject(
+                new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled."),
+            );
+        }
+
+        let flight = map.get(key);
+
+        if (flight === undefined) {
+            const controller = new AbortController();
+            const created: CoalescedFlight<T> = {
+                controller,
+                waiters: 0,
+                promise: Promise.resolve() as Promise<T>,
+            };
+            const promise = factory(controller.signal).finally(() => {
+                if (map.get(key) === created) {
+                    map.delete(key);
+                }
+            });
+
+            // Prevent unhandled rejection when all waiters cancel early.
+            promise.catch(() => {});
+            (created as { promise: Promise<T> }).promise = promise;
+            flight = created;
+            map.set(key, flight);
+        }
+
+        flight.waiters += 1;
+        const activeFlight = flight;
+
+        return new Promise<T>((resolve, reject) => {
+            let done = false;
+
+            const finish = (fn: () => void) => {
+                if (done) {
+                    return;
+                }
+
+                done = true;
+                callerSignal?.removeEventListener("abort", onAbort);
+                activeFlight.waiters = Math.max(0, activeFlight.waiters - 1);
+                fn();
+            };
+
+            const onAbort = () => {
+                finish(() => {
+                    if (activeFlight.waiters === 0 && !activeFlight.controller.signal.aborted) {
+                        activeFlight.controller.abort();
+                    }
+
+                    reject(
+                        new PeerProtocolError(
+                            "TRANSPORT_ABORTED",
+                            503,
+                            "Peer request was cancelled.",
+                        ),
+                    );
+                });
+            };
+
+            callerSignal?.addEventListener("abort", onAbort, { once: true });
+            activeFlight.promise.then(
+                (value) => finish(() => resolve(value)),
+                (error) => finish(() => reject(error)),
+            );
+        });
+    }
+
+    #pollAgentEventsMultiplexed(input: {
+        readonly service: PeerService;
+        readonly serviceGeneration: number;
+        readonly localPeerId: PeerId;
+        readonly view: OutgoingLinkView;
+        readonly partKey: string;
+        readonly rawCursor: string | undefined;
+        readonly limit: number | undefined;
+        readonly waitMs: number;
+        readonly timeoutMs: number | undefined;
+        readonly signal: AbortSignal | undefined;
+    }): Promise<RelayedPeerEventsResponse> {
+        if (input.signal?.aborted) {
+            return Promise.reject(
+                new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer event poll was cancelled."),
+            );
+        }
+
+        const parsedCursor = parseDurableV2Cursor(input.rawCursor, input.view.linkId);
+        let mux = this.#agentEventMux.get(input.partKey);
+
+        if (mux === undefined) {
+            mux = { active: undefined, pending: undefined };
+            this.#agentEventMux.set(input.partKey, mux);
+        }
+
+        // If a shared long-poll is ALREADY in flight on this link partition:
+        // - Compatible waiters (same or newer cursor on same epoch) attach with ZERO extra HTTP calls.
+        // - Waiters with an older/uninitialized cursor run ONE coalesced `waitMs: 0` catchup so they
+        //   catch up immediately and join the shared long-poll on their next tick.
+        if (mux.active !== undefined) {
+            if (
+                !isCompatibleMuxCursor(
+                    mux.active.rawCursor,
+                    mux.active.parsedCursor,
+                    input.rawCursor,
+                    parsedCursor,
+                )
+            ) {
+                const catchupKey = `${input.partKey}:c:${input.rawCursor ?? ""}`;
+
+                return this.#coalesceFlight(
+                    this.#inFlightAgentCatchups,
+                    catchupKey,
+                    input.signal,
+                    (sharedSignal) =>
+                        this.#pollEventsAsAgentDirect(input.view.linkId, {
+                            ...(input.rawCursor === undefined ? {} : { cursor: input.rawCursor }),
+                            ...(input.limit === undefined ? {} : { limit: input.limit }),
+                            waitMs: 0,
+                            timeoutMs: input.timeoutMs,
+                            signal: sharedSignal,
+                        }),
+                );
+            }
+
+            const active = mux.active;
+
+            return new Promise<RelayedPeerEventsResponse>((resolve, reject) => {
+                const onAbort = () => {
+                    if (waiter.settled) {
+                        return;
+                    }
+
+                    waiter.settled = true;
+                    waiter.cleanup();
+                    active.waiters.delete(waiter);
+
+                    if (active.waiters.size === 0 && !active.controller.signal.aborted) {
+                        active.controller.abort();
+                    }
+
+                    reject(
+                        new PeerProtocolError(
+                            "TRANSPORT_ABORTED",
+                            503,
+                            "Peer event poll was cancelled.",
+                        ),
+                    );
+                };
+
+                const waiter: AgentEventMuxWaiter = {
+                    rawCursor: input.rawCursor,
+                    parsedCursor,
+                    limit: input.limit,
+                    waitMs: input.waitMs,
+                    timeoutMs: input.timeoutMs,
+                    resolve,
+                    reject,
+                    cleanup: () => input.signal?.removeEventListener("abort", onAbort),
+                    settled: false,
+                };
+
+                active.waiters.add(waiter);
+                input.signal?.addEventListener("abort", onAbort, { once: true });
+            });
+        }
+
+        // No active shared long-poll yet: batch into `mux.pending` during the short coalesce/pacing window.
+        const part = this.#getOrCreatePartition(
+            input.localPeerId,
+            input.serviceGeneration,
+            input.view,
+        );
+        const linkMux = mux;
+
+        return new Promise<RelayedPeerEventsResponse>((resolve, reject) => {
+            let pending = linkMux.pending;
+
+            if (pending === undefined) {
+                const work = input.service.registerLinkWork(input.view.linkId);
+                let disposed = false;
+
+                const cancelPending = () => {
+                    if (disposed) {
+                        return;
+                    }
+
+                    disposed = true;
+
+                    if (created.timer !== undefined) {
+                        clearTimeout(created.timer);
+                        created.timer = undefined;
+                    }
+
+                    work.signal.removeEventListener("abort", onLinkWorkAbort);
+                    work.release();
+
+                    if (linkMux.pending === created) {
+                        linkMux.pending = undefined;
+                    }
+                };
+
+                const created: AgentEventMuxPending = {
+                    timer: undefined,
+                    waiters: new Set(),
+                    cancel: cancelPending,
+                };
+
+                const onLinkWorkAbort = () => {
+                    cancelPending();
+                    const cancelled = new PeerProtocolError(
+                        "GENERATION_MISMATCH",
+                        409,
+                        "Peer link state changed while polling.",
+                    );
+
+                    for (const w of [...created.waiters]) {
+                        if (!w.settled) {
+                            w.settled = true;
+                            w.cleanup();
+                            w.reject(cancelled);
+                        }
+                    }
+
+                    created.waiters.clear();
+                };
+
+                work.signal.addEventListener("abort", onLinkWorkAbort, { once: true });
+                const delayMs = this.#computeAgentPollDelayMs(part, input.waitMs);
+
+                created.timer = setTimeout(() => {
+                    cancelPending();
+                    this.#launchMuxBatch(
+                        input.partKey,
+                        input.view.linkId,
+                        linkMux,
+                        created.waiters,
+                    );
+                }, delayMs);
+                created.timer.unref?.();
+                linkMux.pending = created;
+                pending = created;
+            }
+
+            const currentPending = pending;
+
+            const onAbort = () => {
+                if (waiter.settled) {
+                    return;
+                }
+
+                waiter.settled = true;
+                waiter.cleanup();
+                currentPending.waiters.delete(waiter);
+
+                if (currentPending.waiters.size === 0) {
+                    currentPending.cancel();
+                }
+
+                reject(
+                    new PeerProtocolError(
+                        "TRANSPORT_ABORTED",
+                        503,
+                        "Peer event poll was cancelled.",
+                    ),
+                );
+            };
+
+            const waiter: AgentEventMuxWaiter = {
+                rawCursor: input.rawCursor,
+                parsedCursor,
+                limit: input.limit,
+                waitMs: input.waitMs,
+                timeoutMs: input.timeoutMs,
+                resolve,
+                reject,
+                cleanup: () => input.signal?.removeEventListener("abort", onAbort),
+                settled: false,
+            };
+
+            currentPending.waiters.add(waiter);
+            input.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+    }
+
+    #launchMuxBatch(
+        partKey: string,
+        linkId: string,
+        mux: AgentEventLinkMux,
+        waiters: Set<AgentEventMuxWaiter>,
+    ): void {
+        const liveWaiters = [...waiters].filter((w) => !w.settled);
+
+        if (liveWaiters.length === 0) {
+            if (mux.active === undefined && mux.pending === undefined) {
+                this.#agentEventMux.delete(partKey);
+            }
+
+            return;
+        }
+
+        const rateLimitRemaining = this.#activeRateLimitRemainingMs(partKey);
+
+        if (rateLimitRemaining !== undefined) {
+            const err = new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit cooldown active.",
+                { retryAfterMs: rateLimitRemaining },
+            );
+
+            for (const waiter of liveWaiters) {
+                if (!waiter.settled) {
+                    waiter.settled = true;
+                    waiter.cleanup();
+                    waiter.reject(err);
+                }
+            }
+
+            return;
+        }
+
+        // Choose the earliest cursor across all batched waiters so ONE HTTP poll serves every compatible waiter.
+        let chosen = liveWaiters[0]!;
+
+        for (const candidate of liveWaiters) {
+            if (candidate.rawCursor === undefined) {
+                chosen = candidate;
+                break;
+            }
+
+            if (
+                chosen.parsedCursor !== undefined &&
+                candidate.parsedCursor !== undefined &&
+                candidate.parsedCursor.epoch === chosen.parsedCursor.epoch &&
+                candidate.parsedCursor.seq < chosen.parsedCursor.seq
+            ) {
+                chosen = candidate;
+            }
+        }
+
+        const attached = new Set<AgentEventMuxWaiter>();
+        const deferred: AgentEventMuxWaiter[] = [];
+        let batchWaitMs = chosen.waitMs;
+        let batchLimit = chosen.limit;
+        let batchTimeoutMs = chosen.timeoutMs;
+
+        for (const waiter of liveWaiters) {
+            if (
+                isCompatibleMuxCursor(
+                    chosen.rawCursor,
+                    chosen.parsedCursor,
+                    waiter.rawCursor,
+                    waiter.parsedCursor,
+                )
+            ) {
+                attached.add(waiter);
+                batchWaitMs = Math.min(batchWaitMs, waiter.waitMs);
+
+                if (waiter.limit !== undefined) {
+                    batchLimit =
+                        batchLimit === undefined
+                            ? waiter.limit
+                            : Math.max(batchLimit, waiter.limit);
+                }
+
+                if (waiter.timeoutMs !== undefined) {
+                    batchTimeoutMs =
+                        batchTimeoutMs === undefined
+                            ? waiter.timeoutMs
+                            : Math.max(batchTimeoutMs, waiter.timeoutMs);
+                }
+            } else {
+                deferred.push(waiter);
+            }
+        }
+
+        const controller = new AbortController();
+        const active: AgentEventMuxActive = {
+            rawCursor: chosen.rawCursor,
+            parsedCursor: chosen.parsedCursor,
+            controller,
+            waiters: attached,
+        };
+
+        mux.active = active;
+
+        const finishActive = (
+            outcome:
+                | { readonly ok: true; readonly response: RelayedPeerEventsResponse }
+                | { readonly ok: false; readonly error: unknown },
+        ): void => {
+            if (mux.active === active) {
+                mux.active = undefined;
+            }
+
+            if (outcome.ok) {
+                const part = this.#partitions.get(partKey);
+
+                if (part !== undefined) {
+                    if (
+                        outcome.response.events.length === 0 &&
+                        !outcome.response.reset &&
+                        !outcome.response.hasMore
+                    ) {
+                        part.lastAgentPollEmptyAt = this.#clock.now();
+                    } else {
+                        part.lastAgentPollEmptyAt = null;
+                    }
+                }
+
+                for (const waiter of [...active.waiters]) {
+                    if (waiter.settled) {
+                        continue;
+                    }
+
+                    waiter.settled = true;
+                    waiter.cleanup();
+                    waiter.resolve(
+                        projectMuxEventsForWaiter(
+                            outcome.response,
+                            active.rawCursor,
+                            waiter.rawCursor,
+                            waiter.parsedCursor,
+                            linkId,
+                        ),
+                    );
+                }
+            } else {
+                for (const waiter of [...active.waiters]) {
+                    if (waiter.settled) {
+                        continue;
+                    }
+
+                    waiter.settled = true;
+                    waiter.cleanup();
+                    waiter.reject(outcome.error);
+                }
+            }
+
+            active.waiters.clear();
+
+            if (deferred.length > 0) {
+                const stillLive = new Set(deferred.filter((w) => !w.settled));
+
+                if (stillLive.size > 0) {
+                    this.#launchMuxBatch(partKey, linkId, mux, stillLive);
+
+                    return;
+                }
+            }
+
+            if (mux.active === undefined && mux.pending === undefined) {
+                this.#agentEventMux.delete(partKey);
+            }
+        };
+
+        this.#pollEventsAsAgentDirect(linkId, {
+            ...(chosen.rawCursor === undefined ? {} : { cursor: chosen.rawCursor }),
+            ...(batchLimit === undefined ? {} : { limit: batchLimit }),
+            waitMs: batchWaitMs,
+            ...(batchTimeoutMs === undefined ? {} : { timeoutMs: batchTimeoutMs }),
+            signal: controller.signal,
+        }).then(
+            (response) => finishActive({ ok: true, response }),
+            (error) => finishActive({ ok: false, error }),
+        );
+    }
+
+    #abortPartitionCoalesced(partKey: string): void {
+        const abortMap = <T>(map: Map<string, CoalescedFlight<T>>, exactOnly: boolean): void => {
+            for (const [key, flight] of [...map.entries()]) {
+                if (
+                    exactOnly ? key === partKey : key === partKey || key.startsWith(`${partKey}:`)
+                ) {
+                    map.delete(key);
+
+                    if (!flight.controller.signal.aborted) {
+                        flight.controller.abort();
+                    }
+                }
+            }
+        };
+
+        abortMap(this.#inFlightProbes, true);
+        abortMap(this.#inFlightCapabilities, true);
+        abortMap(this.#inFlightAgentLists, true);
+        abortMap(this.#inFlightAgentCatchups, false);
+
+        const mux = this.#agentEventMux.get(partKey);
+
+        if (mux !== undefined) {
+            this.#agentEventMux.delete(partKey);
+
+            if (mux.pending !== undefined) {
+                const pendingToCancel = mux.pending;
+
+                pendingToCancel.cancel();
+
+                const cancelled = new PeerProtocolError(
+                    "GENERATION_MISMATCH",
+                    409,
+                    "Peer link state changed while polling.",
+                );
+
+                for (const waiter of [...pendingToCancel.waiters]) {
+                    if (!waiter.settled) {
+                        waiter.settled = true;
+                        waiter.cleanup();
+                        waiter.reject(cancelled);
+                    }
+                }
+
+                pendingToCancel.waiters.clear();
+            }
+
+            if (mux.active !== undefined && !mux.active.controller.signal.aborted) {
+                mux.active.controller.abort();
+            }
+        }
+    }
+
+    #abortAllCoalesced(): void {
+        const keys = new Set<string>([
+            ...this.#partitions.keys(),
+            ...this.#inFlightProbes.keys(),
+            ...this.#inFlightCapabilities.keys(),
+            ...this.#inFlightAgentLists.keys(),
+            ...this.#agentEventMux.keys(),
+        ]);
+
+        for (const key of keys) {
+            this.#abortPartitionCoalesced(key);
+        }
+
+        for (const [key, flight] of [...this.#inFlightAgentCatchups.entries()]) {
+            this.#inFlightAgentCatchups.delete(key);
+
+            if (!flight.controller.signal.aborted) {
+                flight.controller.abort();
+            }
+        }
     }
 
     #recordOffline(

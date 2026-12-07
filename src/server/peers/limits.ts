@@ -153,6 +153,7 @@ export const PEER_DISCOVERY_CACHE_TTL_MS = 30_000;
 export const PEER_SPEND_CACHE_TTL_MS = 15_000;
 export const PEER_DEFECT_BACKOFF_BASE_MS = 2_000;
 export const PEER_DEFECT_BACKOFF_MAX_MS = 60_000;
+export const MAX_PEER_RETRY_AFTER_MS = 5 * 60_000;
 export const MAX_RELAY_IN_FLIGHT_PER_LINK = 6;
 export const MAX_RELAY_IN_FLIGHT_GLOBAL = 32;
 export const MAX_RELAY_POLLERS_PER_LINK = 2;
@@ -237,12 +238,26 @@ export type PeerHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 | 503
 export class PeerProtocolError extends Error {
     readonly code: PeerProtocolErrorCode;
     readonly status: PeerHttpStatus;
+    readonly retryAfterMs?: number;
 
-    constructor(code: PeerProtocolErrorCode, status: PeerHttpStatus, message: string) {
+    constructor(
+        code: PeerProtocolErrorCode,
+        status: PeerHttpStatus,
+        message: string,
+        options?: { readonly retryAfterMs?: number },
+    ) {
         super(message);
         this.name = "PeerProtocolError";
         this.code = code;
         this.status = status;
+
+        if (
+            options?.retryAfterMs !== undefined &&
+            Number.isFinite(options.retryAfterMs) &&
+            options.retryAfterMs >= 0
+        ) {
+            this.retryAfterMs = Math.min(MAX_PEER_RETRY_AFTER_MS, Math.round(options.retryAfterMs));
+        }
     }
 }
 

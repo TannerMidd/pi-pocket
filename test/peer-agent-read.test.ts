@@ -487,7 +487,7 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
         const { base: baseA } = await startDisposableServer(appA);
         const { base: baseB } = await startDisposableServer(appB);
 
-        // Verify B advertises ONLY finished capabilities (`peer.agent.read.v1`, never orchestrate/worktree/approve).
+        // Verify B advertises ONLY finished capabilities (never unfinished worktree/approve).
         const descRes = await fetch(`${baseB}/peer/v1/descriptor`);
 
         assert.equal(descRes.status, 200);
@@ -496,7 +496,7 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_FENCE_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_READ_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_READ_V1), true);
-        assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), false);
+        assert.equal(desc.capabilities.includes(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1), true);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_WORKTREE_V1), false);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_APPROVE_V1), false);
         assert.equal(
@@ -797,7 +797,10 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
                 name: "session_start",
                 arguments: { on: "Build Box", message: "hi", worktree: true },
             },
-            { name: "session_start", arguments: { on: "Build Box", message: "hi", report: true } },
+            {
+                name: "session_start",
+                arguments: { on: "Build Box", message: "hi", repo: "owner/repo" },
+            },
             { name: "session_send", arguments: { on: "Build Box", session: 1, message: "hi" } },
             {
                 name: "session_send",
@@ -849,12 +852,6 @@ describe("M4 / P2 slice 2a — read-only cross-server Team & PiP list/read", () 
                 path: `/peer/v1/sessions/${Number(ordinaryB)}/archive`,
                 body: stopBody,
                 expectedCode: "SESSION_FORBIDDEN",
-            },
-            {
-                method: "GET" as const,
-                path: "/peer/v1/events",
-                body: new Uint8Array(0),
-                expectedCode: "ROLE_FORBIDDEN",
             },
             {
                 method: "GET" as const,

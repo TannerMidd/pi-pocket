@@ -54,6 +54,7 @@ export type PeerAgentOwnWorkerVerifier = (target: {
     readonly sourceConversationId: ConversationId;
     readonly linkId: string;
     readonly remoteSessionId?: number;
+    readonly tx?: Tx;
 }) => Promise<boolean> | boolean;
 
 export interface EvaluateAgentPeerSourceInput {
@@ -325,6 +326,7 @@ export async function evaluateAgentPeerSourceAuthority(
                 ...(input.remoteSessionId === undefined
                     ? {}
                     : { remoteSessionId: input.remoteSessionId }),
+                ...(tx === undefined ? {} : { tx }),
             })) === true;
 
         if (verifiedOwn) {

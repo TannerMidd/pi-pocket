@@ -57,6 +57,7 @@ export const PEER_CAPABILITY_APPROVE_V1 = "peer.approve.v1";
 
 /** Capabilities implemented and locally supported in the current build (excludes unfinished P2 ops). */
 export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze([
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
     PEER_CAPABILITY_EVENTS_V1,
@@ -69,7 +70,6 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
 
 /** Unfinished P2 capability names that MUST NOT be advertised until implemented end-to-end. */
 export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([
-    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     PEER_CAPABILITY_APPROVE_V1,
 ]);
@@ -566,6 +566,7 @@ export interface NegotiatedPeerAgentCapabilities {
     readonly canMessage: boolean;
     readonly canStop: boolean;
     readonly canArchive: boolean;
+    readonly canOrchestrate: boolean;
     readonly canWorktree: boolean;
     /** Agents may NEVER approve guard requests (rule 48). */
     readonly canApprove: false;
@@ -622,6 +623,7 @@ export function negotiatePeerCapabilities(
                 canMessage: false,
                 canStop: false,
                 canArchive: false,
+                canOrchestrate: false,
                 canWorktree: false,
                 canApprove: false as const,
                 canManage: false as const,
@@ -660,10 +662,7 @@ export function negotiatePeerCapabilities(
     const agentSessionsCap =
         agentPolicyApproved && hasSessions && commonSet.has(PEER_CAPABILITY_AGENT_SESSIONS_V1);
     const agentOrchCap =
-        agentPolicyApproved &&
-        hasSessions &&
-        hasEvents &&
-        commonSet.has(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1);
+        agentSessionsCap && hasEvents && commonSet.has(PEER_CAPABILITY_AGENT_ORCHESTRATE_V1);
     const canAgentMutate = agentSessionsCap || agentOrchCap;
     const canAgentList = agentReadCap && scopes.has("list");
     const canAgentRead = agentReadCap && scopes.has("read");
@@ -671,13 +670,15 @@ export function negotiatePeerCapabilities(
     const canAgentMessage = canAgentMutate && scopes.has("message");
     const canAgentStop = canAgentMutate && scopes.has("stop");
     const canAgentArchive = canAgentMutate && scopes.has("stop");
+    const canAgentOrchestrate = agentOrchCap && scopes.has("list");
     const agentEnabled =
         canAgentList ||
         canAgentRead ||
         canAgentStart ||
         canAgentMessage ||
         canAgentStop ||
-        canAgentArchive;
+        canAgentArchive ||
+        canAgentOrchestrate;
 
     return Object.freeze({
         capabilitiesKnown: true,
@@ -708,6 +709,7 @@ export function negotiatePeerCapabilities(
             canMessage: canAgentMessage,
             canStop: canAgentStop,
             canArchive: canAgentArchive,
+            canOrchestrate: canAgentOrchestrate,
             canWorktree: canAgentStart && hasWorktree,
             canApprove: false as const,
             canManage: false as const,

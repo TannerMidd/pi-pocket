@@ -62,10 +62,14 @@ export class Attribution {
         ConversationId,
         {
             principalId: string;
+            linkId: string;
             peerOp: PeerRequestOp;
             peerOps: readonly PeerRequestOp[];
             peerRole: PeerRequestRole;
             peerRoles: readonly PeerRequestRole[];
+            /** True ONLY when EVERY active input in `LiveDoc.run.inputs` belongs to this exact `(linkId, peerRole)`. */
+            exclusive: boolean;
+            submissionIds: readonly string[];
             entry?: number;
         }
     >();
@@ -348,19 +352,25 @@ export class Attribution {
         }
 
         let peerPrincipal: string | undefined;
+        let peerLinkId: string | undefined;
         let latestOp: PeerRequestOp | undefined;
         let latestRole: PeerRequestRole | undefined;
         let latestEntry: number | undefined;
+        let exclusive = true;
         const ops = new Set<PeerRequestOp>();
         const roles = new Set<PeerRequestRole>();
+        const submissionIds: string[] = [];
 
         for (let at = inputs.length - 1; at >= 0; at--) {
             const subNum = Number(inputs[at]);
             const person = requestPerson(this.#requestIds.get(subNum));
 
+            submissionIds.push(String(subNum));
+
             if (person?.peer === true) {
                 if (peerPrincipal === undefined) {
                     peerPrincipal = person.userId;
+                    peerLinkId = person.linkId;
                     latestOp = person.peerOp;
                     latestRole = person.peerRole;
                     latestEntry = this.#submissionEntries.get(subNum);
@@ -369,17 +379,34 @@ export class Attribution {
                 if (person.userId === peerPrincipal) {
                     ops.add(person.peerOp);
                     roles.add(person.peerRole);
+
+                    if (person.peerRole !== latestRole) {
+                        exclusive = false;
+                    }
+                } else {
+                    exclusive = false;
                 }
+            } else {
+                exclusive = false;
             }
         }
 
-        if (peerPrincipal !== undefined && latestOp !== undefined && latestRole !== undefined) {
+        if (
+            peerPrincipal !== undefined &&
+            peerLinkId !== undefined &&
+            latestOp !== undefined &&
+            latestRole !== undefined
+        ) {
+            submissionIds.reverse();
             this.#activePeerRun.set(id, {
                 principalId: peerPrincipal,
+                linkId: peerLinkId,
                 peerOp: latestOp,
                 peerOps: [...ops],
                 peerRole: latestRole,
                 peerRoles: [...roles],
+                exclusive,
+                submissionIds: Object.freeze(submissionIds),
                 ...(latestEntry === undefined ? {} : { entry: latestEntry }),
             });
 
@@ -387,6 +414,32 @@ export class Attribution {
         }
 
         this.#activePeerRun.delete(id);
+    }
+
+    /**
+     * Exact active peer run info when EVERY input in `LiveDoc.run.inputs` belongs exclusively to
+     * one `(linkId, role)` peer principal; undefined for idle, local, or mixed runs.
+     */
+    activeExclusivePeerRun(id: ConversationId):
+        | {
+              readonly linkId: string;
+              readonly principalId: string;
+              readonly role: PeerRequestRole;
+              readonly submissionIds: readonly string[];
+          }
+        | undefined {
+        const active = this.#activePeerRun.get(id);
+
+        if (active === undefined || !active.exclusive || active.submissionIds.length === 0) {
+            return undefined;
+        }
+
+        return {
+            linkId: active.linkId,
+            principalId: active.principalId,
+            role: active.peerRole,
+            submissionIds: active.submissionIds,
+        };
     }
 
     /** Known request id of a submission from commits or startup scan, if seen. */

@@ -473,7 +473,11 @@ const HTTP_START_BODY_KEYS = new Set([
     "worktree",
 ]);
 const HTTP_MESSAGE_BODY_KEYS = new Set(["operationKey", "text", "mode"]);
-const HTTP_STOP_BODY_KEYS = new Set(["operationKey"]);
+const HTTP_STOP_BODY_KEYS = new Set([
+    "operationKey",
+    "expectedSubmissionIds",
+    "requireControlledRun",
+]);
 const HTTP_ARCHIVE_BODY_KEYS = new Set(["operationKey", "archived"]);
 
 function parseSignedJsonObject(
@@ -555,7 +559,14 @@ function parseStopHttpRequest(rawBody: Uint8Array, sessionId: number): PeerStopR
         op: "stop",
         sessionId,
         operationKey: body.operationKey,
-        payload: {},
+        payload: {
+            ...(body.expectedSubmissionIds === undefined
+                ? {}
+                : { expectedSubmissionIds: body.expectedSubmissionIds }),
+            ...(body.requireControlledRun === undefined
+                ? {}
+                : { requireControlledRun: body.requireControlledRun }),
+        },
     });
 
     if (validated.op !== "stop") {
@@ -1022,17 +1033,19 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         }
 
         // Authenticated signed routes: verify BEFORE acting, then sign EVERY response (including errors).
-        // Slice 2a/2b enables `role: "agent"` ONLY on the 6 fixed session routes (list, entries, start,
-        // message, stop, archive); B independently enforces pinned `ceiling.allowAgents === true`, scope,
-        // and own-origin write fencing inside `verifyIncomingRequest`, `PeerMutationAdmission`, and live checks.
-        // Events, folders, models, spend, probe, and unlink remain forbidden for `role: "agent"`.
+        // Slice 2a/2b/3 enables `role: "agent"` ONLY on the 6 fixed session routes plus durable
+        // own-origin `peer.events` (for A's remote worker followers); B independently enforces pinned
+        // `ceiling.allowAgents === true`, scope, and own-origin fencing inside `verifyIncomingRequest`,
+        // `PeerMutationAdmission`, `PeerRunOutcomesJournal`, and post-await revalidation.
+        // Folders, models, spend, probe, and unlink remain forbidden for `role: "agent"`.
         const allowAgentRole =
             spec.op === "peer.sessions.list" ||
             spec.op === "peer.sessions.entries" ||
             spec.op === "peer.sessions.start" ||
             spec.op === "peer.sessions.message" ||
             spec.op === "peer.sessions.stop" ||
-            spec.op === "peer.sessions.archive";
+            spec.op === "peer.sessions.archive" ||
+            spec.op === "peer.events";
         let verifiedResult: ReturnType<typeof service.verifyIncomingRequest>;
 
         try {
@@ -1319,7 +1332,10 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                     operation: "list",
                 });
 
-                const list = projectPeerSessionsList(app, principal, { maxResponseBytes });
+                const list = projectPeerSessionsList(app, principal, {
+                    maxResponseBytes,
+                    callerRole: verified.role,
+                });
 
                 return sendSigned(200, list);
             }
@@ -1423,6 +1439,120 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                         400,
                         `waitMs must be between 0 and ${MAX_PEER_EVENT_POLL_WAIT_MS}.`,
                     );
+                }
+
+                if (verified.role === "agent") {
+                    assertPeerIncomingOperationAccess({
+                        principal,
+                        role: "agent",
+                        operation: "list",
+                    });
+
+                    const journal = app.peerRunOutcomes();
+
+                    if (journal === undefined) {
+                        throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                    }
+
+                    const work = service.registerLinkWork(link.linkId);
+                    const disconnect = disconnectSignal(request, response);
+                    const signal = AbortSignal.any([work.signal, disconnect.signal]);
+
+                    const revalidateAfterAgentEventPoll = (): "disabled" | "ok" => {
+                        if (app.peerService() !== service) {
+                            return "disabled";
+                        }
+
+                        if (service.storageFaulted) {
+                            throw new PeerProtocolError(
+                                "STORAGE_DAMAGED",
+                                503,
+                                "Peer storage is unavailable.",
+                            );
+                        }
+
+                        const currentLink = service.getIncomingLink(link.linkId);
+
+                        if (
+                            currentLink === undefined ||
+                            !peerIdsEqual(currentLink.peerId, link.peerId)
+                        ) {
+                            throw new PeerProtocolError(
+                                "INVALID_SIGNATURE",
+                                401,
+                                "Peer link is no longer active.",
+                            );
+                        }
+
+                        const currentPrincipal = createPeerPrincipal(currentLink);
+
+                        assertPeerIncomingOperationAccess({
+                            principal: currentPrincipal,
+                            role: "agent",
+                            operation: "list",
+                        });
+
+                        if (
+                            work.signal.aborted ||
+                            service.generation !== serviceGeneration ||
+                            service.policyGeneration !== servicePolicyGeneration ||
+                            service.linkPolicyGeneration(link.linkId) !== linkPolicyGeneration
+                        ) {
+                            throw new PeerProtocolError(
+                                "GENERATION_MISMATCH",
+                                403,
+                                "Peer link permissions changed while polling.",
+                            );
+                        }
+
+                        return "ok";
+                    };
+
+                    try {
+                        let events: Awaited<ReturnType<typeof journal.waitForAgentEvents>>;
+
+                        try {
+                            events =
+                                waitMs === 0
+                                    ? await journal.readAgentEvents(principal, {
+                                          cursor,
+                                          limit,
+                                          maxResponseBytes,
+                                      })
+                                    : await journal.waitForAgentEvents(principal, {
+                                          cursor,
+                                          limit,
+                                          maxResponseBytes,
+                                          waitMs,
+                                          signal,
+                                      });
+                        } catch (error) {
+                            if (disconnect.signal.aborted && !work.signal.aborted) {
+                                return;
+                            }
+
+                            if (work.signal.aborted) {
+                                if (revalidateAfterAgentEventPoll() === "disabled") {
+                                    return sendPeerJson(response, 404, { error: "Not found" });
+                                }
+                            }
+
+                            throw error;
+                        }
+
+                        if (disconnect.signal.aborted && !work.signal.aborted) {
+                            return;
+                        }
+
+                        if (revalidateAfterAgentEventPoll() === "disabled") {
+                            return sendPeerJson(response, 404, { error: "Not found" });
+                        }
+
+                        return sendSigned(200, events);
+                    } finally {
+                        disconnect.dispose();
+                        work.release();
+                    }
                 }
 
                 const feed = app.peerEvents();
