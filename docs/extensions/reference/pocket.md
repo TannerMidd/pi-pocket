@@ -172,6 +172,16 @@ Since 0.14.0 · Stable
 
 Preact's `useReducer` hook.
 
+### `useBack`
+
+```ts
+useBack(open: boolean, close: () => void): void;
+```
+
+Since 0.34.0 · Experimental
+
+Registers an inner layer on the app's back stack while `open` is true: pressing Back (or a phone's back gesture) calls `close` instead of closing the enclosing sheet or page, and `close` should make `open` false. Call it inside a component, as with the other hooks. Calls outside a component or throws inside `close` are contained and logged without breaking the app. On an older app, check `typeof pocket.useBack === "function"` first.
+
 ## Pieces
 
 The app's own components, so that a module looks like the rest of the app.

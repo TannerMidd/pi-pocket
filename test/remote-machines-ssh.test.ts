@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -427,10 +427,36 @@ test(
             });
 
             const first = await openApp(firstModel, dataDir);
-            const removeFirst = first.registerWorkspaceProvider(
-                "ssh",
-                sshProvider(firstConnections, "box"),
+            let activeConnections: MachineConnections = firstConnections;
+            const globalState = globalThis as {
+                __t5bSshProvider?: () => ReturnType<typeof sshProvider> & { shutdown: () => void };
+            };
+
+            globalState.__t5bSshProvider = () => ({
+                ...sshProvider(activeConnections, "box"),
+                shutdown: () => activeConnections.close(),
+            });
+
+            const dropInDir = join(dataDir, "extensions");
+
+            mkdirSync(dropInDir, { recursive: true });
+            writeFileSync(
+                join(dropInDir, "t5b-ssh-provider.ts"),
+                `/** T5b test SSH workspace provider registered during openApp before recovery. */
+export default (host, web) => {
+    const provider = globalThis.__t5bSshProvider();
+    const remove = host.registerWorkspaceProvider("ssh", provider);
+    web.onDispose(() => {
+        remove();
+        if (!host.closing()) {
+            provider.shutdown();
+        }
+    });
+};
+`,
             );
+            await first.setExtensionEnabled(owner(first), "t5b-ssh-provider.ts", true);
+
             const id = await newSession(first, `ssh://box${workDir}`);
 
             void first.commands
@@ -445,15 +471,9 @@ test(
                 "remote sleep to start in first app",
             );
 
-            // SPIKE-FINDING: app.close() runs extension web.onDispose (loader.close()) BEFORE
-            // harness.close(). Closing MachineConnections inside web.onDispose rejects the in-flight
-            // exec with "Connection closed", which the still-open harness commits as a failed tool
-            // result instead of resuming it as interrupted after restart. M1 needs a post-harness
-            // shutdown hook (like app.ts's #envs.cleanup / browsers.closeAll). Here we close the
-            // connection immediately after app.close() finishes.
-            removeFirst();
+            // Slice 1's post-harness provider.shutdown() closes firstConnections after harness.close()
+            // so the running bash call is recorded as interrupted rather than failed.
             await first.close();
-            firstConnections.close();
 
             await until(
                 () =>
@@ -466,8 +486,10 @@ test(
             assert.deepEqual(liveRecordedPids(pidFile), []);
             assert.strictEqual(existsSync(done2), false);
 
-            // Reopen the app on the same data folder with a fresh provider and connection.
+            // Reopen the app on the same data folder with the provider loaded before recovery.
             const secondConnections = makeConnections("t5b-cfg-2", { knownHostsFile });
+
+            activeConnections = secondConnections;
             const resumedToolResults: string[] = [];
             let followUpCalled = false;
             const secondModel = scriptedModel((request) => {
@@ -500,10 +522,6 @@ test(
             });
 
             const second = await openApp(secondModel, dataDir);
-            const removeSecond = second.registerWorkspaceProvider(
-                "ssh",
-                sshProvider(secondConnections, "box"),
-            );
 
             try {
                 // Wait for the interrupted tool call to be reported to the model on resume.
@@ -526,9 +544,9 @@ test(
                 );
                 assert.strictEqual(existsSync(done2), false);
             } finally {
-                removeSecond();
                 await second.close();
                 secondConnections.close();
+                delete globalState.__t5bSshProvider;
             }
         } finally {
             firstConnections.close();

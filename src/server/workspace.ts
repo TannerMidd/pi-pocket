@@ -111,7 +111,7 @@ export class Workspace {
     async branches(id: ConversationId, user: User): Promise<Branches> {
         this.#app.requireSee(user, id);
         this.requireLocal(id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
 
         const cwd = this.#app.cwdOf(id);
 
@@ -137,7 +137,7 @@ export class Workspace {
     ): Promise<{ branch: string }> {
         this.#app.requireSee(user, id);
         this.requireLocal(id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
 
         if (user.sessions !== undefined) {
             throw new HttpError(403, "You were invited to one session.");
@@ -384,7 +384,7 @@ export class Workspace {
     /** File mentions prune inaccessible directories and count only visible files. */
     async fileList(id: ConversationId, user: User): Promise<FileListing> {
         this.#app.requireSee(user, id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
         await this.#app.conversation(id);
 
         return this.#files.get(this.#app.cwdOf(id), this.#requestPolicy(user, id));
@@ -400,7 +400,7 @@ export class Workspace {
         path: string,
     ): Promise<{ path: string; display: string } & FileView> {
         this.#app.requireSee(user, id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
         await this.#app.conversation(id);
 
         try {
@@ -461,7 +461,7 @@ export class Workspace {
     async changes(id: ConversationId, user: User): Promise<Changes> {
         this.#app.requireSee(user, id);
         this.requireLocal(id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
 
         // Someone invited to this session only sees the files in its folder, here as in `conversationFile`.
         const onlyHere = user.sessions !== undefined;
@@ -523,7 +523,7 @@ export class Workspace {
     async changeDiff(id: ConversationId, user: User, path: string): Promise<string> {
         this.#app.requireSee(user, id);
         this.requireLocal(id);
-        this.#app.requireSteer(user);
+        this.#app.requireSteerIn(id, user);
 
         try {
             return await diffOf(this.#app.cwdOf(id), path, user.sessions !== undefined);

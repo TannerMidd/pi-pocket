@@ -8,7 +8,7 @@ import { useBack } from "./back.js";
 import { DiffReview, KIND_LETTERS, reloadChanges, useChanges, useWidth } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
-import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
+import { actions, canSteer, closePeople, isWorkspaceUri, panelsBeside, store } from "./store.js";
 import {
     dragWidth,
     html,
@@ -24,8 +24,6 @@ import {
 const WIDTH_KEY = "pocket.filesWidth";
 /** Tree and viewer side by side from this width of the tile; one at a time below it. */
 const SIDE_BY_SIDE = 600;
-/** A workspace URI (`ssh://host/path`), as `workspaceScheme` in `src/server/paths.ts` reads it. */
-const isWorkspaceUri = (cwd) => /^[a-z][a-z0-9+.-]+:\/\//i.test(cwd ?? "");
 
 /** The tile is for people who can steer: the viewer reads local files as Pi would. */
 export const filesAvailable = () =>

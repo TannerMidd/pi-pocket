@@ -291,6 +291,7 @@ test("preview and download stop at their workspace authorization check", async (
             request: { method: "GET" },
             app: {
                 requireSteer() {},
+                requireSteerIn() {},
                 workspace: {
                     [check](person: unknown, session: unknown, path: unknown) {
                         assert.equal(person, user);

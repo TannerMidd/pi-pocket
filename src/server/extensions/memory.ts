@@ -11,6 +11,7 @@ import { defineExtension, defineTool, section } from "@earendil-works/pi-durable
 import { capText, classifierFor, type ClassifyRequest } from "../classify.ts";
 import { classifyFor } from "../classifier-activity.ts";
 import type { Lesson } from "../docs.ts";
+import { folderForModel } from "../fence.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { flat, MAX_LESSON, MEMORY_EXTENSION, type Project, scopeOf } from "../memory.ts";
 
@@ -45,7 +46,7 @@ function render(project: Project | undefined, lessons: Lesson[]): string | undef
     const head =
         (project === undefined
             ? "Lessons kept from earlier sessions, for everywhere"
-            : `Lessons kept from earlier sessions in ${flat(project.name)} and everywhere`) +
+            : `Lessons kept from earlier sessions in ${folderForModel(project.key, flat(project.name))} and everywhere`) +
         (session ? ", and for this session." : ".");
 
     return `${head} Follow them unless someone here says otherwise:\n${lessons.map((lesson) => `- [${lesson.id}] (${where(lesson)}) ${flat(lesson.text)}`).join("\n")}`;

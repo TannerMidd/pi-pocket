@@ -218,9 +218,45 @@ Since 0.28.0 · Experimental
 
 Registers the execution environment for a URI scheme such as `ssh`. `resolveCwd` returns the canonical address. It must keep the same scheme. Pi Pocket stores that address and refuses to use the local machine when no provider is active. The returned disposer removes only its own registration. See [Execution environments for workspaces](../workspaces.md).
 
-`WorkspaceProvider` has `env(cwd: string): ExecutionEnv` and `resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>`. `env` returns promptly. It receives the canonical workspace address. `resolveCwd` can check and canonicalize the address. `signal` is optional: in 0.28, session creation and settings do not pass one yet.
+`WorkspaceProvider` has `env(cwd: string): ExecutionEnv` and `resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>`. `env` returns promptly. It receives the canonical workspace address. `resolveCwd` can check and canonicalize the address and should honor `signal`: since 0.34.0, session creation, session settings, extension routes' `request.createSession`, and linked-session starts pass an `AbortSignal` when one is available.
 
-Since 0.31.0 · Experimental: `WorkspaceProvider` also accepts `isolated?: boolean`, `disposeWorkspace?(cwd: string): Promise<void> | void`, and `unavailable?(cwd: string): string | undefined`. Setting `isolated: true` tells core to enforce sandbox boundaries on sessions using that scheme: host-reaching tools (host browser, MCP, host-only extension tools, project/global memory writes, and cross-boundary linked sessions) are blocked, host `commandEnv` variables are not injected, and sessions cannot be moved across the isolation boundary. An unregistered URI scheme fails closed as isolated. `disposeWorkspace` is called when no active session remains on `cwd` (after archive or removal). `unavailable` returns a human-readable reason when a workspace is gone (for example, a deleted sandbox) so Pi Pocket locks the session read-only and refuses new messages.
+Since 0.31.0 · Experimental: `WorkspaceProvider` also accepts `isolated?: boolean`, `disposeWorkspace?(cwd: string): Promise<void> | void`, and `unavailable?(cwd: string): string | undefined`. Since 0.34.0 (breaking change of this experimental interface), workspace providers are isolated by default: host-reaching tools (host browser, MCP, host-only extension tools, project/global memory writes, and cross-boundary linked sessions) are blocked, host `commandEnv` variables are not injected, and sessions cannot be moved across the isolation boundary. A provider that intentionally needs host tools must explicitly set `isolated: false`. An unregistered URI scheme fails closed as isolated and reports a generic unavailable reason so existing sessions open read-only and refuse new messages. `disposeWorkspace` is called when no active session remains on `cwd` (after archive or removal). `unavailable` returns a human-readable reason when a workspace is gone (for example, a deleted sandbox) so Pi Pocket locks the session read-only and refuses new messages.
+
+Since 0.34.0 · Experimental: `WorkspaceProvider` also accepts:
+
+- `describe?(cwd: string): { platform?: string; displayPath: string } | undefined`: synchronous description of `cwd` (human-readable remote path and optional platform) from what the provider already knows. Core never awaits it and validates that returned values are non-empty, single-line strings within length caps; a throw or bad value counts as no answer.
+- `maySteer?(cwd: string, user: { id: string; role: string }): boolean`: whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
+- `shutdown?(): Promise<void> | void`: called once during server shutdown, after the harness closes, for each provider that was registered when `app.close()` began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown continues.
+
+### `describeWorkspace`
+
+```ts
+describeWorkspace?(cwd: string): { platform?: string; displayPath: string } | undefined;
+```
+
+Since 0.34.0 · Experimental
+
+Returns the validated description of a workspace address from its active provider's `describe(cwd)` hook, or `undefined` for local folders, missing providers, or missing/invalid descriptions. Check that it is there on older servers: `host.describeWorkspace?.(cwd)`.
+
+### `closing`
+
+```ts
+closing(): boolean;
+```
+
+Since 0.34.0 · Experimental
+
+Returns `true` from the moment server shutdown (`app.close()`) begins, and `false` while running. Lets a module's `web.onDispose` distinguish a live reload (close connections now) from server shutdown (leave connections for `WorkspaceProvider.shutdown()` so in-flight remote tool calls resume as interrupted). Check that it is there on older servers: `host.closing?.()`.
+
+### `activity`
+
+```ts
+activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
+```
+
+Since 0.34.0 · Experimental
+
+Appends one activity line to a session's chat through the same path the app uses. `text` is cleaned of control and direction characters, collapsed to one line, and capped at 200 characters; an empty result writes nothing and returns `false`. When `by` is a person's id, the line is attributed to them if they exist and can see the session; otherwise nothing is written and it returns `false`. Without `by`, the line is the app's own ("Pi Pocket"): name your module in the text. Never notifies people by push, and works even while the session's workspace is unavailable. Check that it is there on older servers: `host.activity?.(id, text, by)`.
 
 ### `requesterOf`
 
@@ -565,6 +601,7 @@ start(
     source: ConversationId,
     request: { title?: string; cwd?: string; model?: string; thinking?: string; message?: string },
     key: string,
+    signal?: AbortSignal,
 ): Promise<{ session: ConversationId }>;
 ```
 
@@ -671,6 +708,7 @@ start(
         worktree?: boolean;
     },
     key: string,
+    signal?: AbortSignal,
 ): Promise<{
     session: ConversationId;
     address: string;

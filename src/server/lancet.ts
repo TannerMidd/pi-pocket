@@ -20,6 +20,7 @@ import {
     loadSharedOnnxRuntime,
     onnxPlatformUnsupportedReason,
 } from "./onnx-runtime.ts";
+import { type WorkspaceNamespaceResolver, workspaceNamespace } from "./paths.ts";
 
 /** Pinned `specpi-lancet-guard` npm version installed on demand by Menu → Extensions → LANCET Guard. */
 export const LANCET_GUARD_VERSION = "0.7.0";
@@ -162,6 +163,12 @@ export class LancetGuard {
     protect:
         | ((tool: string, args: Record<string, unknown>, cwd: string) => string | undefined)
         | undefined;
+
+    /**
+     * Resolves a workspace URI to its remote folder and path rules (`paths.ts`), or undefined for local folders.
+     * Defaults to parsing the URI path part with POSIX rules; `PocketApp` wires `describeWorkspace` here.
+     */
+    workspaceNamespace: WorkspaceNamespaceResolver = (cwd) => workspaceNamespace(cwd);
 
     /** True when PI_POCKET_GUARD=off turned the guard off for this process. */
     readonly disabled = process.env.PI_POCKET_GUARD === "off";
@@ -545,6 +552,7 @@ export class LancetGuard {
             return undefined;
         }
 
+        const remote = this.workspaceNamespace(cwd);
         const secret = this.protect?.(tool, args, cwd);
 
         if (secret !== undefined) {
@@ -560,8 +568,10 @@ export class LancetGuard {
         }
 
         // Guard Pi Pocket's live SQLite database against unapproved shell copies/backups/edits under load,
-        // even when the optional ONNX classifier is not installed or disabled.
+        // even when the optional ONNX classifier is not installed or disabled. Only applies on the server:
+        // remote workspaces cannot touch Pi Pocket's local database.
         if (
+            remote === undefined &&
             SHELL_TOOLS.has(tool) &&
             typeof args.command === "string" &&
             LIVE_DB_PATTERN.test(args.command)
@@ -639,7 +649,7 @@ export class LancetGuard {
         }
 
         const target = typeof args.path === "string" ? args.path : "";
-        const decision = modules.judgePath(target, cwd, settings);
+        const decision = modules.judgePath(target, remote?.cwd ?? cwd, settings);
 
         return decision === undefined
             ? undefined

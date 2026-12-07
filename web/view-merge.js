@@ -126,6 +126,12 @@ export function mergeView(current, data) {
             data.linkedReportsHeld === undefined ? base.linkedReportsHeld : data.linkedReportsHeld,
         // What the folder has checked out: `{ branch }` or `{ detached }`, and null outside a repository.
         branch: data.branch === undefined ? base.branch : data.branch,
+        // Why a workspace session is unavailable or read-only for this person, or null.
+        workspaceUnavailable:
+            data.workspaceUnavailable === undefined
+                ? base.workspaceUnavailable
+                : data.workspaceUnavailable,
+        steerBlocked: data.steerBlocked === undefined ? base.steerBlocked : data.steerBlocked,
     };
 }
 

@@ -39,7 +39,7 @@ import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
 import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
-import { clip, defang, quoted } from "./fence.ts";
+import { clip, defang, folderForModel, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
@@ -861,11 +861,13 @@ export class Pip {
         const all = app.sessions(user).map((session): PipSession => {
             const counts = session.subagents;
 
+            const rawCwd = app.cwdOf(session.id as unknown as ConversationId);
+
             return {
                 id: session.id,
                 title: session.title ?? "New session",
                 state: session.waiting ? "needs approval" : session.busy ? "working" : "idle",
-                folder: homePath(app.cwdOf(session.id as unknown as ConversationId)),
+                folder: folderForModel(rawCwd, homePath(rawCwd)),
                 archived: session.archived === true,
                 ...(session.model === undefined ? {} : { model: session.model }),
                 ...(session.worktree === undefined ? {} : { branch: session.worktree.branch }),
@@ -1038,9 +1040,10 @@ export class Pip {
 
         this.#looked(pipId, id);
         const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
+        const rawCwd = app.cwdOf(id);
         const head = [
             `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+            `Folder: ${folderForModel(rawCwd, snippet(homePath(rawCwd), 300))}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
             "",
             body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
             ...(part.note === undefined ? [] : [part.note]),
@@ -1064,6 +1067,7 @@ export class Pip {
             model?: string;
             message?: string;
         },
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1093,7 +1097,7 @@ export class Pip {
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
             },
-            { projectDefaults: model === undefined },
+            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
         );
 
         if (model !== undefined) {

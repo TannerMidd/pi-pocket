@@ -298,7 +298,7 @@ export class Forks {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (user.sessions !== undefined) {
             throw new HttpError(403, "You were invited to one session and cannot start new ones.");

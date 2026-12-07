@@ -55,8 +55,8 @@ export class Shares {
     }
 
     /** Refuse someone who may not publish or end a share (`mayManage`). */
-    #requireManage(user: User, message: string): void {
-        this.#app.requireSteer(user);
+    #requireManage(conversation: ConversationId, user: User, message: string): void {
+        this.#app.requireSteerIn(conversation, user);
 
         if (!this.mayManage(user)) {
             throw new HttpError(403, message);
@@ -118,7 +118,11 @@ export class Shares {
     ): Promise<ShareView> {
         const app = this.#app;
 
-        this.#requireManage(user, "Only people who see every session can publish one to anyone.");
+        this.#requireManage(
+            conversation,
+            user,
+            "Only people who see every session can publish one to anyone.",
+        );
 
         const id = String(request.id ?? "");
         const pinned = request.version !== undefined && request.version !== null;
@@ -203,7 +207,7 @@ export class Shares {
      * share of another conversation is not found here.
      */
     async revoke(user: User, conversation: ConversationId, token: string): Promise<void> {
-        this.#requireManage(user, "Only people who see every session end one.");
+        this.#requireManage(conversation, user, "Only people who see every session end one.");
 
         const gone = await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(ArtifactSharesDoc);

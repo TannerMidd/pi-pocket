@@ -116,6 +116,7 @@ export interface LinkedSessionsApi {
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
@@ -243,6 +244,7 @@ export interface SessionsApi {
             message?: string;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId }>;
 }
 
@@ -610,12 +612,35 @@ export type ModelRequestShaper = (payload: unknown, model: Model<Api>) => unknow
 export interface WorkspaceProvider {
     env(cwd: string): ExecutionEnv;
     resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>;
-    /** Marks workspaces of this scheme as untrusted sandboxes enforced by core. @experimental @since 0.31.0 */
+    /**
+     * Whether workspaces of this scheme are isolated from host tools and host `commandEnv`.
+     * Defaults to `true` since 0.34.0 (breaking change of this experimental interface); set `isolated: false` only
+     * for providers that intentionally need host tools, the host browser, host `commandEnv`, or moving sessions across
+     * the isolation boundary.
+     * @experimental @since 0.31.0
+     */
     readonly isolated?: boolean;
-    /** Optional cleanup when a session is archived, removed, or the server closes. @experimental @since 0.31.0 */
+    /** Optional cleanup when no active session remains on `cwd` (after archive or removal). @experimental @since 0.31.0 */
     disposeWorkspace?(cwd: string): Promise<void> | void;
     /** Optional reason why `cwd` can no longer run (e.g. a deleted sandbox); undefined when available. @experimental @since 0.31.0 */
     unavailable?(cwd: string): string | undefined;
+    /**
+     * Optional synchronous description of `cwd` (remote platform and human-readable path) from what the provider already
+     * knows. Core never awaits it; invalid values or throws count as no answer.
+     * @experimental @since 0.34.0
+     */
+    describe?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
+     * @experimental @since 0.34.0
+     */
+    maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Optional cleanup called once during server shutdown, after the harness closes, so in-flight remote tool calls
+     * resume as interrupted after a restart instead of failing with a closed connection. Bounded to 5 s.
+     * @experimental @since 0.34.0
+     */
+    shutdown?(): Promise<void> | void;
 }
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
@@ -685,6 +710,26 @@ export interface PocketHost {
     registerModelProvider(provider: string, config: ProviderConfig): () => void;
     /** @experimental @since 0.28.0 */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
+    /**
+     * Validated description of a workspace address from its active provider's `describe(cwd)` hook, or undefined for
+     * local folders, missing providers, or missing/invalid descriptions.
+     * @experimental @since 0.34.0
+     */
+    describeWorkspace?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether the server has begun shutting down (`app.close()`). Lets a module's `web.onDispose` distinguish a live
+     * reload from server shutdown (where workspace providers should leave connections for `shutdown()`).
+     * @experimental @since 0.34.0
+     */
+    closing(): boolean;
+    /**
+     * Add one activity line to a session's chat (`ChatDoc`), never sending push notifications and working even when
+     * the session's workspace is unavailable. `text` is cleaned to one line of at most 200 characters. With `by`, the
+     * line belongs to that person (who must exist and see the session, else returns `false`); without `by`, the line is
+     * the app's own ("Pi Pocket").
+     * @experimental @since 0.34.0
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
     /**
      * Shape the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. Returns how to stop shaping. Only the modules

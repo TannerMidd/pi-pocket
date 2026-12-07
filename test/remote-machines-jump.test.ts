@@ -30,7 +30,11 @@ delete process.env.SSH_AUTH_SOCK;
 const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-jump-")));
 const currentUser = userInfo().username;
 
-const jumpStart = await startSshdOrSkip({ baseDir: tempRoot, logLevel: "DEBUG1" });
+const jumpStart = await startSshdOrSkip({
+    baseDir: tempRoot,
+    logLevel: "DEBUG1",
+    keyOptions: "restrict,port-forwarding",
+});
 let destStart: { fixture?: SshdFixture; skip?: string } = { skip: jumpStart.skip };
 
 if (jumpStart.skip === undefined) {

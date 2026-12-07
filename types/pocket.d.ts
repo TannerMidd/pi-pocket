@@ -136,9 +136,13 @@ export interface WorkspaceProvider {
     /** @experimental @since 0.28.0 */
     resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>;
     /**
-     * Marks workspaces of this scheme as untrusted sandboxes enforced by core: blocks host tools and host browser,
-     * skips host `commandEnv` injection, restricts memory writes to session scope, and forbids moving across the
-     * isolation boundary.
+     * Whether workspaces of this scheme are isolated from host tools and host `commandEnv`: blocks host tools and host
+     * browser, skips host `commandEnv` injection, restricts memory writes to session scope, and forbids moving across
+     * the isolation boundary.
+     *
+     * Since 0.34.0 (breaking change of this experimental interface), workspace providers are isolated by default. A
+     * provider that intentionally needs host tools, the host browser, host `commandEnv`, or moving sessions across the
+     * boundary must explicitly set `isolated: false`.
      * @experimental @since 0.31.0
      */
     readonly isolated?: boolean;
@@ -154,6 +158,25 @@ export interface WorkspaceProvider {
      * @experimental @since 0.31.0
      */
     unavailable?(cwd: string): string | undefined;
+    /**
+     * Synchronous description of `cwd` (human-readable remote path and optional platform) from what the provider
+     * already knows. Core never awaits it; invalid values (non-strings, empty, multi-line, control characters, or over
+     * the length cap) or throws count as no answer.
+     * @experimental @since 0.34.0
+     */
+    describe?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
+     * @experimental @since 0.34.0
+     */
+    maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Called once during server shutdown, after the harness closes, for each provider that was registered when close
+     * began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown
+     * continues.
+     * @experimental @since 0.34.0
+     */
+    shutdown?(): Promise<void> | void;
 }
 
 /**
@@ -286,6 +309,30 @@ export interface Host {
      * @experimental
      */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
+    /**
+     * Validated description of a workspace address from its active provider's `describe(cwd)` hook, or undefined for
+     * local folders, missing providers, or missing/invalid descriptions.
+     * @since 0.34.0
+     * @experimental
+     */
+    describeWorkspace?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether the server has begun shutting down (`app.close()`). Lets a module's `web.onDispose` distinguish a live
+     * reload (close resources now) from server shutdown (leave them for `WorkspaceProvider.shutdown()`).
+     * @since 0.34.0
+     * @experimental
+     */
+    closing(): boolean;
+    /**
+     * Appends one activity line to a session's chat through the same path the app uses. `text` is cleaned of control
+     * and direction characters, collapsed to one line, and capped at 200 characters. With `by` (a person's id), the
+     * line is theirs if that person exists and can see the session; otherwise nothing is written and it returns
+     * `false`. Without `by`, the line is the app's own ("Pi Pocket"). Never sends push notifications.
+     * Works even when the session's workspace is unavailable.
+     * @since 0.34.0
+     * @experimental
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
     /**
      * Shapes the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. The return value stops the shaping.
@@ -1220,6 +1267,7 @@ export interface LinkedSessions {
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
@@ -1313,6 +1361,7 @@ export interface Sessions {
             message?: string;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId }>;
 }
 
@@ -3435,6 +3484,13 @@ export interface Pocket {
      * @since 0.14.0
      */
     readonly useReducer: typeof useReducer;
+    /**
+     * Register a layer with the app's back stack while `open` is true: Back calls `close`, which should make `open`
+     * false. Call inside a component, as with the other hooks.
+     * @since 0.34.0
+     * @experimental
+     */
+    useBack(open: boolean, close: () => void): void;
     /**
      * One of the app's icons, or an icon of your own.
      * @since 0.14.0

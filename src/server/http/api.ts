@@ -36,6 +36,7 @@ import { isIconColors, storeIconColors } from "../icon-store.ts";
 import {
     type ApiRequest,
     conversationId,
+    disconnectSignal,
     type HttpOptions,
     json,
     readBody,
@@ -777,8 +778,23 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
                 request,
             );
+            const { signal, dispose } = disconnectSignal(request, response);
 
-            return json(response, 200, await app.commands.createSession(user, body));
+            try {
+                return json(
+                    response,
+                    200,
+                    await app.commands.createSession(user, body, { signal }),
+                );
+            } catch (error) {
+                if (signal.aborted) {
+                    return;
+                }
+
+                throw error;
+            } finally {
+                dispose();
+            }
         }
 
         if (first === "sessions" && second !== undefined && method === "POST") {

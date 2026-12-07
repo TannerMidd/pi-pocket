@@ -102,6 +102,7 @@ The components of pages and sheets get `pocket` and `close`. A sheet's component
 
 - `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows.
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
+- **`pocket.useBack(open, close)`** (since 0.34.0, experimental) registers an inner subview or form inside a page or sheet on the app's back stack while `open` is true, so a phone's back gesture closes the inner view with `close` before closing the sheet or page itself. Check `typeof pocket.useBack === "function"` to support older apps.
 
 ## Panels and the status line
 

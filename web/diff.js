@@ -9,7 +9,7 @@ import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
+import { actions, attempt, canSteer, isWorkspaceUri, notify, openSheet, store } from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
 // ─── Preferences ────────────────────────────────────────────────────────────────────
@@ -796,6 +796,18 @@ const changesCache = new Map();
 
 /** Ask again for what changed in a conversation's folder, at most once at a time. */
 export function reloadChanges(id = store.state.conversationId) {
+    if (id === null || id === undefined) {
+        return Promise.resolve();
+    }
+
+    if (id === store.state.conversationId) {
+        const currentCwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
+
+        if (!currentCwd || isWorkspaceUri(currentCwd)) {
+            return Promise.resolve();
+        }
+    }
+
     const known = changesCache.get(id) ?? { data: null, error: null, pending: null };
 
     if (known.pending) {
@@ -839,15 +851,16 @@ export function reloadChanges(id = store.state.conversationId) {
  */
 export function useChanges(live = true) {
     const id = store.state.conversationId;
+    const cwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
     const known = changesCache.get(id);
     const lastEntry = store.state.view.order?.at(-1);
     const busy = store.state.view.live?.busy;
 
     useEffect(() => {
-        if (!changesCache.get(id)?.data) {
+        if (cwd && !isWorkspaceUri(cwd) && !changesCache.get(id)?.data) {
             reloadChanges(id);
         }
-    }, [id]);
+    }, [id, cwd]);
     // The first look after it shows (or turns live) always asks: the folder can have changed outside the conversation
     // (an editor, a terminal, another session), and so can it while the tab was out of sight.
     const first = useRef(true);

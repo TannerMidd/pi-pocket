@@ -112,11 +112,12 @@ export async function createUpload(app: PocketApp, id: ConversationId, name: str
                 }
 
                 const authorize = () => {
+                    // First: a session moved to a workspace address takes no upload from anyone, whoever may steer there.
+                    app.workspace.requireLocal(id);
+
                     if (!app.steeringUser(id, by)) {
                         throw new HttpError(403, "You can no longer upload to this session.");
                     }
-
-                    app.workspace.requireLocal(id);
 
                     if (
                         pinnedFolder(app, id) !== targetDir ||

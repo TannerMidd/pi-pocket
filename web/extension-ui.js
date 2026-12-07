@@ -1128,6 +1128,34 @@ function pocketFor(record) {
         useMemo,
         useCallback,
         useReducer,
+        /**
+         * Register a back-navigation layer while `open` is true: Back calls `close` instead of closing the outer sheet
+         * or page. Must be called inside a component; throws inside `close` or outside a component are contained.
+         */
+        useBack(open, close) {
+            const active = Boolean(open) && typeof close === "function" && liveRecord(record);
+
+            const safeClose = () => {
+                if (!liveRecord(record)) {
+                    return;
+                }
+
+                try {
+                    close();
+                } catch (error) {
+                    console.error(`${record.title}: a useBack close handler failed`, error);
+                }
+            };
+
+            try {
+                useBack(active, safeClose);
+            } catch (error) {
+                console.error(
+                    `${record.title}: pocket.useBack must be called inside a component`,
+                    error,
+                );
+            }
+        },
         // The app's pieces, so an extension looks like the rest of the app.
         Icon,
         Spinner,

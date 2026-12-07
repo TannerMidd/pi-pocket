@@ -156,6 +156,13 @@ export {
     workspaceOrder,
 };
 
+/**
+ * Whether `path` is a workspace address (`ssh://host/path`, `gondolin://...`), matching `workspaceScheme` in
+ * `src/server/paths.ts` (a scheme of at least two characters followed by `://`).
+ */
+export const isWorkspaceUri = (path) =>
+    typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
+
 // The modules above reach the connection through `transport`: they cannot import this module.
 Object.assign(transport, { connect, reconnectNow });
 

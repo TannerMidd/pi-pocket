@@ -256,6 +256,14 @@ export class Shell {
         const app = this.#app;
 
         app.requireSee(user, id);
+        app.requireSteer(user);
+
+        const unavailable = app.workspaceUnavailable(app.cwdOf(id));
+
+        if (unavailable !== undefined) {
+            throw new HttpError(409, unavailable);
+        }
+
         await app.requireDriver(id, user);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
@@ -352,7 +360,7 @@ export class Shell {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const task = Number.isInteger(taskId)
             ? await app.harness.getTask(taskId as unknown as TaskId, BACKGROUND_CONTEXT)
             : undefined;

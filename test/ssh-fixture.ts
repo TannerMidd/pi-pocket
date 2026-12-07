@@ -104,8 +104,16 @@ function quoteSh(value: string): string {
     return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function runKeygen(file: string): void {
-    const result = spawnSync("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", file, "-q"], {
+export type SshHostKeyType = "ed25519" | "ecdsa" | "rsa";
+
+function runKeygen(file: string, keyType: SshHostKeyType = "ed25519"): void {
+    const args =
+        keyType === "ecdsa"
+            ? ["-t", "ecdsa", "-b", "256", "-N", "", "-f", file, "-q"]
+            : keyType === "rsa"
+              ? ["-t", "rsa", "-b", "2048", "-N", "", "-f", file, "-q"]
+              : ["-t", "ed25519", "-N", "", "-f", file, "-q"];
+    const result = spawnSync("ssh-keygen", args, {
         encoding: "utf8",
     });
 
@@ -181,6 +189,19 @@ export interface StartSshdOptions {
     baseDir?: string;
     /** OpenSSH `LogLevel` for `sshd_config`; defaults to `VERBOSE`. */
     logLevel?: string;
+    /** Optional `Banner` file path served by `sshd` before authentication. */
+    bannerFile?: string;
+    /** Optional pre-generated host private key path (otherwise a fresh host key is created). */
+    hostKeyFile?: string;
+    /** Host key algorithm generated when `hostKeyFile` is omitted (default `"ed25519"`). */
+    hostKeyType?: SshHostKeyType;
+    /** Optional signed OpenSSH host certificate path (`HostCertificate`). */
+    hostCertificateFile?: string;
+    /**
+     * The options of the key's `authorized_keys` line. Default `restrict`: no forwarding of any kind, no terminal, no
+     * `~/.ssh/rc`. A machine that others jump through needs `restrict,port-forwarding`: `ProxyJump` is a forward.
+     */
+    keyOptions?: string;
 }
 
 export interface SshdFixture {
@@ -192,7 +213,7 @@ export interface SshdFixture {
     readonly configFile: string;
     log(): string;
     stop(): Promise<void>;
-    rotateHostKey(): Promise<void>;
+    rotateHostKey(keyType?: SshHostKeyType): Promise<void>;
 }
 
 /**
@@ -209,22 +230,36 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
     const parent = options.baseDir ?? tmpdir();
     const dir = realpathSync(mkdtempSync(join(parent, "pi-pocket-sshd-")));
     const home = join(dir, "home");
-    const hostKeyFile = join(dir, "hostkey");
+    const hostKeyFile = options.hostKeyFile ?? join(dir, "hostkey");
     const userKeyFile = join(dir, "userkey");
     const authorizedKeysFile = join(dir, "authorized_keys");
     const configFile = join(dir, "sshd_config");
     const pidFile = join(dir, "sshd.pid");
 
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    runKeygen(hostKeyFile);
+
+    if (options.hostKeyFile === undefined) {
+        runKeygen(hostKeyFile, options.hostKeyType ?? "ed25519");
+    }
+
     runKeygen(userKeyFile);
-    writeFileSync(authorizedKeysFile, readFileSync(`${userKeyFile}.pub`), { mode: 0o600 });
+    // `restrict` (no forwarding of any kind, no terminal, no `~/.ssh/rc`) is what the docs tell owners to write: every
+    // test with a real `sshd` proves that Pi Pocket works with it.
+    writeFileSync(
+        authorizedKeysFile,
+        `${options.keyOptions ?? "restrict"} ${readFileSync(`${userKeyFile}.pub`, "utf8")}`,
+        { mode: 0o600 },
+    );
 
     const port = await allocatePort();
     const config = [
         `Port ${port}`,
         "ListenAddress 127.0.0.1",
         `HostKey ${hostKeyFile}`,
+        ...(options.hostCertificateFile === undefined
+            ? []
+            : [`HostCertificate ${options.hostCertificateFile}`]),
+        ...(options.bannerFile === undefined ? [] : [`Banner ${options.bannerFile}`]),
         `PidFile ${pidFile}`,
         `AuthorizedKeysFile ${authorizedKeysFile}`,
         "PasswordAuthentication no",
@@ -300,11 +335,11 @@ export async function startSshd(options: StartSshdOptions = {}): Promise<SshdFix
         }
     };
 
-    const rotateHostKey = async (): Promise<void> => {
+    const rotateHostKey = async (keyType: SshHostKeyType = "ed25519"): Promise<void> => {
         await stop();
         rmSync(hostKeyFile, { force: true });
         rmSync(`${hostKeyFile}.pub`, { force: true });
-        runKeygen(hostKeyFile);
+        runKeygen(hostKeyFile, keyType);
         await launch();
     };
 
@@ -364,10 +399,16 @@ export async function startSshdOrSkip(
 
 /**
  * Write an executable `ssh` stand-in that skips options through `--` and the host, sets `HOME`
- * to a temporary folder inside `dir`, and executes the remaining arguments locally via `sh -c`.
+ * to a temporary folder inside `dir`, and executes the remaining arguments locally via
+ * `<shell> -c` (default `sh`), matching how `sshd` invokes the remote user's login shell.
  */
-export function stubSsh(dir: string, home = join(dir, "stub-home")): string {
+export function stubSsh(
+    dir: string,
+    home = join(dir, "stub-home"),
+    options?: { readonly shell?: string },
+): string {
     mkdirSync(home, { recursive: true, mode: 0o700 });
+    const shell = options?.shell ?? "sh";
     const script = join(dir, "stub-ssh.sh");
     const body = [
         "#!/bin/sh",
@@ -383,7 +424,7 @@ export function stubSsh(dir: string, home = join(dir, "stub-home")): string {
         "fi",
         "IFS=' '",
         `export HOME=${quoteSh(home)}`,
-        'exec sh -c "$*"',
+        `exec ${quoteSh(shell)} -c "$*"`,
         "",
     ].join("\n");
 

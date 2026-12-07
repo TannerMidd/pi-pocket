@@ -862,7 +862,7 @@ export class Memory {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         return this.add(id, app.cwdOf(id), this.#person(user), {
             text: request.text,
@@ -889,7 +889,7 @@ export class Memory {
         }
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         return this.change(
             id,

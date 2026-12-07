@@ -20,6 +20,7 @@ import {
     parseCodemodeSource,
 } from "@earendil-works/pi-codemode";
 import {
+    AgentDoc,
     defineExtension,
     defineTool,
     type Extension,
@@ -39,6 +40,7 @@ import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
 import { CodemodeStoreDoc } from "../docs.ts";
 import { describe } from "../errors.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { workspaceScheme } from "../paths.ts";
 
 export const CODEMODE_TOOL = "codemode";
 /** Output budget of a script, in estimated tokens (4 characters each), unless its options line sets another. */
@@ -161,10 +163,14 @@ function formatError(
 type OutputItem =
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
-/** Keep the start and end of text over the budget; the whole text goes to a temporary file the agent can read. */
+/**
+ * Keep the start and end of text over the budget; in a local session the whole text goes to a temporary file the
+ * agent can read, while in a remote workspace session nothing is written to the server's temp folder.
+ */
 async function budget(
     items: OutputItem[],
     maxTokens: number,
+    remote = false,
 ): Promise<{ items: OutputItem[]; fullOutputPath?: string }> {
     const texts = items.flatMap((item) => (item.type === "text" ? [item.text] : []));
     const combined = texts.join("\n");
@@ -177,6 +183,16 @@ async function budget(
     const head = combined.slice(0, Math.floor(limit / 2));
     const tail = combined.slice(-(limit - head.length));
     let text = `Warning: output truncated (about ${Math.ceil(combined.length / CHARS_PER_TOKEN)} tokens, ${combined.split("\n").length} lines)\n\n${head}\n… ${Math.ceil((combined.length - limit) / CHARS_PER_TOKEN)} tokens not shown …\n${tail}`;
+
+    if (remote) {
+        text +=
+            "\n\n[Full output is not kept in a remote session; filter or print less in the script.]";
+
+        return {
+            items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
+        };
+    }
+
     const path = join(tmpdir(), `pi-pocket-codemode-${randomBytes(8).toString("hex")}.txt`);
 
     try {
@@ -508,7 +524,12 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
             }
 
             items.push(...images);
-            const shown = await budget(items, options.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
+            const cwd =
+                host.cwdOf?.(api.conversationId) ??
+                (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ??
+                api.env?.cwd;
+            const remote = cwd !== undefined && workspaceScheme(cwd) !== undefined;
+            const shown = await budget(items, options.maxOutputTokens ?? MAX_OUTPUT_TOKENS, remote);
             const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${((performance.now() - started) / 1000).toFixed(1)} seconds\nOutput:\n`;
 
             return {

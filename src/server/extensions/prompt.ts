@@ -17,6 +17,7 @@ import {
     type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { APP_ROOT } from "../config.ts";
+import { folderForModel } from "../fence.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
 import { compactSystemReplays } from "../prompt-replay.ts";
@@ -169,7 +170,20 @@ export default function createPrompt(host: PocketHost) {
                 // Keep volatile runtime facts (boot time, build/HEAD state, host load, heavy jobs) out of the system
                 // prompt so they never rewrite the leading prefix across turns or restarts; Pi can fetch them on
                 // demand with the background tool's `runtime` action.
-                const base = `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`;
+                let base: string;
+
+                if (local(input)) {
+                    base = `Working directory: ${cwdOf(input)}\nPlatform: ${process.platform}`;
+                } else {
+                    const address = input.agent.cwd!;
+                    const info = host.describeWorkspace?.(address);
+                    const workingDir = folderForModel(address, info?.displayPath);
+
+                    base =
+                        info?.platform === undefined
+                            ? `Working directory: ${workingDir}`
+                            : `Working directory: ${workingDir}\nPlatform: ${info.platform}`;
+                }
 
                 // Off by default: a date in the system prompt changes once a day and rewrites the whole prompt cache.
                 // PI_POCKET_PROMPT_DATE=1 adds the local date back.

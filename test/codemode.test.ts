@@ -1,5 +1,7 @@
 // Codemode: scripts call the conversation's tools through the same steps as direct calls, hooks included.
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -247,4 +249,42 @@ test("Only mode on a server from before host.toolNames hides nothing", () => {
     const web = { settings: () => {}, setting: () => "only", provide: () => {} };
 
     assert.deepEqual(createCodemode(host, web as never).wraps, []);
+});
+
+test("remote workspace sessions do not spill oversized codemode output to the server tmpdir", async () => {
+    const remoteHost = {
+        approvals: new Approvals(
+            () => undefined,
+            () => false,
+        ),
+        cwdOf: () => "ssh://dev/srv/app",
+    } as unknown as PocketHost;
+    const remoteTool = createCodemode(remoteHost).tools![0]!;
+    const fake = fakeApi([]);
+    const before = new Set(
+        readdirSync(tmpdir()).filter((name) => name.startsWith("pi-pocket-codemode-")),
+    );
+
+    const result = await remoteTool.execute(
+        {
+            code: `// @options: {"max_output_tokens": 20}\nreturn "a".repeat(2000);`,
+        } as never,
+        fake.api as never,
+        context,
+    );
+
+    const after = readdirSync(tmpdir()).filter((name) => name.startsWith("pi-pocket-codemode-"));
+    const created = after.filter((name) => !before.has(name));
+
+    assert.deepEqual(created, [], "no spill file should be created in tmpdir for a remote session");
+    const text = (result.output ?? [])
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("");
+
+    assert.match(text, /Full output is not kept in a remote session/i);
+    assert.doesNotMatch(text, /pi-pocket-codemode-/);
+    assert.equal(
+        (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath,
+        undefined,
+    );
 });

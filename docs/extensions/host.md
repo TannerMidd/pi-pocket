@@ -34,6 +34,8 @@ A module that uses a new member must work without it until the restart:
 const held = typeof host.heldBack === "function" ? host.heldBack(conversationId) : undefined;
 ```
 
+For example, `host.activity?.(conversationId, text, by)` (since 0.34.0, experimental) adds a short activity line to a session's chat without sending push notifications, and works even when the session's workspace is unavailable.
+
 A module that calls a member that is not there fails when it first uses it, in each session.
 
 ## Model requests

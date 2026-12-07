@@ -276,7 +276,7 @@ export class SubagentFailures {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (typeof at !== "number" || !Number.isFinite(at)) {
             throw new HttpError(400, "at must be the time of the failure seen");
@@ -304,7 +304,7 @@ export class SubagentFailures {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (typeof hidden !== "boolean") {
             throw new HttpError(400, "hidden must be true or false");

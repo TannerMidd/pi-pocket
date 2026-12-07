@@ -18,7 +18,7 @@ import { prepareModelImage } from "../model-images.ts";
 import { reveal } from "../reveal.ts";
 import { actOnSurface } from "../surfaces/act.ts";
 import { serveImage, TYPES } from "./assets.ts";
-import { type ApiRequest, json, readJson, send } from "./io.ts";
+import { type ApiRequest, disconnectSignal, json, readJson, send } from "./io.ts";
 
 import { MAX_UPLOAD, withUploadBytes } from "../upload-content.ts";
 
@@ -232,9 +232,22 @@ export async function conversationRoutes(
     }
 
     if (third === "configure" && method === "POST") {
-        await app.commands.configure(id, user, await readJson(request));
+        const body = await readJson<Parameters<typeof app.commands.configure>[2]>(request);
+        const { signal, dispose } = disconnectSignal(request, response);
 
-        return json(response, 200, { ok: true });
+        try {
+            await app.commands.configure(id, user, body, { signal });
+
+            return json(response, 200, { ok: true });
+        } catch (error) {
+            if (signal.aborted) {
+                return;
+            }
+
+            throw error;
+        } finally {
+            dispose();
+        }
     }
 
     if (third === "reset" && method === "POST") {
@@ -500,7 +513,7 @@ export async function conversationRoutes(
         }
 
         // As the viewer's own route (`view`): reading a file whole takes the right to steer, not only to see.
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         const file = app.workspace.readableFile(user, id, requested);
         const name = basename(typeof file === "string" ? file : file.path);
@@ -795,7 +808,7 @@ export async function conversationRoutes(
         method === "POST"
     ) {
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await app.background.byTask(id, fourth);
 
         if (item === undefined) {
@@ -891,6 +904,7 @@ export async function conversationRoutes(
         await app.conversation(id);
         // A remote session's machine cannot read a file stored on this one.
         app.workspace.requireLocal(id);
+        app.requireSteerIn(id, user);
         const name = safeName(url.searchParams.get("name") ?? "upload");
         // Unique, and never written over: pasted images all arrive as image.png, often at once.
         const upload = await createUpload(

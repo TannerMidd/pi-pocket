@@ -49,6 +49,7 @@ export class SessionCommands {
             model,
             thinkingLevel,
             init,
+            signal,
         }: {
             projectDefaults?: boolean;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
@@ -56,6 +57,8 @@ export class SessionCommands {
             thinkingLevel?: ModelThinkingLevel;
             /** Runs in the commit that makes the session, after its entry is written. */
             init?: (tx: Tx, id: ConversationId) => Promise<void>;
+            /** Optional abort signal forwarded to `resolveCwd` (for example from an HTTP request). */
+            signal?: AbortSignal;
         } = {},
     ): Promise<{ id: ConversationId }> {
         const app = this.#app;
@@ -77,7 +80,7 @@ export class SessionCommands {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
-        const folder = await app.resolveCwd(requested);
+        const folder = await app.resolveCwd(requested, signal);
         const now = Date.now();
 
         return this.inPlace(
@@ -387,7 +390,7 @@ export class SessionCommands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         optionalText(patch.title, "title");
 
         if (patch.archived !== undefined && typeof patch.archived !== "boolean") {

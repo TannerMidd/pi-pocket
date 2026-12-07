@@ -431,7 +431,7 @@ export class Hooks {
         }
 
         app.requireSee(user, target);
-        app.requireSteer(user);
+        app.requireSteerIn(target, user);
 
         if (app.sessionMeta(target) === undefined) {
             throw new HttpError(400, "Webhooks message sessions, or PiP.");
@@ -499,6 +499,7 @@ export class Hooks {
                 throw new HttpError(404, "No such webhook");
             }
 
+            this.#app.requireSteerIn(item.target as unknown as ConversationId, user);
             item.instructions = text;
 
             return { ...item };

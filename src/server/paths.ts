@@ -34,3 +34,59 @@ export function displayPath(path: string, cwd: string): string {
 export function workspaceScheme(cwd: string): string | undefined {
     return /^([a-z][a-z0-9+.-]+):\/\//i.exec(cwd)?.[1]?.toLowerCase();
 }
+
+/**
+ * The machine or sandbox boundary of a workspace URI: `<lower-case scheme>://<authority>` (the text up to the next
+ * `/`), or `undefined` for a local folder (or a URI without an authority). The scheme is lower-cased; the authority is
+ * compared verbatim.
+ */
+export function workspaceBoundary(cwd: string): string | undefined {
+    const match = /^([a-z][a-z0-9+.-]+):\/\/([^/]+)/i.exec(cwd);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    return `${match[1]!.toLowerCase()}://${match[2]!}`;
+}
+
+/** Resolved remote working folder and path rules for a workspace URI, or undefined for a local folder. */
+export type WorkspaceNamespace = {
+    readonly cwd: string;
+    readonly style: "posix" | "win32";
+};
+
+/** Callback that resolves a workspace URI to its remote namespace, or undefined for a local folder. */
+export type WorkspaceNamespaceResolver = (cwd: string) => WorkspaceNamespace | undefined;
+
+/**
+ * Resolves a workspace URI (`<scheme>://<authority><path>`) to the remote folder and path rules (`win32` when
+ * `describe(cwd)?.platform === "win32"`, otherwise `posix`), or returns `undefined` for a local folder. When
+ * `describe` gives no answer, falls back to the path part after `<scheme>://<authority>` with POSIX rules.
+ */
+export function workspaceNamespace(
+    cwd: string,
+    describe?: (cwd: string) => { platform?: string; displayPath: string } | undefined,
+): WorkspaceNamespace | undefined {
+    const match = /^([a-z][a-z0-9+.-]+):\/\/[^/]*(.*)$/i.exec(cwd);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const described = describe?.(cwd);
+
+    if (described !== undefined) {
+        return {
+            cwd: described.displayPath,
+            style: described.platform === "win32" ? "win32" : "posix",
+        };
+    }
+
+    const rawPath = match[2] ?? "";
+
+    return {
+        cwd: rawPath === "" ? "/" : rawPath,
+        style: "posix",
+    };
+}
