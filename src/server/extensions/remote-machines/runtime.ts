@@ -47,6 +47,8 @@ const CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 /** Minimum interval between `lstatSync` checks on `machines.json` on hot paths (F3). */
 const REGISTRY_STAMP_INTERVAL_MS = 1_000;
+/** Maximum cleaned stderr/diagnostic lines kept in memory per machine for the owner's sheet (rule 20). */
+const MAX_MACHINE_LOG_LINES = 20;
 
 /** Message returned when a remote machine supplies a hostile or malformed canonical path (F1 / rule 23). */
 export const INVALID_REMOTE_PATH_MESSAGE = "The machine gave a path that is not valid.";
@@ -78,6 +80,7 @@ export interface RemoteMachinesRuntime {
     routeOf(id: string): string[];
     cleanText(text: string): string;
     redact(text: string): string;
+    machineLog(id: string): string[];
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
     close(): void;
@@ -302,10 +305,39 @@ export function createRemoteMachinesRuntime(
     let connections: MachineConnections | undefined;
     let machinesById = new Map<string, StoredMachine>();
     let managedList: StoredMachine[] = [];
+    const machineLogs = new Map<string, string[]>();
     let lastFileStamp: string | undefined;
     let lastStampCheckAt = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
     let closed = false;
+
+    const recordMachineLog = (id: string, text: string): void => {
+        const incoming: string[] = [];
+
+        for (const rawLine of text.split(/\r?\n/)) {
+            const cleaned = cleanText(rawLine);
+
+            if (cleaned !== "") {
+                incoming.push(cleaned);
+            }
+        }
+
+        if (incoming.length === 0) {
+            return;
+        }
+
+        const existing = machineLogs.get(id) ?? [];
+        const combined = [...existing, ...incoming];
+
+        machineLogs.set(
+            id,
+            combined.length > MAX_MACHINE_LOG_LINES
+                ? combined.slice(-MAX_MACHINE_LOG_LINES)
+                : combined,
+        );
+    };
+
+    const machineLog = (id: string): string[] => [...(machineLogs.get(id) ?? [])];
 
     const readFileStamp = (): string => {
         try {
@@ -329,6 +361,12 @@ export function createRemoteMachinesRuntime(
         machinesById = new Map(machines.map((machine) => [machine.id, machine]));
         managedList = machines.filter((machine) => machine.mode === "managed");
 
+        for (const id of machineLogs.keys()) {
+            if (!machinesById.has(id)) {
+                machineLogs.delete(id);
+            }
+        }
+
         if (machines.length === 0) {
             if (connections !== undefined) {
                 connections.reconfigure([], new Set());
@@ -348,6 +386,7 @@ export function createRemoteMachinesRuntime(
                 configFile,
                 userModeConfigFile,
                 knownHostsFile,
+                onLog: recordMachineLog,
                 ...(options?.userConfigFile === undefined
                     ? {}
                     : { userConfigFile: options.userConfigFile }),
@@ -504,6 +543,7 @@ export function createRemoteMachinesRuntime(
         unsubscribeRegistry();
         unsubscribeFile();
         connections?.close();
+        machineLogs.clear();
     };
 
     const provider: WorkspaceProvider = {
@@ -700,6 +740,7 @@ export function createRemoteMachinesRuntime(
         routeOf: routeOfId,
         cleanText,
         redact,
+        machineLog,
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);

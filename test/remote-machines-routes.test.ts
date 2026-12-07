@@ -159,7 +159,7 @@ before(async () => {
         const { messages } = request as {
             messages: { role: string; content: unknown }[];
         };
-        const last = messages.at(-1);
+        const last = messages.findLast((message) => message.role !== "system");
 
         if (last?.role === "toolResult") {
             modelToolResults.push(JSON.stringify(last.content));

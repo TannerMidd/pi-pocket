@@ -868,7 +868,10 @@ test("rule 17: enabling remote-machines.ts registers no tools and tool_search fi
 
         assert.ok(listed !== undefined, "remote-machines.ts should appear in app.extensions");
         assert.equal(listed.enabled, true);
-        assert.deepEqual(listed.extensions, []);
+        assert.deepEqual(
+            listed.extensions.flatMap((ext) => ext.tools),
+            [],
+        );
 
         for (const mod of allModules) {
             for (const ext of mod.extensions) {

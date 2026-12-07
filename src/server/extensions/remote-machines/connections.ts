@@ -15,10 +15,13 @@ import {
     HostKeyChangedError,
     HostKeyUnknownError,
     isConnectionLost,
+    nodePlatform,
     packagedDaemon,
     RemoteError,
     RemoteExecutionEnv,
+    type RemoteInfo,
     type RemotePlatform,
+    type RequestOptions,
     scanHostKey,
     sshArguments,
     SshError,
@@ -423,6 +426,19 @@ interface ConnectionSlot {
     remote?: RemotePlatform;
 }
 
+/** Normalize a stored or detected platform string to Node's platform spelling (`win32`, `darwin`, ...). */
+function normalizeExpectedPlatform(platform: string): string {
+    if (platform === "windows") {
+        return "win32";
+    }
+
+    if (platform === "macos") {
+        return "darwin";
+    }
+
+    return platform;
+}
+
 /**
  * Manages the configured set of remote machines: writes the generated `-F` config files
  * atomically (0600 in a 0700 folder), enforces rule 7 path restrictions and jump host-key
@@ -439,6 +455,7 @@ export class MachineConnections {
     #managed: ManagedMachine[] = [];
     readonly #slots = new Map<string, ConnectionSlot>();
     readonly #hostKeyErrors = new Map<string, HostKeyUnknownError | HostKeyChangedError>();
+    readonly #verifiedPlatforms = new Map<string, string>();
     readonly #ssh?: string;
     readonly #onLog?: (machineId: string, text: string) => void;
 
@@ -522,6 +539,7 @@ export class MachineConnections {
 
         for (const id of configChanged) {
             this.#hostKeyErrors.delete(id);
+            this.#verifiedPlatforms.delete(id);
         }
 
         this.#entries = entries;
@@ -628,10 +646,10 @@ export class MachineConnections {
     /** Return a lazy `ExecutionEnv` for `id` rooted at `remotePath`; refuses unsafe jump paths immediately. */
     env(id: string, remotePath: string): ExecutionEnv {
         this.target(id);
-        const slot = this.#getOrCreateSlot(id);
+        this.#getOrCreateSlot(id);
 
         return new RemoteExecutionEnv({
-            connection: slot.connection,
+            connection: this.#guardedConnection(id) as unknown as Connection,
             id: `pocket-remote:${id}`,
             cwd: remotePath,
         });
@@ -700,6 +718,10 @@ export class MachineConnections {
         try {
             detected = await raceSignal(detectPlatform(target), signal);
         } catch (error) {
+            if (error instanceof SshError && error.stderr !== "") {
+                this.#onLog?.(id, error.stderr);
+            }
+
             if (signal?.aborted) {
                 throw error;
             }
@@ -727,6 +749,10 @@ export class MachineConnections {
         try {
             await raceSignal(deployDaemon(target, detected, packagedDaemon(detected)), signal);
         } catch (error) {
+            if (error instanceof SshError && error.stderr !== "") {
+                this.#onLog?.(id, error.stderr);
+            }
+
             if (signal?.aborted) {
                 throw error;
             }
@@ -754,7 +780,9 @@ export class MachineConnections {
         const slot = this.#getOrCreateSlot(id);
 
         slot.remote = detected;
-        await slot.connection.info(signal);
+        const info = await slot.connection.info(signal);
+
+        this.#verifyHelloPlatform(id, slot, info);
         this.#hostKeyErrors.delete(id);
 
         return detected;
@@ -807,6 +835,7 @@ export class MachineConnections {
 
         this.#slots.clear();
         this.#hostKeyErrors.clear();
+        this.#verifiedPlatforms.clear();
     }
 
     #validateEntries(machines: readonly MachineEntry[]): {
@@ -1021,6 +1050,10 @@ export class MachineConnections {
                             launchDaemonCommand(slot.remote, file),
                         ];
                     } catch (error) {
+                        if (error instanceof SshError && error.stderr !== "") {
+                            this.#onLog?.(id, error.stderr);
+                        }
+
                         try {
                             return await this.#diagnoseJumpFailure(id, error);
                         } catch (diagnosed) {
@@ -1042,5 +1075,103 @@ export class MachineConnections {
         this.#slots.set(id, slot);
 
         return slot;
+    }
+
+    /**
+     * Enforce that `hello`'s reported platform matches the registry's stored platform, the detected
+     * platform, and any platform already accepted on an earlier connection (rule 23). Never lets a
+     * daemon silently switch path rules (`win32` vs POSIX).
+     */
+    #verifyHelloPlatform(id: string, slot: ConnectionSlot, info: RemoteInfo): void {
+        const reported = nodePlatform(info).platform;
+        const entry = this.#entries.get(id);
+        const expectedStored =
+            entry?.platform === undefined
+                ? undefined
+                : normalizeExpectedPlatform(entry.platform.platform);
+        const expectedPinned = this.#verifiedPlatforms.get(id);
+        const expectedDetected =
+            slot.remote === undefined ? undefined : normalizeExpectedPlatform(slot.remote.platform);
+        const expected = expectedStored ?? expectedPinned ?? expectedDetected;
+
+        if (expected !== undefined && reported !== expected) {
+            if (this.#slots.get(id) === slot) {
+                this.close(id);
+            } else {
+                slot.connection.close();
+            }
+
+            throw new RemoteError({
+                code: "unknown",
+                message: `Remote machine "${id}" reported platform "${reported}", which does not match expected platform "${expected}".`,
+            });
+        }
+
+        if (expectedDetected !== undefined && reported !== expectedDetected) {
+            if (this.#slots.get(id) === slot) {
+                this.close(id);
+            } else {
+                slot.connection.close();
+            }
+
+            throw new RemoteError({
+                code: "unknown",
+                message: `Remote machine "${id}" reported platform "${reported}", which does not match detected platform "${expectedDetected}".`,
+            });
+        }
+
+        this.#verifiedPlatforms.set(id, reported);
+    }
+
+    /**
+     * Thin `Connection`-compatible facade that validates `hello`'s reported platform before any
+     * session operation runs and reconnects cleanly after a platform-mismatch teardown.
+     */
+    #guardedConnection(
+        id: string,
+    ): Pick<Connection, "info" | "session" | "request" | "close" | "kill"> {
+        const verifiedSlot = async (
+            signal?: AbortSignal,
+        ): Promise<{
+            slot: ConnectionSlot;
+            info: RemoteInfo;
+        }> => {
+            const slot = this.#getOrCreateSlot(id);
+            const info = await slot.connection.info(signal);
+
+            this.#verifyHelloPlatform(id, slot, info);
+
+            return { slot, info };
+        };
+
+        return {
+            info: async (signal?: AbortSignal) => (await verifiedSlot(signal)).info,
+            session: async () => {
+                const { slot } = await verifiedSlot();
+
+                return slot.connection.session();
+            },
+            request: async (
+                op: string,
+                json: Record<string, unknown>,
+                options?: RequestOptions,
+            ) => {
+                if (options?.session !== undefined) {
+                    const slot = this.#getOrCreateSlot(id);
+
+                    return slot.connection.request(op, json, options);
+                }
+
+                const { slot } = await verifiedSlot(options?.signal);
+
+                return slot.connection.request(op, json, options);
+            },
+            close: () => {
+                this.close(id);
+            },
+            kill: (requestId: number, sessionId: number) => {
+                this.#slots.get(id)?.connection.kill(requestId, sessionId);
+            },
+        };
     }
 }

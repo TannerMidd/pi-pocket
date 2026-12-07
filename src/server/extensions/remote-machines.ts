@@ -1,7 +1,9 @@
 /** Remote machines: SSH workspaces and the Machines sheet. Experimental, off by default. */
 import { join } from "node:path";
+import { defineExtension } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { PocketList } from "./remote-machines/pockets.ts";
+import { createRemotePromptSection } from "./remote-machines/prompt.ts";
 import { registerMachineRoutes, registerPocketRoutes } from "./remote-machines/routes.ts";
 import {
     createRemoteMachinesRuntime,
@@ -23,6 +25,7 @@ export default function createRemoteMachines(
     }
 
     const pockets = new PocketList(join(host.dataDir, "x.pocket-remote"));
+    let extension;
 
     if (
         typeof host.registerWorkspaceProvider !== "function" ||
@@ -38,8 +41,20 @@ export default function createRemoteMachines(
         const disposeRoutes = registerMachineRoutes(web, runtime, {
             ...(options?.now === undefined ? {} : { now: options.now }),
         });
+        const prompt = createRemotePromptSection(runtime, {
+            ...(options?.now === undefined ? {} : { now: options.now }),
+        });
+
+        extension = defineExtension({
+            name:
+                options?.registerClient === false
+                    ? "test-remote-machines"
+                    : "pocket-remote-machines",
+            sections: [prompt.section],
+        });
 
         web.onDispose(() => {
+            prompt.clearCache();
             disposeRoutes();
             unregisterProvider();
 
@@ -54,4 +69,6 @@ export default function createRemoteMachines(
     }
 
     registerPocketRoutes(web, pockets);
+
+    return extension;
 }

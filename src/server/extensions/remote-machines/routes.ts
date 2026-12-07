@@ -36,7 +36,61 @@ import {
 const SCAN_TOKEN_TTL_MS = 10 * 60_000;
 const MAX_PENDING_SCANS = 200;
 const MAX_FOLDER_ENTRIES = 500;
+const MAX_FOLDER_SCAN_ENTRIES = 10_000;
+const FOLDER_READ_PAGE_SIZE = 1_000;
 const MAX_AUTHORIZED_KEY_BYTES = 16 * 1024;
+const UNSAFE_FOLDER_NAME_CHARS = /[\\/\0]/;
+
+/**
+ * Clean and validate a single folder entry returned by a remote daemon (rule 23).
+ *
+ * Drops any entry whose resolved path leaves `normalizedParent`, whose raw or cleaned name
+ * contains `/`, `\`, or NUL, or whose raw or cleaned name is `.` or `..` (or includes `:` on
+ * Windows). Escapes, control characters, and hidden values are stripped/redacted via `clean`.
+ */
+function cleanFolderEntryName(
+    rawName: string,
+    entryPath: string,
+    normalizedParent: string,
+    isWindows: boolean,
+    clean: (text: string) => string,
+): string | undefined {
+    const paths = isWindows ? win32 : posix;
+    const resolvedEntry = paths.resolve(entryPath);
+
+    if (resolvedEntry === normalizedParent || paths.dirname(resolvedEntry) !== normalizedParent) {
+        return undefined;
+    }
+
+    if (
+        rawName === "" ||
+        rawName === "." ||
+        rawName === ".." ||
+        UNSAFE_FOLDER_NAME_CHARS.test(rawName)
+    ) {
+        return undefined;
+    }
+
+    const cleaned = clean(rawName);
+
+    if (
+        cleaned === "" ||
+        cleaned === "." ||
+        cleaned === ".." ||
+        UNSAFE_FOLDER_NAME_CHARS.test(cleaned) ||
+        (isWindows && cleaned.includes(":"))
+    ) {
+        return undefined;
+    }
+
+    const rejoined = paths.resolve(normalizedParent, cleaned);
+
+    if (rejoined === normalizedParent || paths.dirname(rejoined) !== normalizedParent) {
+        return undefined;
+    }
+
+    return cleaned;
+}
 
 type TestFailureKind = "host-key-unknown" | "host-key-changed" | "auth" | "network" | "other";
 
@@ -293,6 +347,7 @@ export function registerMachineRoutes(
                         route,
                         unavailable,
                         sessions: sessionCounts.get(machine.id) ?? 0,
+                        log: runtime.machineLog(machine.id),
                     };
                 }),
             );
@@ -744,24 +799,69 @@ export function registerMachineRoutes(
                 throw web.error(400, "Path is not a folder.");
             }
 
-            const listed = await awaitWithContext(env.listDir(realPath, ctx), ctx);
+            const isWindows =
+                machine.platform?.platform === "win32" || /^[A-Za-z]:[\\/]/.test(realPath);
+            const normalizedParent = (isWindows ? win32 : posix).resolve(realPath);
+            const readerResult = await awaitWithContext(env.openDirReader(realPath, ctx), ctx);
 
             request.signal.throwIfAborted();
 
-            if (!listed.ok) {
-                throw web.error(400, runtime.cleanText(listed.error.message));
+            if (!readerResult.ok) {
+                throw web.error(400, runtime.cleanText(readerResult.error.message));
             }
 
-            const folders = listed.value
-                .filter((entry) => entry.kind === "directory")
-                .map((entry) => runtime.cleanText(entry.name))
-                .filter((name) => name !== "")
+            const reader = readerResult.value;
+            const seen = new Set<string>();
+            let scanned = 0;
+
+            try {
+                while (scanned < MAX_FOLDER_SCAN_ENTRIES) {
+                    const remaining = MAX_FOLDER_SCAN_ENTRIES - scanned;
+                    const page = await awaitWithContext(
+                        reader.next(Math.min(FOLDER_READ_PAGE_SIZE, remaining), ctx),
+                        ctx,
+                    );
+
+                    request.signal.throwIfAborted();
+
+                    if (!page.ok) {
+                        throw web.error(400, runtime.cleanText(page.error.message));
+                    }
+
+                    for (const entry of page.value.entries) {
+                        scanned += 1;
+
+                        if (entry.kind === "directory") {
+                            const safeName = cleanFolderEntryName(
+                                entry.name,
+                                entry.path,
+                                normalizedParent,
+                                isWindows,
+                                runtime.cleanText,
+                            );
+
+                            if (safeName !== undefined) {
+                                seen.add(safeName);
+                            }
+                        }
+
+                        if (scanned >= MAX_FOLDER_SCAN_ENTRIES) {
+                            break;
+                        }
+                    }
+
+                    if (page.value.done || page.value.entries.length === 0) {
+                        break;
+                    }
+                }
+            } finally {
+                await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+            }
+
+            const folders = [...seen]
                 .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
                 .slice(0, MAX_FOLDER_ENTRIES)
                 .map((name) => ({ name }));
-
-            const isWindows =
-                machine.platform?.platform === "win32" || /^[A-Za-z]:[\\/]/.test(realPath);
 
             return {
                 path: realPath,

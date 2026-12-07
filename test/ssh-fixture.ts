@@ -364,10 +364,16 @@ export async function startSshdOrSkip(
 
 /**
  * Write an executable `ssh` stand-in that skips options through `--` and the host, sets `HOME`
- * to a temporary folder inside `dir`, and executes the remaining arguments locally via `sh -c`.
+ * to a temporary folder inside `dir`, and executes the remaining arguments locally via
+ * `<shell> -c` (default `sh`), matching how `sshd` invokes the remote user's login shell.
  */
-export function stubSsh(dir: string, home = join(dir, "stub-home")): string {
+export function stubSsh(
+    dir: string,
+    home = join(dir, "stub-home"),
+    options?: { readonly shell?: string },
+): string {
     mkdirSync(home, { recursive: true, mode: 0o700 });
+    const shell = options?.shell ?? "sh";
     const script = join(dir, "stub-ssh.sh");
     const body = [
         "#!/bin/sh",
@@ -383,7 +389,7 @@ export function stubSsh(dir: string, home = join(dir, "stub-home")): string {
         "fi",
         "IFS=' '",
         `export HOME=${quoteSh(home)}`,
-        'exec sh -c "$*"',
+        `exec ${quoteSh(shell)} -c "$*"`,
         "",
     ].join("\n");
 
