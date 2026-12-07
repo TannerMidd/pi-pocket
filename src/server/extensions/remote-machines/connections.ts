@@ -4,7 +4,7 @@
  * This is the only module under `src/` that imports `@earendil-works/pi-env`; callers use
  * `ExecutionEnv`, `MachineConnections`, and the re-exported error classes.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
     acceptHostKey,
@@ -128,23 +128,14 @@ function matchesKnownHostPatternList(patternList: string, alias: string): boolea
     return matched;
 }
 
-/**
- * Whether `knownHostsFile` trusts a host key or `@cert-authority` certificate for `alias`.
- *
- * Ignores comments, blank lines, and `@revoked` entries. Never spawns a subprocess.
- */
-export function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
-    if (!existsSync(knownHostsFile)) {
-        return false;
-    }
+interface ParsedKnownHosts {
+    readonly plainExact: Set<string>;
+    readonly patternLists: string[];
+}
 
-    let text: string;
-
-    try {
-        text = readFileSync(knownHostsFile, "utf8");
-    } catch {
-        return false;
-    }
+function parseKnownHostsText(text: string): ParsedKnownHosts {
+    const plainExact = new Set<string>();
+    const patternLists: string[] = [];
 
     for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim();
@@ -163,12 +154,8 @@ export function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
         if (first === "@cert-authority") {
             const patternList = parts[1];
 
-            if (
-                patternList !== undefined &&
-                parts.length >= 4 &&
-                matchesKnownHostPatternList(patternList, alias)
-            ) {
-                return true;
+            if (patternList !== undefined && parts.length >= 4) {
+                patternLists.push(patternList);
             }
 
             continue;
@@ -179,12 +166,172 @@ export function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
             continue;
         }
 
-        if (parts.length >= 3 && matchesKnownHostPatternList(first, alias)) {
+        if (parts.length >= 3) {
+            if (
+                !first.includes(",") &&
+                !first.includes("*") &&
+                !first.includes("?") &&
+                !first.startsWith("!")
+            ) {
+                plainExact.add(first);
+            } else {
+                patternLists.push(first);
+            }
+        }
+    }
+
+    return { plainExact, patternLists };
+}
+
+function fileStamp(filePath: string): string {
+    try {
+        const stat = lstatSync(filePath);
+
+        return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+    } catch {
+        return "missing";
+    }
+}
+
+/**
+ * In-memory cache of accepted host-key aliases and `@cert-authority` patterns for one `known_hosts`
+ * file. Re-reads the file only when its `(mtimeMs, size, ino)` stamp changes or after `invalidate()`.
+ */
+export class KnownHostsCache {
+    readonly #file: string;
+    #stamp: string | undefined;
+    #parsed: ParsedKnownHosts = { plainExact: new Set(), patternLists: [] };
+    #reads = 0;
+
+    constructor(file: string) {
+        this.#file = file;
+    }
+
+    /** Number of times this cache has read `known_hosts` from disk (for diagnostics/tests). */
+    get reads(): number {
+        return this.#reads;
+    }
+
+    /** Force the next lookup (or an immediate `refresh()`) to re-read from disk. */
+    invalidate(): void {
+        this.#stamp = undefined;
+    }
+
+    /** Re-read `known_hosts` immediately regardless of its previous stamp. */
+    refresh(): void {
+        this.#stamp = undefined;
+        this.#ensureFresh();
+    }
+
+    /** Whether `alias` is trusted by a plain line or `@cert-authority` pattern in `known_hosts`. */
+    has(alias: string): boolean {
+        this.#ensureFresh();
+
+        if (this.#parsed.plainExact.has(alias)) {
+            return true;
+        }
+
+        for (const patternList of this.#parsed.patternLists) {
+            if (matchesKnownHostPatternList(patternList, alias)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    #ensureFresh(): void {
+        const current = fileStamp(this.#file);
+
+        if (current === this.#stamp) {
+            return;
+        }
+
+        this.#stamp = current;
+
+        if (current === "missing") {
+            this.#parsed = { plainExact: new Set(), patternLists: [] };
+
+            return;
+        }
+
+        try {
+            this.#reads += 1;
+            this.#parsed = parseKnownHostsText(readFileSync(this.#file, "utf8"));
+        } catch {
+            this.#parsed = { plainExact: new Set(), patternLists: [] };
+        }
+    }
+}
+
+/**
+ * Whether `knownHostsFile` trusts a host key or `@cert-authority` certificate for `alias`.
+ *
+ * Ignores comments, blank lines, and `@revoked` entries. Never spawns a subprocess.
+ */
+export function hasAcceptedKey(knownHostsFile: string, alias: string): boolean {
+    if (!existsSync(knownHostsFile)) {
+        return false;
+    }
+
+    let text: string;
+
+    try {
+        text = readFileSync(knownHostsFile, "utf8");
+    } catch {
+        return false;
+    }
+
+    const parsed = parseKnownHostsText(text);
+
+    if (parsed.plainExact.has(alias)) {
+        return true;
+    }
+
+    for (const patternList of parsed.patternLists) {
+        if (matchesKnownHostPatternList(patternList, alias)) {
             return true;
         }
     }
 
     return false;
+}
+
+function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal === undefined) {
+        return promise;
+    }
+
+    if (signal.aborted) {
+        promise.catch(() => {});
+
+        const error = new Error("Aborted");
+
+        error.name = "AbortError";
+
+        return Promise.reject(error);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            const error = new Error("Aborted");
+
+            error.name = "AbortError";
+            reject(error);
+        };
+
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(error);
+            },
+        );
+    });
 }
 
 function toRemotePlatform(known: KnownRemotePlatform): RemotePlatform {
@@ -287,6 +434,7 @@ export class MachineConnections {
     readonly userModeConfigFile: string;
     readonly knownHostsFile: string;
     readonly #userConfigFile: string;
+    readonly #knownHosts: KnownHostsCache;
     #entries = new Map<string, MachineEntry>();
     #managed: ManagedMachine[] = [];
     readonly #slots = new Map<string, ConnectionSlot>();
@@ -299,6 +447,7 @@ export class MachineConnections {
         this.userModeConfigFile = options.userModeConfigFile ?? `${options.configFile}.user`;
         this.knownHostsFile = options.knownHostsFile;
         this.#userConfigFile = options.userConfigFile ?? "~/.ssh/config";
+        this.#knownHosts = new KnownHostsCache(options.knownHostsFile);
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
 
@@ -392,7 +541,12 @@ export class MachineConnections {
     hasAcceptedKey(id: string): boolean {
         this.#requireEntry(id);
 
-        return hasAcceptedKey(this.knownHostsFile, hostKeyAlias(id));
+        return this.#knownHosts.has(hostKeyAlias(id));
+    }
+
+    /** Force the cached `known_hosts` view to re-read from disk immediately. */
+    invalidateKnownHosts(): void {
+        this.#knownHosts.refresh();
     }
 
     /**
@@ -401,7 +555,7 @@ export class MachineConnections {
      */
     missingAcceptedKeyHop(id: string): string | undefined {
         for (const hopId of this.routeOf(id)) {
-            if (!hasAcceptedKey(this.knownHostsFile, hostKeyAlias(hopId))) {
+            if (!this.#knownHosts.has(hostKeyAlias(hopId))) {
                 return hopId;
             }
         }
@@ -484,14 +638,22 @@ export class MachineConnections {
     }
 
     /** Scan the host key for `id`; refuses if any jump hop lacks an accepted key, and diagnoses failing hops. */
-    async scanHostKey(id: string): Promise<{ lines: string[]; fingerprints: string[] }> {
+    async scanHostKey(
+        id: string,
+        signal?: AbortSignal,
+    ): Promise<{ lines: string[]; fingerprints: string[] }> {
+        signal?.throwIfAborted();
         const target = this.target(id);
 
         this.#assertJumpKeysAccepted(id);
 
         try {
-            return await scanHostKey(target);
+            return await raceSignal(scanHostKey(target), signal);
         } catch (error) {
+            if (signal?.aborted) {
+                throw error;
+            }
+
             return await this.#diagnoseJumpFailure(id, error);
         }
     }
@@ -501,6 +663,7 @@ export class MachineConnections {
         const target = this.target(id);
 
         await acceptHostKey(target, lines);
+        this.#knownHosts.refresh();
         this.#clearHostKeyErrorsForHop(id);
     }
 
@@ -509,7 +672,92 @@ export class MachineConnections {
         const target = this.target(id);
 
         await forgetHostKey(target);
+        this.#knownHosts.refresh();
         this.#clearHostKeyErrorsForHop(id);
+    }
+
+    /**
+     * Full end-to-end test for `id`: detect platform, deploy/verify the daemon, and confirm the
+     * daemon answers `hello` (`info`), honoring `signal` and Rule 4.
+     */
+    async testConnection(id: string, signal?: AbortSignal): Promise<RemotePlatform> {
+        signal?.throwIfAborted();
+
+        const changed = this.#changedHostKeyErrorForRoute(id);
+
+        if (changed !== undefined) {
+            this.#hostKeyErrors.set(id, changed);
+
+            throw changed;
+        }
+
+        const target = this.target(id);
+
+        this.#assertJumpKeysAccepted(id);
+
+        let detected: RemotePlatform;
+
+        try {
+            detected = await raceSignal(detectPlatform(target), signal);
+        } catch (error) {
+            if (signal?.aborted) {
+                throw error;
+            }
+
+            try {
+                return await this.#diagnoseJumpFailure(id, error);
+            } catch (diagnosed) {
+                if (
+                    diagnosed instanceof HostKeyUnknownError ||
+                    diagnosed instanceof HostKeyChangedError
+                ) {
+                    this.#hostKeyErrors.set(id, diagnosed);
+
+                    if (diagnosed instanceof HostKeyChangedError) {
+                        this.close(id);
+                    }
+                }
+
+                throw diagnosed;
+            }
+        }
+
+        signal?.throwIfAborted();
+
+        try {
+            await raceSignal(deployDaemon(target, detected, packagedDaemon(detected)), signal);
+        } catch (error) {
+            if (signal?.aborted) {
+                throw error;
+            }
+
+            try {
+                return await this.#diagnoseJumpFailure(id, error);
+            } catch (diagnosed) {
+                if (
+                    diagnosed instanceof HostKeyUnknownError ||
+                    diagnosed instanceof HostKeyChangedError
+                ) {
+                    this.#hostKeyErrors.set(id, diagnosed);
+
+                    if (diagnosed instanceof HostKeyChangedError) {
+                        this.close(id);
+                    }
+                }
+
+                throw diagnosed;
+            }
+        }
+
+        signal?.throwIfAborted();
+
+        const slot = this.#getOrCreateSlot(id);
+
+        slot.remote = detected;
+        await slot.connection.info(signal);
+        this.#hostKeyErrors.delete(id);
+
+        return detected;
     }
 
     /** Detect the remote platform for `id`; checks jump keys first and diagnoses failing hops. */
@@ -664,7 +912,7 @@ export class MachineConnections {
         const jumps = this.routeOf(id).slice(0, -1);
 
         for (const hopId of jumps) {
-            if (!hasAcceptedKey(this.knownHostsFile, hostKeyAlias(hopId))) {
+            if (!this.#knownHosts.has(hostKeyAlias(hopId))) {
                 throw new HostKeyUnknownError(
                     `The host key of jump host ${hopId} is not trusted yet; accept ${hopId} before connecting to ${id}`,
                 );

@@ -1,0 +1,895 @@
+/**
+ * Owner-only HTTP routes under `/api/x/remote-machines/` for Pi Pockets bookmarks and SSH remote
+ * machines (list, add/edit, enable/disable, host-key scan/accept/forget, test connection, folder
+ * browser, session start, remove with `authorized_keys` public line, and SSH config import).
+ */
+import { randomBytes } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { posix, win32 } from "node:path";
+import {
+    awaitWithContext,
+    BACKGROUND_CONTEXT,
+    withAbortSignal,
+} from "@earendil-works/chord/context";
+import { HttpError } from "../../errors.ts";
+import type { ExtensionWeb } from "../../host.ts";
+import { formatAddress, parseAddress, RemoteAddressError } from "./address.ts";
+import { HostKeyChangedError, HostKeyUnknownError, hostKeyAlias } from "./connections.ts";
+import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
+import {
+    type AddMachineInput,
+    jumpPathRefusalReason,
+    MachineRegistryError,
+    type StoredMachine,
+    type UpdateMachinePatch,
+} from "./registry.ts";
+import { type RemoteMachinesRuntime, validateAndFormatRemotePath } from "./runtime.ts";
+import { jumpAllowed, MACHINE_ID } from "./ssh-config.ts";
+import {
+    fingerprintCheckCommand,
+    fingerprintsForKnownHosts,
+    importSshConfig,
+    parseFingerprints,
+    type SshVersionInfo,
+} from "./ssh-tools.ts";
+
+const SCAN_TOKEN_TTL_MS = 10 * 60_000;
+const MAX_PENDING_SCANS = 200;
+const MAX_FOLDER_ENTRIES = 500;
+const MAX_AUTHORIZED_KEY_BYTES = 16 * 1024;
+
+type TestFailureKind = "host-key-unknown" | "host-key-changed" | "auth" | "network" | "other";
+
+interface PendingScan {
+    readonly machineId: string;
+    readonly userId: string;
+    readonly lines: readonly string[];
+    readonly expiresAt: number;
+}
+
+const AUTH_ERROR_PATTERN =
+    /permission denied|publickey|authentication failed|too many authentication|no such identity|sign_and_send_pubkey|load key|passphrase/i;
+const NETWORK_ERROR_PATTERN =
+    /timed out|connection refused|could not resolve|no route to host|network is unreachable|connection closed|connection reset|broken pipe|kex_exchange_identification|name or service not known/i;
+
+function classifyTestFailure(error: unknown): TestFailureKind {
+    if (error instanceof HostKeyChangedError) {
+        return "host-key-changed";
+    }
+
+    if (error instanceof HostKeyUnknownError) {
+        return "host-key-unknown";
+    }
+
+    const message = error instanceof Error ? error.message : String(error);
+
+    if (AUTH_ERROR_PATTERN.test(message)) {
+        return "auth";
+    }
+
+    if (NETWORK_ERROR_PATTERN.test(message)) {
+        return "network";
+    }
+
+    return "other";
+}
+
+/**
+ * Read `<identityFile>.pub` (public key only) if it is a regular file under 16 KB.
+ * Never stats, opens, or reads `<identityFile>` itself (security rule 19).
+ */
+function readAuthorizedPublicKey(identityFile: string | undefined): string | null {
+    if (identityFile === undefined || identityFile === "") {
+        return null;
+    }
+
+    const pubPath = `${identityFile}.pub`;
+
+    try {
+        const stat = lstatSync(pubPath);
+
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_AUTHORIZED_KEY_BYTES) {
+            return null;
+        }
+
+        const text = readFileSync(pubPath, "utf8").trim();
+
+        return text === "" ? null : text;
+    } catch {
+        return null;
+    }
+}
+
+function assertSupportedSsh(web: ExtensionWeb, ssh: SshVersionInfo): void {
+    if (ssh.state === "unsupported" || ssh.state === "missing") {
+        throw web.error(
+            400,
+            ssh.advice ??
+                "OpenSSH 8.7 or newer is required because Pi Pocket's generated ssh_config uses KnownHostsCommand and ForkAfterAuthentication.",
+        );
+    }
+}
+
+function parentFolderOf(remotePath: string, isWindows: boolean): string | null {
+    if (isWindows) {
+        const parent = win32.dirname(remotePath);
+
+        return parent === remotePath ? null : parent;
+    }
+
+    const parent = posix.dirname(remotePath);
+
+    return parent === remotePath ? null : parent;
+}
+
+/** Register the P0 Pi Pockets bookmark routes (`GET/POST/DELETE pockets`). */
+export function registerPocketRoutes(web: ExtensionWeb, pockets: PocketList): void {
+    web.route(
+        "GET",
+        "pockets",
+        async () => ({
+            pockets: await pockets.list(),
+        }),
+        { access: "owner" },
+    );
+
+    web.route(
+        "POST",
+        "pockets",
+        async (request) => {
+            try {
+                const created = await pockets.add({
+                    name: request.body.name,
+                    url: request.body.url,
+                });
+
+                web.send("changed");
+
+                return created;
+            } catch (error) {
+                if (error instanceof PocketListError) {
+                    throw web.error(error.status, error.message);
+                }
+
+                throw error;
+            }
+        },
+        { access: "owner" },
+    );
+
+    web.route(
+        "DELETE",
+        "pockets/:id",
+        async (request) => {
+            const id = request.params.id ?? "";
+
+            if (!POCKET_ID.test(id)) {
+                throw web.error(400, "Invalid Pi Pocket id.");
+            }
+
+            try {
+                await pockets.remove(id);
+            } catch (error) {
+                if (error instanceof PocketListError) {
+                    throw web.error(error.status, error.message);
+                }
+
+                throw error;
+            }
+
+            web.send("changed");
+
+            return { ok: true };
+        },
+        { access: "owner" },
+    );
+}
+
+/** Register all owner-only SSH remote-machine routes under `/api/x/remote-machines/`. */
+export function registerMachineRoutes(
+    web: ExtensionWeb,
+    runtime: RemoteMachinesRuntime,
+    options?: { readonly now?: () => number },
+): () => void {
+    const now = options?.now ?? (() => Date.now());
+    const pendingScans = new Map<string, PendingScan>();
+
+    const pruneScans = (): void => {
+        const current = now();
+
+        for (const [token, entry] of pendingScans) {
+            if (current > entry.expiresAt) {
+                pendingScans.delete(token);
+            }
+        }
+    };
+
+    const requireMachineId = (raw: string | undefined): string => {
+        const id = raw ?? "";
+
+        if (!MACHINE_ID.test(id)) {
+            throw web.error(400, "Invalid machine id.");
+        }
+
+        return id;
+    };
+
+    const requireMachine = async (id: string): Promise<StoredMachine> => {
+        const machine = await runtime.registry.get(id);
+
+        if (machine === undefined) {
+            throw web.error(404, `Machine "${id}" not found.`);
+        }
+
+        return machine;
+    };
+
+    const mapError = (error: unknown): never => {
+        if (error instanceof MachineRegistryError || error instanceof RemoteAddressError) {
+            throw web.error(error.status, runtime.cleanText(error.message));
+        }
+
+        if (error instanceof HttpError) {
+            throw web.error(error.status, runtime.cleanText(error.message));
+        }
+
+        throw error;
+    };
+
+    // 1. GET machines
+    web.route(
+        "GET",
+        "machines",
+        async (request) => {
+            const [stored, ssh] = await Promise.all([
+                runtime.registry.list(),
+                runtime.sshVersion(),
+            ]);
+            const problems = runtime.registry.problems();
+            const allowed =
+                jumpAllowed(runtime.configFile) && jumpAllowed(runtime.userModeConfigFile);
+            const jump = allowed
+                ? { allowed: true }
+                : { allowed: false, reason: jumpPathRefusalReason("proxyJump") };
+
+            const sessionCounts = new Map<string, number>();
+
+            for (const session of request.sessions()) {
+                try {
+                    const parsed = parseAddress(session.cwd);
+
+                    sessionCounts.set(parsed.id, (sessionCounts.get(parsed.id) ?? 0) + 1);
+                } catch {
+                    // Local folder or another workspace scheme.
+                }
+            }
+
+            const connections = runtime.connections();
+            const machines = await Promise.all(
+                stored.map(async (machine) => {
+                    const hostKeyError = connections?.lastHostKeyError(machine.id);
+                    const accepted = runtime.hasAcceptedKey(machine.id);
+                    const key: "none" | "accepted" | "changed" =
+                        hostKeyError instanceof HostKeyChangedError
+                            ? "changed"
+                            : accepted
+                              ? "accepted"
+                              : "none";
+                    const fingerprints =
+                        key === "none"
+                            ? []
+                            : await fingerprintsForKnownHosts(
+                                  runtime.knownHostsFile,
+                                  hostKeyAlias(machine.id),
+                              );
+                    const route = runtime.routeOf(machine.id);
+                    const unavailable =
+                        runtime.provider.unavailable?.(formatAddress(machine.id, "/")) ?? null;
+
+                    return {
+                        ...machine,
+                        key,
+                        fingerprints,
+                        route,
+                        unavailable,
+                        sessions: sessionCounts.get(machine.id) ?? 0,
+                    };
+                }),
+            );
+
+            return {
+                machines,
+                ssh,
+                jump,
+                problems,
+            };
+        },
+        { access: "owner" },
+    );
+
+    // 2a. POST machines
+    web.route(
+        "POST",
+        "machines",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            try {
+                const created = await runtime.registry.add(
+                    request.body as unknown as AddMachineInput,
+                );
+
+                web.send("changed");
+
+                return created;
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 2b. PUT machines/:id
+    web.route(
+        "PUT",
+        "machines/:id",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+            const before = await requireMachine(id);
+
+            try {
+                let updated = await runtime.registry.update(
+                    id,
+                    request.body as unknown as UpdateMachinePatch,
+                );
+
+                const targetChanged =
+                    before.host !== updated.host ||
+                    before.port !== updated.port ||
+                    before.proxyJump !== updated.proxyJump ||
+                    before.mode !== updated.mode;
+
+                if (targetChanged) {
+                    const connections = runtime.connections();
+
+                    connections?.close(id);
+
+                    if (connections !== undefined) {
+                        await connections.forgetHostKey(id);
+                    }
+
+                    runtime.invalidateKnownHosts();
+
+                    for (const [token, entry] of pendingScans) {
+                        if (entry.machineId === id) {
+                            pendingScans.delete(token);
+                        }
+                    }
+
+                    updated = await runtime.registry.clearPlatform(id);
+                }
+
+                web.send("changed");
+
+                return updated;
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 3. POST machines/:id/enabled
+    web.route(
+        "POST",
+        "machines/:id/enabled",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            if (typeof request.body.on !== "boolean") {
+                throw web.error(400, '"on" must be true or false.');
+            }
+
+            try {
+                const updated = await runtime.registry.setEnabled(id, request.body.on);
+
+                web.send("changed");
+
+                return updated;
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 4. POST machines/:id/scan
+    web.route(
+        "POST",
+        "machines/:id/scan",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+
+            await requireMachine(id);
+
+            const allMachines = await runtime.registry.list();
+            const byId = new Map(allMachines.map((m) => [m.id, m]));
+            const routeIds = runtime.routeOf(id);
+
+            for (const hopId of routeIds.slice(0, -1)) {
+                if (!runtime.hasAcceptedKey(hopId)) {
+                    const hop = byId.get(hopId);
+                    const hopName = hop?.name ?? hopId;
+
+                    throw web.error(
+                        409,
+                        `The host key of jump host "${hopName}" (${hopId}) is not accepted yet; accept the jump machine first.`,
+                    );
+                }
+            }
+
+            const connections = runtime.connections();
+
+            if (connections === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            let scanned: { lines: string[]; fingerprints: string[] };
+
+            try {
+                scanned = await connections.scanHostKey(id, request.signal);
+            } catch (error) {
+                if (request.signal.aborted) {
+                    throw error;
+                }
+
+                if (error instanceof HostKeyUnknownError || error instanceof HostKeyChangedError) {
+                    throw web.error(409, runtime.cleanText(error.message));
+                }
+
+                throw web.error(
+                    400,
+                    runtime.cleanText(error instanceof Error ? error.message : String(error)),
+                );
+            }
+
+            const fingerprints = parseFingerprints(scanned.fingerprints, scanned.lines);
+            const route = routeIds.map((hopId) => {
+                const hop = byId.get(hopId);
+
+                return {
+                    id: hopId,
+                    name: hop?.name ?? hopId,
+                    host: hop?.host ?? hopId,
+                };
+            });
+            const command = fingerprintCheckCommand(fingerprints);
+
+            pruneScans();
+
+            if (pendingScans.size >= MAX_PENDING_SCANS) {
+                const oldestKey = pendingScans.keys().next().value;
+
+                if (oldestKey !== undefined) {
+                    pendingScans.delete(oldestKey);
+                }
+            }
+
+            const token = randomBytes(24).toString("base64url");
+
+            pendingScans.set(token, {
+                machineId: id,
+                userId: request.user.id,
+                lines: [...scanned.lines],
+                expiresAt: now() + SCAN_TOKEN_TTL_MS,
+            });
+
+            return {
+                token,
+                fingerprints,
+                route,
+                command,
+            };
+        },
+        { access: "owner" },
+    );
+
+    // 5. POST machines/:id/accept
+    web.route(
+        "POST",
+        "machines/:id/accept",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            await requireMachine(id);
+
+            const token = request.body.token;
+
+            if (typeof token !== "string" || token === "") {
+                throw web.error(400, "Missing scan token.");
+            }
+
+            const pending = pendingScans.get(token);
+
+            if (pending === undefined) {
+                throw web.error(400, "Invalid or already used scan token.");
+            }
+
+            if (now() > pending.expiresAt) {
+                pendingScans.delete(token);
+
+                throw web.error(400, "Scan token has expired; scan the host key again.");
+            }
+
+            if (pending.machineId !== id) {
+                throw web.error(400, "Scan token does not belong to this machine.");
+            }
+
+            if (pending.userId !== request.user.id) {
+                throw web.error(400, "Scan token does not belong to this user.");
+            }
+
+            // One-use: consume before writing.
+            pendingScans.delete(token);
+
+            const connections = runtime.connections();
+
+            if (connections === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            try {
+                await connections.acceptHostKey(id, pending.lines);
+            } catch (error) {
+                if (error instanceof HostKeyChangedError) {
+                    throw web.error(409, runtime.cleanText(error.message));
+                }
+
+                throw web.error(
+                    400,
+                    runtime.cleanText(error instanceof Error ? error.message : String(error)),
+                );
+            }
+
+            runtime.invalidateKnownHosts();
+
+            const fingerprints = await fingerprintsForKnownHosts(
+                runtime.knownHostsFile,
+                hostKeyAlias(id),
+            );
+
+            web.send("changed");
+
+            return { ok: true, fingerprints };
+        },
+        { access: "owner" },
+    );
+
+    // 6. POST machines/:id/forget
+    web.route(
+        "POST",
+        "machines/:id/forget",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            await requireMachine(id);
+
+            const connections = runtime.connections();
+
+            connections?.close(id);
+
+            if (connections !== undefined) {
+                await connections.forgetHostKey(id);
+            }
+
+            runtime.invalidateKnownHosts();
+
+            for (const [token, entry] of pendingScans) {
+                if (entry.machineId === id) {
+                    pendingScans.delete(token);
+                }
+            }
+
+            web.send("changed");
+
+            return { ok: true };
+        },
+        { access: "owner" },
+    );
+
+    // 7. POST machines/:id/test
+    web.route(
+        "POST",
+        "machines/:id/test",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+
+            await requireMachine(id);
+            request.signal.throwIfAborted();
+
+            const connections = runtime.connections();
+
+            if (connections === undefined) {
+                throw web.error(404, `Machine "${id}" not found.`);
+            }
+
+            const existingKeyError = connections.lastHostKeyError(id);
+
+            if (existingKeyError instanceof HostKeyChangedError) {
+                return {
+                    ok: false,
+                    kind: "host-key-changed" as const,
+                    reason: runtime.cleanText(existingKeyError.message),
+                };
+            }
+
+            const missingHop = connections.missingAcceptedKeyHop(id);
+
+            if (missingHop !== undefined) {
+                const reason =
+                    missingHop !== id
+                        ? `The host key of jump host "${missingHop}" is not trusted yet; accept "${missingHop}" first.`
+                        : `The host key of "${id}" is not trusted yet; scan and accept its fingerprint first.`;
+
+                return {
+                    ok: false,
+                    kind: "host-key-unknown" as const,
+                    reason,
+                };
+            }
+
+            try {
+                const detected = await connections.testConnection(id, request.signal);
+                const updated = await runtime.registry.setPlatform(id, {
+                    platform: detected.platform,
+                    arch: detected.arch,
+                    home: detected.home,
+                    ...(detected.shell === undefined ? {} : { shell: detected.shell }),
+                });
+
+                web.send("changed");
+
+                return {
+                    ok: true,
+                    platform: updated.platform!.platform,
+                    arch: updated.platform!.arch,
+                    home: updated.platform!.home,
+                    warnings: detected.warnings.map((warning) => runtime.cleanText(warning)),
+                };
+            } catch (error) {
+                if (request.signal.aborted) {
+                    throw error;
+                }
+
+                const kind = classifyTestFailure(error);
+
+                if (kind === "host-key-changed") {
+                    web.send("changed");
+                }
+
+                const message = error instanceof Error ? error.message : String(error);
+
+                return {
+                    ok: false,
+                    kind,
+                    reason: runtime.cleanText(message),
+                };
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 8. GET machines/:id/folders?path=
+    web.route(
+        "GET",
+        "machines/:id/folders",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+            const machine = await requireMachine(id);
+            const unavailable = runtime.provider.unavailable?.(formatAddress(id, "/"));
+
+            if (unavailable !== undefined) {
+                throw web.error(409, unavailable);
+            }
+
+            const queryPath = request.query.get("path");
+            const targetPath =
+                queryPath !== null && queryPath !== "" ? queryPath : machine.platform?.home;
+
+            if (targetPath === undefined || targetPath === "") {
+                throw web.error(400, "Test the connection first or provide a folder path.");
+            }
+
+            try {
+                validateAndFormatRemotePath(id, targetPath, machine.platform?.platform);
+            } catch (error) {
+                return mapError(error);
+            }
+
+            const env = runtime.provider.env(formatAddress(id, targetPath));
+            const ctx = withAbortSignal(request.signal, BACKGROUND_CONTEXT);
+            const canonical = await awaitWithContext(env.canonicalPath(targetPath, ctx), ctx);
+
+            request.signal.throwIfAborted();
+
+            if (!canonical.ok) {
+                throw web.error(400, runtime.cleanText(canonical.error.message));
+            }
+
+            const realPath = canonical.value;
+
+            try {
+                validateAndFormatRemotePath(id, realPath, machine.platform?.platform);
+            } catch (error) {
+                return mapError(error);
+            }
+
+            const info = await awaitWithContext(env.fileInfo(realPath, ctx), ctx);
+
+            request.signal.throwIfAborted();
+
+            if (!info.ok) {
+                throw web.error(400, runtime.cleanText(info.error.message));
+            }
+
+            if (info.value.kind !== "directory") {
+                throw web.error(400, "Path is not a folder.");
+            }
+
+            const listed = await awaitWithContext(env.listDir(realPath, ctx), ctx);
+
+            request.signal.throwIfAborted();
+
+            if (!listed.ok) {
+                throw web.error(400, runtime.cleanText(listed.error.message));
+            }
+
+            const folders = listed.value
+                .filter((entry) => entry.kind === "directory")
+                .map((entry) => runtime.cleanText(entry.name))
+                .filter((name) => name !== "")
+                .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+                .slice(0, MAX_FOLDER_ENTRIES)
+                .map((name) => ({ name }));
+
+            const isWindows =
+                machine.platform?.platform === "win32" || /^[A-Za-z]:[\\/]/.test(realPath);
+
+            return {
+                path: realPath,
+                parent: parentFolderOf(realPath, isWindows),
+                folders,
+            };
+        },
+        { access: "owner" },
+    );
+
+    // 9. POST machines/:id/sessions
+    web.route(
+        "POST",
+        "machines/:id/sessions",
+        async (request) => {
+            assertSupportedSsh(web, await runtime.sshVersion());
+
+            const id = requireMachineId(request.params.id);
+
+            await requireMachine(id);
+
+            const path = request.body.path;
+
+            if (typeof path !== "string") {
+                throw web.error(400, "Folder path must be text.");
+            }
+
+            const title = request.body.title;
+
+            if (title !== undefined && typeof title !== "string") {
+                throw web.error(400, "Session title must be text.");
+            }
+
+            let cwd: string;
+
+            try {
+                cwd = formatAddress(id, path);
+            } catch (error) {
+                return mapError(error);
+            }
+
+            try {
+                const created = await request.createSession({
+                    cwd,
+                    ...(title === undefined ? {} : { title }),
+                });
+
+                return { id: created.id };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 10. DELETE machines/:id (rule 29)
+    web.route(
+        "DELETE",
+        "machines/:id",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const machine = await requireMachine(id);
+            const allMachines = await runtime.registry.list();
+            const dependent = allMachines.find(
+                (other) => other.id !== id && other.proxyJump === id,
+            );
+
+            if (dependent !== undefined) {
+                throw web.error(
+                    409,
+                    `Cannot remove "${id}" because "${dependent.id}" jumps through it.`,
+                );
+            }
+
+            const connections = runtime.connections();
+
+            // Order per rule 29: close connections -> forget key -> remove from registry -> rebuild configs.
+            connections?.close(id);
+
+            if (connections !== undefined) {
+                await connections.forgetHostKey(id);
+            }
+
+            runtime.invalidateKnownHosts();
+
+            for (const [token, entry] of pendingScans) {
+                if (entry.machineId === id) {
+                    pendingScans.delete(token);
+                }
+            }
+
+            try {
+                await runtime.registry.remove(id);
+            } catch (error) {
+                return mapError(error);
+            }
+
+            const authorizedKey = readAuthorizedPublicKey(machine.identityFile);
+
+            web.send("changed");
+
+            return { removed: true, authorizedKey };
+        },
+        { access: "owner" },
+    );
+
+    // 11. POST import
+    web.route(
+        "POST",
+        "import",
+        async (request) => {
+            try {
+                return await importSshConfig(request.body.alias, {
+                    ...(runtime.sshProgram === undefined ? {} : { ssh: runtime.sshProgram }),
+                    ...(runtime.userConfigFile === undefined
+                        ? {}
+                        : { configFile: runtime.userConfigFile }),
+                    signal: request.signal,
+                    redact: runtime.redact,
+                });
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    return () => {
+        pendingScans.clear();
+    };
+}

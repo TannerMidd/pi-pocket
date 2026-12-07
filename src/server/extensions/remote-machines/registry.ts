@@ -320,6 +320,35 @@ export function jumpPathRefusalReason(kind: "proxyJump" | "user-config"): string
     return `${feature} is unavailable because Pi Pocket's data folder path contains spaces or characters that OpenSSH cannot safely quote for jump hops. Move the data folder to a path using only letters, digits, dots, underscores, hyphens, and slashes.`;
 }
 
+/** Process-wide change listeners keyed by `machines.json` path (shared across reloaded modules). */
+function registryFileListeners(): Map<string, Set<() => void>> {
+    const key = Symbol.for("pocket-remote.registry.changes");
+    const scope = globalThis as Record<symbol, unknown>;
+
+    return (scope[key] ??= new Map<string, Set<() => void>>()) as Map<string, Set<() => void>>;
+}
+
+/** Subscribe to any `MachineRegistry` save targeting `file` anywhere in this process. */
+export function onRegistryFileChange(file: string, listener: () => void): () => void {
+    const all = registryFileListeners();
+    let set = all.get(file);
+
+    if (set === undefined) {
+        set = new Set();
+        all.set(file, set);
+    }
+
+    set.add(listener);
+
+    return () => {
+        set.delete(listener);
+
+        if (set.size === 0) {
+            all.delete(file);
+        }
+    };
+}
+
 /**
  * Registry of stored remote machines in `<folder>/machines.json`.
  *
@@ -605,6 +634,29 @@ export class MachineRegistry {
         });
     }
 
+    /** Clear a machine's stored `platform` and `testedAt` (e.g. after changing host, port, proxyJump, or mode). */
+    clearPlatform(id: string): Promise<StoredMachine> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(id);
+
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((machine) => machine.id === id);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${id}" not found.`);
+            }
+
+            const { platform: _platform, testedAt: _testedAt, ...rest } = machines[index]!;
+            const updated: StoredMachine = rest;
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+
+            return updated;
+        });
+    }
+
     /** Turn a stored machine on or off. */
     setEnabled(id: string, on: boolean): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
@@ -859,6 +911,14 @@ export class MachineRegistry {
 
         for (const listener of this.#listeners) {
             listener();
+        }
+
+        const fileListeners = registryFileListeners().get(this.file);
+
+        if (fileListeners !== undefined) {
+            for (const listener of [...fileListeners]) {
+                listener();
+            }
         }
     }
 }

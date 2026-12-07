@@ -19,7 +19,13 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ExecutionError } from "@earendil-works/pi-durable/env";
+import {
+    err,
+    type ExecutionEnv,
+    ExecutionError,
+    FileError,
+    ok,
+} from "@earendil-works/pi-durable/env";
 import { HttpError } from "../src/server/errors.ts";
 import createRemoteMachines, {
     createRemoteMachinesRuntime,
@@ -28,8 +34,10 @@ import createRemoteMachines, {
 import {
     hasAcceptedKey,
     hostKeyAlias,
+    KnownHostsCache,
 } from "../src/server/extensions/remote-machines/connections.ts";
 import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
+import { INVALID_REMOTE_PATH_MESSAGE } from "../src/server/extensions/remote-machines/runtime.ts";
 import {
     findProcessesByMarker,
     liveRecordedPids,
@@ -899,4 +907,143 @@ test("rule 17: enabling remote-machines.ts registers no tools and tool_search fi
     } finally {
         await app.close();
     }
+});
+
+test("F1 (rule 23) and F2 (rules 20, 24): resolveCwd refuses hostile remote paths without echoing and cleans remote error text", async () => {
+    const dataDir = join(root, "prov-f1-f2");
+    const app = await openApp(scriptedModel(), dataDir);
+    let nextCanonical: ResultLike = { ok: true, value: "/srv/real" };
+    let nextKind: "directory" | "file" = "directory";
+
+    type ResultLike = { ok: true; value: string } | { ok: false; error: FileError };
+
+    const fakeEnv = {
+        id: "fake",
+        cwd: "/",
+        canonicalPath: async () =>
+            nextCanonical.ok ? ok(nextCanonical.value) : err(nextCanonical.error),
+        fileInfo: async (path: string) =>
+            ok({ name: "dir", path, kind: nextKind, size: 0, mtimeMs: 0 }),
+        cleanup: async () => {},
+    } as unknown as ExecutionEnv;
+
+    const runtime = createRemoteMachinesRuntime(
+        {
+            dataDir: app.dataDir,
+            redactHidden: (text, id) => app.hidden.replace(text, id),
+        },
+        { envOverride: () => fakeEnv },
+    );
+    const unregister = app.registerWorkspaceProvider("ssh", runtime.provider);
+
+    try {
+        await runtime.registry.add({ id: "box", name: "Box", host: "10.0.0.1" });
+        await runtime.registry.setPlatform("box", {
+            platform: "linux",
+            arch: "x64",
+            home: "/home/dev",
+        });
+        writeDummyAcceptedKey(runtime.knownHostsFile, "box");
+        runtime.invalidateKnownHosts();
+
+        // F1: hostile realpath values are rejected with 400 and never echoed.
+        for (const hostile of [
+            "gondolin://x/y",
+            "ssh://other/x",
+            "relative/path",
+            "",
+            "/tmp/a\nb",
+            "C:\\repo",
+            `/${"a".repeat(5000)}`,
+        ]) {
+            nextCanonical = { ok: true, value: hostile };
+            await assert.rejects(
+                () => app.resolveCwd("ssh://box/srv/app"),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 400 &&
+                    error.message === INVALID_REMOTE_PATH_MESSAGE &&
+                    (hostile === "" || !error.message.includes(hostile)),
+                `hostile realpath ${JSON.stringify(hostile)} must be refused without echoing`,
+            );
+        }
+
+        // Windows drive realpath IS accepted when machine's stored platform is win32.
+        await runtime.registry.add({ id: "win", name: "Win", host: "10.0.0.2" });
+        await runtime.registry.setPlatform("win", {
+            platform: "win32",
+            arch: "x64",
+            home: "C:\\Users\\dev",
+        });
+        writeFileSync(
+            runtime.knownHostsFile,
+            `${readFileSync(runtime.knownHostsFile, "utf8")}${hostKeyAlias("win")} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForUnitTestOnly12345678901234567890\n`,
+            { mode: 0o600 },
+        );
+        runtime.invalidateKnownHosts();
+        nextCanonical = { ok: true, value: "C:\\repo" };
+        nextKind = "directory";
+        assert.equal(await app.resolveCwd("ssh://win/C:/repo"), "ssh://win/C:/repo");
+
+        // F2: remote error text is redacted, stripped of escape/control chars, and capped at 2,000 chars.
+        const removeHidden = app.hidden.add({
+            value: "SUPER_SECRET_TOKEN_XYZ",
+            label: "secret token",
+        });
+
+        try {
+            nextCanonical = {
+                ok: false,
+                error: new FileError(
+                    "unknown",
+                    `\x1b[31mFAIL\x1b[0m \x1b]0;title\x07leak=SUPER_SECRET_TOKEN_XYZ ${"z".repeat(2500)}`,
+                ),
+            };
+            await assert.rejects(
+                () => app.resolveCwd("ssh://box/srv/app"),
+                (error: unknown) => {
+                    assert.ok(error instanceof HttpError);
+                    assert.equal(error.status, 400);
+                    assert.ok(!error.message.includes("SUPER_SECRET_TOKEN_XYZ"));
+                    assert.ok(error.message.includes("[secret token]"));
+                    assert.ok(!error.message.includes("\x1b"));
+                    assert.ok(!error.message.includes("\x07"));
+                    assert.ok(error.message.length <= 2000);
+
+                    return true;
+                },
+            );
+        } finally {
+            removeHidden();
+        }
+    } finally {
+        await app.close();
+        unregister();
+        runtime.close();
+    }
+});
+
+test("F3: KnownHostsCache avoids re-reading unchanged known_hosts on hot-path lookups", () => {
+    const file = join(root, "kh-cache-test");
+
+    writeFileSync(
+        file,
+        "pocket-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForUnitTestOnly12345678901234567890\n",
+        { mode: 0o600 },
+    );
+
+    const cache = new KnownHostsCache(file);
+
+    assert.equal(cache.has("pocket-box"), true);
+    assert.equal(cache.reads, 1);
+
+    for (let i = 0; i < 20; i += 1) {
+        assert.equal(cache.has("pocket-box"), true);
+        assert.equal(cache.has("pocket-other"), false);
+    }
+
+    assert.equal(cache.reads, 1, "hot-path checks must reuse the cached known_hosts parse");
+
+    cache.refresh();
+    assert.equal(cache.reads, 2, "refresh() forces an immediate re-read");
 });
