@@ -16,10 +16,15 @@
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
 import type { ConfigStore } from "./config.ts";
 import type { SettingField } from "./extension-settings.ts";
 import { type HiddenValues, MAX_HIDDEN, MIN_HIDDEN } from "./hidden.ts";
+import {
+    type WorkspaceNamespace,
+    type WorkspaceNamespaceResolver,
+    workspaceNamespace,
+} from "./paths.ts";
 
 /** One secret found: its value, and what shows in its place. */
 export interface FoundSecret {
@@ -41,6 +46,8 @@ export interface CoreSecretsOptions {
     /** The settings a module that is on declares (`ExtensionWebs.settingsOf`). */
     settingsOf: (module: string) => readonly SettingField[] | undefined;
     log: (line: string) => void;
+    /** Resolves a workspace URI to its remote folder and path style (`paths.ts`), or undefined for local folders. */
+    workspaceNamespace?: WorkspaceNamespaceResolver;
 }
 
 /** The most old values kept hidden after they changed, so a server that keeps changing them does not fill the list. */
@@ -272,9 +279,33 @@ function commandWords(command: string): { all: string[]; read: string[] } {
 const SHELL_TOOLS = new Set(["bash", "powershell", "background"]);
 /** Tools whose `path` only writes a whole new file: they read nothing back. */
 const WRITE_ONLY = new Set(["write"]);
+/** Synthetic remote home roots used purely for text-based path resolution (never the server's `homedir()`). */
+const REMOTE_HOME_POSIX = "/__pocket_remote_home__";
+const REMOTE_HOME_WIN32 = "C:\\__pocket_remote_home__";
+
+function expandRemoteHome(text: string, style: "posix" | "win32"): string {
+    const home = style === "win32" ? REMOTE_HOME_WIN32 : REMOTE_HOME_POSIX;
+
+    return text
+        .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home)
+        .replace(style === "win32" ? /^~(?=[/\\]|$)/ : /^~(?=\/|$)/, home);
+}
+
+function normalizeRemoteSlashes(path: string, style: "posix" | "win32"): string {
+    return style === "win32" ? path.replace(/\\/g, "/").toLowerCase() : path;
+}
+
+function isRemoteAuthPath(resolved: string, style: "posix" | "win32"): boolean {
+    return normalizeRemoteSlashes(resolved, style).endsWith("/.pi/agent/auth.json");
+}
+
+function isRemoteAuthDir(resolvedDir: string, style: "posix" | "win32"): boolean {
+    return normalizeRemoteSlashes(resolvedDir, style).endsWith("/.pi/agent");
+}
 
 export class CoreSecrets {
     readonly #options: CoreSecretsOptions;
+    readonly #workspaceNamespace: WorkspaceNamespaceResolver;
     /** What is hidden now, by value: the value's label, and how to stop hiding it. */
     readonly #hidden = new Map<string, () => void>();
     /** Values that were secrets and changed: still hidden, oldest first. */
@@ -286,6 +317,7 @@ export class CoreSecrets {
 
     constructor(options: CoreSecretsOptions) {
         this.#options = options;
+        this.#workspaceNamespace = options.workspaceNamespace ?? ((cwd) => workspaceNamespace(cwd));
         this.watchFile({
             path: join(options.dataDir, "push.json"),
             read: (text) => {
@@ -442,6 +474,12 @@ export class CoreSecrets {
      * files their words name, as far as words can say.
      */
     blocked(tool: string, args: Record<string, unknown>, cwd: string): string | undefined {
+        const remote = this.#workspaceNamespace(cwd);
+
+        if (remote !== undefined) {
+            return this.#blockedRemote(tool, args, remote);
+        }
+
         if (SHELL_TOOLS.has(tool)) {
             if (tool === "background" && args.action !== "start") {
                 return undefined;
@@ -461,6 +499,139 @@ export class CoreSecrets {
 
             if (why !== undefined) {
                 return why;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Remote-workspace branch of `blocked`: judges purely by text in the remote namespace (`path.posix` or
+     * `path.win32`), making zero server filesystem calls (`statSync`, `lstatSync`, `realpathSync`, `readdirSync`) and
+     * never calling `homedir()`. Applies only portable rules (`.env` files and `/.pi/agent/auth.json`); server-only
+     * paths (`config.json`, `push.json`, `<dataDir>/x.*`, server agent folder) are skipped.
+     */
+    #blockedRemote(
+        tool: string,
+        args: Record<string, unknown>,
+        remote: WorkspaceNamespace,
+    ): string | undefined {
+        if (SHELL_TOOLS.has(tool)) {
+            if (tool === "background" && args.action !== "start") {
+                return undefined;
+            }
+
+            return typeof args.command === "string"
+                ? this.#commandRemote(args.command, remote)
+                : undefined;
+        }
+
+        if (WRITE_ONLY.has(tool)) {
+            return undefined;
+        }
+
+        const pathApi = remote.style === "win32" ? win32 : posix;
+
+        for (const target of paths(args)) {
+            const expanded = expandRemoteHome(target, remote.style);
+            const resolved = pathApi.resolve(remote.cwd, expanded);
+            const why = this.#protectedRemote(resolved, isEnvFile, remote.style);
+
+            if (why !== undefined) {
+                return why;
+            }
+        }
+
+        return undefined;
+    }
+
+    #protectedRemote(
+        resolved: string,
+        envFile: (name: string) => boolean,
+        style: "posix" | "win32",
+    ): string | undefined {
+        if (isRemoteAuthPath(resolved, style)) {
+            return "auth.json holds Pi's sign-ins";
+        }
+
+        const pathApi = style === "win32" ? win32 : posix;
+        const name = pathApi.basename(resolved);
+
+        if (envFile(name)) {
+            return `${name} is a file of secrets`;
+        }
+
+        return undefined;
+    }
+
+    #commandRemote(command: string, remote: WorkspaceNamespace): string | undefined {
+        const { all, read: words } = commandWords(command);
+        const pathApi = remote.style === "win32" ? win32 : posix;
+        const remoteHome = remote.style === "win32" ? REMOTE_HOME_WIN32 : REMOTE_HOME_POSIX;
+        const authCandidate = normalizeRemoteSlashes(
+            pathApi.join(remoteHome, ".pi", "agent", "auth.json"),
+            remote.style,
+        );
+        const bases = new Set<string>([remote.cwd]);
+
+        // Candidate folders named in the command (for `cd <dir> && cat auth.json`), purely from text.
+        for (const word of new Set(all)) {
+            if (GLOB.test(word)) {
+                continue;
+            }
+
+            const expanded = expandRemoteHome(word, remote.style);
+
+            if (pathApi.isAbsolute(expanded)) {
+                bases.add(pathApi.resolve(remote.cwd, expanded));
+            }
+        }
+
+        for (const word of new Set(words)) {
+            const glob = GLOB.test(word);
+            const expanded = expandRemoteHome(word, remote.style);
+            const name = pathApi.basename(expanded);
+
+            if (isEnvWord(name) || (glob && isEnvGlob(name))) {
+                return `${name} is a file of secrets`;
+            }
+
+            const matchesAuthName = glob
+                ? globExpression(remote.style === "win32" ? name.toLowerCase() : name).test(
+                      "auth.json",
+                  )
+                : (remote.style === "win32" ? name.toLowerCase() : name) === "auth.json";
+
+            if (!matchesAuthName) {
+                continue;
+            }
+
+            const tried = pathApi.isAbsolute(expanded) ? [remote.cwd] : [...bases];
+
+            for (const base of tried) {
+                const resolved = pathApi.resolve(base, expanded);
+
+                if (glob) {
+                    const dir = pathApi.dirname(resolved);
+
+                    if (isRemoteAuthDir(dir, remote.style)) {
+                        return `${word} names auth.json`;
+                    }
+
+                    const normalized = normalizeRemoteSlashes(resolved, remote.style);
+
+                    if (globExpression(normalized).test(authCandidate)) {
+                        return `${word} names auth.json`;
+                    }
+
+                    continue;
+                }
+
+                const why = this.#protectedRemote(resolved, isEnvWord, remote.style);
+
+                if (why !== undefined) {
+                    return why;
+                }
             }
         }
 

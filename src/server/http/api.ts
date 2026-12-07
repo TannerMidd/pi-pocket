@@ -36,6 +36,7 @@ import { isIconColors, storeIconColors } from "../icon-store.ts";
 import {
     type ApiRequest,
     conversationId,
+    disconnectSignal,
     type HttpOptions,
     json,
     readBody,
@@ -777,34 +778,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
                 request,
             );
-            const gone = new AbortController();
-
-            const onClose = () => {
-                if (!response.writableFinished) {
-                    gone.abort();
-                }
-            };
-
-            response.once("close", onClose);
-
-            if (response.destroyed || request.aborted) {
-                gone.abort();
-            }
+            const { signal, dispose } = disconnectSignal(request, response);
 
             try {
                 return json(
                     response,
                     200,
-                    await app.commands.createSession(user, body, { signal: gone.signal }),
+                    await app.commands.createSession(user, body, { signal }),
                 );
             } catch (error) {
-                if (gone.signal.aborted) {
+                if (signal.aborted) {
                     return;
                 }
 
                 throw error;
             } finally {
-                response.off("close", onClose);
+                dispose();
             }
         }
 

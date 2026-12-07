@@ -123,7 +123,7 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { workspaceScheme } from "./paths.ts";
+import { workspaceNamespace, workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -864,6 +864,9 @@ export class PocketApp {
             settings: (module) => this.config.extensionSettings(module),
         });
         this.#unsetComponents = setComponentSource(() => this.webs.surfaceComponents());
+        const resolveWorkspace = (cwd: string) =>
+            workspaceNamespace(cwd, (target) => this.describeWorkspace(target));
+
         this.secrets = new CoreSecrets({
             hidden: this.hidden,
             config: this.config,
@@ -871,8 +874,10 @@ export class PocketApp {
             agentDir: getAgentDir(),
             settingsOf: (module) => this.webs.settingsOf(module),
             log: (line) => this.#log(line),
+            workspaceNamespace: resolveWorkspace,
         });
         this.guard = new LancetGuard(this.dataDir);
+        this.guard.workspaceNamespace = resolveWorkspace;
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
         this.localClassifier = new LocalClassifier(this.dataDir);
     }

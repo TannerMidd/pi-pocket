@@ -34,3 +34,44 @@ export function displayPath(path: string, cwd: string): string {
 export function workspaceScheme(cwd: string): string | undefined {
     return /^([a-z][a-z0-9+.-]+):\/\//i.exec(cwd)?.[1]?.toLowerCase();
 }
+
+/** Resolved remote working folder and path rules for a workspace URI, or undefined for a local folder. */
+export type WorkspaceNamespace = {
+    readonly cwd: string;
+    readonly style: "posix" | "win32";
+};
+
+/** Callback that resolves a workspace URI to its remote namespace, or undefined for a local folder. */
+export type WorkspaceNamespaceResolver = (cwd: string) => WorkspaceNamespace | undefined;
+
+/**
+ * Resolves a workspace URI (`<scheme>://<authority><path>`) to the remote folder and path rules (`win32` when
+ * `describe(cwd)?.platform === "win32"`, otherwise `posix`), or returns `undefined` for a local folder. When
+ * `describe` gives no answer, falls back to the path part after `<scheme>://<authority>` with POSIX rules.
+ */
+export function workspaceNamespace(
+    cwd: string,
+    describe?: (cwd: string) => { platform?: string; displayPath: string } | undefined,
+): WorkspaceNamespace | undefined {
+    const match = /^([a-z][a-z0-9+.-]+):\/\/[^/]*(.*)$/i.exec(cwd);
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const described = describe?.(cwd);
+
+    if (described !== undefined) {
+        return {
+            cwd: described.displayPath,
+            style: described.platform === "win32" ? "win32" : "posix",
+        };
+    }
+
+    const rawPath = match[2] ?? "";
+
+    return {
+        cwd: rawPath === "" ? "/" : rawPath,
+        style: "posix",
+    };
+}

@@ -18,7 +18,7 @@ import { prepareModelImage } from "../model-images.ts";
 import { reveal } from "../reveal.ts";
 import { actOnSurface } from "../surfaces/act.ts";
 import { serveImage, TYPES } from "./assets.ts";
-import { type ApiRequest, json, readJson, send } from "./io.ts";
+import { type ApiRequest, disconnectSignal, json, readJson, send } from "./io.ts";
 
 import { MAX_UPLOAD, withUploadBytes } from "../upload-content.ts";
 
@@ -233,32 +233,20 @@ export async function conversationRoutes(
 
     if (third === "configure" && method === "POST") {
         const body = await readJson<Parameters<typeof app.commands.configure>[2]>(request);
-        const gone = new AbortController();
-
-        const onClose = () => {
-            if (!response.writableFinished) {
-                gone.abort();
-            }
-        };
-
-        response.once("close", onClose);
-
-        if (response.destroyed || request.aborted) {
-            gone.abort();
-        }
+        const { signal, dispose } = disconnectSignal(request, response);
 
         try {
-            await app.commands.configure(id, user, body, { signal: gone.signal });
+            await app.commands.configure(id, user, body, { signal });
 
             return json(response, 200, { ok: true });
         } catch (error) {
-            if (gone.signal.aborted) {
+            if (signal.aborted) {
                 return;
             }
 
             throw error;
         } finally {
-            response.off("close", onClose);
+            dispose();
         }
     }
 

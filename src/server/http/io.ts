@@ -65,6 +65,44 @@ export function json(response: ServerResponse, status: number, value: unknown): 
     send(response, status, JSON.stringify(value), "application/json");
 }
 
+/**
+ * An AbortSignal that aborts when the client disconnects before `response` finishes.
+ * Call `dispose()` once the caller stops using the signal so the listener is removed.
+ */
+export function disconnectSignal(
+    request: IncomingMessage,
+    response: ServerResponse,
+    onAbort?: () => void,
+): { signal: AbortSignal; dispose: () => void } {
+    const controller = new AbortController();
+
+    const abort = () => {
+        if (!controller.signal.aborted) {
+            controller.abort();
+            onAbort?.();
+        }
+    };
+
+    const onClose = () => {
+        if (!response.writableFinished) {
+            abort();
+        }
+    };
+
+    response.once("close", onClose);
+
+    if (response.destroyed || request.aborted) {
+        abort();
+    }
+
+    return {
+        signal: controller.signal,
+        dispose: () => {
+            response.off("close", onClose);
+        },
+    };
+}
+
 /** How long a JSON or form body may take to arrive: a client that stops sending must not hold the connection. */
 const BODY_TIMEOUT_MS = 60_000;
 
