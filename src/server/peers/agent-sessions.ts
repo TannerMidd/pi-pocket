@@ -89,6 +89,10 @@ const CALL_RECEIPT_TTL_MS = 30 * 24 * 3_600_000;
 const STATUS_REFRESH_TIMEOUT_MS = 2_500;
 const MAX_CONTROLLED_SUBMISSION_IDS = 16;
 const STOP_PENDING_HEADROOM = 8;
+const MAX_PENDING_WITHDRAWN_STOPS = 8;
+const BUDGET_STOP_RETRY_BASE_MS = 2_000;
+const BUDGET_STOP_RETRY_MAX_MS = 30_000;
+const MAX_BUDGET_STOP_RETRY_ENTRIES = 256;
 
 /** Default real admission caps on unresolved calls and proxy records per source conversation. */
 export const DEFAULT_MAX_PENDING_CALLS_PER_SOURCE = 32;
@@ -626,6 +630,174 @@ function activeRunMatchesControlled(
     return activeRunSubmissionIds.every((subId) => controlledSet.has(subId));
 }
 
+/**
+ * Resolve partial-withdrawal stop records only once the remaining tracked submission IDs within
+ * an entry have shrunk to `<= entry.withdrawn` (proving every remaining ID in that entry was
+ * withdrawn on B and will never emit `run.ended`). Never invents settlement for non-withdrawn IDs.
+ */
+export function reconcilePendingWithdrawnStops(
+    controlled: Set<string>,
+    pending:
+        | readonly { readonly submissionIds: readonly string[]; readonly withdrawn: number }[]
+        | undefined,
+): {
+    readonly remaining: { submissionIds: string[]; withdrawn: number }[];
+    readonly prunedIds: string[];
+} {
+    if (pending === undefined || pending.length === 0) {
+        return { remaining: [], prunedIds: [] };
+    }
+
+    let entries = pending
+        .filter((entry) => entry.withdrawn > 0 && entry.submissionIds.length > 0)
+        .map((entry) => ({
+            submissionIds: [...new Set(entry.submissionIds)],
+            withdrawn: entry.withdrawn,
+        }));
+    const prunedIds: string[] = [];
+    let changed = true;
+
+    while (changed) {
+        changed = false;
+        const next: { submissionIds: string[]; withdrawn: number }[] = [];
+
+        for (const entry of entries) {
+            const stillTracked = entry.submissionIds.filter((id) => controlled.has(id));
+
+            if (stillTracked.length === 0) {
+                continue;
+            }
+
+            if (stillTracked.length <= entry.withdrawn) {
+                for (const id of stillTracked) {
+                    controlled.delete(id);
+                    prunedIds.push(id);
+                }
+
+                changed = true;
+                continue;
+            }
+
+            next.push({ submissionIds: stillTracked, withdrawn: entry.withdrawn });
+        }
+
+        entries = next;
+    }
+
+    return { remaining: entries.slice(-MAX_PENDING_WITHDRAWN_STOPS), prunedIds };
+}
+
+function applyConfirmedStopWithdrawalToProxy(
+    proxy: PeerWorkerProxy,
+    expectedIds: readonly string[],
+    withdrawn: number,
+): string[] {
+    if (withdrawn <= 0 || expectedIds.length === 0) {
+        return [];
+    }
+
+    const controlled = new Set<string>(proxy.controlledSubmissionIds ?? []);
+    const trackedInExpected = [...new Set(expectedIds)].filter((id) => controlled.has(id));
+
+    if (trackedInExpected.length === 0) {
+        return [];
+    }
+
+    const pending = [...(proxy.pendingWithdrawnStops ?? [])];
+    const key = trackedInExpected.slice().sort().join(",");
+    const existingIdx = pending.findIndex(
+        (entry) => entry.submissionIds.slice().sort().join(",") === key,
+    );
+
+    if (existingIdx >= 0) {
+        pending[existingIdx] = {
+            submissionIds: trackedInExpected,
+            withdrawn: Math.max(pending[existingIdx]!.withdrawn, withdrawn),
+        };
+    } else {
+        pending.push({ submissionIds: trackedInExpected, withdrawn });
+    }
+
+    const reconciled = reconcilePendingWithdrawnStops(controlled, pending);
+
+    proxy.controlledSubmissionIds = [...controlled];
+
+    if (reconciled.remaining.length === 0) {
+        delete proxy.pendingWithdrawnStops;
+    } else {
+        proxy.pendingWithdrawnStops = reconciled.remaining;
+    }
+
+    return reconciled.prunedIds;
+}
+
+function collectOtherSuppressedTeamStopIds(
+    items: Readonly<Record<string, PeerWorkerCallRecord>>,
+    proxyAddress: string,
+    excludeCallToken: string,
+): Set<string> {
+    const keep = new Set<string>();
+
+    for (const [token, record] of Object.entries(items)) {
+        if (
+            token === excludeCallToken ||
+            record.op !== "stop" ||
+            record.surface !== "team" ||
+            record.proxyAddress !== proxyAddress
+        ) {
+            continue;
+        }
+
+        const ids = record.stopIntent?.expectedSubmissionIds;
+
+        if (ids === undefined || ids.length === 0) {
+            continue;
+        }
+
+        const activelySuppressing =
+            (record.status === "pending" && record.stopIntent?.suppressReport !== false) ||
+            (record.status === "completed" &&
+                record.result?.op === "stop" &&
+                record.result.stopped === true &&
+                record.stopIntent?.suppressReport !== false);
+
+        if (activelySuppressing) {
+            for (const id of ids) {
+                keep.add(id);
+            }
+        }
+    }
+
+    return keep;
+}
+
+function rollbackSuppressedStopIds(
+    proxy: PeerWorkerProxy,
+    candidateIds: readonly string[],
+    callsItems: Readonly<Record<string, PeerWorkerCallRecord>>,
+    excludeCallToken: string,
+): void {
+    const existing = proxy.suppressedStopSubmissionIds;
+
+    if (existing === undefined || existing.length === 0 || candidateIds.length === 0) {
+        return;
+    }
+
+    const candidateSet = new Set(candidateIds);
+    const keepFromOthers = collectOtherSuppressedTeamStopIds(
+        callsItems,
+        proxy.address,
+        excludeCallToken,
+    );
+    const next = existing.filter((id) => !candidateSet.has(id) || keepFromOthers.has(id));
+
+    if (next.length === 0) {
+        delete proxy.suppressedStopSubmissionIds;
+    } else {
+        proxy.suppressedStopSubmissionIds = next;
+    }
+}
+
 async function isFollowTaskAliveInTx(tx: Tx, taskId: number | undefined): Promise<boolean> {
     if (taskId === undefined || !Number.isSafeInteger(taskId) || taskId < 1) {
         return false;
@@ -646,6 +818,10 @@ export class PeerAgentSessionsService {
     readonly #maxPendingCallsPerSource: number;
     readonly #maxProxiesPerSource: number;
     readonly #activeBudgetStops = new Set<string>();
+    readonly #budgetStopRetryState = new Map<
+        string,
+        { readonly nextAllowedAtMs: number; readonly attempts: number }
+    >();
 
     constructor(app: PocketApp, limits: PeerAgentSessionsLimits = {}) {
         this.#app = app;
@@ -728,100 +904,185 @@ export class PeerAgentSessionsService {
         );
     }
 
+    /** Clear any bounded retry backoff for budget stops on `(sourceConversationId, proxyAddress)`. */
+    clearBudgetStopBackoff(sourceConversationId: ConversationId, proxyAddress: string): void {
+        const prefix = `${String(sourceConversationId)}:${proxyAddress}:`;
+
+        for (const key of this.#budgetStopRetryState.keys()) {
+            if (key.startsWith(prefix)) {
+                this.#budgetStopRetryState.delete(key);
+            }
+        }
+    }
+
+    #setBudgetStopRetryState(retryKey: string, nextAllowedAtMs: number, attempts: number): void {
+        this.#budgetStopRetryState.delete(retryKey);
+        this.#budgetStopRetryState.set(retryKey, { nextAllowedAtMs, attempts });
+
+        while (this.#budgetStopRetryState.size > MAX_BUDGET_STOP_RETRY_ENTRIES) {
+            const oldest = this.#budgetStopRetryState.keys().next().value;
+
+            if (oldest === undefined) {
+                break;
+            }
+
+            this.#budgetStopRetryState.delete(oldest);
+        }
+    }
+
     /**
      * Promptly send an exact-controlled-run Stop to B for an owned remote worker when A's lead or
-     * team budget is exceeded. Never stops another requester's or replacement run.
+     * team budget is exceeded. Never stops another requester's or replacement run, never clears
+     * live tracking on cancellation, and backs off between retries unless a session state change
+     * triggers an immediate retry.
      */
     async stopForBudgetOverrun(
         sourceConversationId: ConversationId,
         proxyAddress: string,
+        options: { readonly forceRetry?: boolean } = {},
     ): Promise<boolean> {
-        const doc = await this.#app.harness.snapshot(
-            PeerWorkerProxiesDoc,
-            sourceConversationId,
-            context,
-        );
-        const proxy =
-            doc !== undefined && Object.hasOwn(doc.items, proxyAddress)
-                ? doc.items[proxyAddress]
-                : undefined;
+        const proxyKey = `${String(sourceConversationId)}:${proxyAddress}`;
 
-        if (proxy === undefined) {
+        if (this.#activeBudgetStops.has(proxyKey)) {
             return false;
         }
 
-        const controlled = proxy.controlledSubmissionIds ?? [];
-
-        if (controlled.length === 0) {
-            return false;
-        }
-
-        if (this.#app.spend.heldBack(sourceConversationId, proxy.requesterId) === undefined) {
-            return false;
-        }
-
-        const service = this.#app.peerService();
-
-        if (service === undefined || service.storageFaulted) {
-            return false;
-        }
-
-        const link = service.getOutgoingLink(proxy.linkId);
-
-        if (
-            link === undefined ||
-            !peerIdsEqual(link.peerId, proxy.peerId as PeerId) ||
-            link.agentsEnabled !== true ||
-            link.ceiling.allowAgents !== true ||
-            !link.ceiling.scopes.includes("stop")
-        ) {
-            return false;
-        }
-
-        const sortedSubs = [...controlled].sort();
-        const dedupKey = `${String(sourceConversationId)}:${proxy.address}:${sortedSubs.join(",")}`;
-
-        if (this.#activeBudgetStops.has(dedupKey)) {
-            return false;
-        }
-
-        this.#activeBudgetStops.add(dedupKey);
+        this.#activeBudgetStops.add(proxyKey);
 
         try {
-            const localPeerId = service.publicIdentity().id;
-            const opKeyId = derivePeerOpKeyId(
-                localPeerId,
+            const doc = await this.#app.harness.snapshot(
+                PeerWorkerProxiesDoc,
                 sourceConversationId,
-                proxy.sourceClass === "pip" ? "pip" : "team",
-                "stop",
-                `budget-stop:${proxy.address}:${sortedSubs.join(",")}`,
+                context,
             );
-            const operationKey = formatPeerOperationKey(this.#app.now(), opKeyId);
-            const relayed = await this.#app
-                .peerClient()
-                .stopSessionAsAgent(proxy.linkId, proxy.remoteSessionId, {
-                    operationKey,
-                    expectedSubmissionIds: sortedSubs,
-                    requireControlledRun: true,
-                });
+            const proxy =
+                doc !== undefined && Object.hasOwn(doc.items, proxyAddress)
+                    ? doc.items[proxyAddress]
+                    : undefined;
 
-            await this.#updateProxyCache(sourceConversationId, proxy.address, {
-                controlledRunActive: false,
-                lastStatus: relayed.stopped ? "stopped" : "idle",
-            });
-
-            return relayed.stopped;
-        } catch (error) {
-            if (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED") {
-                // Run already finished or changed hands on B: untouched, clear local active flag.
-                await this.#updateProxyCache(sourceConversationId, proxy.address, {
-                    controlledRunActive: false,
-                });
+            if (proxy === undefined) {
+                return false;
             }
 
-            return false;
+            const controlled = proxy.controlledSubmissionIds ?? [];
+
+            if (controlled.length === 0) {
+                return false;
+            }
+
+            if (this.#app.spend.heldBack(sourceConversationId, proxy.requesterId) === undefined) {
+                return false;
+            }
+
+            const service = this.#app.peerService();
+
+            if (service === undefined || service.storageFaulted) {
+                return false;
+            }
+
+            const link = service.getOutgoingLink(proxy.linkId);
+
+            if (
+                link === undefined ||
+                !peerIdsEqual(link.peerId, proxy.peerId as PeerId) ||
+                link.agentsEnabled !== true ||
+                link.ceiling.allowAgents !== true ||
+                !link.ceiling.scopes.includes("stop")
+            ) {
+                return false;
+            }
+
+            const sortedSubs = [...new Set(controlled)].sort();
+            const retryKey = `${proxyKey}:${sortedSubs.join(",")}`;
+
+            if (options.forceRetry === true) {
+                this.#budgetStopRetryState.delete(retryKey);
+            } else {
+                const retryState = this.#budgetStopRetryState.get(retryKey);
+
+                if (retryState !== undefined && Date.now() < retryState.nextAllowedAtMs) {
+                    return false;
+                }
+            }
+
+            try {
+                const localPeerId = service.publicIdentity().id;
+                const opKeyId = derivePeerOpKeyId(
+                    localPeerId,
+                    sourceConversationId,
+                    proxy.sourceClass === "pip" ? "pip" : "team",
+                    "stop",
+                    `budget-stop:${proxy.address}:${sortedSubs.join(",")}`,
+                );
+                const operationKey = formatPeerOperationKey(this.#app.now(), opKeyId);
+                const relayed = await this.#app
+                    .peerClient()
+                    .stopSessionAsAgent(proxy.linkId, proxy.remoteSessionId, {
+                        operationKey,
+                        expectedSubmissionIds: sortedSubs,
+                        requireControlledRun: true,
+                    });
+
+                let fullyCleared = false;
+
+                await this.#app.harness
+                    .commit(async (tx) => {
+                        const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
+                        const current = proxiesDoc.items[proxy.address];
+
+                        if (current === undefined) {
+                            return;
+                        }
+
+                        const stoppedSet = new Set(sortedSubs);
+
+                        applyConfirmedStopWithdrawalToProxy(current, sortedSubs, relayed.withdrawn);
+
+                        const remaining = current.controlledSubmissionIds ?? [];
+                        const hasOtherControlled = remaining.some((id) => !stoppedSet.has(id));
+
+                        if (remaining.length === 0) {
+                            current.controlledRunActive = false;
+                            current.lastStatus = relayed.stopped ? "stopped" : "idle";
+                            delete current.pendingWithdrawnStops;
+                            fullyCleared = true;
+                        } else if (!hasOtherControlled && relayed.stopped) {
+                            current.controlledRunActive = false;
+                            current.lastStatus = "stopped";
+                        }
+
+                        current.updatedAt = this.#app.now();
+                    }, context)
+                    .catch(() => {});
+
+                if (fullyCleared) {
+                    this.#budgetStopRetryState.delete(retryKey);
+                } else {
+                    // Wait for `worker-follow` to observe `run.ended` without spamming duplicate stops.
+                    this.#setBudgetStopRetryState(
+                        retryKey,
+                        Date.now() + BUDGET_STOP_RETRY_MAX_MS,
+                        1,
+                    );
+                }
+
+                return relayed.stopped || relayed.withdrawn > 0;
+            } catch {
+                // Cancellation (e.g. local B owner active while our followUp is queued) or transient
+                // failure NEVER confirms settlement/withdrawal: retain controlled tracking and back off.
+                const prevAttempts = this.#budgetStopRetryState.get(retryKey)?.attempts ?? 0;
+                const attempts = Math.min(prevAttempts + 1, 10);
+                const delayMs = Math.min(
+                    BUDGET_STOP_RETRY_MAX_MS,
+                    BUDGET_STOP_RETRY_BASE_MS * 2 ** (attempts - 1),
+                );
+
+                this.#setBudgetStopRetryState(retryKey, Date.now() + delayMs, attempts);
+
+                return false;
+            }
         } finally {
-            this.#activeBudgetStops.delete(dedupKey);
+            this.#activeBudgetStops.delete(proxyKey);
         }
     }
 
@@ -1097,19 +1358,24 @@ export class PeerAgentSessionsService {
                 );
 
             if (!controlledActiveNow) {
-                await this.#updateProxyCache(target.sourceConversationId, matched.address, {
-                    controlledRunActive: false,
-                    lastStatus: summary?.status ?? "idle",
-                    ...(summary === undefined ? {} : { archived: summary.archived }),
-                    ...(summary?.spendUsd === undefined
-                        ? {}
-                        : {
-                              countedSpendUsd: Math.max(
-                                  clampReportedSpendUsd(matched.countedSpendUsd),
-                                  clampReportedSpendUsd(summary.spendUsd),
-                              ),
-                          }),
-                });
+                const anotherRequesterBusy =
+                    summary !== undefined && (summary.busy || summary.waiting);
+
+                if (!anotherRequesterBusy) {
+                    await this.#updateProxyCache(target.sourceConversationId, matched.address, {
+                        controlledRunActive: false,
+                        lastStatus: summary?.status ?? "idle",
+                        ...(summary === undefined ? {} : { archived: summary.archived }),
+                        ...(summary?.spendUsd === undefined
+                            ? {}
+                            : {
+                                  countedSpendUsd: Math.max(
+                                      clampReportedSpendUsd(matched.countedSpendUsd),
+                                      clampReportedSpendUsd(summary.spendUsd),
+                                  ),
+                              }),
+                    });
+                }
 
                 return false;
             }
@@ -1668,6 +1934,8 @@ export class PeerAgentSessionsService {
                         ? existingProxy.reportEnabled !== false
                         : sourceMeta?.linkedReports !== false);
             }
+
+            this.clearBudgetStopBackoff(sourceConversationId, proxy.address);
         }, context);
 
         const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
@@ -1848,14 +2116,22 @@ export class PeerAgentSessionsService {
                 { signal: request.signal },
             );
         } catch (error) {
-            if (reserved.fresh && isDefinitePreEffectRejection(error)) {
-                await this.#clearPendingCallReceipt(sourceConversationId, callToken, intentHash);
-            }
+            const isPreEffectOrCancelled =
+                isDefinitePreEffectRejection(error) ||
+                (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED");
 
-            if (error instanceof PeerProtocolError && error.code === "OPERATION_CANCELLED") {
-                await this.#pruneStoppedSubmissionIds(
+            if (isPreEffectOrCancelled) {
+                // B rejected the Stop before confirming any settlement or withdrawal:
+                // NEVER prune `controlledSubmissionIds` or clear `controlledRunActive`.
+                // Clear a fresh pending receipt (keep a retry receipt's saved stopIntent), and
+                // roll back Team `suppressedStopSubmissionIds` unless another stop still holds them.
+                await this.#rollbackRejectedStopCall(
                     sourceConversationId,
+                    callToken,
+                    intentHash,
                     proxy.address,
+                    reserved.fresh,
+                    request.surface,
                     effectiveExpectedSubmissionIds,
                 );
             }
@@ -1880,29 +2156,67 @@ export class PeerAgentSessionsService {
             proxy.address,
             settledResult,
             { peerName: machineName },
-            (currentProxy) => {
-                const stoppedSet = new Set(effectiveExpectedSubmissionIds);
-                const remainingControlled = (currentProxy.controlledSubmissionIds ?? []).filter(
-                    (id) => !stoppedSet.has(id),
-                );
+            (currentProxy, callsItems, record) => {
+                if (record?.stopIntent !== undefined) {
+                    record.stopIntent.suppressReport =
+                        request.surface === "team" && relayed.stopped === true;
+                }
 
-                currentProxy.controlledSubmissionIds = remainingControlled;
+                const stoppedSet = new Set(effectiveExpectedSubmissionIds);
+                const prunedWithdrawn = applyConfirmedStopWithdrawalToProxy(
+                    currentProxy,
+                    effectiveExpectedSubmissionIds,
+                    relayed.withdrawn,
+                );
+                const remainingControlled = currentProxy.controlledSubmissionIds ?? [];
+                const hasOtherControlled = remainingControlled.some((id) => !stoppedSet.has(id));
 
                 if (remainingControlled.length === 0) {
                     currentProxy.controlledRunActive = false;
                     currentProxy.lastStatus = relayed.stopped ? "stopped" : "idle";
+                    delete currentProxy.pendingWithdrawnStops;
+                } else if (!hasOtherControlled && relayed.stopped) {
+                    currentProxy.controlledRunActive = false;
+                    currentProxy.lastStatus = "stopped";
                 }
 
                 if (request.surface === "team" && effectiveExpectedSubmissionIds.length > 0) {
-                    const mergedSuppressed = new Set<string>(
-                        currentProxy.suppressedStopSubmissionIds ?? [],
-                    );
+                    if (relayed.stopped) {
+                        const prunedSet = new Set(prunedWithdrawn);
+                        const mergedSuppressed = new Set<string>(
+                            currentProxy.suppressedStopSubmissionIds ?? [],
+                        );
 
-                    for (const id of effectiveExpectedSubmissionIds) {
-                        mergedSuppressed.add(id);
+                        for (const id of effectiveExpectedSubmissionIds) {
+                            if (!prunedSet.has(id)) {
+                                mergedSuppressed.add(id);
+                            }
+                        }
+
+                        if (mergedSuppressed.size === 0) {
+                            delete currentProxy.suppressedStopSubmissionIds;
+                        } else {
+                            currentProxy.suppressedStopSubmissionIds = [...mergedSuppressed];
+                        }
+
+                        if (prunedWithdrawn.length > 0) {
+                            rollbackSuppressedStopIds(
+                                currentProxy,
+                                prunedWithdrawn,
+                                callsItems,
+                                callToken,
+                            );
+                        }
+                    } else {
+                        // This stop did not abort an active run; roll back its suppression reservation
+                        // so a later real completion or independent stop is never suppressed.
+                        rollbackSuppressedStopIds(
+                            currentProxy,
+                            effectiveExpectedSubmissionIds,
+                            callsItems,
+                            callToken,
+                        );
                     }
-
-                    currentProxy.suppressedStopSubmissionIds = [...mergedSuppressed];
                 }
             },
         );
@@ -2399,20 +2713,27 @@ export class PeerAgentSessionsService {
                         }),
                     );
                 } else {
-                    // Never treat a local person's or another requester's busy turn on B as controlled by this source.
+                    // Never treat a local person's or another requester's busy turn on B as controlled by this source,
+                    // and never clear active tracking while another requester is busy ahead of our queued submissions.
                     const controlledActiveNow =
                         (summary.busy || summary.waiting) &&
                         activeRunMatchesControlled(
                             summary.activeRunSubmissionIds,
                             proxy.controlledSubmissionIds,
                         );
+                    const nextControlledActive = controlledActiveNow
+                        ? true
+                        : (summary.busy || summary.waiting) &&
+                            (proxy.controlledSubmissionIds?.length ?? 0) > 0
+                          ? proxy.controlledRunActive === true
+                          : false;
                     const nextSpend = Math.max(
                         clampReportedSpendUsd(proxy.countedSpendUsd),
                         clampReportedSpendUsd(summary.spendUsd),
                     );
 
                     if (
-                        proxy.controlledRunActive !== controlledActiveNow ||
+                        proxy.controlledRunActive !== nextControlledActive ||
                         proxy.lastStatus !== summary.status ||
                         proxy.archived !== summary.archived ||
                         proxy.peerName !== live.peerName ||
@@ -2423,7 +2744,7 @@ export class PeerAgentSessionsService {
                             patch: {
                                 peerName: live.peerName,
                                 archived: summary.archived,
-                                controlledRunActive: controlledActiveNow,
+                                controlledRunActive: nextControlledActive,
                                 countedSpendUsd: nextSpend,
                                 lastStatus: summary.status,
                             },
@@ -2669,7 +2990,8 @@ export class PeerAgentSessionsService {
         return this.#app.harness.commit(async (tx) => {
             const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
             const proxiesDoc =
-                input.suppressStopSubmissionIds !== undefined
+                input.suppressStopSubmissionIds !== undefined ||
+                (input.op === "stop" && input.surface === "team")
                     ? await tx.doc(PeerWorkerProxiesDoc, sourceConversationId)
                     : undefined;
             const existing = Object.hasOwn(callsDoc.items, callToken)
@@ -2709,6 +3031,30 @@ export class PeerAgentSessionsService {
                         409,
                         "This unfinished stop receipt lacks saved stop intent and cannot be retried safely.",
                     );
+                }
+
+                // Re-arm suppression before retrying a pending Team stop whose prior attempt was rejected.
+                if (
+                    input.op === "stop" &&
+                    input.surface === "team" &&
+                    existing.stopIntent !== undefined &&
+                    existing.stopIntent.expectedSubmissionIds.length > 0 &&
+                    proxiesDoc !== undefined
+                ) {
+                    existing.stopIntent.suppressReport = true;
+                    const targetProxy = proxiesDoc.items[input.proxyAddress];
+
+                    if (targetProxy !== undefined) {
+                        const merged = new Set<string>(
+                            targetProxy.suppressedStopSubmissionIds ?? [],
+                        );
+
+                        for (const id of existing.stopIntent.expectedSubmissionIds) {
+                            merged.add(id);
+                        }
+
+                        targetProxy.suppressedStopSubmissionIds = [...merged];
+                    }
                 }
 
                 return {
@@ -2764,6 +3110,10 @@ export class PeerAgentSessionsService {
                     : {
                           expectedSubmissionIds: [...input.stopIntent.expectedSubmissionIds],
                           requireControlledRun: input.stopIntent.requireControlledRun,
+                          ...(input.surface === "team" &&
+                          input.stopIntent.expectedSubmissionIds.length > 0
+                              ? { suppressReport: true }
+                              : {}),
                       };
 
             callsDoc.items[callToken] = {
@@ -2829,7 +3179,11 @@ export class PeerAgentSessionsService {
                 | "lastStatus"
             >
         >,
-        updateProxy?: (proxy: PeerWorkerProxy) => void,
+        updateProxy?: (
+            proxy: PeerWorkerProxy,
+            callsItems: Readonly<Record<string, PeerWorkerCallRecord>>,
+            record: PeerWorkerCallRecord | undefined,
+        ) => void,
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const now = this.#app.now();
@@ -2847,35 +3201,52 @@ export class PeerAgentSessionsService {
 
             if (proxy !== undefined) {
                 Object.assign(proxy, proxyPatch);
-                updateProxy?.(proxy);
+                updateProxy?.(proxy, callsDoc.items, record);
                 proxy.updatedAt = now;
             }
         }, context);
     }
 
-    async #pruneStoppedSubmissionIds(
+    async #rollbackRejectedStopCall(
         sourceConversationId: ConversationId,
+        callToken: string,
+        intentHash: string,
         proxyAddress: string,
-        stoppedIds: readonly string[],
+        fresh: boolean,
+        surface: PeerAgentReadSurface,
+        expectedSubmissionIds: readonly string[],
     ): Promise<void> {
         await this.#app.harness
             .commit(async (tx) => {
+                const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
                 const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
-                const proxy = proxiesDoc.items[proxyAddress];
+                const record = callsDoc.items[callToken];
 
-                if (proxy !== undefined) {
-                    const stoppedSet = new Set(stoppedIds);
-                    const remaining = (proxy.controlledSubmissionIds ?? []).filter(
-                        (id) => !stoppedSet.has(id),
-                    );
-
-                    proxy.controlledSubmissionIds = remaining;
-
-                    if (remaining.length === 0) {
-                        proxy.controlledRunActive = false;
+                if (
+                    record !== undefined &&
+                    record.status === "pending" &&
+                    record.intentHash === intentHash
+                ) {
+                    if (fresh) {
+                        delete callsDoc.items[callToken];
+                    } else if (record.stopIntent !== undefined) {
+                        record.stopIntent.suppressReport = false;
+                        record.updatedAt = this.#app.now();
                     }
+                }
 
-                    proxy.updatedAt = this.#app.now();
+                if (surface === "team" && expectedSubmissionIds.length > 0) {
+                    const proxy = proxiesDoc.items[proxyAddress];
+
+                    if (proxy !== undefined) {
+                        rollbackSuppressedStopIds(
+                            proxy,
+                            expectedSubmissionIds,
+                            callsDoc.items,
+                            callToken,
+                        );
+                        proxy.updatedAt = this.#app.now();
+                    }
                 }
             }, context)
             .catch(() => {});

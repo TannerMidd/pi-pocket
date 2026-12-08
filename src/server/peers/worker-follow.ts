@@ -46,6 +46,7 @@ import { PIP_NAME, REPORT_HEAD } from "../pip.ts";
 import { clientKey, requestFor } from "../requests.ts";
 import { fetchLatestAssistantEntryBounded, MAX_MACHINE_NAME_LENGTH } from "./agent-read.ts";
 import { evaluateAgentPeerSourceAuthority, inspectAncestryPeerOrigin } from "./agent-authority.ts";
+import { reconcilePendingWithdrawnStops } from "./agent-sessions.ts";
 import { encodeCanonicalFrame } from "./canonical.ts";
 import { isPeerPrincipalId } from "./fence.ts";
 import { type PeerId, peerIdsEqual } from "./identity.ts";
@@ -974,10 +975,12 @@ export function createPeerWorkerFollowTask(
 
         const remaining = new Set<string>(freshControlled);
         const suppressedSet = new Set<string>(freshProxy.suppressedStopSubmissionIds ?? []);
+        const clearedSuppressed = new Set<string>();
         const deliveredSet = new Set<string>(freshProxy.deliveredReportKeys ?? []);
         const reports: PendingPeerWorkerReport[] = [];
         let latestStatus: PeerWorkerProxy["lastStatus"] | undefined;
         let matchedAnyEvent = false;
+        let otherRunEndedOnSession = false;
 
         for (const ev of response.events) {
             if (ev.type !== "run.ended" || ev.sessionId !== input.remoteSessionId) {
@@ -990,11 +993,12 @@ export function createPeerWorkerFollowTask(
 
             const evSubs = ev.submissionIds ?? [];
             const matchesControlled =
-                remaining.size === 0 ||
+                freshControlled.length === 0 ||
                 (evSubs.length > 0 && evSubs.some((subId) => remaining.has(subId))) ||
                 (evSubs.length > 0 && evSubs.some((subId) => suppressedSet.has(subId)));
 
             if (!matchesControlled) {
+                otherRunEndedOnSession = true;
                 continue;
             }
 
@@ -1002,6 +1006,7 @@ export function createPeerWorkerFollowTask(
 
             for (const subId of evSubs) {
                 remaining.delete(subId);
+                clearedSuppressed.add(subId);
             }
 
             latestStatus =
@@ -1015,11 +1020,11 @@ export function createPeerWorkerFollowTask(
                 evSubs.length > 0 &&
                 evSubs.every((subId) => suppressedSet.has(subId));
 
-            if (isSuppressedManualStop) {
-                for (const subId of evSubs) {
-                    suppressedSet.delete(subId);
-                }
+            for (const subId of evSubs) {
+                suppressedSet.delete(subId);
+            }
 
+            if (isSuppressedManualStop) {
                 continue;
             }
 
@@ -1161,6 +1166,7 @@ export function createPeerWorkerFollowTask(
         const nextControlled = [...remaining];
         const nextActive = stillRunningControlled && nextControlled.length > 0;
         const spendIncreased = maxReportedSpend > clampSpendUsd(freshProxy.countedSpendUsd);
+        let remainingControlledAfterCommit = nextControlled.length;
 
         await runtime.commit(async (tx) => {
             const doc = await tx.doc(PeerWorkerProxiesDoc, sourceId);
@@ -1183,15 +1189,51 @@ export function createPeerWorkerFollowTask(
 
                 for (const id of settledNow) {
                     currentControlled.delete(id);
+                    clearedSuppressed.add(id);
+                }
+
+                // Resolve partial-withdrawal stop records only once their non-withdrawn IDs settle.
+                const reconciledWithdrawn = reconcilePendingWithdrawnStops(
+                    currentControlled,
+                    current.pendingWithdrawnStops,
+                );
+
+                for (const id of reconciledWithdrawn.prunedIds) {
+                    clearedSuppressed.add(id);
+                }
+
+                if (reconciledWithdrawn.remaining.length === 0) {
+                    delete current.pendingWithdrawnStops;
+                } else {
+                    current.pendingWithdrawnStops = reconciledWithdrawn.remaining;
                 }
 
                 current.controlledSubmissionIds = [...currentControlled];
-                current.controlledRunActive = currentControlled.size > 0 ? true : nextActive;
+                remainingControlledAfterCommit = currentControlled.size;
+                current.controlledRunActive =
+                    currentControlled.size > 0
+                        ? current.controlledRunActive === false &&
+                          settledNow.length === 0 &&
+                          !otherRunEndedOnSession &&
+                          !spendIncreased
+                            ? false
+                            : true
+                        : nextActive;
 
-                if (suppressedSet.size === 0) {
+                // Delta-merge `suppressedStopSubmissionIds` so concurrent stop reservations or
+                // rollbacks committed during the long poll are never clobbered.
+                const currentSuppressed = new Set<string>(
+                    current.suppressedStopSubmissionIds ?? [],
+                );
+
+                for (const id of clearedSuppressed) {
+                    currentSuppressed.delete(id);
+                }
+
+                if (currentSuppressed.size === 0) {
                     delete current.suppressedStopSubmissionIds;
                 } else {
-                    current.suppressedStopSubmissionIds = [...suppressedSet];
+                    current.suppressedStopSubmissionIds = [...currentSuppressed];
                 }
 
                 if (latestStatus !== undefined) {
@@ -1201,6 +1243,7 @@ export function createPeerWorkerFollowTask(
                 current.updatedAt = now;
 
                 if (reports.length === 0 && current.controlledSubmissionIds.length === 0) {
+                    delete current.pendingWithdrawnStops;
                     clearFollowTaskIdIfMine(current, Number(runtime.taskId));
 
                     return finished;
@@ -1232,14 +1275,25 @@ export function createPeerWorkerFollowTask(
 
         // 4. Budget overrun enforcement: if attributed worker spend (or local spend) pushed A's lead/team
         //    over budget, promptly request exact-controlled-run Stop on B (and stop any local team runs).
+        const budgetTriggerChanged = spendIncreased || otherRunEndedOnSession || matchedAnyEvent;
+
         if (
-            (spendIncreased || nextActive) &&
+            (spendIncreased || remainingControlledAfterCommit > 0) &&
             app.spend.heldBack(sourceId, input.requesterId) !== undefined
         ) {
+            if (budgetTriggerChanged) {
+                app.peerAgentSessions.clearBudgetStopBackoff(sourceId, input.proxyAddress);
+            }
+
             app.spend.checkOverLimit();
-            void app.peerAgentSessions
-                .stopForBudgetOverrun(sourceId, input.proxyAddress)
-                .catch(() => {});
+
+            if (remainingControlledAfterCommit > 0) {
+                void app.peerAgentSessions
+                    .stopForBudgetOverrun(sourceId, input.proxyAddress, {
+                        forceRetry: budgetTriggerChanged,
+                    })
+                    .catch(() => {});
+            }
         }
     };
 

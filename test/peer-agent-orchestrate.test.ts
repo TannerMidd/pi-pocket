@@ -25,6 +25,7 @@ import {
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
 import type { User } from "../src/server/config.ts";
 import {
+    PeerQueueDoc,
     PeerRunOutcomesDoc,
     PeerWorkerCallsDoc,
     PeerWorkerProxiesDoc,
@@ -4244,6 +4245,1047 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
             assert.ok(observedEntryQueries.every((q) => q.includes("tail=1")));
         } finally {
             releaseInitialPoll.release();
+            await disposeBag(bag);
+        }
+    });
+
+    test("rejected normal Stop while local B owner runs retains queued followUp, leaves owner untouched, reports independent completion once with cost, and keeps budget-stop path eligible", async () => {
+        const bag = makeBag();
+        const clock = fakeClock();
+        const ownerLatch1 = createLatch();
+        const ownerLatch2 = createLatch();
+        const round2Latch = createLatch();
+
+        bag.latches.push(ownerLatch1, ownerLatch2, round2Latch);
+
+        let ownerStarted1Resolve: (() => void) | undefined;
+        const ownerStarted1 = new Promise<void>((resolve) => {
+            ownerStarted1Resolve = resolve;
+        });
+        let ownerStarted2Resolve: (() => void) | undefined;
+        const ownerStarted2 = new Promise<void>((resolve) => {
+            ownerStarted2Resolve = resolve;
+        });
+        let round2EnteredResolve: (() => void) | undefined;
+        const round2Entered = new Promise<void>((resolve) => {
+            round2EnteredResolve = resolve;
+        });
+
+        const driverA = makeToolDriverModel();
+        const fauxB = fauxProvider({
+            tokensPerSecond: 2_000,
+            models: [{ id: "faux-1" }],
+        });
+        const nextCosts: number[] = [];
+
+        fauxB.setResponses(
+            Array.from(
+                { length: 60 },
+                () => async (ctx: unknown, opts?: { signal?: AbortSignal }) => {
+                    const messages = (ctx as { messages: readonly Record<string, unknown>[] })
+                        .messages;
+                    const last = messages.at(-1);
+                    const text =
+                        typeof last?.content === "string"
+                            ? last.content
+                            : Array.isArray(last?.content)
+                              ? (last.content as { type?: string; text?: string }[])
+                                    .flatMap((p) =>
+                                        p.type === "text" && typeof p.text === "string"
+                                            ? [p.text]
+                                            : [],
+                                    )
+                                    .join("")
+                              : "";
+
+                    if (last?.role === "toolResult") {
+                        round2EnteredResolve?.();
+                        await waitLatchOrAbort(round2Latch, opts?.signal);
+                        nextCosts.push(0.01);
+
+                        return fauxAssistantMessage([
+                            fauxText("EXPENSIVE_ROUND2_SHOULD_BE_STOPPED"),
+                        ]);
+                    }
+
+                    if (text.includes("LOCAL_OWNER_TURN_1")) {
+                        ownerStarted1Resolve?.();
+                        await waitLatchOrAbort(ownerLatch1, opts?.signal);
+                        nextCosts.push(0.01);
+
+                        return fauxAssistantMessage([fauxText("LOCAL_OWNER_1_DONE")]);
+                    }
+
+                    if (text.includes("LOCAL_OWNER_TURN_2")) {
+                        ownerStarted2Resolve?.();
+                        await waitLatchOrAbort(ownerLatch2, opts?.signal);
+                        nextCosts.push(0.01);
+
+                        return fauxAssistantMessage([fauxText("LOCAL_OWNER_2_DONE")]);
+                    }
+
+                    if (text.includes("QUEUED_FOLLOWUP_1")) {
+                        nextCosts.push(0.05);
+
+                        return fauxAssistantMessage([fauxText("QUEUED_FOLLOWUP_1_ANSWER")]);
+                    }
+
+                    if (text.includes("QUEUED_EXPENSIVE_FOLLOWUP")) {
+                        nextCosts.push(0.2);
+
+                        return fauxAssistantMessage(
+                            [fauxToolCall("bash", { command: "echo queued-expensive-step-1" })],
+                            { stopReason: "toolUse" },
+                        );
+                    }
+
+                    nextCosts.push(0.02);
+
+                    return fauxAssistantMessage([fauxText("INITIAL_WORKER_DONE")]);
+                },
+            ),
+        );
+
+        const patchCost = (message: unknown, costUsd: number) => {
+            if (
+                message !== null &&
+                typeof message === "object" &&
+                "usage" in message &&
+                message.usage !== null &&
+                typeof message.usage === "object" &&
+                "cost" in message.usage &&
+                message.usage.cost !== null &&
+                typeof message.usage.cost === "object"
+            ) {
+                (message.usage.cost as { total: number }).total = costUsd;
+            }
+        };
+
+        const rawStream = fauxB.provider.stream;
+
+        const billedStream: typeof rawStream = (model, ctx, opts) => {
+            const inner = rawStream(model, ctx, opts);
+            let appliedCost: number | undefined;
+
+            const takeCost = () => {
+                if (appliedCost === undefined) {
+                    appliedCost = nextCosts.shift() ?? 0;
+                }
+
+                return appliedCost;
+            };
+
+            return {
+                [Symbol.asyncIterator]() {
+                    const it = inner[Symbol.asyncIterator]();
+
+                    return {
+                        async next() {
+                            const step = await it.next();
+
+                            if (!step.done && step.value.type === "done") {
+                                patchCost(step.value.message, takeCost());
+                            }
+
+                            return step;
+                        },
+                        return: it.return?.bind(it),
+                        throw: it.throw?.bind(it),
+                    };
+                },
+                async result() {
+                    const msg = await inner.result();
+
+                    patchCost(msg, takeCost());
+
+                    return msg;
+                },
+            } as unknown as typeof inner;
+        };
+
+        const billedProviderB: typeof fauxB.provider = {
+            ...fauxB.provider,
+            stream: billedStream,
+            streamSimple: billedStream,
+        };
+
+        try {
+            const appA = await openDisposableApp(
+                bag,
+                join(root, "s3-rejected-stop-a"),
+                driverA.model.provider,
+                {
+                    now: clock.now,
+                    peerDisplayName: "Home A",
+                    peerWorkerFollowOptions: { pollWaitMs: 150, backoffBaseMs: 25, holdMs: 50 },
+                },
+            );
+            const appB = await openDisposableApp(
+                bag,
+                join(root, "s3-rejected-stop-b"),
+                billedProviderB,
+                {
+                    now: clock.now,
+                    peerDisplayName: "Owner Busy Box",
+                    peerFolderBindings: { Workspace: work },
+                },
+            );
+
+            appA.config.subagentModels = [ALLOWED_MODEL];
+            appB.config.subagentModels = [ALLOWED_MODEL];
+            appA.enablePeers();
+            appB.enablePeers();
+
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            await pairApps({ appA, baseA, appB, baseB }, "drive", { maxSpendUsd: 2.0 });
+
+            const ownerA = ownerOf(appA);
+            const ownerB = ownerOf(appB);
+            const lead = await createAttributedSession(appA, ownerA, "Rejected Stop Lead");
+
+            await appA.spend.setSessionBudget(ownerA, lead, 0.25);
+
+            // 1. Start remote worker and let initial turn ($0.02) settle cleanly.
+            const started = await appA.peerAgentSessions.start(
+                lead,
+                {
+                    on: "Owner Busy Box",
+                    folder: "Workspace",
+                    title: "Queued FollowUp Worker",
+                    message: "INITIAL_TURN",
+                    surface: "team",
+                },
+                "rej-stop-start-1",
+            );
+            const addr = started.address;
+            const initialProxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))!
+                .items[addr]!;
+            const bCid = initialProxy.remoteSessionId as unknown as ConversationId;
+
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    !appB.isBusy(bCid) &&
+                    p?.followTaskId === undefined &&
+                    appA.spend.budgetSpent(lead) >= 0.02 &&
+                    !appA.isBusy(lead)
+                );
+            }, "initial turn settled with cost observed");
+
+            // 2. Local B owner starts an active turn held by `ownerLatch1`, and A queues a followUp.
+            const ownerSub1 = await appB.commands.submit(bCid, ownerB, {
+                text: "LOCAL_OWNER_TURN_1",
+                requestId: "b-owner-turn-1",
+            });
+
+            await ownerStarted1;
+            assert.equal(appB.isBusy(bCid), true, "B owner turn 1 must be active");
+
+            const follow1 = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "QUEUED_FOLLOWUP_1",
+                    steer: false,
+                    surface: "team",
+                },
+                "rej-stop-send-follow-1",
+            );
+
+            // Confirm queued followUp is live in B's PeerQueueDoc and tracked on A.
+            const bQueueBeforeStop = (await appB.harness.snapshot(PeerQueueDoc, bCid, context))!
+                .items;
+
+            assert.ok(
+                bQueueBeforeStop.some((item) => String(item.submissionId) === follow1.submissionId),
+                "A followUp must be queued in B PeerQueueDoc while B owner runs",
+            );
+
+            // 3. A sends normal-mode Team Stop -> B MUST reject with 409 OPERATION_CANCELLED.
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        lead,
+                        { to: addr, surface: "team" },
+                        "rej-stop-normal-1",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_CANCELLED",
+            );
+
+            // Prove: B owner unaffected, B PeerQueueDoc STILL retains follow1, A STILL tracks
+            // follow1 + active follower, suppressedStopSubmissionIds rolled back, fresh receipt cleared.
+            assert.equal(appB.isBusy(bCid), true, "B owner turn 1 must stay untouched");
+
+            const bQueueAfterStop = (await appB.harness.snapshot(PeerQueueDoc, bCid, context))!
+                .items;
+
+            assert.ok(
+                bQueueAfterStop.some((item) => String(item.submissionId) === follow1.submissionId),
+                "B PeerQueueDoc must still retain queued A followUp after rejected Stop",
+            );
+
+            const proxyAfterRej = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                lead,
+                context,
+            ))!.items[addr]!;
+
+            assert.ok(
+                (proxyAfterRej.controlledSubmissionIds ?? []).includes(follow1.submissionId),
+                "A must retain follow1 submissionId after rejected Stop",
+            );
+            assert.equal(
+                proxyAfterRej.controlledRunActive,
+                true,
+                "A must keep controlledRunActive true after rejected Stop",
+            );
+            assert.ok(
+                proxyAfterRej.followTaskId !== undefined,
+                "A follower must remain alive after rejected Stop",
+            );
+            assert.equal(
+                (proxyAfterRej.suppressedStopSubmissionIds ?? []).includes(follow1.submissionId),
+                false,
+                "rejected Team Stop must roll back suppressedStopSubmissionIds",
+            );
+
+            const callsAfterRej = (await appA.harness.snapshot(PeerWorkerCallsDoc, lead, context))!
+                .items;
+
+            assert.equal(
+                Object.values(callsAfterRej).some(
+                    (rec) => rec.op === "stop" && rec.status === "pending",
+                ),
+                false,
+                "fresh rejected stop receipt must be cleared from PeerWorkerCallsDoc",
+            );
+
+            // 4. Release B owner turn 1 -> owner completes cleanly, then queued A followUp runs
+            //    independently and reports EXACTLY ONCE with cost observed!
+            ownerLatch1.release();
+            const owner1Settled = await (await appB.harness.submission(
+                ownerSub1.submissionId,
+                context,
+            ))!.wait(context);
+
+            assert.equal(owner1Settled.status, "done");
+
+            await until(async () => {
+                const texts = await allUserEntryTexts(appA, lead);
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    texts.some((t) => t.includes("QUEUED_FOLLOWUP_1_ANSWER")) &&
+                    (p?.controlledSubmissionIds?.length ?? 0) === 0 &&
+                    p?.followTaskId === undefined &&
+                    !appA.isBusy(lead)
+                );
+            }, "queued followUp completed, reported once, and follower settled on A");
+
+            const leadTexts1 = await allUserEntryTexts(appA, lead);
+            const follow1Reports = leadTexts1.filter((t) => t.includes("QUEUED_FOLLOWUP_1_ANSWER"));
+
+            assert.equal(
+                follow1Reports.length,
+                1,
+                "queued followUp completion must be reported exactly once",
+            );
+            assert.equal(
+                leadTexts1.some((t) => t.includes("LOCAL_OWNER_1_DONE")),
+                false,
+                "B local owner turn must never be reported to A",
+            );
+
+            const proxyAfterFollow1 = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                lead,
+                context,
+            ))!.items[addr]!;
+
+            assert.ok(
+                (proxyAfterFollow1.countedSpendUsd ?? 0) >= 0.07 - 1e-6,
+                `expected countedSpendUsd >= 0.07, got ${String(proxyAfterFollow1.countedSpendUsd)}`,
+            );
+            assert.ok(
+                appA.spend.budgetSpent(lead) >= 0.07 - 1e-6,
+                `expected lead budgetSpent >= 0.07, got ${String(appA.spend.budgetSpent(lead))}`,
+            );
+
+            // 5. Prove budget-stop path remains eligible AND rejected Team Stop does NOT suppress
+            //    a subsequent independent legitimate budget stop on the same submission!
+            const ownerSub2 = await appB.commands.submit(bCid, ownerB, {
+                text: "LOCAL_OWNER_TURN_2",
+                requestId: "b-owner-turn-2",
+            });
+
+            await ownerStarted2;
+
+            const follow2 = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "QUEUED_EXPENSIVE_FOLLOWUP",
+                    steer: false,
+                    surface: "team",
+                },
+                "rej-stop-send-follow-2",
+            );
+
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        lead,
+                        { to: addr, surface: "team" },
+                        "rej-stop-normal-2",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_CANCELLED",
+            );
+
+            const proxyAfterRej2 = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                lead,
+                context,
+            ))!.items[addr]!;
+
+            assert.ok(
+                (proxyAfterRej2.controlledSubmissionIds ?? []).includes(follow2.submissionId),
+                "follow2 must remain tracked after rejected Team Stop",
+            );
+            assert.equal(
+                (proxyAfterRej2.suppressedStopSubmissionIds ?? []).includes(follow2.submissionId),
+                false,
+                "rejected Team Stop must NOT leave follow2 suppressed",
+            );
+
+            ownerLatch2.release();
+            const owner2Settled = await (await appB.harness.submission(
+                ownerSub2.submissionId,
+                context,
+            ))!.wait(context);
+
+            assert.equal(owner2Settled.status, "done");
+            await round2Entered;
+
+            // Round 1 spent $0.20 (total $0.27 >= $0.25 lead budget) -> A's budget enforcement
+            // MUST stop follow2 mid-run WITHOUT releasing round2Latch!
+            await until(
+                () => appA.spend.budgetSpent(lead) >= 0.25 && !appB.isBusy(bCid),
+                "A detected mid-run budget overrun and stopped queued followUp 2 before round 2",
+            );
+
+            // Lift A's lead budget so the held budget-stop report delivers to `lead` and verify
+            // it was NOT suppressed by the earlier rejected Team Stop!
+            await appA.spend.setSessionBudget(ownerA, lead, 5.0);
+
+            await until(async () => {
+                const texts = await allUserEntryTexts(appA, lead);
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    texts.some((t) => t.includes("was stopped before it finished")) &&
+                    (p?.controlledSubmissionIds?.length ?? 0) === 0 &&
+                    p?.followTaskId === undefined &&
+                    !appA.isBusy(lead)
+                );
+            }, "independent budget-stop report delivered once and follower settled");
+
+            const leadTexts2 = await allUserEntryTexts(appA, lead);
+
+            assert.equal(
+                leadTexts2.filter((t) => t.includes("was stopped before it finished")).length,
+                1,
+                "independent budget-stop report must be delivered exactly once (not suppressed by earlier rejected Team Stop)",
+            );
+            assert.equal(
+                leadTexts2.some((t) => t.includes("EXPENSIVE_ROUND2_SHOULD_BE_STOPPED")),
+                false,
+                "round 2 answer must never be produced after budget stop",
+            );
+        } finally {
+            ownerLatch1.release();
+            ownerLatch2.release();
+            round2Latch.release();
+            await disposeBag(bag);
+        }
+    });
+
+    test("budget-stop cancellation backs off without touching B owner or busy-looping, resumes after owner finishes, and handles A restart + partial withdrawal + concurrent submissions", async () => {
+        const bag = makeBag();
+        const clock = fakeClock();
+        const ownerLatch1 = createLatch();
+        const ownerLatch2 = createLatch();
+        const activeLatch = createLatch();
+        const queuedOverBudgetLatch = createLatch();
+
+        bag.latches.push(ownerLatch1, ownerLatch2, activeLatch, queuedOverBudgetLatch);
+
+        let ownerStarted1Resolve: (() => void) | undefined;
+        const ownerStarted1 = new Promise<void>((resolve) => {
+            ownerStarted1Resolve = resolve;
+        });
+        let ownerStarted2Resolve: (() => void) | undefined;
+        const ownerStarted2 = new Promise<void>((resolve) => {
+            ownerStarted2Resolve = resolve;
+        });
+        let activeStartedResolve: (() => void) | undefined;
+        const activeStarted = new Promise<void>((resolve) => {
+            activeStartedResolve = resolve;
+        });
+
+        const baseTransport = createNodePeerTransport();
+        const stopCalls: { path: string; status?: number }[] = [];
+        const spyTransport: PeerTransport = {
+            async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
+                const isStop = req.method === "POST" && req.path.endsWith("/stop");
+
+                try {
+                    const res = await baseTransport.send(req);
+
+                    if (isStop) {
+                        stopCalls.push({ path: req.path, status: res.status });
+                    }
+
+                    return res;
+                } catch (error) {
+                    if (isStop) {
+                        stopCalls.push({ path: req.path });
+                    }
+
+                    throw error;
+                }
+            },
+        };
+
+        const driverA1 = makeToolDriverModel();
+        const driverA2 = makeToolDriverModel();
+        const fauxB = fauxProvider({
+            tokensPerSecond: 2_000,
+            models: [{ id: "faux-1" }],
+        });
+        const nextCosts: number[] = [];
+
+        fauxB.setResponses(
+            Array.from(
+                { length: 60 },
+                () => async (ctx: unknown, opts?: { signal?: AbortSignal }) => {
+                    const messages = (ctx as { messages: readonly Record<string, unknown>[] })
+                        .messages;
+                    const last = messages.at(-1);
+                    const text =
+                        typeof last?.content === "string"
+                            ? last.content
+                            : Array.isArray(last?.content)
+                              ? (last.content as { type?: string; text?: string }[])
+                                    .flatMap((p) =>
+                                        p.type === "text" && typeof p.text === "string"
+                                            ? [p.text]
+                                            : [],
+                                    )
+                                    .join("")
+                              : "";
+
+                    if (text.includes("LOCAL_OWNER_BUDGET_HOLD")) {
+                        ownerStarted1Resolve?.();
+                        await waitLatchOrAbort(ownerLatch1, opts?.signal);
+                        nextCosts.push(0.01);
+
+                        return fauxAssistantMessage([fauxText("OWNER_BUDGET_TURN_DONE")]);
+                    }
+
+                    if (text.includes("QUEUED_OVER_BUDGET_1")) {
+                        await waitLatchOrAbort(queuedOverBudgetLatch, opts?.signal);
+                        nextCosts.push(0.05);
+
+                        return fauxAssistantMessage([fauxText("OVER_BUDGET_SHOULD_NOT_COMPLETE")]);
+                    }
+
+                    if (text.includes("LOCAL_OWNER_RESTART_HOLD")) {
+                        ownerStarted2Resolve?.();
+                        await waitLatchOrAbort(ownerLatch2, opts?.signal);
+                        nextCosts.push(0.01);
+
+                        return fauxAssistantMessage([fauxText("OWNER_RESTART_TURN_DONE")]);
+                    }
+
+                    if (text.includes("QUEUED_AFTER_RESTART")) {
+                        nextCosts.push(0.04);
+
+                        return fauxAssistantMessage([fauxText("RESTART_FOLLOWUP_DONE_999")]);
+                    }
+
+                    if (text.includes("HOLD_ACTIVE_FOR_SUBSET")) {
+                        activeStartedResolve?.();
+                        await waitLatchOrAbort(activeLatch, opts?.signal);
+                        nextCosts.push(0.03);
+
+                        return fauxAssistantMessage([fauxText("SUBSET_ACTIVE_SHOULD_BE_STOPPED")]);
+                    }
+
+                    if (text.includes("QUEUED_TO_BE_WITHDRAWN")) {
+                        nextCosts.push(0.03);
+
+                        return fauxAssistantMessage([fauxText("WITHDRAWN_SHOULD_NEVER_RUN")]);
+                    }
+
+                    if (text.includes("CONCURRENT_NEW_SUBMISSION")) {
+                        nextCosts.push(0.03);
+
+                        return fauxAssistantMessage([fauxText("CONCURRENT_NEW_ANSWER_555")]);
+                    }
+
+                    nextCosts.push(0.05);
+
+                    return fauxAssistantMessage([fauxText("BUDGET_INIT_DONE")]);
+                },
+            ),
+        );
+
+        const patchCost = (message: unknown, costUsd: number) => {
+            if (
+                message !== null &&
+                typeof message === "object" &&
+                "usage" in message &&
+                message.usage !== null &&
+                typeof message.usage === "object" &&
+                "cost" in message.usage &&
+                message.usage.cost !== null &&
+                typeof message.usage.cost === "object"
+            ) {
+                (message.usage.cost as { total: number }).total = costUsd;
+            }
+        };
+
+        const rawStream = fauxB.provider.stream;
+
+        const billedStream: typeof rawStream = (model, ctx, opts) => {
+            const inner = rawStream(model, ctx, opts);
+            let appliedCost: number | undefined;
+
+            const takeCost = () => {
+                if (appliedCost === undefined) {
+                    appliedCost = nextCosts.shift() ?? 0;
+                }
+
+                return appliedCost;
+            };
+
+            return {
+                [Symbol.asyncIterator]() {
+                    const it = inner[Symbol.asyncIterator]();
+
+                    return {
+                        async next() {
+                            const step = await it.next();
+
+                            if (!step.done && step.value.type === "done") {
+                                patchCost(step.value.message, takeCost());
+                            }
+
+                            return step;
+                        },
+                        return: it.return?.bind(it),
+                        throw: it.throw?.bind(it),
+                    };
+                },
+                async result() {
+                    const msg = await inner.result();
+
+                    patchCost(msg, takeCost());
+
+                    return msg;
+                },
+            } as unknown as typeof inner;
+        };
+
+        const billedProviderB: typeof fauxB.provider = {
+            ...fauxB.provider,
+            stream: billedStream,
+            streamSimple: billedStream,
+        };
+
+        const dirA = join(root, "s3-budget-cancel-a");
+        const dirB = join(root, "s3-budget-cancel-b");
+
+        try {
+            let appA = await openDisposableApp(bag, dirA, driverA1.model.provider, {
+                now: clock.now,
+                peerDisplayName: "Home A",
+                peerTransport: spyTransport,
+                peerWorkerFollowOptions: { pollWaitMs: 80, backoffBaseMs: 25, holdMs: 50 },
+            });
+            const appB = await openDisposableApp(bag, dirB, billedProviderB, {
+                now: clock.now,
+                peerDisplayName: "Budget Cancel Box",
+                peerFolderBindings: { Workspace: work },
+            });
+
+            appA.config.subagentModels = [ALLOWED_MODEL];
+            appB.config.subagentModels = [ALLOWED_MODEL];
+            appA.enablePeers();
+            appB.enablePeers();
+
+            let serverA = await startDisposableServer(bag, appA);
+            const serverB = await startDisposableServer(bag, appB);
+
+            await pairApps({ appA, baseA: serverA.base, appB, baseB: serverB.base }, "drive", {
+                maxSpendUsd: 5.0,
+            });
+
+            const ownerA = ownerOf(appA);
+            const ownerB = ownerOf(appB);
+            const lead = await createAttributedSession(appA, ownerA, "Budget Cancel Lead");
+
+            // 1. Initial worker turn ($0.05) completes and settles.
+            const started = await appA.peerAgentSessions.start(
+                lead,
+                {
+                    on: "Budget Cancel Box",
+                    folder: "Workspace",
+                    title: "Budget Sibling Worker",
+                    message: "INITIAL_BUDGET_WORKER",
+                    surface: "team",
+                },
+                "bstop-start-1",
+            );
+            const addr = started.address;
+            const bCid = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))!.items[
+                addr
+            ]!.remoteSessionId as unknown as ConversationId;
+
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    !appB.isBusy(bCid) &&
+                    p?.followTaskId === undefined &&
+                    appA.spend.budgetSpent(lead) >= 0.05 &&
+                    !appA.isBusy(lead)
+                );
+            }, "initial worker turn settled with $0.05 spend");
+
+            // 2. Part A — Budget-stop sibling cancellation while B owner runs + A followUp queued:
+            //    Must NOT clear tracking, must NOT touch B owner, must NOT busy-loop retry, and
+            //    MUST immediately withdraw/stop A's queued item once B owner's turn finishes!
+            const ownerSub1 = await appB.commands.submit(bCid, ownerB, {
+                text: "LOCAL_OWNER_BUDGET_HOLD",
+                requestId: "b-owner-budget-1",
+            });
+
+            await ownerStarted1;
+
+            const overBudgetFollow = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "QUEUED_OVER_BUDGET_1",
+                    steer: false,
+                    surface: "team",
+                },
+                "bstop-send-queued-1",
+            );
+
+            stopCalls.length = 0;
+
+            // Drop lead budget to $0.01 (already over budget at $0.05!) -> triggers stopOverBudgetWorkers.
+            await appA.spend.setSessionBudget(ownerA, lead, 0.01);
+
+            await until(
+                () => stopCalls.length >= 1,
+                "initial budget stop sent and rejected by B while owner is active",
+            );
+            assert.equal(stopCalls[0]?.status, 409, "B must reject budget stop while owner runs");
+            assert.equal(appB.isBusy(bCid), true, "B owner turn must stay untouched");
+
+            const proxyAfterBudgetCancel = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                lead,
+                context,
+            ))!.items[addr]!;
+
+            assert.ok(
+                (proxyAfterBudgetCancel.controlledSubmissionIds ?? []).includes(
+                    overBudgetFollow.submissionId,
+                ),
+                "budget-stop cancellation must retain controlledSubmissionIds",
+            );
+            assert.equal(
+                proxyAfterBudgetCancel.controlledRunActive,
+                true,
+                "budget-stop cancellation must NOT clear controlledRunActive",
+            );
+            assert.ok(
+                proxyAfterBudgetCancel.followTaskId !== undefined,
+                "follower must remain alive after budget-stop cancellation",
+            );
+
+            // Repeated budget checks & follower poll cycles while B owner stays active MUST NOT busy-loop!
+            appA.spend.checkOverLimit();
+            await appA.peerAgentSessions.stopOverBudgetWorkers();
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            appA.spend.checkOverLimit();
+            await appA.peerAgentSessions.stopOverBudgetWorkers();
+
+            assert.equal(
+                stopCalls.length,
+                1,
+                `budget stop must back off without busy-looping while B owner runs (got ${stopCalls.length} stop calls)`,
+            );
+            assert.equal(appB.isBusy(bCid), true, "B owner turn still untouched");
+
+            // Release B owner turn -> B owner finishes cleanly -> B's run.ended wakes A's follower ->
+            // A immediately retries budget stop and withdraws/stops `overBudgetFollow`!
+            ownerLatch1.release();
+            const owner1Settled = await (await appB.harness.submission(
+                ownerSub1.submissionId,
+                context,
+            ))!.wait(context);
+
+            assert.equal(owner1Settled.status, "done");
+
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+                const q = (await appB.harness.snapshot(PeerQueueDoc, bCid, context))?.items ?? [];
+
+                return (
+                    stopCalls.length >= 2 &&
+                    !appB.isBusy(bCid) &&
+                    q.length === 0 &&
+                    (p?.controlledSubmissionIds?.length ?? 0) === 0
+                );
+            }, "budget stop resumed once B owner finished and cleared queued/aborted work on B");
+
+            // Lift lead budget so any held budget-stop report delivers cleanly and follower exits.
+            await appA.spend.setSessionBudget(ownerA, lead, 10.0);
+
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return p?.followTaskId === undefined && !appA.isBusy(lead);
+            }, "follower settled cleanly after lifting lead budget");
+
+            const bTextsAfterBudgetStop = await allUserEntryTexts(appA, lead);
+
+            assert.equal(
+                bTextsAfterBudgetStop.some((t) => t.includes("OVER_BUDGET_SHOULD_NOT_COMPLETE")),
+                false,
+                "over-budget queued turn must never complete its answer",
+            );
+
+            // 3. Part B — A restart right after rejected normal Stop retains durable queue/tracking
+            //    and delivers independent completion + cost once after A reopens!
+
+            const ownerSub2 = await appB.commands.submit(bCid, ownerB, {
+                text: "LOCAL_OWNER_RESTART_HOLD",
+                requestId: "b-owner-restart-2",
+            });
+
+            await ownerStarted2;
+
+            const restartFollow = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "QUEUED_AFTER_RESTART",
+                    steer: false,
+                    surface: "team",
+                },
+                "bstop-send-restart-1",
+            );
+
+            await assert.rejects(
+                () =>
+                    appA.peerAgentSessions.stop(
+                        lead,
+                        { to: addr, surface: "team" },
+                        "bstop-rej-before-restart",
+                    ),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "OPERATION_CANCELLED",
+            );
+
+            // Shut down and reopen A on the same SQLite directory while B owner is still held!
+            await appA.close();
+            bag.apps = bag.apps.filter((a) => a !== appA);
+            await new Promise<void>((resolve) => {
+                serverA.server.closeAllConnections?.();
+                serverA.server.close(() => resolve());
+            });
+            bag.servers = bag.servers.filter((s) => s !== serverA.server);
+
+            appA = await openDisposableApp(bag, dirA, driverA2.model.provider, {
+                now: clock.now,
+                peerDisplayName: "Home A",
+                peerTransport: spyTransport,
+                peerWorkerFollowOptions: { pollWaitMs: 80, backoffBaseMs: 25, holdMs: 50 },
+            });
+            appA.config.subagentModels = [ALLOWED_MODEL];
+            appA.enablePeers();
+            serverA = await startDisposableServer(bag, appA);
+
+            const proxyAfterRestart = (await appA.harness.snapshot(
+                PeerWorkerProxiesDoc,
+                lead,
+                context,
+            ))!.items[addr]!;
+
+            assert.ok(
+                (proxyAfterRestart.controlledSubmissionIds ?? []).includes(
+                    restartFollow.submissionId,
+                ),
+                "reopened A must still track queued followUp after rejected Stop",
+            );
+            assert.equal(
+                (proxyAfterRestart.suppressedStopSubmissionIds ?? []).includes(
+                    restartFollow.submissionId,
+                ),
+                false,
+                "reopened A must not have stale suppression from rejected Stop",
+            );
+
+            // Release B owner turn 2 -> queued followUp completes and reopened A reports it ONCE with cost!
+            ownerLatch2.release();
+            const owner2Settled = await (await appB.harness.submission(
+                ownerSub2.submissionId,
+                context,
+            ))!.wait(context);
+
+            assert.equal(owner2Settled.status, "done");
+
+            await until(async () => {
+                const texts = await allUserEntryTexts(appA, lead);
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    texts.some((t) => t.includes("RESTART_FOLLOWUP_DONE_999")) &&
+                    (p?.controlledSubmissionIds?.length ?? 0) === 0 &&
+                    p?.followTaskId === undefined &&
+                    !appA.isBusy(lead)
+                );
+            }, "reopened A follower observed independent completion and settled");
+
+            const textsAfterRestart = await allUserEntryTexts(appA, lead);
+
+            assert.equal(
+                textsAfterRestart.filter((t) => t.includes("RESTART_FOLLOWUP_DONE_999")).length,
+                1,
+                "completion after rejected Stop + A restart must be reported exactly once",
+            );
+            assert.ok(
+                appA.spend.budgetSpent(lead) >= 0.09 - 1e-6,
+                `expected lead budgetSpent >= 0.09 after restart completion, got ${String(appA.spend.budgetSpent(lead))}`,
+            );
+
+            // 4. Part C — Partial withdrawal subset (`E = [S_active, S_queued]`, `stopped: true,
+            //    withdrawn: 1`) reconciles S_queued ONLY once S_active independently settles via
+            //    `run.ended`, and concurrent new submission `S_new` runs and reports cleanly!
+            const stopReportsBeforePartC = textsAfterRestart.filter((t) =>
+                t.includes("was stopped before it finished"),
+            ).length;
+            const activeSend = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "HOLD_ACTIVE_FOR_SUBSET",
+                    steer: false,
+                    surface: "team",
+                },
+                "bstop-subset-active",
+            );
+
+            await activeStarted;
+            assert.equal(appB.isBusy(bCid), true);
+
+            const queuedSend = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "QUEUED_TO_BE_WITHDRAWN",
+                    steer: false,
+                    surface: "team",
+                },
+                "bstop-subset-queued",
+            );
+
+            const subsetStop = await appA.peerAgentSessions.stop(
+                lead,
+                { to: addr, surface: "team" },
+                "bstop-subset-stop-1",
+            );
+
+            assert.equal(subsetStop.stopped, true);
+            assert.equal(subsetStop.withdrawn, 1);
+
+            // Immediately queue a brand-new concurrent submission while `subsetStop`'s `run.ended`
+            // is reconciling: it must NEVER be pruned or suppressed!
+            const concurrentSend = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: addr,
+                    message: "CONCURRENT_NEW_SUBMISSION",
+                    steer: false,
+                    surface: "team",
+                },
+                "bstop-concurrent-new",
+            );
+
+            await until(async () => {
+                const texts = await allUserEntryTexts(appA, lead);
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))?.items[
+                    addr
+                ];
+
+                return (
+                    texts.some((t) => t.includes("CONCURRENT_NEW_ANSWER_555")) &&
+                    (p?.controlledSubmissionIds?.length ?? 0) === 0 &&
+                    p?.pendingWithdrawnStops === undefined &&
+                    p?.followTaskId === undefined &&
+                    !appA.isBusy(lead)
+                );
+            }, "partial withdrawal reconciled cleanly and concurrent new submission reported once");
+
+            const finalTexts = await allUserEntryTexts(appA, lead);
+
+            assert.equal(
+                finalTexts.filter((t) => t.includes("CONCURRENT_NEW_ANSWER_555")).length,
+                1,
+                "concurrent new submission after partial-withdrawal Stop must be reported once",
+            );
+            assert.equal(
+                finalTexts.some((t) => t.includes("WITHDRAWN_SHOULD_NEVER_RUN")),
+                false,
+                "withdrawn queued submission must never run",
+            );
+            assert.equal(
+                finalTexts.filter((t) => t.includes("was stopped before it finished")).length,
+                stopReportsBeforePartC,
+                "intentional Team subset stop must remain suppressed",
+            );
+            assert.notEqual(activeSend.submissionId, queuedSend.submissionId);
+            assert.notEqual(queuedSend.submissionId, concurrentSend.submissionId);
+        } finally {
+            ownerLatch1.release();
+            ownerLatch2.release();
+            activeLatch.release();
+            queuedOverBudgetLatch.release();
             await disposeBag(bag);
         }
     });

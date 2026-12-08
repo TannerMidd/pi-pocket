@@ -1534,6 +1534,14 @@ export type PeerWorkerProxy = {
     controlledSubmissionIds?: string[];
     /** Submission IDs explicitly stopped by manual lead `team stop` (suppresses redundant stop report). */
     suppressedStopSubmissionIds?: string[];
+    /**
+     * Partial-withdrawal stop records (`0 < withdrawn < tracked`) reconciled once the remaining
+     * non-withdrawn IDs in `submissionIds` settle independently via `run.ended`.
+     */
+    pendingWithdrawnStops?: {
+        submissionIds: string[];
+        withdrawn: number;
+    }[];
     /** Durable A-side follower task id (`pocket.peer-worker-follow`), when live. */
     followTaskId?: number;
     /** Durable B event cursor persisted by this worker's follower across restarts. */
@@ -1626,6 +1634,8 @@ export type PeerWorkerCallRecord = {
     stopIntent?: {
         expectedSubmissionIds: string[];
         requireControlledRun: boolean;
+        /** Whether this Team stop currently holds a `suppressedStopSubmissionIds` reservation. */
+        suppressReport?: boolean;
     };
     status: "pending" | "completed";
     createdAt: number;

@@ -1969,6 +1969,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 {
                     now: () => clock.now(),
                     peerTransport: spyTransport,
+                    peerWorkerFollowOptions: { pollWaitMs: 100, backoffBaseMs: 25, holdMs: 25 },
                 },
             );
             const appB = await openDisposableApp(
@@ -2280,7 +2281,9 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
             assert.equal(appB.isBusy(w1Cid), true);
 
             // Retry Run 4's unfinished stop while Run 5 is active: B rejects because Run 5 is NOT
-            // in Run 4's saved expectedSubmissionIds, leaving Run 5 running and tracked!
+            // in Run 4's saved expectedSubmissionIds, leaving Run 5 running and tracked, rolling
+            // back Run 4's suppression reservation, and relying on independent `run.ended`
+            // settlement (not destructive prune on rejection) to clear Run 4!
             await assert.rejects(
                 () =>
                     appA.peerAgentSessions.stop(
@@ -2297,6 +2300,18 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 "retrying unseen Run 4 stop must NEVER stop newer Run 5",
             );
 
+            // Advance the manual test clock so any follower backoff sleep from earlier link toggling
+            // wakes and independently settles Run 4 via B's `run.ended` event.
+            clock.advance(5_000);
+
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, leadA, context))!
+                    .items[w1.address]!;
+                const ids = p.controlledSubmissionIds ?? [];
+
+                return !ids.includes(send4.submissionId) && ids.includes(send5.submissionId);
+            }, "Run 4 settled independently via follower while Run 5 stays tracked");
+
             const proxyAfterRun5 = (await appA.harness.snapshot(
                 PeerWorkerProxiesDoc,
                 leadA,
@@ -2307,9 +2322,22 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 (proxyAfterRun5.controlledSubmissionIds ?? []).includes(send5.submissionId),
                 "Run 5 submissionId must remain tracked",
             );
+            assert.equal(
+                (proxyAfterRun5.suppressedStopSubmissionIds ?? []).includes(send4.submissionId),
+                false,
+                "rejected unseen Run 4 stop retry must roll back suppression reservation",
+            );
 
             run5.latch.release();
             await until(() => !appB.isBusy(w1Cid), "Run 5 to finish cleanly");
+            await until(async () => {
+                const p = (await appA.harness.snapshot(PeerWorkerProxiesDoc, leadA, context))!
+                    .items[w1.address]!;
+
+                return (
+                    (p.controlledSubmissionIds?.length ?? 0) === 0 && p.followTaskId === undefined
+                );
+            }, "Run 5 settled independently on A follower");
         } finally {
             for (const release of activeLatches) {
                 release();
