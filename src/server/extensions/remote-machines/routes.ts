@@ -14,7 +14,12 @@ import {
 import { HttpError } from "../../errors.ts";
 import type { ExtensionWeb } from "../../host.ts";
 import { formatAddress, parseAddress, RemoteAddressError } from "./address.ts";
-import { HostKeyChangedError, HostKeyUnknownError, hostKeyAlias } from "./connections.ts";
+import {
+    HostKeyChangedError,
+    HostKeyUnknownError,
+    hostKeyAlias,
+    TailscaleCheckRequiredError,
+} from "./connections.ts";
 import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
 import {
     type AddMachineInput,
@@ -38,6 +43,11 @@ import {
     parseFingerprints,
     type SshVersionInfo,
 } from "./ssh-tools.ts";
+import {
+    TAILSCALE_CHECK_TEST_REASON,
+    TAILSCALE_CHECK_UNAVAILABLE_REASON,
+    validateTailscaleCheckUrl,
+} from "./tailscale-check.ts";
 
 const SCAN_TOKEN_TTL_MS = 10 * 60_000;
 const MAX_PENDING_SCANS = 200;
@@ -98,7 +108,8 @@ function cleanFolderEntryName(
     return cleaned;
 }
 
-type TestFailureKind = "host-key-unknown" | "host-key-changed" | "auth" | "network" | "other";
+type TestFailureKind =
+    "host-key-unknown" | "host-key-changed" | "tailscale-check" | "auth" | "network" | "other";
 
 interface PendingScan {
     readonly machineId: string;
@@ -131,6 +142,10 @@ function classifyTestFailure(error: unknown): TestFailureKind {
 
     if (error instanceof HostKeyUnknownError) {
         return "host-key-unknown";
+    }
+
+    if (error instanceof TailscaleCheckRequiredError) {
+        return "tailscale-check";
     }
 
     const message = error instanceof Error ? error.message : String(error);
@@ -1061,6 +1076,36 @@ export function registerMachineRoutes(
 
                 if (kind === "host-key-changed") {
                     web.send("changed");
+                }
+
+                if (error instanceof TailscaleCheckRequiredError) {
+                    const validatedUrl = validateTailscaleCheckUrl(error.authUrl);
+
+                    await runtime.audit.record({
+                        kind: "test",
+                        machine: id,
+                        by,
+                        detail: "tailscale-check",
+                        error: "Tailscale SSH check required.",
+                    });
+
+                    if (validatedUrl !== null) {
+                        return {
+                            ok: false,
+                            kind: "tailscale-check" as const,
+                            reason: TAILSCALE_CHECK_TEST_REASON,
+                            tailscaleCheck: {
+                                authUrl: validatedUrl,
+                                context: error.context,
+                            },
+                        };
+                    }
+
+                    return {
+                        ok: false,
+                        kind: "tailscale-check" as const,
+                        reason: TAILSCALE_CHECK_UNAVAILABLE_REASON,
+                    };
                 }
 
                 const message = error instanceof Error ? error.message : String(error);

@@ -226,6 +226,8 @@ export function testFailureHeading(kind) {
             return "Host key not accepted";
         case "host-key-changed":
             return "Host key changed";
+        case "tailscale-check":
+            return "Tailscale SSH check required";
         case "auth":
             return "Authentication failed";
         case "network":
@@ -351,6 +353,30 @@ export function createMachinesApi(pocket) {
             }
 
             return pocket.api(`audit?${params.toString()}`, undefined, opt(undefined, signal));
+        },
+        listMcpServers(id, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/mcp`,
+                undefined,
+                opt(undefined, signal),
+            );
+        },
+        addMcpServer(id, body, signal) {
+            return pocket.api(`machines/${encodeURIComponent(id)}/mcp`, body, opt("POST", signal));
+        },
+        updateMcpServer(id, serverId, patch, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/mcp/${encodeURIComponent(serverId)}`,
+                patch,
+                opt("PUT", signal),
+            );
+        },
+        removeMcpServer(id, serverId, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/mcp/${encodeURIComponent(serverId)}`,
+                undefined,
+                opt("DELETE", signal),
+            );
         },
     };
 }

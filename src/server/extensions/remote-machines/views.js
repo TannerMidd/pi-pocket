@@ -12,6 +12,7 @@ import {
     testFailureHeading,
     unacceptedJumpHop,
 } from "./api.js";
+import { TailscaleCheckCard } from "./tailscale-card.js";
 
 const USER_CONFIG_WARNING =
     "This file can run programs on the server; local sessions can edit it; hops it defines are checked against its own known_hosts.";
@@ -1231,39 +1232,50 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
                               </button>
                           </div>
                       </div>`
-                    : result !== null
-                      ? html`<div class="rm-form">
-                            <div class="error-box">
-                                <strong>${testFailureHeading(result.kind)}:</strong> ${" "}
-                                ${result.reason}
-                            </div>
-                            <div class="rm-actions">
-                                ${
-                                    (result.kind === "host-key-unknown" ||
-                                        result.kind === "host-key-changed") &&
-                                    html`<button
-                                        type="button"
-                                        class="button primary"
-                                        onClick=${onOpenKey}
-                                    >
-                                        ${
-                                            result.kind === "host-key-changed"
-                                                ? "Review changed key"
-                                                : "Check host key"
-                                        }
-                                    </button>`
-                                }
-                                <button
-                                    type="button"
-                                    class="button"
-                                    onClick=${() => setRunCount((n) => n + 1)}
-                                >
-                                    Test again
-                                </button>
-                                <button type="button" class="button" onClick=${onBack}>Back</button>
-                            </div>
-                        </div>`
-                      : null
+                    : result !== null && result.kind === "tailscale-check"
+                      ? html`<${TailscaleCheckCard}
+                            pocket=${pocket}
+                            authUrl=${result.tailscaleCheck?.authUrl}
+                            context=${result.tailscaleCheck?.context}
+                            reason=${result.reason}
+                            onRetry=${() => setRunCount((n) => n + 1)}
+                            onBack=${onBack}
+                        />`
+                      : result !== null
+                        ? html`<div class="rm-form">
+                              <div class="error-box">
+                                  <strong>${testFailureHeading(result.kind)}:</strong> ${" "}
+                                  ${result.reason}
+                              </div>
+                              <div class="rm-actions">
+                                  ${
+                                      (result.kind === "host-key-unknown" ||
+                                          result.kind === "host-key-changed") &&
+                                      html`<button
+                                          type="button"
+                                          class="button primary"
+                                          onClick=${onOpenKey}
+                                      >
+                                          ${
+                                              result.kind === "host-key-changed"
+                                                  ? "Review changed key"
+                                                  : "Check host key"
+                                          }
+                                      </button>`
+                                  }
+                                  <button
+                                      type="button"
+                                      class="button"
+                                      onClick=${() => setRunCount((n) => n + 1)}
+                                  >
+                                      Test again
+                                  </button>
+                                  <button type="button" class="button" onClick=${onBack}>
+                                      Back
+                                  </button>
+                              </div>
+                          </div>`
+                        : null
         }
     </div>`;
 }

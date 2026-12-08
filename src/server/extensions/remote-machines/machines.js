@@ -9,6 +9,7 @@ import {
     jumpRouteLabel,
     machineStatus,
 } from "./api.js";
+import { formatMcpServerCount, McpServersView } from "./mcp-view.js";
 import {
     ActivityView,
     FolderPickerView,
@@ -74,6 +75,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const [ssh, setSsh] = useState(null);
     const [jump, setJump] = useState({ allowed: true });
     const [problems, setProblems] = useState([]);
+    const [mcpWarning, setMcpWarning] = useState("");
     const [view, setViewState] = useState(null);
     const [togglingId, setTogglingId] = useState(null);
     const [rowError, setRowError] = useState("");
@@ -119,6 +121,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                         : { allowed: true },
                 );
                 setProblems(Array.isArray(answer?.problems) ? answer.problems : []);
+                setMcpWarning(typeof answer?.mcpWarning === "string" ? answer.mcpWarning : "");
                 setLoading(false);
             },
             (error) => {
@@ -284,6 +287,19 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                 />
             </section>`;
         }
+
+        if (view.type === "mcp" && activeMachine !== null) {
+            return html`<section class="rm-section">
+                <${McpServersView}
+                    pocket=${pocket}
+                    api=${api}
+                    machine=${activeMachine}
+                    mcpWarning=${mcpWarning}
+                    onChanged=${() => void loadMachines()}
+                    onBack=${() => setView(null)}
+                />
+            </section>`;
+        }
     }
 
     return html`<section class="rm-section">
@@ -358,6 +374,13 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                           <span class="small muted">
                                               ${formatSessionCount(machine.sessions)}
                                           </span>
+                                          ${
+                                              Array.isArray(machine.mcpServers) &&
+                                              machine.mcpServers.length > 0 &&
+                                              html`<span class="small muted">
+                                                  ${formatMcpServerCount(machine.mcpServers)}
+                                              </span>`
+                                          }
                                       </div>
                                       <div class="rm-url mono muted small">
                                           ${formatEndpoint(machine)}
@@ -461,6 +484,18 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                     ? "Turn off"
                                                     : "Turn on"
                                           }
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          onClick=${() =>
+                                              setView({
+                                                  type: "mcp",
+                                                  machineId: machine.id,
+                                                  machineSnapshot: machine,
+                                              })}
+                                      >
+                                          MCP servers
                                       </button>
                                       <button
                                           type="button"
