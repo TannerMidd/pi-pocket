@@ -31,6 +31,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, test } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import {
@@ -244,8 +245,8 @@ test("pure remote upload helpers: stat parsing, POSIX argv selection, label sani
         "--",
         "/d",
     ]);
-    assert.deepEqual(posixChmodPrivateFileArgv("linux", "/f"), ["chmod", "0600", "--", "/f"]);
-    assert.deepEqual(posixChmodPrivateFileArgv("darwin", "/f"), ["/bin/chmod", "0600", "--", "/f"]);
+    assert.deepEqual(posixChmodPrivateFileArgv("linux", "/f"), ["chmod", "--", "0600", "/f"]);
+    assert.deepEqual(posixChmodPrivateFileArgv("darwin", "/f"), ["/bin/chmod", "--", "0600", "/f"]);
     assert.deepEqual(posixRmdirArgv("linux", "/d"), ["rmdir", "--", "/d"]);
     assert.deepEqual(posixRmdirArgv("darwin", "/d"), ["/bin/rmdir", "--", "/d"]);
     assert.deepEqual(posixUidArgv("linux"), ["id", "-u"]);
@@ -793,7 +794,192 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     assert.match(dropAudit[0]!.detail ?? "", /outcome=unknown_outcome/);
 
     // 10. macOS (`darwin`) and Linux (`linux`) argv selection: native on matching host,
-    //     test-double argv translation on the opposite POSIX host.
+    //     strict test-double argv validation + translation on the opposite POSIX host.
+    const translateStrictDarwinUploadArgv = (
+        command: readonly string[],
+    ): readonly string[] | undefined => {
+        if (command[0] === "/usr/bin/id") {
+            if (command.length !== 2 || command[1] !== "-u") {
+                return undefined;
+            }
+
+            return ["id", "-u"];
+        }
+
+        if (command[0] === "/usr/bin/stat") {
+            const paths = command.slice(4);
+
+            if (
+                command[1] !== "-f" ||
+                command[2] !== "%d:%i:%Xp:%u:%z:%l" ||
+                command[3] !== "--" ||
+                paths.length === 0 ||
+                !paths.every((p) => p.startsWith("/"))
+            ) {
+                return undefined;
+            }
+
+            return ["stat", "-c", "%d:%i:%f:%u:%s:%h", "--", ...paths];
+        }
+
+        if (command[0] === "/bin/mkdir") {
+            if (
+                command.length !== 5 ||
+                command[1] !== "-m" ||
+                command[2] !== "0700" ||
+                command[3] !== "--" ||
+                !command[4]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["mkdir", "-m", "0700", "--", command[4]!];
+        }
+
+        if (command[0] === "/bin/chmod") {
+            if (
+                command.length !== 4 ||
+                command[1] !== "--" ||
+                command[2] !== "0600" ||
+                !command[3]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["chmod", "--", "0600", command[3]!];
+        }
+
+        if (command[0] === "/bin/link") {
+            if (
+                command.length !== 3 ||
+                command[1]!.startsWith("-") ||
+                command[2]!.startsWith("-") ||
+                !command[1]!.startsWith("/") ||
+                !command[2]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["ln", "-P", "-T", "--", command[1]!, command[2]!];
+        }
+
+        if (command[0] === "/bin/rmdir") {
+            if (command.length !== 3 || command[1] !== "--" || !command[2]!.startsWith("/")) {
+                return undefined;
+            }
+
+            return ["rmdir", "--", command[2]!];
+        }
+
+        return undefined;
+    };
+
+    const translateStrictLinuxUploadArgv = (
+        command: readonly string[],
+    ): readonly string[] | undefined => {
+        if (command[0] === "id") {
+            if (command.length !== 2 || command[1] !== "-u") {
+                return undefined;
+            }
+
+            return ["/usr/bin/id", "-u"];
+        }
+
+        if (command[0] === "stat") {
+            const paths = command.slice(4);
+
+            if (
+                command[1] !== "-c" ||
+                command[2] !== "%d:%i:%f:%u:%s:%h" ||
+                command[3] !== "--" ||
+                paths.length === 0 ||
+                !paths.every((p) => p.startsWith("/"))
+            ) {
+                return undefined;
+            }
+
+            return ["/usr/bin/stat", "-f", "%d:%i:%Xp:%u:%z:%l", "--", ...paths];
+        }
+
+        if (command[0] === "mkdir") {
+            if (
+                command.length !== 5 ||
+                command[1] !== "-m" ||
+                command[2] !== "0700" ||
+                command[3] !== "--" ||
+                !command[4]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["/bin/mkdir", "-m", "0700", "--", command[4]!];
+        }
+
+        if (command[0] === "chmod") {
+            if (
+                command.length !== 4 ||
+                command[1] !== "--" ||
+                command[2] !== "0600" ||
+                !command[3]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["/bin/chmod", "--", "0600", command[3]!];
+        }
+
+        if (command[0] === "ln") {
+            if (
+                command.length !== 6 ||
+                command[1] !== "-P" ||
+                command[2] !== "-T" ||
+                command[3] !== "--" ||
+                !command[4]!.startsWith("/") ||
+                !command[5]!.startsWith("/")
+            ) {
+                return undefined;
+            }
+
+            return ["/bin/link", command[4]!, command[5]!];
+        }
+
+        if (command[0] === "rmdir") {
+            if (command.length !== 3 || command[1] !== "--" || !command[2]!.startsWith("/")) {
+                return undefined;
+            }
+
+            return ["/bin/rmdir", "--", command[2]!];
+        }
+
+        return undefined;
+    };
+
+    // Strict BSD test double rejects GNU-style `--` after mode (`chmod 0600 -- <path>`) and unsafe args.
+    assert.equal(
+        translateStrictDarwinUploadArgv(["/bin/chmod", "0600", "--", "/tmp/file"]),
+        undefined,
+    );
+    assert.equal(
+        translateStrictDarwinUploadArgv(["/bin/chmod", "--", "0600", "relative/file"]),
+        undefined,
+    );
+    assert.equal(
+        translateStrictDarwinUploadArgv(["/bin/link", "--", "/tmp/a", "/tmp/b"]),
+        undefined,
+    );
+    assert.deepEqual(translateStrictDarwinUploadArgv(["/bin/chmod", "--", "0600", "/tmp/file"]), [
+        "chmod",
+        "--",
+        "0600",
+        "/tmp/file",
+    ]);
+    assert.deepEqual(translateStrictLinuxUploadArgv(["chmod", "--", "0600", "/tmp/file"]), [
+        "/bin/chmod",
+        "--",
+        "0600",
+        "/tmp/file",
+    ]);
+
     const darwinArgvs: string[][] = [];
     const darwinProxyEnv: ExecutionEnv = new Proxy(baseEnv, {
         get(target, prop) {
@@ -807,40 +993,14 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
                         darwinArgvs.push([...command]);
 
                         if (HOST_POSIX_PLATFORM !== "darwin") {
-                            // Translate BSD argv to Linux equivalents for this test double on Linux.
-                            if (command[0] === "/usr/bin/id") {
-                                return target.exec(["id", "-u"], options, ctx);
+                            // Enforce strict BSD argv rules before translating to Linux equivalents.
+                            const translated = translateStrictDarwinUploadArgv(command);
+
+                            if (translated === undefined) {
+                                return Promise.resolve(ok({ exitCode: 1 }));
                             }
 
-                            if (command[0] === "/usr/bin/stat") {
-                                const paths = command.slice(4);
-
-                                return target.exec(
-                                    ["stat", "-c", "%d:%i:%f:%u:%s:%h", "--", ...paths],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "/bin/mkdir") {
-                                return target.exec(["mkdir", ...command.slice(1)], options, ctx);
-                            }
-
-                            if (command[0] === "/bin/chmod") {
-                                return target.exec(["chmod", ...command.slice(1)], options, ctx);
-                            }
-
-                            if (command[0] === "/bin/link") {
-                                return target.exec(
-                                    ["ln", "-P", "-T", "--", command[1]!, command[2]!],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "/bin/rmdir") {
-                                return target.exec(["rmdir", ...command.slice(1)], options, ctx);
-                            }
+                            return target.exec(translated, options, ctx);
                         }
                     }
 
@@ -882,9 +1042,27 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
         ),
     );
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/mkdir" && a[1] === "-m" && a[2] === "0700"));
-    assert.ok(darwinArgvs.some((a) => a[0] === "/bin/chmod" && a[1] === "0600"));
+    assert.ok(
+        darwinArgvs.some(
+            (a) => a[0] === "/bin/chmod" && a[1] === "--" && a[2] === "0600" && a.length === 4,
+        ),
+    );
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/link" && a.length === 3));
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/rmdir" && a[1] === "--"));
+
+    if (HOST_POSIX_PLATFORM !== "darwin") {
+        const rejectedBsdChmod = await darwinProxyEnv.exec(
+            ["/bin/chmod", "0600", "--", join(workspaceDir, darwinUploaded.relativePath)],
+            { cwd: workspaceDir },
+            BACKGROUND_CONTEXT,
+        );
+
+        if (!rejectedBsdChmod.ok) {
+            assert.fail("expected non-zero exit result from strict BSD test double");
+        }
+
+        assert.notEqual(rejectedBsdChmod.value.exitCode, 0);
+    }
 
     const linuxArgvs: string[][] = [];
     const linuxProxyEnv: ExecutionEnv = new Proxy(baseEnv, {
@@ -900,51 +1078,13 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
 
                         if (HOST_POSIX_PLATFORM === "darwin") {
                             // Translate Linux GNU argv to native BSD equivalents for this test double on macOS.
-                            if (command[0] === "id") {
-                                return target.exec(["/usr/bin/id", "-u"], options, ctx);
+                            const translated = translateStrictLinuxUploadArgv(command);
+
+                            if (translated === undefined) {
+                                return Promise.resolve(ok({ exitCode: 1 }));
                             }
 
-                            if (command[0] === "stat") {
-                                const paths = command.slice(4);
-
-                                return target.exec(
-                                    ["/usr/bin/stat", "-f", "%d:%i:%Xp:%u:%z:%l", "--", ...paths],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "mkdir") {
-                                return target.exec(
-                                    ["/bin/mkdir", ...command.slice(1)],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "chmod") {
-                                return target.exec(
-                                    ["/bin/chmod", ...command.slice(1)],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "ln") {
-                                return target.exec(
-                                    ["/bin/link", command[4]!, command[5]!],
-                                    options,
-                                    ctx,
-                                );
-                            }
-
-                            if (command[0] === "rmdir") {
-                                return target.exec(
-                                    ["/bin/rmdir", ...command.slice(1)],
-                                    options,
-                                    ctx,
-                                );
-                            }
+                            return target.exec(translated, options, ctx);
                         }
                     }
 
@@ -983,7 +1123,11 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
         ),
     );
     assert.ok(linuxArgvs.some((a) => a[0] === "mkdir" && a[1] === "-m" && a[2] === "0700"));
-    assert.ok(linuxArgvs.some((a) => a[0] === "chmod" && a[1] === "0600"));
+    assert.ok(
+        linuxArgvs.some(
+            (a) => a[0] === "chmod" && a[1] === "--" && a[2] === "0600" && a.length === 4,
+        ),
+    );
     assert.ok(
         linuxArgvs.some(
             (a) =>

@@ -19,7 +19,12 @@ import {
     statSync,
     writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:http";
+import {
+    createServer,
+    type IncomingHttpHeaders,
+    request as httpRequest,
+    type Server,
+} from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -236,6 +241,145 @@ async function apiJson(
     }
 
     return { status: response.status, data };
+}
+
+async function postOversizeExpectEarlyResponse(
+    url: string,
+    headers: Record<string, string>,
+    mode:
+        | { readonly kind: "content-length"; readonly byteLength: number }
+        | { readonly kind: "chunked"; readonly body: Buffer; readonly chunkBytes?: number },
+): Promise<{
+    readonly status: number;
+    readonly headers: IncomingHttpHeaders;
+    readonly data: Record<string, unknown>;
+}> {
+    return await new Promise((resolve, reject) => {
+        const requestHeaders: Record<string, string> = {
+            ...headers,
+            connection: "keep-alive",
+            ...(mode.kind === "content-length"
+                ? { "content-length": String(mode.byteLength) }
+                : { "transfer-encoding": "chunked" }),
+        };
+        let settled = false;
+        let responseStarted = false;
+
+        const finish = (fn: () => void): void => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            clearTimeout(timer);
+            fn();
+        };
+
+        const req = httpRequest(url, {
+            method: "POST",
+            agent: false,
+            headers: requestHeaders,
+        });
+        const timer = setTimeout(() => {
+            finish(() => {
+                req.destroy();
+                reject(new Error(`Timed out waiting for early response (${mode.kind}).`));
+            });
+        }, 5_000);
+
+        timer.unref?.();
+
+        req.on("response", (res) => {
+            responseStarted = true;
+
+            const chunks: Buffer[] = [];
+
+            res.on("data", (chunk: Buffer | string) => {
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+
+            res.on("error", (error) => {
+                finish(() => {
+                    req.destroy();
+                    reject(error);
+                });
+            });
+
+            res.on("end", () => {
+                const raw = Buffer.concat(chunks).toString("utf8");
+                let data: Record<string, unknown> = {};
+
+                try {
+                    data = raw === "" ? {} : (JSON.parse(raw) as Record<string, unknown>);
+                } catch {
+                    data = { raw };
+                }
+
+                finish(() => {
+                    if (!req.destroyed) {
+                        req.destroy();
+                    }
+
+                    resolve({
+                        status: res.statusCode ?? 0,
+                        headers: res.headers,
+                        data,
+                    });
+                });
+            });
+
+            res.on("close", () => {
+                if (!res.complete) {
+                    finish(() => {
+                        req.destroy();
+                        reject(new Error(`Response closed before completing (${mode.kind}).`));
+                    });
+                }
+            });
+        });
+
+        req.on("error", (error) => {
+            if (responseStarted) {
+                return;
+            }
+
+            finish(() => {
+                reject(error);
+            });
+        });
+
+        if (mode.kind === "content-length") {
+            req.flushHeaders();
+
+            return;
+        }
+
+        const chunkBytes = mode.chunkBytes ?? 64 * 1024;
+        let offset = 0;
+
+        const writeNext = (): void => {
+            if (settled || responseStarted || req.destroyed || offset >= mode.body.byteLength) {
+                return;
+            }
+
+            const end = Math.min(offset + chunkBytes, mode.body.byteLength);
+            const slice = mode.body.subarray(offset, end);
+
+            offset = end;
+
+            if (!req.write(slice)) {
+                req.once("drain", writeNext);
+
+                return;
+            }
+
+            if (offset < mode.body.byteLength) {
+                setImmediate(writeNext);
+            }
+        };
+
+        writeNext();
+    });
 }
 
 async function pairConfirmProbe(
@@ -1004,8 +1148,10 @@ describe("peer session transfer E2E (two disposable loopback servers)", () => {
         assert.equal(agentErr.code, "ROLE_FORBIDDEN");
 
         // Strict >2 MiB body cap BEFORE parse on B -> 413 SIZE_LIMIT!
+        // Use raw node:http so we verify early pre-parse rejection directly without racing
+        // undici's full 2 MiB socket write against the server's immediate Connection: close.
         const oversizeBody = Buffer.alloc(2 * 1024 * 1024 + 64, 0x61);
-        const signedOversize = signPeerRequest({
+        const signedOversizeDeclared = signPeerRequest({
             identity: aIdentity,
             targetPeerId: bPeerId,
             linkId: transferPair.linkId,
@@ -1017,16 +1163,50 @@ describe("peer session transfer E2E (two disposable loopback servers)", () => {
             maxBodyBytes: oversizeBody.byteLength,
             nonce: generatePeerNonce(),
         });
-        const oversizeResp = await fetch(`${b.url}/peer/v1/sessions/transfer`, {
-            method: "POST",
-            headers: {
-                ...signedOversize.headers,
+        const oversizeDeclaredResp = await postOversizeExpectEarlyResponse(
+            `${b.url}/peer/v1/sessions/transfer`,
+            {
+                ...signedOversizeDeclared.headers,
                 "content-type": "application/json",
             },
-            body: oversizeBody,
-        });
+            {
+                kind: "content-length",
+                byteLength: oversizeBody.byteLength,
+            },
+        );
 
-        assert.equal(oversizeResp.status, 413);
+        assert.equal(oversizeDeclaredResp.status, 413);
+        assert.equal(oversizeDeclaredResp.data.code, "SIZE_LIMIT");
+        assert.equal(oversizeDeclaredResp.headers.connection, "close");
+
+        // Chunked (no Content-Length) >2 MiB streaming cap BEFORE parse -> 413 SIZE_LIMIT!
+        const signedOversizeChunked = signPeerRequest({
+            identity: aIdentity,
+            targetPeerId: bPeerId,
+            linkId: transferPair.linkId,
+            role: "person",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: oversizeBody,
+            maxBodyBytes: oversizeBody.byteLength,
+            nonce: generatePeerNonce(),
+        });
+        const oversizeChunkedResp = await postOversizeExpectEarlyResponse(
+            `${b.url}/peer/v1/sessions/transfer`,
+            {
+                ...signedOversizeChunked.headers,
+                "content-type": "application/json",
+            },
+            {
+                kind: "chunked",
+                body: oversizeBody,
+            },
+        );
+
+        assert.equal(oversizeChunkedResp.status, 413);
+        assert.equal(oversizeChunkedResp.data.code, "SIZE_LIMIT");
+        assert.equal(oversizeChunkedResp.headers.connection, "close");
 
         // Legitimate >256 KiB payload (within 2 MiB cap) succeeds end-to-end across signing + ingress!
         const bigMessages = Array.from({ length: 24 }, (_, idx) => ({

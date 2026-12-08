@@ -25,6 +25,10 @@ const THINKING_LEVELS = [
     ["xhigh", "Extra high"],
 ];
 
+const VALID_THINKING_LEVELS = new Set(
+    THINKING_LEVELS.map(([value]) => value).filter((value) => value !== ""),
+);
+
 const CARRIER_LABELS = {
     system_prompt: "System prompt",
     tool_calls_and_args: "Tool calls & arguments",
@@ -54,6 +58,48 @@ const PENDING_TRANSFER_TTL_MS = 24 * 60 * 60_000;
 const HEX_32_RE = /^[a-f0-9]{32}$/;
 const HEX_64_RE = /^[a-f0-9]{64}$/;
 const PENDING_OUTCOMES = new Set(["in_flight", "uncertain", "not_found", "denied", "drift"]);
+
+function isValidPendingTransferHandle(handle, ownerId, sessionId) {
+    if (typeof ownerId !== "string" || ownerId.length === 0) {
+        return false;
+    }
+
+    const numericId = Number(sessionId);
+
+    if (!Number.isSafeInteger(numericId) || numericId < 1) {
+        return false;
+    }
+
+    return (
+        handle !== null &&
+        typeof handle === "object" &&
+        handle.v === 1 &&
+        handle.ownerId === ownerId &&
+        handle.sessionId === numericId &&
+        typeof handle.linkId === "string" &&
+        HEX_32_RE.test(handle.linkId) &&
+        typeof handle.peerName === "string" &&
+        handle.peerName.length > 0 &&
+        handle.peerName.length <= 120 &&
+        typeof handle.folder === "string" &&
+        handle.folder.length > 0 &&
+        handle.folder.length <= 120 &&
+        typeof handle.model === "string" &&
+        handle.model.length > 0 &&
+        handle.model.length <= 160 &&
+        typeof handle.includeGit === "boolean" &&
+        (handle.thinking === undefined ||
+            (typeof handle.thinking === "string" && VALID_THINKING_LEVELS.has(handle.thinking))) &&
+        typeof handle.confirmationHash === "string" &&
+        HEX_64_RE.test(handle.confirmationHash) &&
+        typeof handle.payloadDigest === "string" &&
+        HEX_64_RE.test(handle.payloadDigest) &&
+        typeof handle.operationKey === "string" &&
+        handle.operationKey.length >= 16 &&
+        handle.operationKey.length <= 128 &&
+        typeof handle.archiveSource === "boolean"
+    );
+}
 
 function pendingTransferKey(ownerId, sessionId) {
     return `${PENDING_TRANSFER_STORAGE_PREFIX}${encodeURIComponent(ownerId)}:${Number(sessionId)}`;
@@ -88,7 +134,7 @@ function savePendingTransfer(handle) {
         folder: String(handle.folder).slice(0, 120),
         model: String(handle.model).slice(0, 160),
         includeGit: Boolean(handle.includeGit),
-        ...(typeof handle.thinking === "string" && handle.thinking !== ""
+        ...(typeof handle.thinking === "string" && VALID_THINKING_LEVELS.has(handle.thinking)
             ? { thinking: handle.thinking }
             : {}),
         confirmationHash: handle.confirmationHash,
@@ -138,32 +184,7 @@ function loadPendingTransfer(ownerId, sessionId) {
         const now = Date.now();
 
         if (
-            parsed === null ||
-            typeof parsed !== "object" ||
-            parsed.v !== 1 ||
-            parsed.ownerId !== ownerId ||
-            parsed.sessionId !== numericId ||
-            typeof parsed.linkId !== "string" ||
-            !HEX_32_RE.test(parsed.linkId) ||
-            typeof parsed.peerName !== "string" ||
-            parsed.peerName.length === 0 ||
-            parsed.peerName.length > 120 ||
-            typeof parsed.folder !== "string" ||
-            parsed.folder.length === 0 ||
-            parsed.folder.length > 120 ||
-            typeof parsed.model !== "string" ||
-            parsed.model.length === 0 ||
-            parsed.model.length > 160 ||
-            typeof parsed.includeGit !== "boolean" ||
-            (parsed.thinking !== undefined && typeof parsed.thinking !== "string") ||
-            typeof parsed.confirmationHash !== "string" ||
-            !HEX_64_RE.test(parsed.confirmationHash) ||
-            typeof parsed.payloadDigest !== "string" ||
-            !HEX_64_RE.test(parsed.payloadDigest) ||
-            typeof parsed.operationKey !== "string" ||
-            parsed.operationKey.length < 16 ||
-            parsed.operationKey.length > 128 ||
-            typeof parsed.archiveSource !== "boolean" ||
+            !isValidPendingTransferHandle(parsed, ownerId, numericId) ||
             typeof parsed.createdAt !== "number" ||
             !Number.isFinite(parsed.createdAt) ||
             now - parsed.createdAt > PENDING_TRANSFER_TTL_MS ||
@@ -269,6 +290,7 @@ export function PeerTransferSheet({ id }) {
     const [pendingTransfer, setPendingTransfer] = useState(() =>
         ownerId ? loadPendingTransfer(ownerId, id) : null,
     );
+    const [liveNotFoundKey, setLiveNotFoundKey] = useState(null);
     const [linkId, setLinkId] = useState(
         () => pendingTransfer?.linkId ?? eligibleGroups[0]?.linkId ?? "",
     );
@@ -307,6 +329,7 @@ export function PeerTransferSheet({ id }) {
         if (nextHandle === null) {
             removePendingTransfer(ownerId, id);
             setPendingTransfer(null);
+            setLiveNotFoundKey(null);
         } else {
             savePendingTransfer(nextHandle);
             setPendingTransfer(nextHandle);
@@ -326,6 +349,7 @@ export function PeerTransferSheet({ id }) {
         const restored = ownerId ? loadPendingTransfer(ownerId, id) : null;
 
         setPendingTransfer(restored);
+        setLiveNotFoundKey(null);
 
         if (restored !== null) {
             setLinkId(restored.linkId);
@@ -498,6 +522,7 @@ export function PeerTransferSheet({ id }) {
         }
 
         setReconciling(true);
+        setLiveNotFoundKey(null);
         setConfirmError("");
         setDriftError("");
 
@@ -533,6 +558,7 @@ export function PeerTransferSheet({ id }) {
             const msg = err instanceof Error ? err.message : String(err);
 
             if (err?.status === 404 && err?.code === "RECEIPT_NOT_FOUND") {
+                setLiveNotFoundKey(handle.operationKey);
                 updatePendingTransfer({
                     ...handle,
                     outcome: "not_found",
@@ -566,6 +592,7 @@ export function PeerTransferSheet({ id }) {
         wasAlreadyPending = false,
     ) {
         setConfirming(true);
+        setLiveNotFoundKey(null);
         setConfirmError("");
         setDriftError("");
 
@@ -790,10 +817,34 @@ export function PeerTransferSheet({ id }) {
     const hiddenChangedFileCount = Math.max(0, changedFiles.length - visibleChangedFiles.length);
 
     const canResendPending =
-        pendingTransfer !== null &&
+        isValidPendingTransferHandle(pendingTransfer, ownerId, id) &&
         pendingTransfer.outcome === "not_found" &&
-        preview !== null &&
-        preview.confirmationHash === pendingTransfer.confirmationHash;
+        liveNotFoundKey === pendingTransfer.operationKey;
+
+    function handleResendPending() {
+        if (confirming || reconciling || previewing || !canResendPending) {
+            return;
+        }
+
+        const resendPayload = {
+            sessionId: Number(pendingTransfer.sessionId),
+            folder: pendingTransfer.folder,
+            model: pendingTransfer.model,
+            includeGit: Boolean(pendingTransfer.includeGit),
+            ...(pendingTransfer.thinking ? { thinking: pendingTransfer.thinking } : {}),
+            confirmationHash: pendingTransfer.confirmationHash,
+            operationKey: pendingTransfer.operationKey,
+            archiveSource: Boolean(pendingTransfer.archiveSource),
+        };
+
+        void runConfirm(
+            pendingTransfer.linkId,
+            resendPayload,
+            pendingTransfer.peerName,
+            pendingTransfer,
+            true,
+        );
+    }
 
     return html`<${Sheet} title=${`Move "${sessionTitle}"`} wide=${true} onClose=${closeSheet}>
         <div class="peer-start-sheet peer-transfer-sheet">
@@ -825,8 +876,26 @@ export function PeerTransferSheet({ id }) {
                         <div>
                             <span class="muted">Model: </span>
                             <span class="mono">${pendingTransfer.model}</span>
-                            <span class="muted"> · Op key: </span>
-                            <span class="mono" data-peer-transfer-pending-opkey=${pendingTransfer.operationKey}>
+                            ${
+                                pendingTransfer.thinking &&
+                                html`<span class="muted"> · Thinking: </span>
+                                    <span>${pendingTransfer.thinking}</span>`
+                            }
+                        </div>
+                        <div>
+                            <span class="muted">Git: </span>
+                            <span>${pendingTransfer.includeGit ? "Included" : "Excluded"}</span>
+                            <span class="muted"> · Archive source: </span>
+                            <span>
+                                ${pendingTransfer.archiveSource ? "Yes (if unchanged)" : "No"}
+                            </span>
+                        </div>
+                        <div>
+                            <span class="muted">Op key: </span>
+                            <span
+                                class="mono"
+                                data-peer-transfer-pending-opkey=${pendingTransfer.operationKey}
+                            >
                                 ${pendingTransfer.operationKey}
                             </span>
                         </div>
@@ -859,29 +928,8 @@ export function PeerTransferSheet({ id }) {
                                 type="button"
                                 class="button"
                                 data-peer-transfer-resend-btn="true"
-                                disabled=${reconciling || confirming}
-                                onClick=${() => {
-                                    const resendPayload = {
-                                        sessionId: Number(pendingTransfer.sessionId),
-                                        folder: pendingTransfer.folder,
-                                        model: pendingTransfer.model,
-                                        includeGit: Boolean(pendingTransfer.includeGit),
-                                        ...(pendingTransfer.thinking
-                                            ? { thinking: pendingTransfer.thinking }
-                                            : {}),
-                                        confirmationHash: pendingTransfer.confirmationHash,
-                                        operationKey: pendingTransfer.operationKey,
-                                        archiveSource: Boolean(pendingTransfer.archiveSource),
-                                    };
-
-                                    void runConfirm(
-                                        pendingTransfer.linkId,
-                                        resendPayload,
-                                        pendingTransfer.peerName,
-                                        pendingTransfer,
-                                        true,
-                                    );
-                                }}
+                                disabled=${reconciling || confirming || previewing}
+                                onClick=${handleResendPending}
                             >
                                 ${confirming ? "Moving session…" : "Resend move (same key)"}
                             </button>`

@@ -262,6 +262,107 @@ async function installSingleOriginGuard(page: BrowserPage): Promise<void> {
     `);
 }
 
+async function pairTransferNodesViaApi(
+    nodeA: { app: PocketApp; base: string },
+    nodeB: { app: PocketApp; base: string },
+    repoB: string,
+): Promise<string> {
+    nodeA.app.enablePeers();
+    nodeB.app.enablePeers();
+    await nodeB.app.setPeerFolderBindings({ SharedRepo: repoB });
+
+    const apiCall = async (base: string, token: string, path: string, body: unknown) => {
+        const res = await fetch(`${base}${path}`, {
+            method: "POST",
+            headers: {
+                authorization: `Bearer ${token}`,
+                "x-pocket": "1",
+                "content-type": "application/json",
+            },
+            body: JSON.stringify(body),
+        });
+
+        return {
+            status: res.status,
+            data: (await res.json()) as Record<string, unknown>,
+        };
+    };
+
+    const ceiling = ceilingFromPreset("orchestrate", {
+        folders: ["SharedRepo"],
+        models: [ALLOWED_MODEL],
+        allowTransfer: true,
+        allowWorktree: true,
+    });
+    const offerRes = await apiCall(nodeB.base, nodeB.app.config.ownerToken, "/api/peers/offers", {
+        endpoint: nodeB.base,
+        ceiling,
+        folderBindings: { SharedRepo: repoB },
+        allowLoopbackHttp: true,
+    });
+
+    assert.equal(offerRes.status, 201, JSON.stringify(offerRes.data));
+
+    const pairRes = await apiCall(
+        nodeA.base,
+        nodeA.app.config.ownerToken,
+        "/api/peers/outgoing/pair",
+        { pairingString: offerRes.data.pairingString },
+    );
+
+    assert.equal(pairRes.status, 201, JSON.stringify(pairRes.data));
+
+    const linkId = (pairRes.data.link as { linkId: string }).linkId;
+    const confirmLinkRes = await apiCall(
+        nodeB.base,
+        nodeB.app.config.ownerToken,
+        `/api/peers/pending/${linkId}/confirm`,
+        {
+            fingerprint: nodeA.app.peerService()!.publicIdentity().fingerprint,
+            folderBindings: { SharedRepo: repoB },
+        },
+    );
+
+    assert.equal(confirmLinkRes.status, 200, JSON.stringify(confirmLinkRes.data));
+
+    const probeRes = await apiCall(
+        nodeA.base,
+        nodeA.app.config.ownerToken,
+        `/api/peers/outgoing/${linkId}/probe`,
+        {},
+    );
+
+    assert.equal(probeRes.status, 200, JSON.stringify(probeRes.data));
+
+    return linkId;
+}
+
+async function openMoveSheetForSession(page: BrowserPage, sessionId: number): Promise<void> {
+    await until(
+        async () =>
+            await inPage<boolean>(
+                page,
+                `return JSON.stringify(document.querySelector(${JSON.stringify(`.session-row[data-id="${sessionId}"] [data-part="session-button"]`)}) !== null)`,
+            ),
+        "local session row visible in A sidebar",
+        15_000,
+    );
+    await page.evaluate(`
+        const btn = document.querySelector(${JSON.stringify(`.session-row[data-id="${sessionId}"] [data-part="session-button"]`)});
+        btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120, button: 2 }));
+    `);
+    await until(
+        async () =>
+            await inPage<boolean>(
+                page,
+                `return JSON.stringify([...document.querySelectorAll('[data-part="session-menu"] button')].some((b) => (b.textContent || "").includes("Move to paired Pocket")))`,
+            ),
+        '"Move to paired Pocket…" menu item visible',
+        10_000,
+    );
+    await clickButtonIn(page, '[data-part="session-menu"]', "Move to paired Pocket");
+}
+
 after(() => {
     cleanUp();
 });
@@ -1000,83 +1101,8 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     },
                 });
 
-                nodeA.app.enablePeers();
-                nodeB.app.enablePeers();
-                await nodeB.app.setPeerFolderBindings({ SharedRepo: repoB });
-
                 // Pair, confirm, and probe via API for fast deterministic setup.
-                const apiCall = async (
-                    base: string,
-                    token: string,
-                    path: string,
-                    body: unknown,
-                ) => {
-                    const res = await fetch(`${base}${path}`, {
-                        method: "POST",
-                        headers: {
-                            authorization: `Bearer ${token}`,
-                            "x-pocket": "1",
-                            "content-type": "application/json",
-                        },
-                        body: JSON.stringify(body),
-                    });
-
-                    return {
-                        status: res.status,
-                        data: (await res.json()) as Record<string, unknown>,
-                    };
-                };
-
-                const ceiling = ceilingFromPreset("orchestrate", {
-                    folders: ["SharedRepo"],
-                    models: [ALLOWED_MODEL],
-                    allowTransfer: true,
-                    allowWorktree: true,
-                });
-                const offerRes = await apiCall(
-                    nodeB.base,
-                    nodeB.app.config.ownerToken,
-                    "/api/peers/offers",
-                    {
-                        endpoint: nodeB.base,
-                        ceiling,
-                        folderBindings: { SharedRepo: repoB },
-                        allowLoopbackHttp: true,
-                    },
-                );
-
-                assert.equal(offerRes.status, 201, JSON.stringify(offerRes.data));
-
-                const pairRes = await apiCall(
-                    nodeA.base,
-                    nodeA.app.config.ownerToken,
-                    "/api/peers/outgoing/pair",
-                    { pairingString: offerRes.data.pairingString },
-                );
-
-                assert.equal(pairRes.status, 201, JSON.stringify(pairRes.data));
-
-                const linkId = (pairRes.data.link as { linkId: string }).linkId;
-                const confirmLinkRes = await apiCall(
-                    nodeB.base,
-                    nodeB.app.config.ownerToken,
-                    `/api/peers/pending/${linkId}/confirm`,
-                    {
-                        fingerprint: nodeA.app.peerService()!.publicIdentity().fingerprint,
-                        folderBindings: { SharedRepo: repoB },
-                    },
-                );
-
-                assert.equal(confirmLinkRes.status, 200, JSON.stringify(confirmLinkRes.data));
-
-                const probeRes = await apiCall(
-                    nodeA.base,
-                    nodeA.app.config.ownerToken,
-                    `/api/peers/outgoing/${linkId}/probe`,
-                    {},
-                );
-
-                assert.equal(probeRes.status, 200, JSON.stringify(probeRes.data));
+                await pairTransferNodesViaApi(nodeA, nodeB, repoB);
 
                 nodeA.app.config.lastModel = {
                     provider: "faux",
@@ -1154,38 +1180,8 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                 );
                 await installSingleOriginGuard(pageA);
 
-                const openMoveSheetForSession = async () => {
-                    await until(
-                        async () =>
-                            await inPage<boolean>(
-                                pageA,
-                                `return JSON.stringify(document.querySelector(${JSON.stringify(`.session-row[data-id="${localSessionA.id}"] [data-part="session-button"]`)}) !== null)`,
-                            ),
-                        "local session row visible in A sidebar",
-                        15_000,
-                    );
-                    await pageA.evaluate(`
-                        const btn = document.querySelector(${JSON.stringify(`.session-row[data-id="${localSessionA.id}"] [data-part="session-button"]`)});
-                        btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120, button: 2 }));
-                    `);
-                    await until(
-                        async () =>
-                            await inPage<boolean>(
-                                pageA,
-                                `return JSON.stringify([...document.querySelectorAll('[data-part="session-menu"] button')].some((b) => (b.textContent || "").includes("Move to paired Pocket")))`,
-                            ),
-                        '"Move to paired Pocket…" menu item visible',
-                        10_000,
-                    );
-                    await clickButtonIn(
-                        pageA,
-                        '[data-part="session-menu"]',
-                        "Move to paired Pocket",
-                    );
-                };
-
                 try {
-                    await openMoveSheetForSession();
+                    await openMoveSheetForSession(pageA, localSessionA.id);
                     await until(
                         async () =>
                             await inPage<boolean>(
@@ -1335,10 +1331,11 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                             `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
                              return JSON.stringify(Boolean(
                                  box &&
-                                 box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift"
+                                 box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift" &&
+                                 document.querySelector('[data-peer-transfer-resend-btn="true"]') === null
                              ));`,
                         ),
-                    "SOURCE_MODIFIED on resend preserves pending handle with drift outcome",
+                    "SOURCE_MODIFIED on resend preserves pending handle with drift outcome and hides resend",
                     10_000,
                 );
 
@@ -1354,7 +1351,7 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     15_000,
                 );
                 await installSingleOriginGuard(pageA);
-                await openMoveSheetForSession();
+                await openMoveSheetForSession(pageA, localSessionA.id);
 
                 await until(
                     async () =>
@@ -1365,21 +1362,26 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                              return JSON.stringify(Boolean(
                                  box &&
                                  box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift" &&
-                                 opEl?.getAttribute("data-peer-transfer-pending-opkey") === ${JSON.stringify(savedHandleAudit.opKey)}
+                                 opEl?.getAttribute("data-peer-transfer-pending-opkey") === ${JSON.stringify(savedHandleAudit.opKey)} &&
+                                 document.querySelector('[data-peer-transfer-resend-btn="true"]') === null
                              ));`,
                         ),
-                    "pending transfer handle with drift state restored from sessionStorage after reload",
+                    "pending transfer handle with drift state restored from sessionStorage after reload without resend",
                     15_000,
                 );
 
                 // Exercise uncertain, not_found, and denied reconcile responses via browser fetch stub ->
                 // NONE may report false success and ALL must preserve pending retry + recovery guidance.
+                // Post-reload live not_found (with preview === null) enables Resend; clicking Resend on
+                // drifted source A must hit real 409 SOURCE_MODIFIED, transition to drift, hide resend,
+                // preserve the pending handle, and never archive source A.
                 await pageA.evaluate(`
                     window.__reconcileStubQueue = [
                         { status: 503, body: { error: "Temporary gateway outage", code: "TRANSPORT_ERROR" } },
                         { status: 404, body: { ok: false, found: false, status: "not_found", code: "RECEIPT_NOT_FOUND", error: "No completed move receipt was found on Peer Reconcile UI B." } },
                         { status: 403, body: { error: "This peer link does not currently support confirmed session moves.", code: "SCOPE_FORBIDDEN" } },
                     ];
+                    window.__postReloadConfirmResults = [];
                     const prevFetch = window.fetch.bind(window);
                     window.fetch = (input, init) => {
                         const url = typeof input === "string" ? input : input?.url ?? "";
@@ -1391,6 +1393,17 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                                     headers: { "content-type": "application/json" },
                                 }),
                             );
+                        }
+                        if (url.includes("/transfer/confirm")) {
+                            return prevFetch(input, init).then(async (res) => {
+                                let code = null;
+                                try {
+                                    const body = await res.clone().json();
+                                    code = body?.code ?? null;
+                                } catch {}
+                                window.__postReloadConfirmResults.push({ status: res.status, code });
+                                return res;
+                            });
                         }
                         return prevFetch(input, init);
                     };
@@ -1417,15 +1430,20 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
 
                     const stateAudit = await inPage<{
                         hasSuccess: boolean;
+                        hasResendBtn: boolean;
+                        resendDisabled: boolean;
                         opKey: string | null;
                         persistedCount: number;
                     }>(
                         pageA,
-                        `return JSON.stringify({
-                            hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
-                            opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
-                            persistedCount: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
-                        });`,
+                        `const resendBtn = document.querySelector('[data-peer-transfer-resend-btn="true"]');
+                         return JSON.stringify({
+                             hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
+                             hasResendBtn: resendBtn !== null,
+                             resendDisabled: Boolean(resendBtn?.disabled),
+                             opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                             persistedCount: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
+                         });`,
                     );
 
                     assert.equal(
@@ -1443,6 +1461,97 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                         1,
                         `${expectedOutcome} must preserve the persisted handle`,
                     );
+
+                    if (expectedOutcome === "not_found") {
+                        assert.equal(
+                            stateAudit.hasResendBtn,
+                            true,
+                            "post-reload live not_found must render Resend button even with preview === null",
+                        );
+                        assert.equal(
+                            stateAudit.resendDisabled,
+                            false,
+                            "post-reload live not_found Resend button must be enabled",
+                        );
+
+                        await pageA.click({ selector: '[data-peer-transfer-resend-btn="true"]' });
+                        await until(
+                            async () =>
+                                await inPage<boolean>(
+                                    pageA,
+                                    `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                     const reconcileBtn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                     return JSON.stringify(Boolean(
+                                         box &&
+                                         reconcileBtn &&
+                                         !reconcileBtn.disabled &&
+                                         box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift"
+                                     ));`,
+                                ),
+                            "post-reload resend on drifted source transitions to drift outcome",
+                            10_000,
+                        );
+
+                        const driftAudit = await inPage<{
+                            hasSuccess: boolean;
+                            hasResendBtn: boolean;
+                            opKey: string | null;
+                            persistedCount: number;
+                            confirmResults: { status: number; code: string | null }[];
+                        }>(
+                            pageA,
+                            `return JSON.stringify({
+                                hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
+                                hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
+                                opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                                persistedCount: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
+                                confirmResults: window.__postReloadConfirmResults || [],
+                            });`,
+                        );
+
+                        assert.deepEqual(
+                            driftAudit.confirmResults,
+                            [{ status: 409, code: "SOURCE_MODIFIED" }],
+                            "post-reload resend on drifted source must hit real 409 SOURCE_MODIFIED",
+                        );
+                        assert.equal(
+                            driftAudit.hasResendBtn,
+                            false,
+                            "drift outcome must hide Resend button",
+                        );
+                        assert.equal(
+                            driftAudit.hasSuccess,
+                            false,
+                            "drift outcome must not imply committed success",
+                        );
+                        assert.equal(
+                            driftAudit.opKey,
+                            savedHandleAudit.opKey,
+                            "drift outcome must preserve the exact pending operationKey",
+                        );
+                        assert.equal(
+                            driftAudit.persistedCount,
+                            1,
+                            "drift outcome must preserve the persisted handle",
+                        );
+
+                        const aDriftSnap = await nodeA.app.harness.snapshot(
+                            SessionsDoc,
+                            BACKGROUND_CONTEXT,
+                        );
+
+                        assert.equal(
+                            aDriftSnap?.items[String(localSessionA.id)]?.archived,
+                            undefined,
+                            "post-reload resend drift must never archive local source A",
+                        );
+                    } else {
+                        assert.equal(
+                            stateAudit.hasResendBtn,
+                            false,
+                            `${expectedOutcome} must never render Resend button`,
+                        );
+                    }
                 }
 
                 // Now queue is empty -> clicking Check arrival hits REAL A -> REAL B signed receipt lookup!
@@ -1460,6 +1569,7 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                 const finalAudit = await inPage<{
                     text: string;
                     hasReconciledSourceNote: boolean;
+                    hasResendBtn: boolean;
                     worktreeBranch: string | null;
                     remainingPendingKeys: number;
                     errors: string[];
@@ -1471,6 +1581,7 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                      return JSON.stringify({
                          text: box?.textContent || "",
                          hasReconciledSourceNote: box?.querySelector('[data-peer-transfer-reconciled-source="true"]') !== null,
+                         hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
                          worktreeBranch: wt?.getAttribute("data-peer-transfer-worktree-branch") ?? null,
                          remainingPendingKeys: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
                          errors: window.__transferUiErrors || [],
@@ -1481,6 +1592,11 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                 assert.ok(finalAudit.text.includes("Replayed (no duplicate)"));
                 assert.ok(finalAudit.text.includes(`#${committedRemoteId}`));
                 assert.equal(finalAudit.hasReconciledSourceNote, true);
+                assert.equal(
+                    finalAudit.hasResendBtn,
+                    false,
+                    "committed transfer must never render Resend button",
+                );
                 assert.ok(finalAudit.worktreeBranch && finalAudit.worktreeBranch.length > 0);
                 assert.equal(finalAudit.remainingPendingKeys, 0);
                 assert.deepEqual(finalAudit.errors, []);
@@ -1495,6 +1611,502 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                 const aSnap = await nodeA.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
 
                 assert.equal(aSnap?.items[String(localSessionA.id)]?.archived, undefined);
+            } finally {
+                await releaseBag(bag);
+            }
+        },
+    );
+
+    test(
+        "reload -> live receipt lookup not_found -> explicit resend (same key) creates one destination session without auto-send",
+        { skip: skipReason, timeout: 60_000 },
+        async () => {
+            const bag = makeBag();
+
+            try {
+                const sandboxDir = mkdtempSync(join(root, "peer-transfer-ui-resend-"));
+
+                bag.tempDirs.push(sandboxDir);
+
+                const { repoA, repoB } = createSharedSyntheticGitRepos(sandboxDir);
+                let bModelCalls = 0;
+
+                const nodeA = await openNode(bag, {
+                    dataDir: join(sandboxDir, "a-data"),
+                    cwd: repoA,
+                    displayName: "Home Resend UI A",
+                    script: (ctx) => {
+                        const { text } = lastText(ctx as never);
+
+                        return fauxAssistantMessage([fauxText(`Local A reply to: ${text}`)]);
+                    },
+                });
+                const nodeB = await openNode(bag, {
+                    dataDir: join(sandboxDir, "b-data"),
+                    cwd: repoB,
+                    displayName: "Peer Resend UI B",
+                    peerFolderBindings: { SharedRepo: repoB },
+                    script: () => {
+                        bModelCalls += 1;
+
+                        return fauxAssistantMessage([fauxText("Unexpected model call on B")]);
+                    },
+                });
+
+                await pairTransferNodesViaApi(nodeA, nodeB, repoB);
+
+                nodeA.app.config.lastModel = {
+                    provider: "faux",
+                    modelId: "faux-1",
+                    thinkingLevel: "off",
+                };
+
+                const sentinelTranscript = "UNIQUE_RESEND_TRANSCRIPT_PHRASE_993";
+                const sentinelGitEdit = "UNIQUE_RESEND_GIT_DIFF_LINE_994";
+                const localSessionA = await nodeA.app.commands.createSession(owner(nodeA.app), {
+                    cwd: repoA,
+                    title: "Reload Resend Session",
+                });
+
+                await nodeA.app.commands.configure(localSessionA.id, owner(nodeA.app), {
+                    model: { provider: "faux", modelId: "faux-1" },
+                    thinkingLevel: "off",
+                });
+                await say(nodeA.app, localSessionA.id, sentinelTranscript);
+                writeFileSync(
+                    join(repoA, "notes.txt"),
+                    `base line 1\nbase line 2\n${sentinelGitEdit}\n`,
+                    "utf8",
+                );
+
+                // Drop the initial move ONCE before calling origTransferSession so peer B never receives it,
+                // and record every operationKey that reaches origTransferSession.
+                const peerClientA = nodeA.app.peerClient();
+                const origTransferSession = peerClientA.transferSession.bind(peerClientA);
+                const observedOpKeys: string[] = [];
+                let droppedBeforeSend = false;
+
+                peerClientA.transferSession = async (targetLinkId, rawInput, options) => {
+                    if (!droppedBeforeSend) {
+                        droppedBeforeSend = true;
+
+                        throw new PeerProtocolError(
+                            "TRANSPORT_TIMEOUT",
+                            504,
+                            "Simulated transport drop before peer B received transfer.",
+                        );
+                    }
+
+                    const opKey = (rawInput as { operationKey?: string } | undefined)?.operationKey;
+
+                    if (typeof opKey === "string") {
+                        observedOpKeys.push(opKey);
+                    }
+
+                    return await origTransferSession(targetLinkId, rawInput, options);
+                };
+
+                try {
+                    const browserDir = mkdtempSync(join(root, "peer-transfer-ui-resend-browser-"));
+
+                    bag.tempDirs.push(browserDir);
+
+                    const browsers = new Browsers({
+                        dataDir: browserDir,
+                        load: async () => undefined,
+                        save: () => {},
+                    });
+
+                    bag.browsers.push(browsers);
+
+                    const pageA = await browsers.open(1);
+
+                    await pageA.setViewport(DESKTOP);
+                    await pageA.navigate(
+                        `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
+                    );
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
+                            ),
+                        "pageA loaded",
+                        15_000,
+                    );
+                    await installSingleOriginGuard(pageA);
+
+                    // 1. Preview with Include Git and confirm -> hits simulated 504 before B receives it.
+                    await openMoveSheetForSession(pageA, localSessionA.id);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const folderSel = document.querySelector('[data-peer-transfer-folder="true"]');
+                                 const modelSel = document.querySelector('[data-peer-transfer-model="true"]');
+                                 const gitCb = document.querySelector('[data-peer-transfer-include-git="true"]');
+                                 return JSON.stringify(Boolean(
+                                     folderSel && [...folderSel.options].some((o) => o.value === "SharedRepo") &&
+                                     modelSel && [...modelSel.options].some((o) => o.value === ${JSON.stringify(ALLOWED_MODEL)}) &&
+                                     gitCb && !gitCb.disabled
+                                 ));`,
+                            ),
+                        "PeerTransferSheet loaded B folders, models, and Git checkbox",
+                        15_000,
+                    );
+
+                    await pageA.evaluate(`
+                        const gitCb = document.querySelector('[data-peer-transfer-include-git="true"]');
+                        if (gitCb && !gitCb.checked) gitCb.click();
+                    `);
+                    await pageA.click({ selector: '[data-peer-transfer-preview-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-transfer-preview="true"]') !== null)`,
+                            ),
+                        "transfer preview rendered",
+                        15_000,
+                    );
+
+                    await pageA.click({ selector: '[data-peer-transfer-confirm-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     box.getAttribute("data-peer-transfer-reconcile-outcome") === "uncertain"
+                                 ));`,
+                            ),
+                        "uncertain recovery box rendered after pre-send 504",
+                        15_000,
+                    );
+
+                    const savedHandleAudit = await inPage<{
+                        opKey: string | null;
+                        storageDump: string;
+                        keyCount: number;
+                        hasResendBtn: boolean;
+                        errors: string[];
+                        foreignFetches: string[];
+                    }>(
+                        pageA,
+                        `const keys = Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1."));
+                         const dump = keys.map((k) => sessionStorage.getItem(k) || "").join("\\n");
+                         return JSON.stringify({
+                             opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                             storageDump: dump,
+                             keyCount: keys.length,
+                             hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
+                             errors: window.__transferUiErrors || [],
+                             foreignFetches: window.__transferForeignFetches || [],
+                         });`,
+                    );
+
+                    assert.equal(savedHandleAudit.keyCount, 1);
+                    assert.ok(savedHandleAudit.opKey && savedHandleAudit.opKey.length >= 16);
+                    assert.equal(savedHandleAudit.storageDump.includes(sentinelTranscript), false);
+                    assert.equal(savedHandleAudit.storageDump.includes(sentinelGitEdit), false);
+                    assert.equal(
+                        savedHandleAudit.storageDump.includes(nodeA.app.config.ownerToken),
+                        false,
+                    );
+                    assert.equal(
+                        savedHandleAudit.hasResendBtn,
+                        false,
+                        "uncertain outcome must not render Resend button",
+                    );
+                    assert.deepEqual(savedHandleAudit.errors, []);
+                    assert.deepEqual(savedHandleAudit.foreignFetches, []);
+                    assert.equal(observedOpKeys.length, 0);
+
+                    const bSnapBeforeReload = await nodeB.app.harness.snapshot(
+                        SessionsDoc,
+                        BACKGROUND_CONTEXT,
+                    );
+
+                    assert.equal(Object.keys(bSnapBeforeReload?.items ?? {}).length, 0);
+
+                    // 2. Reload pageA (preview === null) and reopen Move sheet -> restores uncertain,
+                    //    no Resend button, no automatic send.
+                    await pageA.navigate(`${nodeA.base}/s/${localSessionA.id}`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
+                            ),
+                        "pageA reloaded (first reload)",
+                        15_000,
+                    );
+                    await installSingleOriginGuard(pageA);
+                    await openMoveSheetForSession(pageA, localSessionA.id);
+
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 const reconcileBtn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                 const opEl = document.querySelector('[data-peer-transfer-pending-opkey]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     reconcileBtn &&
+                                     !reconcileBtn.disabled &&
+                                     box.getAttribute("data-peer-transfer-reconcile-outcome") === "uncertain" &&
+                                     opEl?.getAttribute("data-peer-transfer-pending-opkey") === ${JSON.stringify(savedHandleAudit.opKey)}
+                                 ));`,
+                            ),
+                        "restored uncertain pending handle after reload",
+                        15_000,
+                    );
+
+                    const afterReload1 = await inPage<{
+                        hasResendBtn: boolean;
+                        hasSuccess: boolean;
+                    }>(
+                        pageA,
+                        `return JSON.stringify({
+                            hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
+                            hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
+                        });`,
+                    );
+
+                    assert.equal(
+                        afterReload1.hasResendBtn,
+                        false,
+                        "reloaded uncertain handle must hide Resend button",
+                    );
+                    assert.equal(afterReload1.hasSuccess, false);
+                    assert.equal(
+                        observedOpKeys.length,
+                        0,
+                        "reloading pending handle must never auto-send",
+                    );
+
+                    const bSnapAfterReload1 = await nodeB.app.harness.snapshot(
+                        SessionsDoc,
+                        BACKGROUND_CONTEXT,
+                    );
+
+                    assert.equal(Object.keys(bSnapAfterReload1?.items ?? {}).length, 0);
+
+                    // 3. Click reconcile -> hits REAL A -> REAL B receipt lookup -> genuine not_found
+                    //    enables Resend button even though preview === null.
+                    await pageA.click({ selector: '[data-peer-transfer-reconcile-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 const reconcileBtn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                 const resendBtn = document.querySelector('[data-peer-transfer-resend-btn="true"]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     reconcileBtn &&
+                                     !reconcileBtn.disabled &&
+                                     box.getAttribute("data-peer-transfer-reconcile-outcome") === "not_found" &&
+                                     resendBtn &&
+                                     !resendBtn.disabled
+                                 ));`,
+                            ),
+                        "live not_found receipt lookup exposes enabled Resend button after reload",
+                        15_000,
+                    );
+
+                    const afterLookup1 = await inPage<{
+                        opKey: string | null;
+                        storageDump: string;
+                        errors: string[];
+                        foreignFetches: string[];
+                    }>(
+                        pageA,
+                        `const keys = Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1."));
+                         return JSON.stringify({
+                             opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                             storageDump: keys.map((k) => sessionStorage.getItem(k) || "").join("\\n"),
+                             errors: window.__transferUiErrors || [],
+                             foreignFetches: window.__transferForeignFetches || [],
+                         });`,
+                    );
+
+                    assert.equal(afterLookup1.opKey, savedHandleAudit.opKey);
+                    assert.ok(
+                        afterLookup1.storageDump.includes('"outcome":"not_found"'),
+                        "not_found outcome should be persisted in sessionStorage",
+                    );
+                    assert.deepEqual(afterLookup1.errors, []);
+                    assert.deepEqual(afterLookup1.foreignFetches, []);
+                    assert.equal(observedOpKeys.length, 0);
+
+                    const bSnapAfterLookup1 = await nodeB.app.harness.snapshot(
+                        SessionsDoc,
+                        BACKGROUND_CONTEXT,
+                    );
+
+                    assert.equal(Object.keys(bSnapAfterLookup1?.items ?? {}).length, 0);
+
+                    // 4. Reload pageA again while outcome="not_found" is persisted in sessionStorage ->
+                    //    Resend button MUST stay hidden until a fresh live receipt lookup returns not_found.
+                    await pageA.navigate(`${nodeA.base}/s/${localSessionA.id}`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
+                            ),
+                        "pageA reloaded (second reload with persisted not_found)",
+                        15_000,
+                    );
+                    await installSingleOriginGuard(pageA);
+                    await openMoveSheetForSession(pageA, localSessionA.id);
+
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 const reconcileBtn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                 const opEl = document.querySelector('[data-peer-transfer-pending-opkey]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     reconcileBtn &&
+                                     !reconcileBtn.disabled &&
+                                     opEl?.getAttribute("data-peer-transfer-pending-opkey") === ${JSON.stringify(savedHandleAudit.opKey)}
+                                 ));`,
+                            ),
+                        "persisted not_found handle restored after second reload",
+                        15_000,
+                    );
+
+                    const afterReload2 = await inPage<{
+                        hasResendBtn: boolean;
+                        hasSuccess: boolean;
+                    }>(
+                        pageA,
+                        `return JSON.stringify({
+                            hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
+                            hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
+                        });`,
+                    );
+
+                    assert.equal(
+                        afterReload2.hasResendBtn,
+                        false,
+                        "reloading persisted not_found must hide Resend button until a fresh live receipt lookup runs",
+                    );
+                    assert.equal(afterReload2.hasSuccess, false);
+                    assert.equal(observedOpKeys.length, 0, "second reload must never auto-send");
+
+                    // Click "Check receipt again" -> fresh live not_found restores Resend button.
+                    await pageA.click({ selector: '[data-peer-transfer-reconcile-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 const reconcileBtn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                 const resendBtn = document.querySelector('[data-peer-transfer-resend-btn="true"]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     reconcileBtn &&
+                                     !reconcileBtn.disabled &&
+                                     box.getAttribute("data-peer-transfer-reconcile-outcome") === "not_found" &&
+                                     resendBtn &&
+                                     !resendBtn.disabled
+                                 ));`,
+                            ),
+                        "fresh live not_found lookup after second reload restores Resend button",
+                        15_000,
+                    );
+
+                    assert.equal(observedOpKeys.length, 0);
+
+                    // 5. Explicit Resend ("Resend move (same key)") -> hits REAL /transfer/confirm
+                    //    with exact same operationKey and creates exactly one session on B.
+                    await pageA.click({ selector: '[data-peer-transfer-resend-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-transfer-success="true"]') !== null)`,
+                            ),
+                        "explicit resend succeeded with transfer success banner",
+                        20_000,
+                    );
+
+                    const finalAudit = await inPage<{
+                        text: string;
+                        hasResendBtn: boolean;
+                        worktreeBranch: string | null;
+                        remainingPendingKeys: number;
+                        errors: string[];
+                        foreignFetches: string[];
+                    }>(
+                        pageA,
+                        `const box = document.querySelector('[data-peer-transfer-success="true"]');
+                         const wt = box?.querySelector('[data-peer-transfer-worktree-branch]');
+                         return JSON.stringify({
+                             text: box?.textContent || "",
+                             hasResendBtn: document.querySelector('[data-peer-transfer-resend-btn="true"]') !== null,
+                             worktreeBranch: wt?.getAttribute("data-peer-transfer-worktree-branch") ?? null,
+                             remainingPendingKeys: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
+                             errors: window.__transferUiErrors || [],
+                             foreignFetches: window.__transferForeignFetches || [],
+                         });`,
+                    );
+
+                    assert.deepEqual(
+                        observedOpKeys,
+                        [savedHandleAudit.opKey],
+                        "explicit resend must send exactly once using the exact saved operationKey",
+                    );
+
+                    const bSnapFinal = await nodeB.app.harness.snapshot(
+                        SessionsDoc,
+                        BACKGROUND_CONTEXT,
+                    );
+                    const bSessionIds = Object.keys(bSnapFinal?.items ?? {});
+
+                    assert.equal(bSessionIds.length, 1, "peer B must have exactly 1 session");
+                    assert.ok(
+                        finalAudit.text.includes(`#${bSessionIds[0]}`),
+                        "success banner must include the created remote session ID",
+                    );
+                    assert.ok(
+                        finalAudit.worktreeBranch && finalAudit.worktreeBranch.length > 0,
+                        "success banner must include the created Git worktree branch",
+                    );
+                    assert.equal(
+                        finalAudit.hasResendBtn,
+                        false,
+                        "committed transfer must never render Resend button",
+                    );
+                    assert.equal(finalAudit.remainingPendingKeys, 0);
+                    assert.equal(bModelCalls, 0);
+                    assert.deepEqual(finalAudit.errors, []);
+                    assert.deepEqual(finalAudit.foreignFetches, []);
+
+                    const aSnapFinal = await nodeA.app.harness.snapshot(
+                        SessionsDoc,
+                        BACKGROUND_CONTEXT,
+                    );
+
+                    assert.ok(
+                        aSnapFinal?.items[String(localSessionA.id)],
+                        "local source session on A must be preserved",
+                    );
+                    assert.equal(
+                        aSnapFinal?.items[String(localSessionA.id)]?.archived,
+                        undefined,
+                        "local source session on A must remain unarchived",
+                    );
+                } finally {
+                    peerClientA.transferSession = origTransferSession;
+                }
             } finally {
                 await releaseBag(bag);
             }

@@ -102,7 +102,16 @@ function gitInit(dir: string, branch = "main"): void {
 
 function gitCommitAll(dir: string, message: string): string {
     git(dir, ["add", "-A"]);
-    git(dir, ["commit", "-q", "-m", message]);
+    git(dir, [
+        "-c",
+        "user.name=Test User",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    ]);
 
     return git(dir, ["rev-parse", "HEAD"]).trim();
 }

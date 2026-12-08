@@ -1474,11 +1474,11 @@ export function posixChmodPrivateFileArgv(
     const normalized = platform?.trim().toLowerCase();
 
     if (normalized === "linux" || normalized === "android") {
-        return ["chmod", "0600", "--", filePath];
+        return ["chmod", "--", "0600", filePath];
     }
 
     if (normalized === "darwin") {
-        return ["/bin/chmod", "0600", "--", filePath];
+        return ["/bin/chmod", "--", "0600", filePath];
     }
 
     return undefined;
