@@ -57,7 +57,9 @@ import {
     setPrefs,
     themeIds,
     themeVars,
+    thinkingName,
     togglePin,
+    toggleThinking,
     varsStyle,
 } from "./theme.js";
 import { trustAvailable } from "./trust.js";
@@ -213,11 +215,16 @@ function actionItems() {
             run: togglePeeks,
         },
         {
-            label: prefs().showThinking ? "Hide thinking" : "Show thinking",
+            label: prefs().showThinking === "off" ? "Show thinking" : "Hide thinking",
+            detail: "thoughts folded or open",
             keywords: "thoughts reasoning",
             icon: "sparkle",
             keys: "Alt T",
-            run: () => setPrefs({ showThinking: !prefs().showThinking }),
+            run: () => {
+                const mode = toggleThinking();
+
+                notify("info", `Show thinking: ${thinkingName(mode)}.`);
+            },
         },
         {
             label: prefs().speed ? "Hide reply speed" : "Show reply speed",

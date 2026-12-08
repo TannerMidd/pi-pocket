@@ -74,19 +74,34 @@ function canAnswer(approvals) {
 }
 
 /**
- * The sessions whose live thinking is folded, in this tab. With Show thinking on, the thought shows until folded, and a
- * fold holds from one run to the next, and over a reload.
+ * The live thinking of the sessions in this tab: the ones someone opened or folded by hand (true open, false folded).
+ * Show thinking says how it starts (open, or folded until opened), and a hand's choice holds from one run to the next,
+ * and over a reload.
  */
+const THINKING_CHOICE_KEY = "pocket.thinkingChoice";
+/** The sessions folded by hand before Show thinking had three modes: a list of ids. */
 const THINKING_FOLDED_KEY = "pocket.thinkingFolded";
-const thinkingFolded = new Set(
-    (() => {
-        try {
-            return JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
-        } catch {
-            return [];
-        }
-    })(),
-);
+
+/** What this tab kept of those choices, as `[id, open]` pairs. */
+function keptThinkingChoices() {
+    try {
+        const kept = JSON.parse(sessionStorage.getItem(THINKING_CHOICE_KEY) ?? "[]");
+        const folded = JSON.parse(sessionStorage.getItem(THINKING_FOLDED_KEY) ?? "[]");
+
+        return [
+            ...(Array.isArray(folded) ? folded.map((id) => [id, false]) : []),
+            ...(Array.isArray(kept) ? kept.filter((pair) => Array.isArray(pair)) : []),
+        ];
+    } catch {
+        return [];
+    }
+}
+
+const thinkingChoices = new Map(keptThinkingChoices());
+
+/** Whether a session's live thought shows: opened or folded by hand, else as Show thinking says. */
+const showsLiveThought = (conversationId) =>
+    thinkingChoices.get(conversationId) ?? prefs().showThinking === "open";
 
 /**
  * The active response is authoritative, even before it shares any thinking: never pass an old thought off as the new
@@ -205,8 +220,8 @@ function LiveThought({ generation, entries, id }) {
 /**
  * The end of the live turn, in one line: what Pi does (thinks, works, waits for an approval, retries a failed request,
  * compacts its context), for how long, and how to stop it. Screen readers hear what it does when that changes, not the
- * seconds counting. With Appearance → Show thinking on, Pi's newest thought shows above the line, and a chevron before
- * the line's dot folds it; folded, nothing of the thought is drawn or looked for.
+ * seconds counting. With Show thinking on (Open or Folded), Pi's newest thought shows above the line, and a chevron
+ * before the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
 export function LiveLine({ live, approvals, start, entries, conversationId }) {
     const [, tick] = useState(0);
@@ -227,8 +242,8 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
         setWhyOpen(false);
     }, [whyText]);
 
-    const thinking = prefs().showThinking === true;
-    const open = thinking && !thinkingFolded.has(conversationId);
+    const thinking = prefs().showThinking !== "off";
+    const open = thinking && showsLiveThought(conversationId);
 
     // Only as the thought opens or closes: not on the line's every tick.
     useLayoutEffect(() => {
@@ -243,17 +258,12 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
 
     const fold = () => {
         was.current = line.current.getBoundingClientRect().top;
-
-        if (open) {
-            thinkingFolded.add(conversationId);
-        } else {
-            thinkingFolded.delete(conversationId);
-        }
+        thinkingChoices.set(conversationId, !open);
 
         try {
-            sessionStorage.setItem(THINKING_FOLDED_KEY, JSON.stringify([...thinkingFolded]));
+            sessionStorage.setItem(THINKING_CHOICE_KEY, JSON.stringify([...thinkingChoices]));
         } catch {
-            // Storage is full or off: the fold still holds in this page.
+            // Storage is full or off: the choice still holds in this page.
         }
 
         tick((n) => n + 1);
