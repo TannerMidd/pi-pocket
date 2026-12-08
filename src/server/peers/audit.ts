@@ -105,6 +105,7 @@ export type PeerAuditOp =
     | "peer.sessions.message"
     | "peer.sessions.stop"
     | "peer.sessions.archive"
+    | "peer.sessions.transfer"
     | "peer.events"
     | "peer.folders"
     | "peer.models"
@@ -124,6 +125,7 @@ const ALLOWED_AUDIT_OPS = new Set<string>([
     "peer.sessions.message",
     "peer.sessions.stop",
     "peer.sessions.archive",
+    "peer.sessions.transfer",
     "peer.events",
     "peer.folders",
     "peer.models",

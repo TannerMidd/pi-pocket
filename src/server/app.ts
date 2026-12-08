@@ -89,6 +89,7 @@ import {
     peerIdsEqual,
     type PeerLifecycleEvent,
     PeerMutationDelivery,
+    PeerTransferDestination,
     type PeerPrincipal,
     peerPrincipalId,
     PeerProtocolError,
@@ -652,6 +653,7 @@ export class PocketApp {
     readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
     /** Lazily constructed internal B-side human peer start/message delivery adapter (no live HTTP route yet). */
     #peerMutations: PeerMutationDelivery | undefined;
+    #peerTransferDestination: PeerTransferDestination | undefined;
     /** Durable background courier draining conversation-scoped `PeerQueueDoc` one peer link at a time. */
     readonly peerQueueTask: PeerQueueTask;
     /** Durable `afterTools` task delivering exact-task-scoped same-link peer steers at safe tool boundaries. */
@@ -7082,6 +7084,13 @@ export class PocketApp {
         this.#peerMutations ??= new PeerMutationDelivery(this);
 
         return this.#peerMutations;
+    }
+
+    /** B-side human peer session transfer destination admission adapter (lazily instantiated). */
+    get peerTransferDestination(): PeerTransferDestination {
+        this.#peerTransferDestination ??= new PeerTransferDestination(this);
+
+        return this.#peerTransferDestination;
     }
 
     /**

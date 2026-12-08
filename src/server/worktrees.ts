@@ -1413,6 +1413,8 @@ export interface CreateWorktreeOptions {
     readonly name?: string;
     /** Explicit pre-allocated `pocket/...` branch name. */
     readonly branch?: string;
+    /** Explicit locally present 40-hex commit SHA to check out instead of current HEAD (requires `cleanFromHead`). */
+    readonly startPoint?: string;
 }
 
 /**
@@ -1518,11 +1520,21 @@ export async function createWorktree(
         throw new HttpError(400, "Invalid worktree branch name.");
     }
 
+    let baseCommit = head;
+
+    if (options.startPoint !== undefined) {
+        if (!cleanFromHead || !/^[0-9a-f]{40}$/.test(options.startPoint)) {
+            throw new HttpError(400, "Invalid worktree startPoint commit SHA.");
+        }
+
+        baseCommit = options.startPoint;
+    }
+
     const worktree: Worktree = {
         path: join(folder, name),
         branch,
         source: cwd,
-        base: head,
+        base: baseCommit,
         gitDir,
     };
 
@@ -1547,7 +1559,15 @@ export async function createWorktree(
     // exclusive mutations (`worktree remove`, `branch -D` rewriting `.git/config`) cannot interleave.
     // Retry exclusively only if `worktree add` itself hits a transient lock race before creating.
     const filterFlags = hardened ? await disableFilterFlags(root) : [];
-    const addArgs = [...filterFlags, "worktree", "add", "-b", worktree.branch, worktree.path, head];
+    const addArgs = [
+        ...filterFlags,
+        "worktree",
+        "add",
+        "-b",
+        worktree.branch,
+        worktree.path,
+        baseCommit,
+    ];
     let added = false;
     let created = false;
 

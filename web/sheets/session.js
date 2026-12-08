@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { sessionActions } from "../extension-ui.js";
+import { peersRelayActive } from "../peers-store.js";
 import { finishedUnseen } from "../seen.js";
 import {
     deselectInList,
@@ -67,6 +68,14 @@ function sessionItems(session) {
     const pins = store.state.pinned.filter((each) =>
         store.state.sessions.some((one) => one.id === each && !one.archived),
     );
+    const canMoveToPeer =
+        starts &&
+        peersRelayActive(store.state) &&
+        !session.cwd?.includes("://") &&
+        !session.peerOrigin &&
+        (store.state.peersData?.groups ?? []).some(
+            (group) => group?.status?.actions?.canTransfer === true,
+        );
 
     return [
         [
@@ -82,6 +91,11 @@ function sessionItems(session) {
             },
             starts && { label: "Fork", run: () => fork(id) },
             starts && { label: "New session in this folder", run: () => newIn(session.cwd) },
+            canMoveToPeer && {
+                label: "Move to paired Pocket…",
+                opens: true,
+                run: () => store.set({ sheet: { type: "peer-transfer", id } }),
+            },
             starts &&
                 collab() && {
                     label: "Share",

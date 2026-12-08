@@ -311,6 +311,10 @@ export const peersApi = {
             `peers/outgoing/${encodeURIComponent(linkId)}/approvals/${encodeURIComponent(challenge)}`,
             payload,
         ),
+    transferPreview: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/preview`, payload),
+    transferConfirm: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/confirm`, payload),
 };
 
 // ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
@@ -355,6 +359,7 @@ export function clearPeersState({ closeSheets = true } = {}) {
     const isPeerSheet =
         sheetType === "machines" ||
         sheetType === "peer-start" ||
+        sheetType === "peer-transfer" ||
         (sheetType === "ext" &&
             state.sheet?.module === "remote-machines" &&
             state.sheet?.sheetId === "machines");

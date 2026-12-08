@@ -66,6 +66,7 @@ export const PEER_CAPABILITY_AGENT_SESSIONS_V1 = "peer.agent.sessions.v1";
 export const PEER_CAPABILITY_AGENT_ORCHESTRATE_V1 = "peer.agent.orchestrate.v1";
 export const PEER_CAPABILITY_WORKTREE_V1 = "peer.worktree.v1";
 export const PEER_CAPABILITY_APPROVE_V1 = "peer.approve.v1";
+export const PEER_CAPABILITY_TRANSFER_V1 = "peer.transfer.v1";
 
 /** Capabilities implemented and locally supported in the current build. */
 export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze([
@@ -79,6 +80,7 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_TRANSFER_V1,
     PEER_CAPABILITY_WORKTREE_V1,
 ]);
 
@@ -146,6 +148,8 @@ export interface PeerCeiling {
     readonly allowAgents: boolean;
     /** Explicit B-owner opt-in for B-local git worktree starts in pinned repo roots (off by default). */
     readonly allowWorktree?: boolean;
+    /** Explicit B-owner opt-in for human-confirmed idle session transfers (off by default; never on sandboxOnly). */
+    readonly allowTransfer?: boolean;
     /** Explicit B-owner-selected sandbox-only execution mode (Gondolin micro-VM only, no host fallback). */
     readonly sandboxOnly?: boolean;
 }
@@ -161,6 +165,7 @@ const CEILING_KEYS = new Set([
     "maxMessagesPerHour",
     "allowAgents",
     "allowWorktree",
+    "allowTransfer",
     "sandboxOnly",
 ]);
 
@@ -461,12 +466,29 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         );
     }
 
+    if (input.allowTransfer !== undefined && typeof input.allowTransfer !== "boolean") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Ceiling allowTransfer must be a boolean.",
+        );
+    }
+
+    if (input.allowTransfer === true && !scopeSet.has("start")) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Ceiling allowTransfer requires the 'start' scope.",
+        );
+    }
+
     const sandboxOnly = validateSandboxOnlyFlag(input.sandboxOnly);
 
     validateSandboxOnlyCeilingFields({
         reach: input.reach,
         folders,
         allowWorktree: input.allowWorktree === true,
+        allowTransfer: input.allowTransfer === true,
         sandboxOnly,
     });
 
@@ -481,6 +503,7 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         maxMessagesPerHour,
         allowAgents: input.allowAgents,
         ...(input.allowWorktree === true ? { allowWorktree: true } : {}),
+        ...(input.allowTransfer === true ? { allowTransfer: true } : {}),
         ...(sandboxOnly === true ? { sandboxOnly: true } : {}),
     });
 }
@@ -497,6 +520,8 @@ export interface PresetCeilingOverrides {
     readonly allowApprove?: boolean;
     /** Explicit opt-in for B-local git worktree starts in pinned repo roots; ALWAYS false by default in every preset. */
     readonly allowWorktree?: boolean;
+    /** Explicit opt-in for human-confirmed idle session transfers; ALWAYS false by default in every preset. */
+    readonly allowTransfer?: boolean;
     /** Explicit B-owner opt-in for sandbox-only execution (`orchestrate` preset only, no host folders/worktrees). */
     readonly sandboxOnly?: boolean;
 }
@@ -534,6 +559,14 @@ export function ceilingFromPreset(
         );
     }
 
+    if (isWatch && overrides.allowTransfer === true) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Watch preset does not allow session transfers.",
+        );
+    }
+
     const sandboxOnly = validateSandboxOnlyPreset(preset, overrides.sandboxOnly);
 
     return validatePeerCeiling({
@@ -549,6 +582,7 @@ export function ceilingFromPreset(
             overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
         allowAgents,
         ...(overrides.allowWorktree === true ? { allowWorktree: true } : {}),
+        ...(overrides.allowTransfer === true ? { allowTransfer: true } : {}),
         ...(sandboxOnly ? { sandboxOnly: true } : {}),
     });
 }
@@ -565,6 +599,7 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
         (current.reach === "own" && next.reach === "all") ||
         (!current.allowAgents && next.allowAgents) ||
         (current.allowWorktree !== true && next.allowWorktree === true) ||
+        (current.allowTransfer !== true && next.allowTransfer === true) ||
         !isSandboxOnlyNarrowerOrEqual(current.sandboxOnly, next.sandboxOnly) ||
         !isSubset(next.folders, current.folders) ||
         !isSubset(next.models, current.models)
@@ -627,6 +662,8 @@ export interface NegotiatedPeerHumanCapabilities {
     readonly canArchive: boolean;
     readonly canWorktree: boolean;
     readonly canApprove: boolean;
+    readonly canTransfer: boolean;
+    readonly canTransferGit: boolean;
 }
 
 export interface NegotiatedPeerAgentCapabilities {
@@ -644,6 +681,8 @@ export interface NegotiatedPeerAgentCapabilities {
     readonly canWorktree: boolean;
     /** Agents may NEVER approve guard requests (rule 48). */
     readonly canApprove: false;
+    /** Agents may NEVER transfer sessions. */
+    readonly canTransfer: false;
     /** Agents may NEVER manage peer links (rule 42). */
     readonly canManage: false;
 }
@@ -693,6 +732,8 @@ export function negotiatePeerCapabilities(
                 canArchive: false,
                 canWorktree: false,
                 canApprove: false,
+                canTransfer: false,
+                canTransferGit: false,
             }),
             agent: Object.freeze({
                 enabled: false,
@@ -707,6 +748,7 @@ export function negotiatePeerCapabilities(
                 canOrchestrate: false,
                 canWorktree: false,
                 canApprove: false as const,
+                canTransfer: false as const,
                 canManage: false as const,
             }),
         });
@@ -746,6 +788,14 @@ export function negotiatePeerCapabilities(
         commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
     const hasApprove = hasFence && commonSet.has(PEER_CAPABILITY_APPROVE_V1);
     const canHumanStart = hasSessions && scopes.has("start") && hasStartMaterials;
+    const canHumanTransfer =
+        hasFence &&
+        commonSet.has(PEER_CAPABILITY_TRANSFER_V1) &&
+        ceiling.allowTransfer === true &&
+        ceiling.sandboxOnly !== true &&
+        scopes.has("start") &&
+        hasStartMaterials;
+    const canHumanTransferGit = canHumanTransfer && hasWorktree;
 
     const agentReadCap =
         agentPolicyApproved && hasRead && commonSet.has(PEER_CAPABILITY_AGENT_READ_V1);
@@ -788,6 +838,8 @@ export function negotiatePeerCapabilities(
             canArchive: hasSessions && scopes.has("stop"),
             canWorktree: canHumanStart && hasWorktree,
             canApprove: hasApprove && scopes.has("approve"),
+            canTransfer: canHumanTransfer,
+            canTransferGit: canHumanTransferGit,
         }),
         agent: Object.freeze({
             enabled: agentEnabled,
@@ -802,6 +854,7 @@ export function negotiatePeerCapabilities(
             canOrchestrate: canAgentOrchestrate,
             canWorktree: canAgentStart && hasWorktree,
             canApprove: false as const,
+            canTransfer: false as const,
             canManage: false as const,
         }),
     });

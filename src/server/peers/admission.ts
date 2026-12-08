@@ -2864,6 +2864,14 @@ export class PeerMutationAdmission {
             );
         }
 
+        if (receipt.result.op === "transfer") {
+            fail(
+                "OPERATION_KEY_CONFLICT",
+                409,
+                "Operation key was already used for a session transfer.",
+            );
+        }
+
         let replaySubject = targetSubject;
 
         if (receipt.result.op === "start") {
@@ -3668,7 +3676,11 @@ export class PeerMutationAdmission {
         for (const [linkId, linkState] of Object.entries(snapshot.links)) {
             for (const bucket of [linkState.receipts, linkState.stopReceipts]) {
                 for (const [durableKey, receipt] of Object.entries(bucket)) {
-                    if (receipt.status === "pending" && receipt.pending !== undefined) {
+                    if (
+                        receipt.status === "pending" &&
+                        receipt.pending !== undefined &&
+                        receipt.op !== "transfer"
+                    ) {
                         out.push(
                             Object.freeze({
                                 linkId,

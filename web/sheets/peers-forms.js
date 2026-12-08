@@ -140,6 +140,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
     const [allowApprove, setAllowApprove] = useState(false);
     const [allowWorktree, setAllowWorktree] = useState(false);
+    const [allowTransfer, setAllowTransfer] = useState(false);
     const [sandboxOnly, setSandboxOnly] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
     const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
@@ -170,6 +171,9 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const sandboxEligible =
         sandboxAvailable && preset === "orchestrate" && scopes.includes("start") && reach === "own";
     const effectiveSandboxOnly = sandboxOnly && sandboxEligible;
+    const transferEligible =
+        preset !== "watch" && !effectiveSandboxOnly && scopes.includes("start");
+    const effectiveAllowTransfer = allowTransfer && transferEligible;
 
     function selectPreset(id) {
         const chosen = PRESETS.find((item) => item.id === id);
@@ -182,6 +186,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setScopes([...chosen.scopes]);
         setAllowApprove(false);
         setAllowWorktree(false);
+        setAllowTransfer(false);
         setSandboxOnly(false);
         setReach(chosen.reach);
         setAllowAgents(chosen.allowAgents === true);
@@ -190,6 +195,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     function toggleScope(scope) {
         if (scope === "start" && scopes.includes("start")) {
             setSandboxOnly(false);
+            setAllowTransfer(false);
         }
 
         setScopes((prev) =>
@@ -321,6 +327,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                           maxMessagesPerHour: parsedMessages,
                           allowAgents,
                           allowWorktree: false,
+                          allowTransfer: false,
                           sandboxOnly: true,
                       }
                     : {
@@ -336,6 +343,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                           ...(allowWorktree && effectiveScopes.includes("start")
                               ? { allowWorktree: true }
                               : {}),
+                          ...(effectiveAllowTransfer ? { allowTransfer: true } : {}),
                       },
                 ...(!effectiveSandboxOnly && selectedFolderLabels.length > 0
                     ? { folderBindings }
@@ -541,6 +549,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                             if (checked) {
                                 setReach("own");
                                 setAllowWorktree(false);
+                                setAllowTransfer(false);
                             }
                         }}
                     />
@@ -609,6 +618,41 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                 expose parent repositories or siblings). Existing links never gain
                                 this; you can turn it off immediately via Narrow permissions.
                             </p>`
+                }
+            </fieldset>
+            <fieldset class="peer-fieldset" data-peer-offer-transfer-control="true">
+                <legend class="small">Session move (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-offer-allow-transfer="true"
+                        checked=${effectiveAllowTransfer}
+                        disabled=${!transferEligible}
+                        onChange=${(event) => setAllowTransfer(event.currentTarget.checked)}
+                    />
+                    <span class="small">Allow session move to this server</span>
+                </label>
+                ${
+                    preset === "watch"
+                        ? html`<p class="muted small">
+                              Disabled in Watch preset (read-only links cannot receive moved
+                              sessions).
+                          </p>`
+                        : effectiveSandboxOnly
+                          ? html`<p class="muted small">
+                                Disabled in sandbox-only mode (session moves are not supported for
+                                sandbox-only links).
+                            </p>`
+                          : !scopes.includes("start")
+                            ? html`<p class="muted small">
+                                  Requires the <code>start</code> scope.
+                              </p>`
+                            : html`<p class="muted small">
+                                  Off in every preset by default. Allows paired owner to move an
+                                  idle session here; requires worktree opt-in for Git changes; never
+                                  for agents or guests. Existing links never gain this; you can turn
+                                  it off immediately via Narrow permissions.
+                              </p>`
                 }
             </fieldset>
             <fieldset class="peer-fieldset">
@@ -959,7 +1003,15 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                                 ? "allowed (on)"
                                 : "allowed by peer (off here)"
                             : "off (people only)"
-                    }${link.ceiling?.sandboxOnly === true ? " · Sandbox only" : ""}
+                    }${
+                        link.ceiling?.sandboxOnly === true
+                            ? " · Sandbox only"
+                            : link.ceiling?.allowTransfer === true
+                              ? link.ceiling?.allowWorktree === true
+                                  ? " · Session move + Git"
+                                  : " · Session move"
+                              : ""
+                    }
                 </div>
             </div>
             ${probeMessage !== "" && html`<div class="peer-info-box">${probeMessage}</div>`}
@@ -1198,6 +1250,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
     const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
     const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
     const [allowWorktree, setAllowWorktree] = useState(c.allowWorktree === true);
+    const [allowTransfer, setAllowTransfer] = useState(c.allowTransfer === true);
     const [sandboxOnly, setSandboxOnly] = useState(alreadySandboxOnly);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
@@ -1211,6 +1264,9 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
         c.allowWorktree === true &&
         allowWorktree &&
         scopes.includes("start");
+    const canKeepTransfer =
+        c.allowTransfer === true && !effectiveSandboxOnly && scopes.includes("start");
+    const effectiveAllowTransfer = canKeepTransfer && allowTransfer;
 
     async function handleSave(event) {
         event.preventDefault();
@@ -1249,6 +1305,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                   maxMessagesPerHour: Number(maxMessages),
                   allowAgents: c.allowAgents === true && allowAgents,
                   allowWorktree: false,
+                  allowTransfer: false,
                   sandboxOnly: true,
               }
             : {
@@ -1262,6 +1319,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                   maxMessagesPerHour: Number(maxMessages),
                   allowAgents: c.allowAgents === true && allowAgents,
                   ...(effectiveAllowWorktree ? { allowWorktree: true } : {}),
+                  ...(effectiveAllowTransfer ? { allowTransfer: true } : {}),
               };
 
         try {
@@ -1359,6 +1417,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                       if (checked) {
                                           setReach("own");
                                           setAllowWorktree(false);
+                                          setAllowTransfer(false);
                                       }
                                   }}
                               />
@@ -1455,6 +1514,32 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                 new pairing).
                             </p>`
                 }
+            </fieldset>
+            <fieldset class="peer-fieldset" data-peer-narrow-transfer-control="true">
+                <legend class="small">Session move</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-narrow-allow-transfer="true"
+                        checked=${effectiveAllowTransfer}
+                        disabled=${!canKeepTransfer}
+                        onChange=${(event) => setAllowTransfer(event.currentTarget.checked)}
+                    />
+                    <span class="small">Allow session move to this server</span>
+                </label>
+                <p class="muted small">
+                    ${
+                        alreadySandboxOnly
+                            ? "Session move is disabled while sandbox-only isolation is active."
+                            : c.allowTransfer !== true
+                              ? "Session move is off on this link (cannot be added without a new pairing)."
+                              : effectiveSandboxOnly
+                                ? "Disabled when narrowing to sandbox-only."
+                                : !scopes.includes("start")
+                                  ? "Disabled when the start scope is unchecked."
+                                  : "Unchecking immediately disables session moves on this link and cannot be re-enabled without a new pairing."
+                    }
+                </p>
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Agent access ceiling</legend>

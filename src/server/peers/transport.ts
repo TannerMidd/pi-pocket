@@ -43,6 +43,8 @@ import {
     MAX_PEER_RESPONSE_HEADER_BYTES,
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_PEER_START_BODY_BYTES,
+    MAX_PEER_TRANSFER_BODY_BYTES,
+    MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_PROBE_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
     MAX_UNLINK_RESPONSE_BYTES,
@@ -66,6 +68,7 @@ export type PeerWireOperation =
     | "sessions.message"
     | "sessions.stop"
     | "sessions.archive"
+    | "sessions.transfer"
     | "approvals.list"
     | "approvals.decide";
 
@@ -189,6 +192,13 @@ export const PEER_WIRE_OPERATIONS: Readonly<Record<PeerWireOperation, WireOperat
             allowQuery: false,
             maxRequestBytes: MAX_PEER_CONTROL_BODY_BYTES,
             maxResponseBytes: MAX_PEER_MUTATION_RESPONSE_BYTES,
+        }),
+        "sessions.transfer": Object.freeze({
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            allowQuery: false,
+            maxRequestBytes: MAX_PEER_TRANSFER_BODY_BYTES,
+            maxResponseBytes: MAX_PEER_TRANSFER_RESPONSE_BYTES,
         }),
         "approvals.list": Object.freeze({
             method: "GET",

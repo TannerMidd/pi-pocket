@@ -34,8 +34,14 @@ function scopeSummary(ceiling) {
     const reach = ceiling.reach === "all" ? "all ordinary sessions" : "own sessions only";
     const agents = ceiling.allowAgents === true ? "agents allowed" : "people only";
     const mode = ceiling.sandboxOnly === true ? " · sandbox only" : "";
+    const transfer =
+        ceiling.sandboxOnly !== true && ceiling.allowTransfer === true
+            ? ceiling.allowWorktree === true
+                ? " · Session move + Git"
+                : " · Session move"
+            : "";
 
-    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}`;
+    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}${transfer}`;
 }
 
 function describeAgentScopes(ceiling) {
@@ -166,6 +172,34 @@ function OutgoingPeerCard({
                               ? status?.actions?.canWorktree === true
                                   ? "Allowed for pinned git repository roots"
                                   : "Granted by ceiling (capability unavailable or not probed)"
+                              : "Off"
+                    }
+                </span>
+            </div>
+            <div>
+                <span class="muted">Session move: </span>
+                <span
+                    data-peer-transfer-status=${
+                        isSandboxOnly
+                            ? "disabled"
+                            : status?.actions?.canTransferGit === true
+                              ? "git"
+                              : status?.actions?.canTransfer === true
+                                ? "enabled"
+                                : ceiling.allowTransfer === true
+                                  ? "granted"
+                                  : "off"
+                    }
+                >
+                    ${
+                        isSandboxOnly
+                            ? "Disabled (sandbox-only)"
+                            : ceiling.allowTransfer === true
+                              ? status?.actions?.canTransferGit === true
+                                  ? "Session move + Git (owner-only; worktree-isolated)"
+                                  : status?.actions?.canTransfer === true
+                                    ? "Session move (owner-only; conversation only)"
+                                    : "Granted by ceiling (capability unavailable or not probed)"
                               : "Off"
                     }
                 </span>
@@ -424,6 +458,30 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                             ? "Disabled (sandbox-only)"
                             : ceiling.allowWorktree === true
                               ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
+                              : "Off"
+                    }
+                </span>
+            </div>
+            <div>
+                <span class="muted">Session move: </span>
+                <span
+                    data-peer-transfer-status=${
+                        isSandboxOnly
+                            ? "disabled"
+                            : ceiling.allowTransfer === true
+                              ? ceiling.allowWorktree === true
+                                  ? "git"
+                                  : "enabled"
+                              : "off"
+                    }
+                >
+                    ${
+                        isSandboxOnly
+                            ? "Disabled (sandbox-only)"
+                            : ceiling.allowTransfer === true
+                              ? ceiling.allowWorktree === true
+                                  ? "Session move + Git (owner-only; use Narrow permissions to turn off)"
+                                  : "Session move (owner-only; conversation only; use Narrow permissions to turn off)"
                               : "Off"
                     }
                 </span>

@@ -29,6 +29,7 @@ import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
 import { ModelsSheet } from "./sheets/models.js";
 import { PeerStartSheet } from "./sheets/peer-start.js";
+import { PeerTransferSheet } from "./sheets/peer-transfer.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
@@ -393,6 +394,12 @@ function sheetBody(sheet) {
             body =
                 me?.role === "owner" && sheet.linkId
                     ? html`<${PeerStartSheet} key=${sheet.linkId} linkId=${sheet.linkId} />`
+                    : null;
+            break;
+        case "peer-transfer":
+            body =
+                me?.role === "owner" && sheet.id !== undefined && sheet.id !== null
+                    ? html`<${PeerTransferSheet} key=${sheet.id} id=${sheet.id} />`
                     : null;
             break;
         // A sheet an extension's browser module added (`extension-ui.js`).

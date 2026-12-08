@@ -1314,11 +1314,24 @@ export type PeerArchiveReceiptResult = {
     repeating: number;
 };
 
+/** Compact transfer receipt payload (never stores transcript text, patches, or host paths). */
+export type PeerTransferReceiptResult = {
+    op: "transfer";
+    sessionId: number;
+    importedEntries: number;
+    /** Safe B-controlled `pocket/...` branch name when transferred with a B-managed git worktree. */
+    worktreeBranch?: string;
+};
+
+export type PeerAdmissionOp = PeerMutationOp | "transfer";
+
 export type PeerMutationReceiptResult =
     | PeerStartReceiptResult
     | PeerMessageReceiptResult
     | PeerStopReceiptResult
     | PeerArchiveReceiptResult;
+
+export type PeerAdmissionReceiptResult = PeerMutationReceiptResult | PeerTransferReceiptResult;
 
 /** Explicit durable recovery state for two-phase operations whose side effect spans commits. */
 export type PeerPendingRecovery =
@@ -1345,7 +1358,7 @@ export type PeerPendingRecovery =
 
 /** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
 export type PeerMutationReceipt = {
-    op: PeerMutationOp;
+    op: PeerAdmissionOp;
     /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human receipts (defaults to `"person"`). */
     role?: "person" | "agent";
     targetSessionId: number | null;
@@ -1354,7 +1367,7 @@ export type PeerMutationReceipt = {
     intentHash: string;
     status: "pending" | "completed" | "cancelled";
     pending?: PeerPendingRecovery;
-    result?: PeerMutationReceiptResult;
+    result?: PeerAdmissionReceiptResult;
 };
 
 /** Durable running-session reservation / active slot tracked per peer link inside `pocket.sqlite`. */
@@ -1374,6 +1387,7 @@ export type PeerLinkAccounting = {
     messagesTotal: number;
     stopsTotal: number;
     archivesTotal: number;
+    transfersTotal?: number;
     lastAdmittedAtMs: number | null;
 };
 

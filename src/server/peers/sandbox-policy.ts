@@ -96,6 +96,7 @@ export interface PeerSandboxCeilingFields {
     readonly folders: readonly string[];
     readonly models?: readonly string[];
     readonly allowWorktree?: boolean;
+    readonly allowTransfer?: boolean;
     readonly sandboxOnly?: unknown;
 }
 
@@ -391,6 +392,14 @@ export function validateSandboxOnlyCeilingFields(fields: PeerSandboxCeilingField
             "INVALID_INPUT",
             400,
             "Sandbox-only peer ceilings cannot enable host git worktrees.",
+        );
+    }
+
+    if (fields.allowTransfer === true) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Sandbox-only peer ceilings cannot enable session transfers.",
         );
     }
 

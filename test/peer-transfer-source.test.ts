@@ -63,7 +63,10 @@ import {
     pinPeerDescriptor,
 } from "../src/server/peers/index.ts";
 import {
+    archiveTransferredSourceSession,
     computePeerTransferConfirmationHash,
+    type PeerTransferDestinationChoice,
+    type PeerTransferScanPageInfo,
     PeerTransferSourceError,
     preparePeerTransferSource,
 } from "../src/server/peers/transfer-source.ts";
@@ -80,6 +83,15 @@ import {
 } from "./helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
+const ALLOWED_MODEL_2 = "faux/faux-2";
+const ALLOWED_FOLDER = "repo";
+const ALLOWED_FOLDER_2 = "docs";
+
+const DEFAULT_DESTINATION: PeerTransferDestinationChoice = Object.freeze({
+    folder: ALLOWED_FOLDER,
+    model: ALLOWED_MODEL,
+    includeGit: true,
+});
 
 function runLocalGit(cwd: string, args: string[], envExtra: Record<string, string> = {}): string {
     return execFileSync("git", args, {
@@ -127,6 +139,11 @@ function pairOutgoingLinkInProcess(
     tempBase: string,
     options: {
         readonly peerName?: string;
+        readonly preset?: "watch" | "orchestrate" | "drive";
+        readonly folders?: readonly string[];
+        readonly models?: readonly string[];
+        readonly allowTransfer?: boolean;
+        readonly allowWorktree?: boolean;
         readonly sandboxOnly?: boolean;
         readonly confirm?: boolean;
     } = {},
@@ -138,15 +155,36 @@ function pairOutgoingLinkInProcess(
     const serviceB = new PeerService({
         dataDir: dataDirB,
         displayName: options.peerName ?? "Target Machine B",
-        defaultModels: () => [ALLOWED_MODEL],
+        defaultModels: () => [ALLOWED_MODEL, ALLOWED_MODEL_2],
     });
 
     serviceB.enable();
 
-    const ceiling = ceilingFromPreset("orchestrate", {
-        folders: [],
-        models: [ALLOWED_MODEL],
-        ...(options.sandboxOnly === true ? { sandboxOnly: true } : {}),
+    const preset = options.preset ?? "orchestrate";
+    const sandboxOnly = options.sandboxOnly === true;
+    const isWatch = preset === "watch";
+    const allowTransfer =
+        options.allowTransfer !== undefined ? options.allowTransfer : !sandboxOnly && !isWatch;
+    const allowWorktree =
+        options.allowWorktree !== undefined ? options.allowWorktree : !sandboxOnly && !isWatch;
+    const folders =
+        options.folders !== undefined
+            ? options.folders
+            : sandboxOnly || isWatch
+              ? []
+              : [ALLOWED_FOLDER, ALLOWED_FOLDER_2];
+    const models =
+        options.models !== undefined
+            ? options.models
+            : isWatch
+              ? []
+              : [ALLOWED_MODEL, ALLOWED_MODEL_2];
+    const ceiling = ceilingFromPreset(preset, {
+        folders,
+        models,
+        ...(allowTransfer ? { allowTransfer: true } : {}),
+        ...(allowWorktree ? { allowWorktree: true } : {}),
+        ...(sandboxOnly ? { sandboxOnly: true } : {}),
     });
     const offer = serviceB.createPairingOffer({
         endpoint: "https://peer-b.example.test",
@@ -277,27 +315,52 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
         ]);
 
         await expectTransferError(
-            preparePeerTransferSource(app, { user: undefined, sessionId, targetLinkId: linkId }),
+            preparePeerTransferSource(app, {
+                user: undefined,
+                sessionId,
+                targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
             "OWNER_REQUIRED",
             403,
         );
         await expectTransferError(
-            preparePeerTransferSource(app, { user: guest, sessionId, targetLinkId: linkId }),
+            preparePeerTransferSource(app, {
+                user: guest,
+                sessionId,
+                targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
             "OWNER_REQUIRED",
             403,
         );
         await expectTransferError(
-            preparePeerTransferSource(app, { user: viewer, sessionId, targetLinkId: linkId }),
+            preparePeerTransferSource(app, {
+                user: viewer,
+                sessionId,
+                targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
             "OWNER_REQUIRED",
             403,
         );
         await expectTransferError(
-            preparePeerTransferSource(app, { user: scopedGuest, sessionId, targetLinkId: linkId }),
+            preparePeerTransferSource(app, {
+                user: scopedGuest,
+                sessionId,
+                targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
             "OWNER_REQUIRED",
             403,
         );
         await expectTransferError(
-            preparePeerTransferSource(app, { user: scopedOwner, sessionId, targetLinkId: linkId }),
+            preparePeerTransferSource(app, {
+                user: scopedOwner,
+                sessionId,
+                targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
             "OWNER_REQUIRED",
             403,
         );
@@ -306,6 +369,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: { ...liveOwner, tokenHash: "0".repeat(64) },
                 sessionId,
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "OWNER_REQUIRED",
             403,
@@ -315,6 +379,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: { ...liveOwner, role: "peer" as unknown as "owner" },
                 sessionId,
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "OWNER_REQUIRED",
             403,
@@ -325,10 +390,12 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
             user: liveOwner,
             sessionId,
             targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
         });
 
         assert.equal(preview.source.sessionId, sessionId);
         assert.equal(preview.target.linkId, linkId);
+        assert.deepEqual(preview.destination, DEFAULT_DESTINATION);
         assert.equal(preview.included.git, null);
         assert.ok(preview.excluded.carriers.includes("git_state_not_a_repository"));
     });
@@ -365,6 +432,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(normalSid),
                 targetLinkId: sandboxPaired.linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SANDBOX_TRANSFER_UNSUPPORTED",
             403,
@@ -374,6 +442,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(normalSid),
                 targetLinkId: unconfirmedPaired.linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "LINK_NOT_CONFIRMED",
             409,
@@ -383,6 +452,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(normalSid),
                 targetLinkId: "a".repeat(32),
+                destination: DEFAULT_DESTINATION,
             }),
             "LINK_NOT_FOUND",
             404,
@@ -401,6 +471,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(pipSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_INELIGIBLE",
             403,
@@ -421,6 +492,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(sshSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_INELIGIBLE",
             403,
@@ -430,6 +502,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(gondolinSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_INELIGIBLE",
             403,
@@ -450,6 +523,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(peerOriginSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_INELIGIBLE",
             403,
@@ -459,6 +533,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(childSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_INELIGIBLE",
             403,
@@ -482,6 +557,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(removedSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_NOT_FOUND",
             404,
@@ -493,6 +569,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: 999999,
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SESSION_NOT_FOUND",
             404,
@@ -536,6 +613,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(runningSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "SOURCE_NOT_IDLE",
                 409,
@@ -563,6 +641,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(inboxSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -587,6 +666,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(heldSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -615,6 +695,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(pqSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -640,6 +721,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(approvalSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "SOURCE_NOT_IDLE",
                 409,
@@ -662,6 +744,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(interruptSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -696,6 +779,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(surfaceSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -723,6 +807,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(bgSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -740,6 +825,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(subSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -772,6 +858,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(workerSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -790,6 +877,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(liveRunSid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             }),
             "SOURCE_NOT_IDLE",
             409,
@@ -926,13 +1014,18 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(sid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
                 bounds: { maxEntries: 2, maxEntryBytes: 40, maxTotalBytes: 200 },
             });
             const serialized = JSON.stringify(preview);
 
             assert.equal(preview.included.entryCount, 2);
             assert.equal(preview.included.truncatedOlderEntries, 1);
-            assert.equal(preview.included.totalEntriesInSession, 10);
+            assert.equal(preview.included.scannedEntryCount, 10);
+            assert.equal(preview.included.recentWindowOnly, false);
+            assert.equal(preview.anchor.scannedEntryCount, 10);
+            assert.equal(preview.anchor.historyWindowTruncated, false);
+            assert.ok(preview.anchor.oldestScannedEntryId !== null);
             assert.equal(preview.exportPayload.entries.length, 2);
             assert.equal(preview.exportPayload.entries[0]!.role, "user");
             assert.equal(preview.exportPayload.entries[1]!.role, "assistant");
@@ -987,6 +1080,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(sid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
                 bounds: { maxEntries: 10, maxEntryBytes: 100, maxTotalBytes: 65 },
             });
 
@@ -1015,6 +1109,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(secretSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "SECRET_CONTENT_DETECTED",
                 403,
@@ -1048,11 +1143,13 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
             user: liveOwner,
             sessionId: Number(sid),
             targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
         });
         const clean2 = await preparePeerTransferSource(app, {
             user: liveOwner,
             sessionId: Number(sid),
             targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
         });
 
         assert.equal(clean1.confirmationHash, clean2.confirmationHash);
@@ -1062,6 +1159,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
             computePeerTransferConfirmationHash({
                 source: clean1.source,
                 target: clean1.target,
+                destination: clean1.destination,
                 anchor: clean1.anchor,
                 exportPayload: clean1.exportPayload,
             }),
@@ -1085,6 +1183,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
             user: liveOwner,
             sessionId: Number(sid),
             targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
         });
 
         assert.notEqual(dirty.confirmationHash, clean1.confirmationHash);
@@ -1122,6 +1221,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_UNTRACKED_FILES",
                 400,
@@ -1141,6 +1241,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_BINARY_FORBIDDEN",
                 400,
@@ -1161,13 +1262,14 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_SYMLINK_FORBIDDEN",
                 400,
             );
         }
 
-        // 6d. Submodule / gitlink (160000) and dirty .gitmodules refused.
+        // 6d. Submodule / gitlink (160000), dirty .gitmodules, and dirty .gitattributes refused.
         {
             const repoDir = initGitRepo(dir, "repo-submodule", { "a.txt": "hi\n" });
             const headSha = runLocalGit(repoDir, ["rev-parse", "HEAD"]).trim();
@@ -1186,6 +1288,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_SUBMODULE_FORBIDDEN",
                 400,
@@ -1203,8 +1306,27 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(gmSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_SUBMODULE_FORBIDDEN",
+                400,
+            );
+
+            const gaRepoDir = initGitRepo(dir, "repo-gitattributes", { "a.txt": "hi\n" });
+
+            writeFileSync(join(gaRepoDir, ".gitattributes"), "* filter=evil\n", "utf8");
+            runLocalGit(gaRepoDir, ["add", ".gitattributes"]);
+
+            const gaSid = await newSession(app, gaRepoDir);
+
+            await expectTransferError(
+                preparePeerTransferSource(app, {
+                    user: liveOwner,
+                    sessionId: Number(gaSid),
+                    targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
+                }),
+                "GIT_UNSUPPORTED",
                 400,
             );
         }
@@ -1236,6 +1358,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(conflictSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_CONFLICT",
                 400,
@@ -1258,6 +1381,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_SECRET_PATH",
                 403,
@@ -1281,6 +1405,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "SECRET_CONTENT_DETECTED",
                 403,
@@ -1301,6 +1426,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                         user: liveOwner,
                         sessionId: Number(sid),
                         targetLinkId: linkId,
+                        destination: DEFAULT_DESTINATION,
                     }),
                     "SECRET_CONTENT_DETECTED",
                     403,
@@ -1327,6 +1453,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                     bounds: { maxGitDiffBytes: 120 },
                 }),
                 "GIT_LIMIT_EXCEEDED",
@@ -1337,6 +1464,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(sid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                     bounds: { maxGitFiles: 1 },
                 }),
                 "GIT_LIMIT_EXCEEDED",
@@ -1356,6 +1484,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(subSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_UNSUPPORTED",
                 400,
@@ -1370,6 +1499,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(unbornSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_UNSUPPORTED",
                 400,
@@ -1387,6 +1517,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(detachedSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_UNSUPPORTED",
                 400,
@@ -1400,6 +1531,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                     user: liveOwner,
                     sessionId: Number(detachedSid),
                     targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
                 }),
                 "GIT_UNSUPPORTED",
                 400,
@@ -1456,6 +1588,7 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
                 user: liveOwner,
                 sessionId: Number(sid),
                 targetLinkId: linkId,
+                destination: DEFAULT_DESTINATION,
             });
 
             assert.equal(existsSync(pwnMarker), false, "Hostile git command MUST NOT execute");
@@ -1498,11 +1631,12 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
         const fileBytesBefore = readFileSync(join(repoDir, "notes.md"));
         const gitHeadBefore = readFileSync(join(repoDir, ".git", "HEAD"));
 
-        // Run preview twice.
+        // Run preview.
         const preview = await preparePeerTransferSource(app, {
             user: liveOwner,
             sessionId: Number(sid),
             targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
         });
 
         assert.equal(preview.included.entryCount, 1);
@@ -1534,5 +1668,536 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
         assert.equal(runLocalGit(repoDir, ["diff", "HEAD"]), gitDiffBefore);
         assert.deepEqual(readFileSync(join(repoDir, "notes.md")), fileBytesBefore);
         assert.deepEqual(readFileSync(join(repoDir, ".git", "HEAD")), gitHeadBefore);
+    });
+
+    test("8. bounded raw scan caps page reads, entry counts, and raw byte budgets without walking full history", async () => {
+        const { app, dir, linkId } = await openTestApp();
+        const plainDir = join(dir, "plain-bounded-scan");
+
+        mkdirSync(plainDir, { recursive: true });
+
+        const liveOwner = owner(app);
+
+        // 8a. 320 portable user entries with tight maxEntries=10 stops after 1 page instead of walking all 320.
+        const manyUserSid = await newSession(app, plainDir);
+
+        await app.harness.commit(async (tx) => {
+            for (let i = 1; i <= 320; i += 1) {
+                await tx.appendEntry(UserEntry, manyUserSid, {
+                    model: [{ role: "user", content: `Message number ${i}`, timestamp: 1000 + i }],
+                } as never);
+            }
+        }, context);
+
+        const portablePages: PeerTransferScanPageInfo[] = [];
+        const portablePreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(manyUserSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+            bounds: { maxEntries: 10, maxRawScanEntries: 600 },
+            onScanPage: (info) => {
+                portablePages.push(info);
+            },
+        });
+
+        assert.equal(portablePages.length, 1);
+        assert.equal(portablePreview.included.entryCount, 10);
+        assert.equal(portablePreview.included.scannedEntryCount, 100);
+        assert.equal(portablePreview.included.recentWindowOnly, true);
+        assert.equal(portablePreview.anchor.historyWindowTruncated, true);
+        assert.equal(portablePreview.anchor.scannedEntryCount, 100);
+        assert.ok(portablePreview.anchor.oldestScannedEntryId !== null);
+        assert.ok(portablePreview.anchor.lastEntryId !== null);
+        assert.ok(portablePreview.anchor.oldestScannedEntryId < portablePreview.anchor.lastEntryId);
+        assert.ok(portablePreview.excluded.carriers.includes("older_unscanned_history"));
+        assert.equal(portablePreview.exportPayload.entries[0]!.text, "Message number 311");
+        assert.equal(portablePreview.exportPayload.entries[9]!.text, "Message number 320");
+
+        // 8b. 320 non-portable internal entries + 2 newest portable entries with maxRawScanEntries=150 stops at <= 2 pages.
+        const manyInternalSid = await newSession(app, plainDir);
+
+        await app.harness.commit(async (tx) => {
+            for (let i = 1; i <= 320; i += 1) {
+                await tx.appendEntry(manyInternalSid, {
+                    kind: NOTE_ENTRY,
+                    data: { text: `internal note ${i}` },
+                });
+            }
+
+            await tx.appendEntry(UserEntry, manyInternalSid, {
+                model: [{ role: "user", content: "Recent question", timestamp: 9001 }],
+            } as never);
+            await tx.appendEntry(AssistantEntry, manyInternalSid, {
+                model: [
+                    {
+                        role: "assistant",
+                        content: [{ type: "text", text: "Recent answer" }],
+                        timestamp: 9002,
+                    },
+                ],
+            } as never);
+        }, context);
+
+        const capPages: PeerTransferScanPageInfo[] = [];
+        const capPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(manyInternalSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+            bounds: { maxEntries: 50, maxRawScanEntries: 150 },
+            onScanPage: (info) => {
+                capPages.push(info);
+            },
+        });
+
+        assert.equal(capPages.length, 2);
+        assert.equal(capPages[0]!.pageItems, 100);
+        assert.equal(capPages[1]!.pageItems, 50);
+        assert.equal(capPreview.included.entryCount, 2);
+        assert.equal(capPreview.included.scannedEntryCount, 150);
+        assert.equal(capPreview.included.recentWindowOnly, true);
+        assert.equal(capPreview.anchor.historyWindowTruncated, true);
+        assert.ok(capPreview.excluded.carriers.includes("older_unscanned_history"));
+
+        // 8c. Large raw entries stop early when maxRawScanBytes is reached.
+        const largeSid = await newSession(app, plainDir);
+        const bigPayload = "A".repeat(12_000);
+
+        await app.harness.commit(async (tx) => {
+            for (let i = 1; i <= 40; i += 1) {
+                await tx.appendEntry(largeSid, {
+                    kind: NOTE_ENTRY,
+                    data: { text: `${i}:${bigPayload}` },
+                });
+            }
+
+            await tx.appendEntry(UserEntry, largeSid, {
+                model: [{ role: "user", content: "Latest concise prompt", timestamp: 9999 }],
+            } as never);
+        }, context);
+
+        const bytePages: PeerTransferScanPageInfo[] = [];
+        const bytePreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(largeSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+            bounds: { maxEntries: 50, maxRawScanEntries: 200, maxRawScanBytes: 30_000 },
+            onScanPage: (info) => {
+                bytePages.push(info);
+            },
+        });
+
+        assert.equal(bytePages.length, 1);
+        assert.ok(
+            bytePreview.included.scannedEntryCount < 10,
+            `Expected early byte-budget stop, scanned ${bytePreview.included.scannedEntryCount}`,
+        );
+        assert.equal(bytePreview.included.entryCount, 1);
+        assert.equal(bytePreview.included.recentWindowOnly, true);
+        assert.equal(bytePreview.anchor.historyWindowTruncated, true);
+        assert.ok(bytePreview.excluded.carriers.includes("older_unscanned_history"));
+    });
+
+    test("9. enforces transfer/worktree grants, folder/model authorization, includeGit choice, and destination-bound confirmationHash", async () => {
+        const { app, dir, linkId } = await openTestApp();
+        const liveOwner = owner(app);
+        const plainDir = join(dir, "plain-grants");
+        const repoDir = initGitRepo(dir, "repo-grants", { "app.ts": "export const v = 1;\n" });
+
+        mkdirSync(plainDir, { recursive: true });
+
+        const plainSid = await newSession(app, plainDir);
+        const repoSid = await newSession(app, repoDir);
+
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, repoSid, {
+                model: [{ role: "user", content: "Initial message", timestamp: 1000 }],
+            } as never);
+        }, context);
+
+        // Link without allowTransfer refused.
+        const noTransferPaired = pairOutgoingLinkInProcess(app, dir, {
+            peerName: "No Transfer Peer",
+            allowTransfer: false,
+            allowWorktree: true,
+        });
+
+        peerServices.push(noTransferPaired.serviceB);
+
+        await expectTransferError(
+            preparePeerTransferSource(app, {
+                user: liveOwner,
+                sessionId: Number(repoSid),
+                targetLinkId: noTransferPaired.linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
+            "TRANSFER_NOT_GRANTED",
+            403,
+        );
+
+        // Watch-preset link (no start scope) refused.
+        const watchPaired = pairOutgoingLinkInProcess(app, dir, {
+            peerName: "Watch Only Peer",
+            preset: "watch",
+        });
+
+        peerServices.push(watchPaired.serviceB);
+
+        await expectTransferError(
+            preparePeerTransferSource(app, {
+                user: liveOwner,
+                sessionId: Number(repoSid),
+                targetLinkId: watchPaired.linkId,
+                destination: DEFAULT_DESTINATION,
+            }),
+            "TRANSFER_NOT_GRANTED",
+            403,
+        );
+
+        // Forbidden folder and forbidden model refused.
+        await expectTransferError(
+            preparePeerTransferSource(app, {
+                user: liveOwner,
+                sessionId: Number(repoSid),
+                targetLinkId: linkId,
+                destination: { folder: "unlisted-folder", model: ALLOWED_MODEL, includeGit: true },
+            }),
+            "DESTINATION_FORBIDDEN",
+            403,
+        );
+        await expectTransferError(
+            preparePeerTransferSource(app, {
+                user: liveOwner,
+                sessionId: Number(repoSid),
+                targetLinkId: linkId,
+                destination: { folder: ALLOWED_FOLDER, model: "faux/forbidden", includeGit: true },
+            }),
+            "DESTINATION_FORBIDDEN",
+            403,
+        );
+
+        // Link with allowTransfer=true, allowWorktree=false refuses Git repo when includeGit=true...
+        const noWorktreePaired = pairOutgoingLinkInProcess(app, dir, {
+            peerName: "No Worktree Peer",
+            allowTransfer: true,
+            allowWorktree: false,
+        });
+
+        peerServices.push(noWorktreePaired.serviceB);
+
+        await expectTransferError(
+            preparePeerTransferSource(app, {
+                user: liveOwner,
+                sessionId: Number(repoSid),
+                targetLinkId: noWorktreePaired.linkId,
+                destination: { folder: ALLOWED_FOLDER, model: ALLOWED_MODEL, includeGit: true },
+            }),
+            "GIT_WORKTREE_GRANT_REQUIRED",
+            403,
+        );
+
+        // ...but SUCCEEDS on a non-Git folder when includeGit=true...
+        const nonGitPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(plainSid),
+            targetLinkId: noWorktreePaired.linkId,
+            destination: { folder: ALLOWED_FOLDER, model: ALLOWED_MODEL, includeGit: true },
+        });
+
+        assert.equal(nonGitPreview.exportPayload.git, null);
+        assert.ok(nonGitPreview.excluded.carriers.includes("git_state_not_a_repository"));
+
+        // ...and SUCCEEDS on a Git repo (even with untracked files!) when includeGit=false!
+        writeFileSync(join(repoDir, "untracked-ignored.txt"), "skip me\n", "utf8");
+
+        const noGitChoicePreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: noWorktreePaired.linkId,
+            destination: { folder: ALLOWED_FOLDER, model: ALLOWED_MODEL, includeGit: false },
+        });
+
+        assert.equal(noGitChoicePreview.exportPayload.git, null);
+        assert.equal(noGitChoicePreview.anchor.gitHeadSha, null);
+        assert.equal(noGitChoicePreview.anchor.gitStatusHash, null);
+        assert.equal(noGitChoicePreview.included.git, null);
+        assert.ok(noGitChoicePreview.excluded.carriers.includes("git_state_excluded_by_choice"));
+        assert.ok(!noGitChoicePreview.excluded.carriers.includes("git_state_not_a_repository"));
+
+        // Clean up untracked file before testing confirmationHash sensitivity.
+        rmSync(join(repoDir, "untracked-ignored.txt"));
+
+        // confirmationHash changes with folder, model, includeGit, thinking, entries, and Git state.
+        const base = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                thinking: "medium",
+            },
+        });
+        const diffFolder = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER_2,
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                thinking: "medium",
+            },
+        });
+        const diffModel = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL_2,
+                includeGit: true,
+                thinking: "medium",
+            },
+        });
+        const diffIncludeGit = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                thinking: "medium",
+            },
+        });
+        const diffThinking = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                thinking: "high",
+            },
+        });
+
+        assert.notEqual(diffFolder.confirmationHash, base.confirmationHash);
+        assert.notEqual(diffModel.confirmationHash, base.confirmationHash);
+        assert.notEqual(diffIncludeGit.confirmationHash, base.confirmationHash);
+        assert.notEqual(diffThinking.confirmationHash, base.confirmationHash);
+
+        // Changing Git working tree changes confirmationHash.
+        writeFileSync(join(repoDir, "app.ts"), "export const v = 2;\n", "utf8");
+
+        const diffGit = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                thinking: "medium",
+            },
+        });
+
+        assert.notEqual(diffGit.confirmationHash, base.confirmationHash);
+
+        // Appending a new source entry changes confirmationHash.
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, repoSid, {
+                model: [{ role: "user", content: "Second message", timestamp: 2000 }],
+            } as never);
+        }, context);
+
+        const diffEntry = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(repoSid),
+            targetLinkId: linkId,
+            destination: {
+                folder: ALLOWED_FOLDER,
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                thinking: "medium",
+            },
+        });
+
+        assert.notEqual(diffEntry.confirmationHash, diffGit.confirmationHash);
+    });
+
+    test("10. archiveTransferredSourceSession archives unchanged source and refuses on entry, Git, or busy drift", async () => {
+        let releaseModel: (() => void) | undefined;
+        let modelStarted: (() => void) | undefined;
+        const modelStartedPromise = new Promise<void>((resolve) => {
+            modelStarted = resolve;
+        });
+        const modelGate = new Promise<void>((resolve) => {
+            releaseModel = resolve;
+        });
+        const blockingModel = scriptedModel(async () => {
+            modelStarted?.();
+            await modelGate;
+
+            return fauxAssistantMessage([fauxText("done")]);
+        });
+        const { app, dir, linkId } = await openTestApp(blockingModel);
+        const liveOwner = owner(app);
+        const { user: guest } = app.config.addUser("Guest Archive", "guest");
+
+        // 10a. Archives unchanged dirty Git session cleanly without deleting it.
+        const unchangedRepo = initGitRepo(dir, "repo-archive-ok", {
+            "index.ts": "export const x = 1;\n",
+        });
+
+        writeFileSync(join(unchangedRepo, "index.ts"), "export const x = 2;\n", "utf8");
+
+        const okSid = await newSession(app, unchangedRepo);
+
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, okSid, {
+                model: [{ role: "user", content: "Ready to move", timestamp: 1000 }],
+            } as never);
+        }, context);
+
+        const okPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(okSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+        });
+
+        // Non-owner refused.
+        await expectTransferError(
+            archiveTransferredSourceSession(app, {
+                user: guest,
+                sessionId: Number(okSid),
+                expectedAnchor: okPreview.anchor,
+            }),
+            "OWNER_REQUIRED",
+            403,
+        );
+
+        const archivedResult = await archiveTransferredSourceSession(app, {
+            user: liveOwner,
+            sessionId: Number(okSid),
+            expectedAnchor: okPreview.anchor,
+        });
+
+        assert.deepEqual(archivedResult, { archived: true, drifted: false });
+
+        const sessionsAfterOk = await app.harness.snapshot(SessionsDoc, context);
+        const deletedAfterOk = await app.harness.snapshot(DeletedDoc, context);
+
+        assert.equal(sessionsAfterOk?.items[String(okSid)]?.archived, true);
+        assert.equal(deletedAfterOk?.items[String(okSid)], undefined);
+        assert.equal(app.sessionMeta(okSid)?.archived, true);
+
+        // 10b. Refuses and preserves source when a new entry arrives after preview.
+        const entryDriftDir = join(dir, "plain-entry-drift");
+
+        mkdirSync(entryDriftDir, { recursive: true });
+
+        const entryDriftSid = await newSession(app, entryDriftDir);
+        const entryDriftPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(entryDriftSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+        });
+
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, entryDriftSid, {
+                model: [{ role: "user", content: "Late arrival", timestamp: 5000 }],
+            } as never);
+        }, context);
+
+        const entryDriftResult = await archiveTransferredSourceSession(app, {
+            user: liveOwner,
+            sessionId: Number(entryDriftSid),
+            expectedAnchor: entryDriftPreview.anchor,
+        });
+
+        assert.equal(entryDriftResult.archived, false);
+        assert.equal(entryDriftResult.drifted, true);
+        assert.ok(entryDriftResult.reason !== undefined && entryDriftResult.reason.length > 0);
+        assert.notEqual(
+            (await app.harness.snapshot(SessionsDoc, context))?.items[String(entryDriftSid)]
+                ?.archived,
+            true,
+        );
+
+        // 10c. Refuses and preserves source when Git working tree changes after preview.
+        const gitDriftRepo = initGitRepo(dir, "repo-git-drift", {
+            "main.ts": "export const n = 1;\n",
+        });
+        const gitDriftSid = await newSession(app, gitDriftRepo);
+        const gitDriftPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(gitDriftSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+        });
+
+        writeFileSync(join(gitDriftRepo, "main.ts"), "export const n = 999;\n", "utf8");
+
+        const gitDriftResult = await archiveTransferredSourceSession(app, {
+            user: liveOwner,
+            sessionId: Number(gitDriftSid),
+            expectedAnchor: gitDriftPreview.anchor,
+        });
+
+        assert.equal(gitDriftResult.archived, false);
+        assert.equal(gitDriftResult.drifted, true);
+        assert.ok(gitDriftResult.reason !== undefined && gitDriftResult.reason.length > 0);
+        assert.notEqual(
+            (await app.harness.snapshot(SessionsDoc, context))?.items[String(gitDriftSid)]
+                ?.archived,
+            true,
+        );
+
+        // 10d. Refuses and preserves source when session becomes busy after preview.
+        const busyDriftDir = join(dir, "plain-busy-drift");
+
+        mkdirSync(busyDriftDir, { recursive: true });
+
+        const busyDriftSid = await newSession(app, busyDriftDir);
+        const busyDriftPreview = await preparePeerTransferSource(app, {
+            user: liveOwner,
+            sessionId: Number(busyDriftSid),
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+        });
+
+        try {
+            await app.commands.submit(busyDriftSid, liveOwner, {
+                text: "wake session up",
+                requestId: "req-archive-busy-1",
+            });
+            await modelStartedPromise;
+            await until(() => app.isBusy(busyDriftSid), "busy drift session active");
+
+            const busyDriftResult = await archiveTransferredSourceSession(app, {
+                user: liveOwner,
+                sessionId: Number(busyDriftSid),
+                expectedAnchor: busyDriftPreview.anchor,
+            });
+
+            assert.equal(busyDriftResult.archived, false);
+            assert.equal(busyDriftResult.drifted, true);
+            assert.ok(busyDriftResult.reason !== undefined && busyDriftResult.reason.length > 0);
+            assert.notEqual(
+                (await app.harness.snapshot(SessionsDoc, context))?.items[String(busyDriftSid)]
+                    ?.archived,
+                true,
+            );
+        } finally {
+            releaseModel?.();
+            await until(() => !app.isBusy(busyDriftSid), "busy drift session idle after release");
+        }
     });
 });

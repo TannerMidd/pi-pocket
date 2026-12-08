@@ -12,6 +12,7 @@ import {
     parseFingerprint,
     type PeerPreset,
     PeerProtocolError,
+    PeerTransferSourceError,
     type PresetCeilingOverrides,
     snapshotDefaultPeerModels,
 } from "../peers/index.ts";
@@ -70,7 +71,7 @@ function requireHex32(value: string | undefined, label: string): string {
 }
 
 function sendProtocolError(route: ApiRequest, error: unknown): void {
-    if (error instanceof PeerProtocolError) {
+    if (error instanceof PeerProtocolError || error instanceof PeerTransferSourceError) {
         return json(route.response, error.status, { error: error.message, code: error.code });
     }
 

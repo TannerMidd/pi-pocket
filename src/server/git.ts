@@ -15,6 +15,8 @@ export type GitOptions = {
     hardened?: boolean;
     /** Reject if git writes anything to stderr, even when it exits with code 0. */
     rejectStderr?: boolean;
+    /** Optional UTF-8 data piped to git stdin (e.g. `git apply -`). */
+    input?: string;
 };
 
 const HARDENED_GIT_FLAGS = [
@@ -80,6 +82,7 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
         maxBuffer = 16 * 1024 * 1024,
         hardened = false,
         rejectStderr = false,
+        input,
     } = options;
     const argv = hardened
         ? [...HARDENED_GIT_FLAGS, ...args]
@@ -94,7 +97,7 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
           };
 
     return new Promise((resolve, reject) => {
-        execFile(
+        const child = execFile(
             "git",
             argv,
             {
@@ -121,5 +124,10 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
                 }
             },
         );
+
+        if (input !== undefined && child.stdin !== null) {
+            child.stdin.on("error", () => undefined);
+            child.stdin.end(input, "utf8");
+        }
     });
 }

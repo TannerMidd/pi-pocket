@@ -74,6 +74,7 @@ import {
     MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SESSIONS_LIST,
     MAX_PEER_SPEND_RESPONSE_BYTES,
+    MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
     MAX_RUNNING_SESSIONS_LIMIT,
     MAX_SPEND_USD_LIMIT,
@@ -87,6 +88,7 @@ import {
     validatePeerModelId,
 } from "./limits.ts";
 import type { StoredOutgoingLink } from "./links.ts";
+import { type PeerTransferWireReply, validatePeerTransferWireReply } from "./transfer-contract.ts";
 import {
     GENERIC_PEER_MODEL_ERROR,
     GENERIC_PEER_RUN_FAILURE,
@@ -273,6 +275,8 @@ export interface PeerEffectiveActions {
     readonly canArchive: boolean;
     readonly canApprove: boolean;
     readonly canWorktree: boolean;
+    readonly canTransfer: boolean;
+    readonly canTransferGit: boolean;
     readonly sandboxOnly: boolean;
     readonly sandboxOnlyReady: boolean;
     readonly sandboxDenialCode: PeerSandboxNegotiationDenialCode | null;
@@ -525,6 +529,33 @@ const REMOTE_ERROR_MAP: Readonly<
         message:
             "This approval cannot be displayed safely in full here and must be answered on the remote peer.",
     },
+    TRANSFER_UNSUPPORTED: {
+        code: "TRANSFER_UNSUPPORTED",
+        status: 400,
+        message: "Session transfer is not supported for this request on the remote peer.",
+    },
+    TRANSFER_COMMIT_MISSING: {
+        code: "TRANSFER_COMMIT_MISSING",
+        status: 409,
+        message:
+            "The required Git commit is not locally present in the destination folder on the remote peer.",
+    },
+    TRANSFER_PATCH_REJECTED: {
+        code: "TRANSFER_PATCH_REJECTED",
+        status: 409,
+        message: "Transferred Git changes failed safety or patch verification on the remote peer.",
+    },
+    TRANSFER_SECRET_REJECTED: {
+        code: "TRANSFER_SECRET_REJECTED",
+        status: 403,
+        message:
+            "Transferred content was rejected due to secret or credential checks on the remote peer.",
+    },
+    SOURCE_MODIFIED: {
+        code: "SOURCE_MODIFIED",
+        status: 409,
+        message: "Source session changed before transfer confirmation.",
+    },
 });
 
 /** Fail-closed helper for any malformed or policy-violating reply from B (even when signed). */
@@ -692,6 +723,8 @@ export function computePeerEffectiveActions(
         canArchive: negotiated.human.canArchive,
         canApprove: negotiated.human.canApprove,
         canWorktree: negotiated.human.canWorktree,
+        canTransfer: negotiated.human.canTransfer,
+        canTransferGit: negotiated.human.canTransferGit,
         sandboxOnly: negotiated.sandbox.sandboxOnlyRequired,
         sandboxOnlyReady: negotiated.sandbox.sandboxOnlyReady,
         sandboxDenialCode: negotiated.sandbox.denialCode,
@@ -2458,4 +2491,32 @@ export function parseVerifiedApprovalDecideReply(
         decision: expectedDecision,
         status: "decided",
     });
+}
+
+/** Validate a signed `POST /peer/v1/sessions/transfer` reply fail-closed on A. */
+export function parseVerifiedTransferReply(
+    rawBody: Uint8Array,
+    maxBytes = MAX_PEER_TRANSFER_RESPONSE_BYTES,
+): PeerTransferWireReply {
+    if (rawBody.byteLength > maxBytes) {
+        throw new PeerProtocolError(
+            "SIZE_LIMIT",
+            413,
+            `Peer transfer reply exceeds the ${maxBytes}-byte cap.`,
+        );
+    }
+
+    let parsed: unknown;
+
+    try {
+        parsed = parseBoundedJson(rawBody, maxBytes, "Peer transfer reply");
+    } catch (error) {
+        if (error instanceof PeerProtocolError && error.code === "SIZE_LIMIT") {
+            throw error;
+        }
+
+        unverified("Peer transfer reply is not valid JSON.");
+    }
+
+    return validatePeerTransferWireReply(parsed);
 }

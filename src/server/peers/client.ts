@@ -43,6 +43,7 @@ import {
     PEER_CAPABILITY_SANDBOX_ONLY_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_TRANSFER_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     type PeerCeiling,
     type PeerScope,
@@ -68,6 +69,8 @@ import {
     MAX_PEER_RELAY_CACHE_ENTRIES,
     MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SPEND_RESPONSE_BYTES,
+    MAX_PEER_TRANSFER_BODY_BYTES,
+    MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_PROBE_RESPONSE_BYTES,
     MAX_RELAY_IN_FLIGHT_GLOBAL,
     MAX_RELAY_IN_FLIGHT_PER_LINK,
@@ -122,6 +125,7 @@ import {
     parseVerifiedSpendReply,
     parseVerifiedStartReply,
     parseVerifiedStopReply,
+    parseVerifiedTransferReply,
     type PeerEffectiveActions,
     type PeerMutationOutcomeStatus,
     type PeerObservedSpend,
@@ -134,6 +138,11 @@ import {
     validateRelayStopInput,
 } from "./relay-codec.ts";
 import type { OutgoingLinkView, PeerService } from "./service.ts";
+import {
+    hashPeerTransferIntent,
+    type PeerTransferWireRequest,
+    validatePeerTransferWireRequest,
+} from "./transfer-contract.ts";
 import {
     type PeerTransport,
     type PeerTransportRequest,
@@ -403,6 +412,19 @@ export interface RelayedPeerStartResponse {
     readonly worktreeBranch?: string;
     readonly sandboxed?: true;
     readonly status: PeerMutationOutcomeStatus;
+    readonly operationKey: string;
+    readonly openOnMachine: PeerOpenOnMachine;
+}
+
+export interface RelayedPeerTransferResponse {
+    readonly linkId: string;
+    readonly peerId: PeerId;
+    readonly peerName: string;
+    readonly op: "transfer";
+    readonly sessionId: number;
+    readonly importedEntries: number;
+    readonly worktreeBranch?: string;
+    readonly status: "executed" | "replayed";
     readonly operationKey: string;
     readonly openOnMachine: PeerOpenOnMachine;
 }
@@ -1252,9 +1274,7 @@ export class PeerClient {
 
                 this.#recordHealthy(localPeerId, serviceGeneration, updated);
 
-                const existingPart = this.#getPartition(localPeerId, serviceGeneration, updated);
-
-                if (wasAlreadyProbed || existingPart?.capabilities === undefined) {
+                if (wasAlreadyProbed) {
                     await this.#refreshCapabilitiesAfterProbe({
                         service,
                         serviceGeneration,
@@ -2525,6 +2545,130 @@ export class PeerClient {
         });
     }
 
+    /** Relay `POST /peer/v1/sessions/transfer` for an owner-confirmed idle session move. */
+    async transferSession(
+        linkId: string,
+        rawInput: PeerTransferWireRequest | unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerTransferResponse> {
+        const validated = validatePeerTransferWireRequest(rawInput);
+        const intentHash = hashPeerTransferIntent(validated, "person");
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                folder: validated.folder,
+                model: validated.model,
+                ...(validated.thinking === undefined ? {} : { thinking: validated.thinking }),
+                payload: validated.payload,
+            }),
+            "utf8",
+        );
+
+        if (wireBody.byteLength > MAX_PEER_TRANSFER_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Transfer request exceeds the ${MAX_PEER_TRANSFER_BODY_BYTES}-byte limit.`,
+            );
+        }
+
+        const hasGit = validated.payload.git !== null;
+        const result = await this.#executeSignedRelay({
+            linkId,
+            operation: "sessions.transfer",
+            auditOp: "peer.sessions.transfer",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: wireBody,
+            maxRequestBytes: MAX_PEER_TRANSFER_BODY_BYTES,
+            requiredScope: "start",
+            requiredCapabilities: hasGit
+                ? [PEER_CAPABILITY_TRANSFER_V1, PEER_CAPABILITY_WORKTREE_V1]
+                : [PEER_CAPABILITY_TRANSFER_V1],
+            maxResponseBytes: Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? Math.max(this.#actionTimeoutMs, 30_000),
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            acceptStatuses: new Set([200, 201]),
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (view.ceiling.allowTransfer !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant session transfers.",
+                    );
+                }
+
+                if (hasGit && view.ceiling.allowWorktree !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant git worktrees for Git-state transfers.",
+                    );
+                }
+
+                if (!view.ceiling.folders.includes(validated.folder)) {
+                    throw new PeerProtocolError(
+                        "FOLDER_FORBIDDEN",
+                        403,
+                        "That folder label is not allowed by this peer link ceiling.",
+                    );
+                }
+
+                if (!view.ceiling.models.includes(validated.model)) {
+                    throw new PeerProtocolError(
+                        "MODEL_FORBIDDEN",
+                        403,
+                        "That model is not allowed by this peer link ceiling.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.transfer",
+            () =>
+                parseVerifiedTransferReply(
+                    result.rawBody,
+                    Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "transfer",
+            sessionId: parsed.sessionId,
+            importedEntries: parsed.importedEntries,
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
+            status: parsed.status,
+            operationKey: validated.operationKey,
+            openOnMachine: buildPeerOpenOnMachine(
+                result.view,
+                parsed.sessionId,
+                result.service.allowLoopbackHttp,
+            ),
+        });
+    }
+
     /** Relay `POST /peer/v1/sessions/:id/messages` with explicit caller-supplied `operationKey`. */
     async sendMessage(
         linkId: string,
@@ -3656,6 +3800,7 @@ export class PeerClient {
         readonly path: string;
         readonly query: string;
         readonly rawBody: Uint8Array;
+        readonly maxRequestBytes?: number;
         readonly requiredScope: PeerScope;
         readonly requiredCapability?: string;
         readonly requiredCapabilities?: readonly string[];
@@ -3867,6 +4012,9 @@ export class PeerClient {
                 path: input.path,
                 query: input.query,
                 rawBody: input.rawBody,
+                ...(input.maxRequestBytes === undefined
+                    ? {}
+                    : { maxBodyBytes: input.maxRequestBytes }),
             });
             const wireHeaders: Record<string, string> =
                 input.rawBody.byteLength > 0

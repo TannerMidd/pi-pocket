@@ -1,0 +1,1188 @@
+/**
+ * Two-disposable-loopback-server E2E integration tests for M5 P3 slice 4c:
+ * user-confirmed move of an idle eligible local session (including safe tracked Git state)
+ * from home server A to paired peer server B.
+ *
+ * Fixture disclosure:
+ * - Uses disposable loopback `PocketApp` instances (`127.0.0.1:0`), synthetic local Git repos
+ *   created in temp directories, and scripted faux models (`faux/faux-1`) with latched `finally`
+ *   teardown. Zero real remote hosts, live sign-ins, external listeners, or network Git calls.
+ */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { type ConversationId, UserEntry } from "@earendil-works/pi-durable";
+import { cleanUp, home, owner, scriptedModel, until } from "./helpers.ts";
+import { PocketApp } from "../src/server/app.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
+import { createHandler } from "../src/server/http.ts";
+import type { PeerIngressLimits } from "../src/server/http/peer-routes.ts";
+import {
+    ceilingFromPreset,
+    formatPeerOperationKey,
+    generatePeerNonce,
+    loadPeerIdentity,
+    type PeerAuditOp,
+    signPeerRequest,
+} from "../src/server/peers/index.ts";
+
+const ALLOWED_MODEL = "faux/faux-1";
+
+interface DisposableBag {
+    servers: Server[];
+    apps: PocketApp[];
+    tempDirs: string[];
+}
+
+function makeBag(): DisposableBag {
+    return {
+        servers: [],
+        apps: [],
+        tempDirs: [],
+    };
+}
+
+async function releaseBag(bag: DisposableBag): Promise<void> {
+    for (const server of bag.servers.splice(0).reverse()) {
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    for (const app of bag.apps.splice(0).reverse()) {
+        try {
+            await app.close();
+        } catch {
+            // already closed
+        }
+    }
+
+    for (const dir of bag.tempDirs.splice(0).reverse()) {
+        try {
+            rmSync(dir, { recursive: true, force: true });
+        } catch {
+            // best effort
+        }
+    }
+}
+
+function runGitSync(cwd: string, args: string[]): string {
+    return execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test Owner",
+            GIT_AUTHOR_EMAIL: "owner@example.test",
+            GIT_COMMITTER_NAME: "Test Owner",
+            GIT_COMMITTER_EMAIL: "owner@example.test",
+            GIT_TERMINAL_PROMPT: "0",
+            LC_ALL: "C",
+        },
+    }).trim();
+}
+
+function createSharedSyntheticRepos(bag: DisposableBag): {
+    readonly repoA: string;
+    readonly repoB: string;
+    readonly baseSha: string;
+} {
+    const dir = mkdtempSync(join(tmpdir(), "pocket-transfer-e2e-git-"));
+
+    bag.tempDirs.push(dir);
+
+    const repoA = join(dir, "repo-a");
+    const repoB = join(dir, "repo-b");
+
+    mkdirSync(repoA, { recursive: true });
+    runGitSync(repoA, ["init", "-b", "main"]);
+    writeFileSync(join(repoA, "README.md"), "# Demo Project\nline one\n", "utf8");
+    writeFileSync(join(repoA, "keep.txt"), "unchanged\n", "utf8");
+    writeFileSync(join(repoA, "remove-me.txt"), "obsolete\n", "utf8");
+    runGitSync(repoA, ["add", "."]);
+    runGitSync(repoA, ["commit", "-m", "initial base commit"]);
+
+    const baseSha = runGitSync(repoA, ["rev-parse", "HEAD"]);
+
+    runGitSync(dir, ["clone", repoA, repoB]);
+    // Remove origin remote on B so B cannot fetch anything even accidentally.
+    runGitSync(repoB, ["remote", "remove", "origin"]);
+
+    return { repoA, repoB, baseSha };
+}
+
+async function startDisposableServer(
+    bag: DisposableBag,
+    options: {
+        readonly name: string;
+        readonly cwd: string;
+        readonly dataDir?: string;
+        readonly port?: number;
+        readonly peerIngress?: Partial<PeerIngressLimits>;
+        readonly withGuest?: boolean;
+        readonly replyText?: string;
+    },
+): Promise<{
+    readonly app: PocketApp;
+    readonly server: Server;
+    readonly url: string;
+    readonly dataDir: string;
+    readonly ownerToken: string;
+    readonly guestToken?: string;
+    readonly modelCalls: () => number;
+}> {
+    const dataDir =
+        options.dataDir ?? mkdtempSync(join(tmpdir(), `pocket-transfer-e2e-${options.name}-`));
+
+    if (options.dataDir === undefined) {
+        bag.tempDirs.push(dataDir);
+    }
+
+    let calls = 0;
+    const replyText = options.replyText ?? "Resumed on destination successfully.";
+    const faux = scriptedModel(() => {
+        calls += 1;
+
+        return fauxAssistantMessage([fauxText(replyText)]);
+    });
+    const app = await PocketApp.open({
+        dataDir,
+        defaultCwd: options.cwd,
+        supervised: false,
+        log: () => {},
+        configureModels: (models) => models.registerNativeProvider(faux.provider),
+        home,
+    });
+
+    bag.apps.push(app);
+
+    const ownerToken = app.config.ownerToken;
+    let guestToken: string | undefined;
+
+    if (options.withGuest) {
+        const guest = app.config.addUser("Guest User", "guest");
+
+        guestToken = guest.token;
+    }
+
+    const handler = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+        ...(options.peerIngress === undefined ? {} : { peerIngress: options.peerIngress }),
+    });
+    const server = createServer(handler);
+
+    bag.servers.push(server);
+
+    await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(options.port ?? 0, "127.0.0.1", () => resolve());
+    });
+
+    const address = server.address();
+
+    assert.ok(address !== null && typeof address === "object");
+
+    return {
+        app,
+        server,
+        url: `http://127.0.0.1:${address.port}`,
+        dataDir,
+        ownerToken,
+        ...(guestToken === undefined ? {} : { guestToken }),
+        modelCalls: () => calls,
+    };
+}
+
+async function apiJson(
+    baseUrl: string,
+    token: string,
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+): Promise<{ readonly status: number; readonly data: Record<string, unknown> }> {
+    const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+            authorization: `Bearer ${token}`,
+            "x-pocket": "1",
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    let data: Record<string, unknown> = {};
+
+    try {
+        data = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+    } catch {
+        data = { raw: text };
+    }
+
+    return { status: response.status, data };
+}
+
+async function pairConfirmProbe(
+    a: { readonly app: PocketApp; readonly url: string; readonly ownerToken: string },
+    b: { readonly app: PocketApp; readonly url: string; readonly ownerToken: string },
+    options: {
+        readonly folderPath: string;
+        readonly folderLabel?: string;
+        readonly allowTransfer: boolean;
+        readonly allowWorktree: boolean;
+    },
+): Promise<{ readonly linkId: string }> {
+    const label = options.folderLabel ?? "repo";
+
+    a.app.enablePeers();
+    b.app.enablePeers();
+    b.app.setPeerFolderBindings({ [label]: options.folderPath });
+
+    const ceiling = ceilingFromPreset("orchestrate", {
+        folders: [label],
+        models: [ALLOWED_MODEL],
+        allowWorktree: options.allowWorktree,
+        allowTransfer: options.allowTransfer,
+    });
+    const offerRes = await apiJson(b.url, b.ownerToken, "POST", "/api/peers/offers", {
+        endpoint: b.url,
+        ceiling,
+        folderBindings: { [label]: options.folderPath },
+        allowLoopbackHttp: true,
+    });
+
+    assert.equal(offerRes.status, 201, JSON.stringify(offerRes.data));
+
+    const pairRes = await apiJson(a.url, a.ownerToken, "POST", "/api/peers/outgoing/pair", {
+        pairingString: offerRes.data.pairingString,
+    });
+
+    assert.equal(pairRes.status, 201, JSON.stringify(pairRes.data));
+
+    const link = pairRes.data.link as { linkId: string };
+    const linkId = link.linkId;
+    const aFp = a.app.peerService()!.publicIdentity().fingerprint;
+    const confirmRes = await apiJson(
+        b.url,
+        b.ownerToken,
+        "POST",
+        `/api/peers/pending/${linkId}/confirm`,
+        {
+            fingerprint: aFp,
+            folderBindings: { [label]: options.folderPath },
+        },
+    );
+
+    assert.equal(confirmRes.status, 200, JSON.stringify(confirmRes.data));
+
+    const probeRes = await apiJson(
+        a.url,
+        a.ownerToken,
+        "POST",
+        `/api/peers/outgoing/${linkId}/probe`,
+        {},
+    );
+
+    assert.equal(probeRes.status, 200, JSON.stringify(probeRes.data));
+    assert.equal(probeRes.data.ok, true);
+
+    return { linkId };
+}
+
+async function createIdleLocalSessionWithHistory(
+    app: PocketApp,
+    cwd: string,
+    title: string,
+    messages: readonly { role: "user" | "assistant"; text: string }[],
+): Promise<number> {
+    app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+    const created = await app.commands.createSession(owner(app), { cwd });
+    const cid = created.id;
+
+    await app.commands.configure(cid, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+
+    await app.harness.commit(async (tx) => {
+        const sessions = await tx.doc(SessionsDoc);
+        const meta = sessions.items[String(cid)];
+
+        if (meta !== undefined) {
+            meta.title = title;
+        }
+
+        for (const [index, msg] of messages.entries()) {
+            const ts = Date.now() - (messages.length - index) * 1000;
+
+            if (msg.role === "user") {
+                await tx.appendEntry(UserEntry, cid, {
+                    model: [
+                        {
+                            role: "user",
+                            content: [{ type: "text", text: msg.text }],
+                            timestamp: ts,
+                        },
+                    ],
+                });
+            } else {
+                await tx.appendEntry(cid, {
+                    kind: "pi.assistant",
+                    model: [
+                        {
+                            role: "assistant",
+                            content: [{ type: "text", text: msg.text }],
+                            api: "faux",
+                            provider: "faux",
+                            model: "faux-1",
+                            usage: {
+                                input: 0,
+                                output: 0,
+                                cacheRead: 0,
+                                cacheWrite: 0,
+                                totalTokens: 0,
+                                cost: {
+                                    input: 0,
+                                    output: 0,
+                                    cacheRead: 0,
+                                    cacheWrite: 0,
+                                    total: 0,
+                                },
+                            },
+                            stopReason: "stop",
+                            timestamp: ts,
+                        },
+                    ],
+                });
+            }
+        }
+    }, BACKGROUND_CONTEXT);
+
+    return Number(cid);
+}
+
+describe("peer session transfer E2E (two disposable loopback servers)", () => {
+    const activeBags: DisposableBag[] = [];
+
+    after(async () => {
+        for (const bag of activeBags.splice(0).reverse()) {
+            await releaseBag(bag);
+        }
+
+        cleanUp();
+    });
+
+    test("end-to-end move with safe tracked Git state, zero import spend, owner resume, and replay across B restart", async () => {
+        const bag = makeBag();
+
+        activeBags.push(bag);
+
+        const { repoA, repoB, baseSha } = createSharedSyntheticRepos(bag);
+        const a = await startDisposableServer(bag, {
+            name: "Pocket A",
+            cwd: repoA,
+            withGuest: true,
+        });
+        const b = await startDisposableServer(bag, {
+            name: "Pocket B",
+            cwd: repoB,
+        });
+
+        const { linkId } = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: true,
+        });
+
+        // Create an idle local session on A with conversation history + safe tracked Git edits.
+        const sourceId = await createIdleLocalSessionWithHistory(a.app, repoA, "Fix parser edge", [
+            { role: "user", text: "Please check README and remove obsolete file." },
+            { role: "assistant", text: "I updated README.md and staged the cleanup." },
+        ]);
+
+        writeFileSync(
+            join(repoA, "README.md"),
+            "# Demo Project\nline one\nupdated line two\n",
+            "utf8",
+        );
+        writeFileSync(join(repoA, "added.txt"), "brand new tracked file\n", "utf8");
+        runGitSync(repoA, ["add", "added.txt"]);
+        rmSync(join(repoA, "remove-me.txt"));
+
+        // 1. Preview on A shows exact destination, included/excluded conversation and Git data.
+        const previewRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+            },
+        );
+
+        assert.equal(previewRes.status, 200, JSON.stringify(previewRes.data));
+
+        const confirmationHash = previewRes.data.confirmationHash as string;
+        const included = previewRes.data.included as {
+            entryCount: number;
+            git: { headSha: string; branch: string; changedFileCount: number } | null;
+        };
+
+        assert.match(confirmationHash, /^[a-f0-9]{64}$/);
+        assert.equal(included.entryCount, 2);
+        assert.ok(included.git !== null);
+        assert.equal(included.git.headSha, baseSha);
+        assert.equal(included.git.branch, "main");
+        assert.equal(included.git.changedFileCount, 3);
+
+        // 2. Confirm move (archiveSource: false) -> B creates idle peerOrigin session + private worktree.
+        const opKey = formatPeerOperationKey(Date.now(), "move-e2e-happy-0001");
+        const confirmRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                confirmationHash,
+                operationKey: opKey,
+                archiveSource: false,
+            },
+        );
+
+        assert.equal(confirmRes.status, 201, JSON.stringify(confirmRes.data));
+        assert.equal(confirmRes.data.ok, true);
+        assert.equal(confirmRes.data.status, "executed");
+        assert.equal(confirmRes.data.importedEntries, 2);
+        assert.equal(confirmRes.data.sourceArchived, false);
+        assert.equal(confirmRes.data.sourceDriftDetected, false);
+
+        const remoteSessionId = confirmRes.data.remoteSessionId as number;
+        const worktreeBranch = confirmRes.data.worktreeBranch as string;
+
+        assert.ok(Number.isSafeInteger(remoteSessionId) && remoteSessionId >= 1);
+        assert.match(worktreeBranch, /^pocket\/peer-move-/);
+
+        // Zero model dispatch and zero spend on B from import!
+        assert.equal(b.modelCalls(), 0);
+
+        const spendRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "GET",
+            `/api/peers/outgoing/${linkId}/spend?refresh=1`,
+        );
+
+        assert.equal(spendRes.status, 200);
+        assert.equal((spendRes.data.spend as { observedSpendUsd: number }).observedSpendUsd, 0);
+
+        // Verify B's created session metadata, private 0700 worktree, applied Git files, and clean source repoB.
+        const bSessions = await b.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+        const bMeta = bSessions?.items[String(remoteSessionId)];
+
+        assert.ok(bMeta !== undefined);
+        assert.equal(bMeta.peerOrigin?.linkId, linkId);
+        assert.equal(bMeta.createdBy, `peer:${linkId}`);
+        assert.equal(bMeta.worktree?.branch, worktreeBranch);
+        assert.equal(bMeta.worktree?.base, baseSha);
+        assert.equal(statSync(bMeta.worktree!.path).mode & 0o077, 0);
+        assert.equal(
+            readFileSync(join(bMeta.worktree!.path, "README.md"), "utf8"),
+            "# Demo Project\nline one\nupdated line two\n",
+        );
+        assert.equal(
+            readFileSync(join(bMeta.worktree!.path, "added.txt"), "utf8"),
+            "brand new tracked file\n",
+        );
+        assert.equal(existsSync(join(bMeta.worktree!.path, "remove-me.txt")), false);
+        // B's original repoB checkout is completely untouched!
+        assert.equal(runGitSync(repoB, ["status", "--porcelain"]), "");
+        assert.equal(existsSync(join(repoB, "remove-me.txt")), true);
+
+        // Source on A is preserved unarchived.
+        const aSessions = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(aSessions?.items[String(sourceId)]?.archived, undefined);
+
+        // Audit logs on BOTH A and B must contain ZERO raw transcript text or Git patch bytes.
+        const auditA = JSON.stringify(a.app.readPeerAudit(200));
+        const auditB = JSON.stringify(b.app.readPeerAudit(200));
+
+        assert.equal(auditA.includes("updated line two"), false);
+        assert.equal(auditB.includes("updated line two"), false);
+        assert.equal(auditA.includes("Please check README"), false);
+        assert.equal(auditB.includes("Please check README"), false);
+
+        // 3. Same operationKey replay returns exact same sessionId & worktreeBranch (no duplicates).
+        const replay1 = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                confirmationHash,
+                operationKey: opKey,
+                archiveSource: false,
+            },
+        );
+
+        assert.equal(replay1.status, 200, JSON.stringify(replay1.data));
+        assert.equal(replay1.data.status, "replayed");
+        assert.equal(replay1.data.remoteSessionId, remoteSessionId);
+        assert.equal(replay1.data.worktreeBranch, worktreeBranch);
+
+        // 4. Restart B on the same dataDir and port, replay SAME operationKey -> STILL replayed, zero duplicates!
+        const bPort = (b.server.address() as { port: number }).port;
+
+        b.server.closeAllConnections?.();
+        await new Promise<void>((resolve) => b.server.close(() => resolve()));
+        await b.app.close();
+
+        const bRestarted = await startDisposableServer(bag, {
+            name: "Pocket B",
+            cwd: repoB,
+            dataDir: b.dataDir,
+            port: bPort,
+            replyText: "Resumed cleanly after restart.",
+        });
+
+        const replayAfterRestart = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                confirmationHash,
+                operationKey: opKey,
+                archiveSource: false,
+            },
+        );
+
+        assert.equal(replayAfterRestart.status, 200, JSON.stringify(replayAfterRestart.data));
+        assert.equal(replayAfterRestart.data.status, "replayed");
+        assert.equal(replayAfterRestart.data.remoteSessionId, remoteSessionId);
+        assert.equal(replayAfterRestart.data.worktreeBranch, worktreeBranch);
+
+        const branchesAfterReplay = runGitSync(repoB, ["branch", "--list", "pocket/peer-move-*"])
+            .split("\n")
+            .filter((line) => line.trim() !== "");
+
+        assert.equal(branchesAfterReplay.length, 1);
+
+        // 5. Prove owner can resume the moved idle session normally via A's relayed message!
+        const msgKey = formatPeerOperationKey(Date.now(), "resume-moved-msg-001");
+        const msgRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/sessions/${remoteSessionId}/messages`,
+            {
+                operationKey: msgKey,
+                text: "Continue from the transferred context.",
+                mode: "followUp",
+            },
+        );
+
+        assert.equal(msgRes.status, 200, JSON.stringify(msgRes.data));
+
+        await until(
+            () =>
+                bRestarted.modelCalls() >= 1 &&
+                !bRestarted.app.isBusy(remoteSessionId as unknown as ConversationId),
+            "moved session resumed and finished turn",
+        );
+
+        const entriesRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "GET",
+            `/api/peers/outgoing/${linkId}/sessions/${remoteSessionId}/entries`,
+        );
+
+        assert.equal(entriesRes.status, 200);
+
+        const entries = entriesRes.data.entries as { kind: string; text?: string }[];
+
+        assert.ok(
+            entries.some(
+                (entry) =>
+                    entry.kind === "assistant" &&
+                    (entry.text ?? "").includes("Resumed cleanly after restart."),
+            ),
+        );
+    });
+
+    test("drift before confirm, drift during move (preserves source), explicit archive after verified move, and missing commit conflict", async () => {
+        const bag = makeBag();
+
+        activeBags.push(bag);
+
+        const { repoA, repoB } = createSharedSyntheticRepos(bag);
+        let mutateSourceOnTransfer = false;
+        let driftTargetSessionId = 0;
+
+        const a = await startDisposableServer(bag, {
+            name: "Pocket A Drift",
+            cwd: repoA,
+        });
+        const b = await startDisposableServer(bag, {
+            name: "Pocket B Drift",
+            cwd: repoB,
+            peerIngress: {
+                beforeMutation: async (op: PeerAuditOp) => {
+                    if (op === "peer.sessions.transfer" && mutateSourceOnTransfer) {
+                        mutateSourceOnTransfer = false;
+                        await a.app.harness.commit(async (tx) => {
+                            await tx.appendEntry(
+                                UserEntry,
+                                driftTargetSessionId as unknown as ConversationId,
+                                {
+                                    model: [
+                                        {
+                                            role: "user",
+                                            content: [
+                                                { type: "text", text: "In-flight drift entry" },
+                                            ],
+                                            timestamp: Date.now(),
+                                        },
+                                    ],
+                                },
+                            );
+                        }, BACKGROUND_CONTEXT);
+                    }
+                },
+            },
+        });
+
+        const { linkId } = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: true,
+        });
+
+        const session1 = await createIdleLocalSessionWithHistory(a.app, repoA, "Drift before", [
+            { role: "user", text: "Hello before drift." },
+        ]);
+        const preview1 = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: session1,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(preview1.status, 200);
+
+        // Mutate source session BEFORE confirm -> 409 SOURCE_MODIFIED, source untouched.
+        await a.app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, session1 as unknown as ConversationId, {
+                model: [
+                    {
+                        role: "user",
+                        content: [{ type: "text", text: "New message before confirm" }],
+                        timestamp: Date.now(),
+                    },
+                ],
+            });
+        }, BACKGROUND_CONTEXT);
+
+        const staleConfirm = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: session1,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: preview1.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "drift-before-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(staleConfirm.status, 409);
+        assert.equal(staleConfirm.data.code, "SOURCE_MODIFIED");
+
+        // Fresh preview + confirm with archiveSource: true while source drifts IN FLIGHT ->
+        // B succeeds, A detects drift and preserves source unarchived with nextAction.
+        const preview1Fresh = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: session1,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(preview1Fresh.status, 200);
+        driftTargetSessionId = session1;
+        mutateSourceOnTransfer = true;
+
+        const inFlightDriftConfirm = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: session1,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: preview1Fresh.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "drift-inflight-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(inFlightDriftConfirm.status, 201, JSON.stringify(inFlightDriftConfirm.data));
+        assert.equal(inFlightDriftConfirm.data.sourceArchived, false);
+        assert.equal(inFlightDriftConfirm.data.sourceDriftDetected, true);
+        assert.equal(typeof inFlightDriftConfirm.data.nextAction, "string");
+
+        const snapAfterDrift = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(snapAfterDrift?.items[String(session1)]?.archived, undefined);
+
+        // Clean move with archiveSource: true and ZERO drift -> archives (never deletes) source!
+        const session2 = await createIdleLocalSessionWithHistory(a.app, repoA, "Clean archive", [
+            { role: "user", text: "Archive me after move." },
+        ]);
+        const preview2 = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: session2,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(preview2.status, 200);
+
+        const archiveConfirm = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: session2,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: preview2.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "clean-archive-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(archiveConfirm.status, 201, JSON.stringify(archiveConfirm.data));
+        assert.equal(archiveConfirm.data.sourceArchived, true);
+        assert.equal(archiveConfirm.data.sourceDriftDetected, false);
+
+        const snapAfterArchive = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(snapAfterArchive?.items[String(session2)]?.archived, true);
+
+        // Missing commit on B -> 409 TRANSFER_COMMIT_MISSING, source untouched, no fetch!
+        writeFileSync(join(repoA, "local-only.txt"), "only on A\n", "utf8");
+        runGitSync(repoA, ["add", "local-only.txt"]);
+        runGitSync(repoA, ["commit", "-m", "commit absent from B"]);
+
+        const session3 = await createIdleLocalSessionWithHistory(a.app, repoA, "Missing commit", [
+            { role: "user", text: "Move with commit missing on B." },
+        ]);
+        const preview3 = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: session3,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+            },
+        );
+
+        assert.equal(preview3.status, 200);
+
+        const missingCommitRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: session3,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                confirmationHash: preview3.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "missing-commit-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(missingCommitRes.status, 409, JSON.stringify(missingCommitRes.data));
+        assert.equal(missingCommitRes.data.code, "TRANSFER_COMMIT_MISSING");
+
+        const snapAfterMissing = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(snapAfterMissing?.items[String(session3)]?.archived, undefined);
+    });
+
+    test("denials: guest, agent role, oversize signed body cap, revoke/narrow, and unchanged normal links without allowTransfer", async () => {
+        const bag = makeBag();
+
+        activeBags.push(bag);
+
+        const { repoA, repoB } = createSharedSyntheticRepos(bag);
+        const a = await startDisposableServer(bag, {
+            name: "Pocket A Guards",
+            cwd: repoA,
+            withGuest: true,
+        });
+        const b = await startDisposableServer(bag, {
+            name: "Pocket B Guards",
+            cwd: repoB,
+        });
+
+        // 1. Normal link WITHOUT allowTransfer works normally for start, refuses transfer.
+        const normalPair = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: false,
+            allowWorktree: false,
+        });
+        const normalStatus = a.app.peerClient().linkStatus(normalPair.linkId);
+
+        assert.equal(normalStatus.actions.canStart, true);
+        assert.equal(normalStatus.actions.canTransfer, false);
+        assert.equal(normalStatus.actions.canTransferGit, false);
+
+        const normalSession = await createIdleLocalSessionWithHistory(a.app, repoA, "Normal test", [
+            { role: "user", text: "Hello." },
+        ]);
+        const deniedPreview = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${normalPair.linkId}/transfer/preview`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(deniedPreview.status, 403);
+
+        // Normal start still works untouched on the normal link.
+        const normalStart = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${normalPair.linkId}/sessions`,
+            {
+                operationKey: formatPeerOperationKey(Date.now(), "normal-start-unchanged-1"),
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                message: "Hello normal start",
+                worktree: false,
+            },
+        );
+
+        assert.equal(normalStart.status, 201, JSON.stringify(normalStart.data));
+
+        // 2. Link WITH allowTransfer -> guest on A refused (403); agent role on B refused (403);
+        //    oversize body (>2 MiB) refused (413) before parse; revoke refuses transfer.
+        const transferPair = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: false,
+        });
+
+        assert.ok(a.guestToken !== undefined);
+
+        const guestPreview = await apiJson(
+            a.url,
+            a.guestToken,
+            "POST",
+            `/api/peers/outgoing/${transferPair.linkId}/transfer/preview`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(guestPreview.status, 403);
+
+        // Signed agent-role request directly to B's /peer/v1/sessions/transfer -> 403 ROLE_FORBIDDEN!
+        const aIdentity = loadPeerIdentity(a.dataDir);
+
+        assert.ok(aIdentity !== undefined);
+
+        const bPeerId = b.app.peerService()!.publicIdentity().id;
+        const agentBody = Buffer.from(
+            JSON.stringify({
+                operationKey: formatPeerOperationKey(Date.now(), "agent-transfer-attempt-1"),
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payload: { version: 1, title: "Agent attempt", entries: [], git: null },
+            }),
+            "utf8",
+        );
+        const signedAgent = signPeerRequest({
+            identity: aIdentity,
+            targetPeerId: bPeerId,
+            linkId: transferPair.linkId,
+            role: "agent",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: agentBody,
+            nonce: generatePeerNonce(),
+        });
+        const agentResp = await fetch(`${b.url}/peer/v1/sessions/transfer`, {
+            method: "POST",
+            headers: {
+                ...signedAgent.headers,
+                "content-type": "application/json",
+            },
+            body: agentBody,
+        });
+
+        assert.equal(agentResp.status, 403);
+
+        const agentErr = (await agentResp.json()) as { code?: string };
+
+        assert.equal(agentErr.code, "ROLE_FORBIDDEN");
+
+        // Strict >2 MiB body cap BEFORE parse on B -> 413 SIZE_LIMIT!
+        const oversizeBody = Buffer.alloc(2 * 1024 * 1024 + 64, 0x61);
+        const signedOversize = signPeerRequest({
+            identity: aIdentity,
+            targetPeerId: bPeerId,
+            linkId: transferPair.linkId,
+            role: "person",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: oversizeBody,
+            maxBodyBytes: oversizeBody.byteLength,
+            nonce: generatePeerNonce(),
+        });
+        const oversizeResp = await fetch(`${b.url}/peer/v1/sessions/transfer`, {
+            method: "POST",
+            headers: {
+                ...signedOversize.headers,
+                "content-type": "application/json",
+            },
+            body: oversizeBody,
+        });
+
+        assert.equal(oversizeResp.status, 413);
+
+        // Legitimate >256 KiB payload (within 2 MiB cap) succeeds end-to-end across signing + ingress!
+        const bigMessages = Array.from({ length: 24 }, (_, idx) => ({
+            role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+            text: `Large entry ${idx}: ${"x".repeat(14_000)}`,
+        }));
+        const bigSession = await createIdleLocalSessionWithHistory(
+            a.app,
+            repoA,
+            "Large valid payload",
+            bigMessages,
+        );
+        const bigPreview = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${transferPair.linkId}/transfer/preview`,
+            {
+                sessionId: bigSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(bigPreview.status, 200, JSON.stringify(bigPreview.data));
+
+        const bigConfirm = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${transferPair.linkId}/transfer/confirm`,
+            {
+                sessionId: bigSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: bigPreview.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "large-valid-transfer-01"),
+                archiveSource: false,
+            },
+        );
+
+        assert.equal(bigConfirm.status, 201, JSON.stringify(bigConfirm.data));
+        assert.equal(bigConfirm.data.importedEntries, 24);
+
+        // Narrowing allowTransfer off on B immediately blocks subsequent transfers, leaving source untouched.
+        const narrowPair = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: false,
+        });
+        const previewBeforeNarrow = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${narrowPair.linkId}/transfer/preview`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(previewBeforeNarrow.status, 200);
+
+        const narrowCeiling = ceilingFromPreset("orchestrate", {
+            folders: ["repo"],
+            models: [ALLOWED_MODEL],
+            allowTransfer: false,
+        });
+        const narrowRes = await apiJson(
+            b.url,
+            b.ownerToken,
+            "POST",
+            `/api/peers/links/${narrowPair.linkId}/narrow`,
+            { ceiling: narrowCeiling },
+        );
+
+        assert.equal(narrowRes.status, 200, JSON.stringify(narrowRes.data));
+
+        const confirmAfterNarrow = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${narrowPair.linkId}/transfer/confirm`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: previewBeforeNarrow.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "after-narrow-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(confirmAfterNarrow.status, 403, JSON.stringify(confirmAfterNarrow.data));
+
+        // Sandbox-only ceiling cannot enable allowTransfer (fail closed 400).
+        assert.throws(
+            () =>
+                ceilingFromPreset("orchestrate", {
+                    folders: [],
+                    models: [ALLOWED_MODEL],
+                    sandboxOnly: true,
+                    allowTransfer: true,
+                }),
+            /Sandbox-only peer ceilings cannot enable session transfers/,
+        );
+
+        // Preview while allowed, then revoke link on B -> confirm fails and source stays untouched!
+        const previewBeforeRevoke = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${transferPair.linkId}/transfer/preview`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+            },
+        );
+
+        assert.equal(previewBeforeRevoke.status, 200);
+
+        const revokeRes = await apiJson(
+            b.url,
+            b.ownerToken,
+            "POST",
+            `/api/peers/links/${transferPair.linkId}/revoke`,
+            { stopPeerOriginRuns: true },
+        );
+
+        assert.equal(revokeRes.status, 200);
+
+        const confirmAfterRevoke = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${transferPair.linkId}/transfer/confirm`,
+            {
+                sessionId: normalSession,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: false,
+                confirmationHash: previewBeforeRevoke.data.confirmationHash,
+                operationKey: formatPeerOperationKey(Date.now(), "after-revoke-0001"),
+                archiveSource: true,
+            },
+        );
+
+        assert.ok(confirmAfterRevoke.status === 502 || confirmAfterRevoke.status === 401);
+
+        const aSnap = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(aSnap?.items[String(normalSession)]?.archived, undefined);
+    });
+});

@@ -1,22 +1,28 @@
 /**
- * Read-only session-move source preview and bounded export helper for server A (M5 P3).
+ * Session-move source preview, bounded export, and drift-safe source archiving helpers for
+ * server A (M5 P3).
  *
  * Security invariants:
- * - Strictly read-only: NEVER sends bytes over the network, NEVER mutates source sessions,
- *   durable documents (read-only snapshot aborts its transaction before commit so zero missing
- *   docs are created), or the local Git working tree.
+ * - `preparePeerTransferSource` is strictly read-only: NEVER sends bytes over the network, NEVER
+ *   mutates source sessions, durable documents (read-only snapshot aborts its transaction before
+ *   commit so zero missing docs are created), or the local Git working tree.
  * - Live unscoped owner only (`user.role === "owner" && user.sessions === undefined`, cross-checked
  *   against `app.config.userById(user.id)` and `tokenHash`); guests, viewers, scoped invitees, and
  *   agents are refused fail-closed.
- * - Atomic read-only idle verification across root and subagent conversations, paired with an
- *   immutable concurrency anchor and deterministic SHA-256 `confirmationHash`.
+ * - Atomic read-only idle verification across root and subagent conversations with bounded raw
+ *   history scanning (capped in both raw entry count and raw byte budget), paired with an
+ *   immutable concurrency anchor and deterministic SHA-256 `confirmationHash` binding exact
+ *   destination choices.
  * - Bounded recent portable text conversation ONLY (`pi.user`, `pocket.upload-input` text, and
  *   `pi.assistant` prose); `HiddenValues` redaction runs BEFORE truncation, followed by
  *   `findLikelySecret` fail-closed refusal.
  * - Exact local Git repository root inspection (`inspectEligibleLocalGitRepoRootSync`) and Rule 33
  *   hardened Git commands with driver neutralization; explicitly refuses untracked files,
- *   conflicts, symlinks (`120000`), submodules (`160000` / dirty `.gitmodules`), binaries, secret
- *   paths, secret content in diffs, and size/file-count overruns.
+ *   conflicts, symlinks (`120000`), submodules (`160000` / dirty `.gitmodules`), `.gitattributes`,
+ *   binaries, secret paths, secret content in diffs, and size/file-count overruns.
+ * - `archiveTransferredSourceSession` archives the source session ONLY when the live source still
+ *   matches the exact concurrency anchor (entries, metadata, idle state, and Git state) and NEVER
+ *   deletes the source session.
  */
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -29,6 +35,7 @@ import {
     InboxDoc,
     LiveDoc,
     type TaskId,
+    type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { parseNumstat, parseStatus } from "../changes.ts";
@@ -58,29 +65,72 @@ import {
     UPLOAD_INPUT,
 } from "../entry-format.ts";
 import { git, GitError } from "../git.ts";
+import { isThinkingLevel } from "../models.ts";
 import { workspaceScheme } from "../paths.ts";
 import { findLikelySecret } from "../secret-scan.ts";
-import { isEnvFile } from "../secrets.ts";
-import { isPortableSecretPath } from "../workspace-access.ts";
 import { inspectEligibleLocalGitRepoRootSync, parseDriverConfigKeys } from "../worktrees.ts";
 import { isPeerPrincipalId } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
-import { isLowerHex32, isPlainRecord, PeerProtocolError } from "./limits.ts";
+import {
+    assertAllowedKeys,
+    isLowerHex32,
+    isPlainRecord,
+    PeerProtocolError,
+    validatePeerDisplayName,
+    validatePeerModelId,
+} from "./limits.ts";
 import { sanitizePeerOneLine, sanitizePeerPlainText } from "./projection.ts";
+import {
+    ALLOWED_TRANSFER_GIT_MODES,
+    classifyUnsafeTransferGitPath,
+    DEFAULT_TRANSFER_MAX_ENTRIES,
+    DEFAULT_TRANSFER_MAX_ENTRY_BYTES,
+    DEFAULT_TRANSFER_MAX_GIT_DIFF_BYTES,
+    DEFAULT_TRANSFER_MAX_GIT_FILES,
+    DEFAULT_TRANSFER_MAX_RAW_SCAN_BYTES,
+    DEFAULT_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+    DEFAULT_TRANSFER_MAX_TOTAL_BYTES,
+    HARD_TRANSFER_MAX_ENTRIES,
+    HARD_TRANSFER_MAX_ENTRY_BYTES,
+    HARD_TRANSFER_MAX_GIT_DIFF_BYTES,
+    HARD_TRANSFER_MAX_GIT_FILES,
+    HARD_TRANSFER_MAX_RAW_SCAN_BYTES,
+    HARD_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+    HARD_TRANSFER_MAX_TOTAL_BYTES,
+    MAX_TRANSFER_BRANCH_LENGTH,
+    MAX_TRANSFER_TITLE_LENGTH,
+    type PeerTransferDestinationChoice,
+    type PeerTransferExportPayload,
+    type PeerTransferGitChangedFile,
+    type PeerTransferGitSnapshot,
+    type PeerTransferTranscriptEntry,
+    TRANSFER_EXPORT_VERSION,
+    TRANSFER_SHA1_HEX_RE,
+} from "./transfer-contract.ts";
 
-export const TRANSFER_EXPORT_VERSION = 1 as const;
-
-export const DEFAULT_TRANSFER_MAX_ENTRIES = 200;
-export const DEFAULT_TRANSFER_MAX_ENTRY_BYTES = 16 * 1024;
-export const DEFAULT_TRANSFER_MAX_TOTAL_BYTES = 512 * 1024;
-export const DEFAULT_TRANSFER_MAX_GIT_FILES = 200;
-export const DEFAULT_TRANSFER_MAX_GIT_DIFF_BYTES = 512 * 1024;
-
-const HARD_MAX_ENTRIES = 200;
-const HARD_MAX_ENTRY_BYTES = 16 * 1024;
-const HARD_MAX_TOTAL_BYTES = 512 * 1024;
-const HARD_MAX_GIT_FILES = 200;
-const HARD_MAX_GIT_DIFF_BYTES = 512 * 1024;
+export {
+    classifyUnsafeTransferGitPath,
+    DEFAULT_TRANSFER_MAX_ENTRIES,
+    DEFAULT_TRANSFER_MAX_ENTRY_BYTES,
+    DEFAULT_TRANSFER_MAX_GIT_DIFF_BYTES,
+    DEFAULT_TRANSFER_MAX_GIT_FILES,
+    DEFAULT_TRANSFER_MAX_RAW_SCAN_BYTES,
+    DEFAULT_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+    DEFAULT_TRANSFER_MAX_TOTAL_BYTES,
+    HARD_TRANSFER_MAX_ENTRIES,
+    HARD_TRANSFER_MAX_ENTRY_BYTES,
+    HARD_TRANSFER_MAX_GIT_DIFF_BYTES,
+    HARD_TRANSFER_MAX_GIT_FILES,
+    HARD_TRANSFER_MAX_RAW_SCAN_BYTES,
+    HARD_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+    HARD_TRANSFER_MAX_TOTAL_BYTES,
+    TRANSFER_EXPORT_VERSION,
+    type PeerTransferDestinationChoice,
+    type PeerTransferExportPayload,
+    type PeerTransferGitChangedFile,
+    type PeerTransferGitSnapshot,
+    type PeerTransferTranscriptEntry,
+};
 
 const MAX_DRIVER_CONFIG_BYTES = 64 * 1024;
 const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
@@ -89,12 +139,14 @@ const MAX_GIT_STATUS_BYTES = 2 * 1024 * 1024;
 const MAX_GIT_RAW_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_ANCESTOR_HOPS = 32;
 const MAX_FS_WALK_DEPTH = 64;
-const ENTRY_SCAN_PAGE_SIZE = 200;
+const ENTRY_SCAN_PAGE_SIZE = 100;
+const MAX_RAW_ESTIMATE_DEPTH = 16;
 
 const DRIVER_CONFIG_KEY_REGEX =
     "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
-const SHA1_HEX_RE = /^[0-9a-f]{40}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const RAW_DIFF_HEADER_RE = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/;
+const DESTINATION_CHOICE_KEYS = new Set(["folder", "model", "includeGit", "thinking"]);
 
 const DIFF_SAFE_FLAGS = [
     "--no-ext-diff",
@@ -115,32 +167,6 @@ const IN_PROGRESS_GIT_MARKERS = [
     "rebase-apply",
 ] as const;
 
-const SENSITIVE_BASENAMES = new Set([
-    "auth.json",
-    "config.json",
-    "push.json",
-    "identity.json",
-    "links.json",
-    "replay.sqlite",
-    "replay.sqlite-wal",
-    "replay.sqlite-shm",
-    "pocket.sqlite",
-    "pocket.sqlite-wal",
-    "pocket.sqlite-shm",
-    "credentials.json",
-    ".worktreeinclude",
-    ".npmrc",
-    ".netrc",
-    ".pypirc",
-    ".dockercfg",
-    "id_rsa",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
-]);
-
-const SENSITIVE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"] as const;
-
 const ALWAYS_EXCLUDED_CARRIERS = [
     "system_prompt",
     "tool_calls_and_args",
@@ -160,6 +186,9 @@ export type PeerTransferSourceErrorCode =
     | "LINK_NOT_FOUND"
     | "LINK_NOT_CONFIRMED"
     | "SANDBOX_TRANSFER_UNSUPPORTED"
+    | "TRANSFER_NOT_GRANTED"
+    | "DESTINATION_FORBIDDEN"
+    | "GIT_WORKTREE_GRANT_REQUIRED"
     | "SESSION_NOT_FOUND"
     | "SESSION_INELIGIBLE"
     | "SOURCE_NOT_IDLE"
@@ -176,7 +205,7 @@ export type PeerTransferSourceErrorCode =
 
 export type PeerTransferSourceHttpStatus = 400 | 403 | 404 | 409 | 413 | 503;
 
-/** Typed fail-closed error for read-only session-move source preview/export. Never carries secrets. */
+/** Typed fail-closed error for session-move source preview/export/archiving. Never carries secrets. */
 export class PeerTransferSourceError extends Error {
     readonly code: PeerTransferSourceErrorCode;
     readonly status: PeerTransferSourceHttpStatus;
@@ -199,14 +228,25 @@ export interface PeerTransferSourceBounds {
     readonly maxTotalBytes?: number;
     readonly maxGitFiles?: number;
     readonly maxGitDiffBytes?: number;
+    readonly maxRawScanEntries?: number;
+    readonly maxRawScanBytes?: number;
+}
+
+export interface PeerTransferScanPageInfo {
+    readonly pageIndex: number;
+    readonly pageItems: number;
+    readonly totalScanned: number;
+    readonly totalScanBytes: number;
 }
 
 export interface PreparePeerTransferSourceInput {
     readonly user: User | undefined;
     readonly sessionId: number;
     readonly targetLinkId: string;
+    readonly destination: PeerTransferDestinationChoice;
     readonly bounds?: PeerTransferSourceBounds;
     readonly signal?: AbortSignal;
+    readonly onScanPage?: (info: PeerTransferScanPageInfo) => void;
 }
 
 export interface PeerTransferSourceInfo {
@@ -224,40 +264,12 @@ export interface PeerTransferTargetInfo {
 
 export interface PeerTransferSourceAnchor {
     readonly lastEntryId: number | null;
-    readonly entryCount: number;
+    readonly oldestScannedEntryId: number | null;
+    readonly scannedEntryCount: number;
+    readonly historyWindowTruncated: boolean;
     readonly metaUpdatedAt: number;
     readonly gitHeadSha: string | null;
     readonly gitStatusHash: string | null;
-}
-
-export interface PeerTransferTranscriptEntry {
-    readonly id: number;
-    readonly role: "user" | "assistant";
-    readonly text: string;
-    readonly truncated: boolean;
-    readonly at: number | null;
-}
-
-export interface PeerTransferGitChangedFile {
-    readonly path: string;
-    readonly status: "added" | "modified" | "deleted";
-    readonly added: number;
-    readonly removed: number;
-}
-
-export interface PeerTransferGitSnapshot {
-    readonly headSha: string;
-    readonly branch: string;
-    readonly changedFiles: readonly PeerTransferGitChangedFile[];
-    readonly diffPatch: string;
-    readonly diffBytes: number;
-}
-
-export interface PeerTransferExportPayload {
-    readonly version: typeof TRANSFER_EXPORT_VERSION;
-    readonly title: string;
-    readonly entries: readonly PeerTransferTranscriptEntry[];
-    readonly git: PeerTransferGitSnapshot | null;
 }
 
 export interface PeerTransferIncludedGitSummary {
@@ -271,7 +283,8 @@ export interface PeerTransferIncludedGitSummary {
 export interface PeerTransferIncludedSummary {
     readonly title: string;
     readonly entryCount: number;
-    readonly totalEntriesInSession: number;
+    readonly scannedEntryCount: number;
+    readonly recentWindowOnly: boolean;
     readonly truncatedOlderEntries: number;
     readonly transcriptBytes: number;
     readonly git: PeerTransferIncludedGitSummary | null;
@@ -297,11 +310,25 @@ export interface PeerTransferExcludedSummary {
 export interface PeerTransferSourcePreview {
     readonly source: PeerTransferSourceInfo;
     readonly target: PeerTransferTargetInfo;
+    readonly destination: PeerTransferDestinationChoice;
     readonly anchor: PeerTransferSourceAnchor;
     readonly confirmationHash: string;
     readonly included: PeerTransferIncludedSummary;
     readonly excluded: PeerTransferExcludedSummary;
     readonly exportPayload: PeerTransferExportPayload;
+}
+
+export interface ArchiveTransferredSourceSessionInput {
+    readonly user: User | undefined;
+    readonly sessionId: number;
+    readonly expectedAnchor: PeerTransferSourceAnchor;
+    readonly signal?: AbortSignal;
+}
+
+export interface ArchiveTransferredSourceSessionResult {
+    readonly archived: boolean;
+    readonly drifted: boolean;
+    readonly reason?: string;
 }
 
 interface ResolvedBounds {
@@ -310,13 +337,22 @@ interface ResolvedBounds {
     readonly maxTotalBytes: number;
     readonly maxGitFiles: number;
     readonly maxGitDiffBytes: number;
+    readonly maxRawScanEntries: number;
+    readonly maxRawScanBytes: number;
+}
+
+interface ResolvedTargetLink {
+    readonly target: PeerTransferTargetInfo;
+    readonly linkAllowWorktree: boolean;
 }
 
 interface AtomicConversationSnapshot {
     readonly meta: SessionMeta;
     readonly rawEntriesDesc: readonly EntryRecord[];
     readonly lastEntryId: number | null;
-    readonly totalEntryCount: number;
+    readonly oldestScannedEntryId: number | null;
+    readonly scannedEntryCount: number;
+    readonly historyWindowTruncated: boolean;
 }
 
 interface MutableExcludedCounts {
@@ -342,6 +378,15 @@ class ReadOnlySnapshotResult<T> {
 
     constructor(value: T) {
         this.value = value;
+    }
+}
+
+/** Internal sentinel thrown to abort a drift-checked archive transaction without writing any doc. */
+class ArchiveDriftSentinel {
+    readonly reason: string;
+
+    constructor(reason: string) {
+        this.reason = reason;
     }
 }
 
@@ -371,34 +416,109 @@ function resolveBounds(bounds: PeerTransferSourceBounds | undefined): ResolvedBo
         maxEntries: validateBound(
             bounds?.maxEntries,
             DEFAULT_TRANSFER_MAX_ENTRIES,
-            HARD_MAX_ENTRIES,
+            HARD_TRANSFER_MAX_ENTRIES,
             "maxEntries",
         ),
         maxEntryBytes: validateBound(
             bounds?.maxEntryBytes,
             DEFAULT_TRANSFER_MAX_ENTRY_BYTES,
-            HARD_MAX_ENTRY_BYTES,
+            HARD_TRANSFER_MAX_ENTRY_BYTES,
             "maxEntryBytes",
         ),
         maxTotalBytes: validateBound(
             bounds?.maxTotalBytes,
             DEFAULT_TRANSFER_MAX_TOTAL_BYTES,
-            HARD_MAX_TOTAL_BYTES,
+            HARD_TRANSFER_MAX_TOTAL_BYTES,
             "maxTotalBytes",
         ),
         maxGitFiles: validateBound(
             bounds?.maxGitFiles,
             DEFAULT_TRANSFER_MAX_GIT_FILES,
-            HARD_MAX_GIT_FILES,
+            HARD_TRANSFER_MAX_GIT_FILES,
             "maxGitFiles",
         ),
         maxGitDiffBytes: validateBound(
             bounds?.maxGitDiffBytes,
             DEFAULT_TRANSFER_MAX_GIT_DIFF_BYTES,
-            HARD_MAX_GIT_DIFF_BYTES,
+            HARD_TRANSFER_MAX_GIT_DIFF_BYTES,
             "maxGitDiffBytes",
         ),
+        maxRawScanEntries: validateBound(
+            bounds?.maxRawScanEntries,
+            DEFAULT_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+            HARD_TRANSFER_MAX_RAW_SCAN_ENTRIES,
+            "maxRawScanEntries",
+        ),
+        maxRawScanBytes: validateBound(
+            bounds?.maxRawScanBytes,
+            DEFAULT_TRANSFER_MAX_RAW_SCAN_BYTES,
+            HARD_TRANSFER_MAX_RAW_SCAN_BYTES,
+            "maxRawScanBytes",
+        ),
     };
+}
+
+function validateDestinationChoice(raw: unknown): PeerTransferDestinationChoice {
+    if (!isPlainRecord(raw)) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Destination choice must be an object.",
+        );
+    }
+
+    try {
+        assertAllowedKeys(raw, DESTINATION_CHOICE_KEYS, "Destination choice");
+    } catch (error) {
+        if (error instanceof PeerProtocolError) {
+            throw new PeerTransferSourceError("INVALID_INPUT", 400, error.message);
+        }
+
+        throw error;
+    }
+
+    let folder: string;
+    let model: string;
+
+    try {
+        folder = validatePeerDisplayName(raw.folder, "Destination folder");
+        model = validatePeerModelId(raw.model);
+    } catch (error) {
+        if (error instanceof PeerProtocolError) {
+            throw new PeerTransferSourceError("INVALID_INPUT", 400, error.message);
+        }
+
+        throw error;
+    }
+
+    if (typeof raw.includeGit !== "boolean") {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Destination includeGit must be a boolean.",
+        );
+    }
+
+    let thinking: PeerTransferDestinationChoice["thinking"];
+
+    if (raw.thinking !== undefined) {
+        if (!isThinkingLevel(raw.thinking)) {
+            throw new PeerTransferSourceError(
+                "INVALID_INPUT",
+                400,
+                "Destination thinking level is invalid.",
+            );
+        }
+
+        thinking = raw.thinking;
+    }
+
+    return Object.freeze({
+        folder,
+        model,
+        includeGit: raw.includeGit,
+        ...(thinking === undefined ? {} : { thinking }),
+    });
 }
 
 function assertLiveUnscopedOwner(app: PocketApp, user: User | undefined): void {
@@ -434,7 +554,11 @@ function assertLiveUnscopedOwner(app: PocketApp, user: User | undefined): void {
     }
 }
 
-function resolveTargetLink(app: PocketApp, targetLinkId: string): PeerTransferTargetInfo {
+function resolveTargetLink(
+    app: PocketApp,
+    targetLinkId: string,
+    destination: PeerTransferDestinationChoice,
+): ResolvedTargetLink {
     if (!isLowerHex32(targetLinkId)) {
         throw new PeerTransferSourceError(
             "INVALID_INPUT",
@@ -495,13 +619,40 @@ function resolveTargetLink(app: PocketApp, targetLinkId: string): PeerTransferTa
         );
     }
 
+    if (link.ceiling.allowTransfer !== true || !link.ceiling.scopes.includes("start")) {
+        throw new PeerTransferSourceError(
+            "TRANSFER_NOT_GRANTED",
+            403,
+            "Target peer link does not grant session transfer permission.",
+        );
+    }
+
+    if (!link.ceiling.folders.includes(destination.folder)) {
+        throw new PeerTransferSourceError(
+            "DESTINATION_FORBIDDEN",
+            403,
+            "Target peer link does not authorize the selected destination folder.",
+        );
+    }
+
+    if (!link.ceiling.models.includes(destination.model)) {
+        throw new PeerTransferSourceError(
+            "DESTINATION_FORBIDDEN",
+            403,
+            "Target peer link does not authorize the selected destination model.",
+        );
+    }
+
     const peerName = sanitizePeerOneLine(link.peerName, 60) || "Peer";
 
-    return Object.freeze({
-        linkId: link.linkId,
-        peerId: link.peerId,
-        peerName,
-    });
+    return {
+        target: Object.freeze({
+            linkId: link.linkId,
+            peerId: link.peerId,
+            peerName,
+        }),
+        linkAllowWorktree: link.ceiling.allowWorktree === true,
+    };
 }
 
 function hasPeerOriginLineage(
@@ -562,10 +713,262 @@ function isNonTerminalTaskStatus(status: string | undefined): boolean {
     return status !== undefined && status !== "terminal";
 }
 
+function estimateRawValueBytes(value: unknown, budget: number, depth = 0): number {
+    if (budget <= 0) {
+        return 0;
+    }
+
+    if (value === null || value === undefined) {
+        return 4;
+    }
+
+    if (typeof value === "string") {
+        if (value.length >= budget) {
+            return budget;
+        }
+
+        return Math.min(budget, Buffer.byteLength(value, "utf8"));
+    }
+
+    if (typeof value === "number" || typeof value === "boolean") {
+        return 8;
+    }
+
+    if (depth >= MAX_RAW_ESTIMATE_DEPTH) {
+        return Math.min(budget, 64);
+    }
+
+    if (Array.isArray(value)) {
+        let total = 8;
+
+        for (const item of value) {
+            if (total >= budget) {
+                return budget;
+            }
+
+            total += estimateRawValueBytes(item, budget - total, depth + 1);
+        }
+
+        return Math.min(budget, total);
+    }
+
+    if (typeof value === "object") {
+        let total = 16;
+
+        for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+            if (total >= budget) {
+                return budget;
+            }
+
+            total += key.length + 2;
+
+            if (total >= budget) {
+                return budget;
+            }
+
+            total += estimateRawValueBytes(nested, budget - total, depth + 1);
+        }
+
+        return Math.min(budget, total);
+    }
+
+    return 16;
+}
+
+function estimateRawEntryBytes(entry: EntryRecord, budget: number): number {
+    if (budget <= 0) {
+        return 0;
+    }
+
+    let total = 64 + entry.kind.length;
+
+    if (total >= budget) {
+        return budget;
+    }
+
+    total += estimateRawValueBytes(entry.model, budget - total);
+
+    if (total >= budget) {
+        return budget;
+    }
+
+    total += estimateRawValueBytes(entry.data, budget - total);
+
+    return Math.min(budget, total);
+}
+
+async function assertSessionIdleInTx(app: PocketApp, tx: Tx, cid: ConversationId): Promise<void> {
+    const subagentsRoot = await tx.doc(SubagentsDoc, cid);
+    const conversationSet = new Set<ConversationId>(app.conversationsOf(cid));
+
+    for (const record of Object.values(subagentsRoot.agents)) {
+        conversationSet.add(record.conversationId);
+    }
+
+    // Check root subagent outbox / sending / courier state.
+    if ((subagentsRoot.outbox?.length ?? 0) > 0) {
+        throw new PeerTransferSourceError(
+            "SOURCE_NOT_IDLE",
+            409,
+            "Source session has pending subagent reports waiting to be delivered.",
+        );
+    }
+
+    if (
+        subagentsRoot.sending !== undefined &&
+        subagentsRoot.sending.discarded !== true &&
+        subagentsRoot.sending.reports.length > 0
+    ) {
+        throw new PeerTransferSourceError(
+            "SOURCE_NOT_IDLE",
+            409,
+            "Source session is actively delivering subagent reports.",
+        );
+    }
+
+    if (subagentsRoot.courier !== undefined) {
+        const courierTask = await tx.task(subagentsRoot.courier);
+
+        if (isNonTerminalTaskStatus(courierTask?.state.status)) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has an active subagent report courier.",
+            );
+        }
+    }
+
+    // Check root + every subagent conversation atomically for active work.
+    for (const convId of conversationSet) {
+        if (app.isBusy(convId) || app.isCompacting(convId)) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session is currently busy.",
+            );
+        }
+
+        if (app.approvals.forConversation(convId).length > 0) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has pending approval requests.",
+            );
+        }
+
+        const [live, inbox, held, peerQueue, interrupts, surfaces, background, proxies] =
+            await Promise.all([
+                tx.doc(LiveDoc, convId),
+                tx.doc(InboxDoc, convId),
+                tx.doc(HeldDoc, convId),
+                tx.doc(PeerQueueDoc, convId),
+                tx.doc(InterruptsDoc, convId),
+                tx.doc(SurfacesDoc, convId),
+                tx.doc(BackgroundDoc, convId),
+                tx.doc(PeerWorkerProxiesDoc, convId),
+            ]);
+
+        if (
+            live.run !== undefined ||
+            (live.compactions !== undefined && live.compactions.length > 0)
+        ) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has an active run or compaction.",
+            );
+        }
+
+        if (inbox.items.length > 0) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has queued inbox messages.",
+            );
+        }
+
+        if (held.items.length > 0) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has held messages.",
+            );
+        }
+
+        if (peerQueue.items.length > 0) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has queued peer messages.",
+            );
+        }
+
+        if (peerQueue.courier !== undefined) {
+            const pqCourier = await tx.task(peerQueue.courier as unknown as TaskId);
+
+            if (isNonTerminalTaskStatus(pqCourier?.state.status)) {
+                throw new PeerTransferSourceError(
+                    "SOURCE_NOT_IDLE",
+                    409,
+                    "Source session has an active peer queue courier.",
+                );
+            }
+        }
+
+        if (Object.keys(interrupts.pending).length > 0) {
+            throw new PeerTransferSourceError(
+                "SOURCE_NOT_IDLE",
+                409,
+                "Source session has pending interrupt handoffs.",
+            );
+        }
+
+        for (const surface of Object.values(surfaces.items)) {
+            if (
+                surface.status === "open" &&
+                (surface.wait !== undefined || (surface.pending?.length ?? 0) > 0)
+            ) {
+                throw new PeerTransferSourceError(
+                    "SOURCE_NOT_IDLE",
+                    409,
+                    "Source session has an open waiting interactive surface card.",
+                );
+            }
+        }
+
+        for (const job of Object.values(background.items)) {
+            if (job.status === "starting" || job.status === "running") {
+                throw new PeerTransferSourceError(
+                    "SOURCE_NOT_IDLE",
+                    409,
+                    "Source session has an active background job.",
+                );
+            }
+        }
+
+        for (const proxy of Object.values(proxies.items)) {
+            if (
+                proxy.controlledRunActive === true ||
+                (proxy.controlledSubmissionIds !== undefined &&
+                    proxy.controlledSubmissionIds.length > 0)
+            ) {
+                throw new PeerTransferSourceError(
+                    "SOURCE_NOT_IDLE",
+                    409,
+                    "Source session has an active remote peer worker run.",
+                );
+            }
+        }
+    }
+}
+
 async function readAtomicIdleSnapshot(
     app: PocketApp,
     sessionId: number,
+    bounds: ResolvedBounds,
+    redact: (text: string) => string,
     signal: AbortSignal | undefined,
+    onScanPage: ((info: PeerTransferScanPageInfo) => void) | undefined,
 ): Promise<AtomicConversationSnapshot> {
     const cid = sessionId as unknown as ConversationId;
     const subject = app.peerSessionSubject(cid);
@@ -661,199 +1064,142 @@ async function readAtomicIdleSnapshot(
 
             // Clone durable metadata before aborting the read-only tx so draft revocation is safe.
             const clonedMeta = JSON.parse(JSON.stringify(meta)) as SessionMeta;
-            const subagentsRoot = await tx.doc(SubagentsDoc, cid);
-            const conversationSet = new Set<ConversationId>(app.conversationsOf(cid));
 
-            for (const record of Object.values(subagentsRoot.agents)) {
-                conversationSet.add(record.conversationId);
-            }
+            await assertSessionIdleInTx(app, tx, cid);
 
-            // Check root subagent outbox / sending / courier state.
-            if ((subagentsRoot.outbox?.length ?? 0) > 0) {
-                throw new PeerTransferSourceError(
-                    "SOURCE_NOT_IDLE",
-                    409,
-                    "Source session has pending subagent reports waiting to be delivered.",
-                );
-            }
-
-            if (
-                subagentsRoot.sending !== undefined &&
-                subagentsRoot.sending.discarded !== true &&
-                subagentsRoot.sending.reports.length > 0
-            ) {
-                throw new PeerTransferSourceError(
-                    "SOURCE_NOT_IDLE",
-                    409,
-                    "Source session is actively delivering subagent reports.",
-                );
-            }
-
-            if (subagentsRoot.courier !== undefined) {
-                const courierTask = await tx.task(subagentsRoot.courier);
-
-                if (isNonTerminalTaskStatus(courierTask?.state.status)) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has an active subagent report courier.",
-                    );
-                }
-            }
-
-            // Check root + every subagent conversation atomically for active work.
-            for (const convId of conversationSet) {
-                if (app.isBusy(convId) || app.isCompacting(convId)) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session is currently busy.",
-                    );
-                }
-
-                if (app.approvals.forConversation(convId).length > 0) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has pending approval requests.",
-                    );
-                }
-
-                const [live, inbox, held, peerQueue, interrupts, surfaces, background, proxies] =
-                    await Promise.all([
-                        tx.doc(LiveDoc, convId),
-                        tx.doc(InboxDoc, convId),
-                        tx.doc(HeldDoc, convId),
-                        tx.doc(PeerQueueDoc, convId),
-                        tx.doc(InterruptsDoc, convId),
-                        tx.doc(SurfacesDoc, convId),
-                        tx.doc(BackgroundDoc, convId),
-                        tx.doc(PeerWorkerProxiesDoc, convId),
-                    ]);
-
-                if (
-                    live.run !== undefined ||
-                    (live.compactions !== undefined && live.compactions.length > 0)
-                ) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has an active run or compaction.",
-                    );
-                }
-
-                if (inbox.items.length > 0) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has queued inbox messages.",
-                    );
-                }
-
-                if (held.items.length > 0) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has held messages.",
-                    );
-                }
-
-                if (peerQueue.items.length > 0) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has queued peer messages.",
-                    );
-                }
-
-                if (peerQueue.courier !== undefined) {
-                    const pqCourier = await tx.task(peerQueue.courier as unknown as TaskId);
-
-                    if (isNonTerminalTaskStatus(pqCourier?.state.status)) {
-                        throw new PeerTransferSourceError(
-                            "SOURCE_NOT_IDLE",
-                            409,
-                            "Source session has an active peer queue courier.",
-                        );
-                    }
-                }
-
-                if (Object.keys(interrupts.pending).length > 0) {
-                    throw new PeerTransferSourceError(
-                        "SOURCE_NOT_IDLE",
-                        409,
-                        "Source session has pending interrupt handoffs.",
-                    );
-                }
-
-                for (const surface of Object.values(surfaces.items)) {
-                    if (
-                        surface.status === "open" &&
-                        (surface.wait !== undefined || (surface.pending?.length ?? 0) > 0)
-                    ) {
-                        throw new PeerTransferSourceError(
-                            "SOURCE_NOT_IDLE",
-                            409,
-                            "Source session has an open waiting interactive surface card.",
-                        );
-                    }
-                }
-
-                for (const job of Object.values(background.items)) {
-                    if (job.status === "starting" || job.status === "running") {
-                        throw new PeerTransferSourceError(
-                            "SOURCE_NOT_IDLE",
-                            409,
-                            "Source session has an active background job.",
-                        );
-                    }
-                }
-
-                for (const proxy of Object.values(proxies.items)) {
-                    if (
-                        proxy.controlledRunActive === true ||
-                        (proxy.controlledSubmissionIds !== undefined &&
-                            proxy.controlledSubmissionIds.length > 0)
-                    ) {
-                        throw new PeerTransferSourceError(
-                            "SOURCE_NOT_IDLE",
-                            409,
-                            "Source session has an active remote peer worker run.",
-                        );
-                    }
-                }
-            }
-
-            // Capture exact anchor and full raw entry stream (descending) within the same atomic tx.
+            // Capture exact anchor and a bounded recent raw entry window (descending) within the same atomic tx.
             const latestId = await tx.latestEntryId(cid);
             const rawEntriesDesc: EntryRecord[] = [];
+            const effectiveEntryMaxBytes = Math.min(bounds.maxEntryBytes, bounds.maxTotalBytes);
+            const scratchCounts: MutableExcludedCounts = {
+                olderPortableEntries: 0,
+                systemEntries: 0,
+                toolResultEntries: 0,
+                assistantThinkingBlocks: 0,
+                assistantToolCallBlocks: 0,
+                attachmentParts: 0,
+                contextBlocks: 0,
+                internalEntries: 0,
+                emptyOrOmittedEntries: 0,
+            };
             let cursor: Cursor | undefined;
+            let pageIndex = 0;
+            let rawScannedEntries = 0;
+            let rawScannedBytes = 0;
+            let portableCount = 0;
+            let portableBytes = 0;
+            let portableWindowFull = false;
+            let historyWindowTruncated = false;
 
             while (true) {
                 signal?.throwIfAborted();
 
+                const remainingEntries = bounds.maxRawScanEntries - rawScannedEntries;
+
+                if (remainingEntries <= 0) {
+                    historyWindowTruncated = true;
+                    break;
+                }
+
+                const pageSize = Math.min(ENTRY_SCAN_PAGE_SIZE, remainingEntries);
                 const page = await tx.scanEntries(
                     { conversationId: cid, order: "descending" },
-                    ENTRY_SCAN_PAGE_SIZE,
+                    pageSize,
                     cursor,
                 );
+                let stoppedMidPage = false;
 
-                for (const entry of page.items) {
+                for (let index = 0; index < page.items.length; index += 1) {
+                    const entry = page.items[index]!;
+                    const remainingBytes = Math.max(
+                        1,
+                        bounds.maxRawScanBytes - rawScannedBytes + 1,
+                    );
+                    const estimatedBytes = estimateRawEntryBytes(entry, remainingBytes);
+
+                    rawScannedBytes += estimatedBytes;
+                    rawScannedEntries += 1;
                     rawEntriesDesc.push(entry);
+
+                    if (!portableWindowFull) {
+                        const extracted = extractPortableTextEntry(entry, scratchCounts);
+
+                        if (extracted !== undefined) {
+                            if (portableCount >= bounds.maxEntries) {
+                                portableWindowFull = true;
+                            } else {
+                                const redacted = redact(extracted.rawText);
+                                const { text } = sanitizePeerPlainText(
+                                    redacted,
+                                    effectiveEntryMaxBytes,
+                                );
+                                const entryBytes = Buffer.byteLength(text, "utf8");
+
+                                if (portableBytes + entryBytes > bounds.maxTotalBytes) {
+                                    portableWindowFull = true;
+                                } else {
+                                    portableCount += 1;
+                                    portableBytes += entryBytes;
+
+                                    if (
+                                        portableCount >= bounds.maxEntries ||
+                                        portableBytes >= bounds.maxTotalBytes
+                                    ) {
+                                        portableWindowFull = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (
+                        rawScannedEntries >= bounds.maxRawScanEntries ||
+                        rawScannedBytes >= bounds.maxRawScanBytes
+                    ) {
+                        const hasMoreInPage = index + 1 < page.items.length;
+
+                        if (hasMoreInPage || page.next !== undefined) {
+                            historyWindowTruncated = true;
+                        }
+
+                        stoppedMidPage = true;
+                        break;
+                    }
+                }
+
+                onScanPage?.({
+                    pageIndex,
+                    pageItems: page.items.length,
+                    totalScanned: rawScannedEntries,
+                    totalScanBytes: rawScannedBytes,
+                });
+                pageIndex += 1;
+
+                if (stoppedMidPage) {
+                    break;
                 }
 
                 if (page.next === undefined || page.items.length === 0) {
                     break;
                 }
 
+                if (portableWindowFull) {
+                    historyWindowTruncated = true;
+                    break;
+                }
+
                 cursor = page.next;
             }
 
+            const oldestEntry = rawEntriesDesc[rawEntriesDesc.length - 1];
             const snapshot: AtomicConversationSnapshot = {
                 meta: clonedMeta,
                 rawEntriesDesc,
                 lastEntryId: latestId === undefined ? null : (latestId as unknown as number),
-                totalEntryCount: rawEntriesDesc.length,
+                oldestScannedEntryId:
+                    oldestEntry === undefined ? null : (oldestEntry.id as unknown as number),
+                scannedEntryCount: rawScannedEntries,
+                historyWindowTruncated,
             };
 
             // Abort the transaction intentionally so ZERO missing documents are ever created in SQLite.
@@ -1297,80 +1643,21 @@ async function disableGitDriverFlags(repoRoot: string): Promise<string[]> {
 }
 
 function assertSafeTransferGitPath(app: PocketApp, repoRoot: string, relPath: string): void {
+    const unsafe = classifyUnsafeTransferGitPath(relPath);
+
+    if (unsafe !== null) {
+        if (unsafe.reason === "secret") {
+            throw new PeerTransferSourceError("GIT_SECRET_PATH", 403, unsafe.message);
+        }
+
+        if (unsafe.reason === "submodule") {
+            throw new PeerTransferSourceError("GIT_SUBMODULE_FORBIDDEN", 400, unsafe.message);
+        }
+
+        throw new PeerTransferSourceError("GIT_UNSUPPORTED", 400, unsafe.message);
+    }
+
     const normalized = relPath.normalize("NFC");
-
-    if (
-        normalized === "" ||
-        normalized.startsWith("/") ||
-        normalized.includes("\\") ||
-        normalized.includes("\0") ||
-        /[\x00-\x1f\x7f]/.test(normalized)
-    ) {
-        throw new PeerTransferSourceError(
-            "GIT_UNSUPPORTED",
-            400,
-            "Repository contains an unsafe relative file path.",
-        );
-    }
-
-    const segments = normalized.split("/");
-
-    for (const segment of segments) {
-        const lower = segment.toLowerCase();
-
-        if (segment === "" || segment === "." || segment === "..") {
-            throw new PeerTransferSourceError(
-                "GIT_UNSUPPORTED",
-                400,
-                "Repository contains an invalid relative file path.",
-            );
-        }
-
-        if (lower === ".git") {
-            throw new PeerTransferSourceError(
-                "GIT_SECRET_PATH",
-                403,
-                "Repository changes touching .git internals cannot be transferred.",
-            );
-        }
-
-        if (lower === ".gitmodules") {
-            throw new PeerTransferSourceError(
-                "GIT_SUBMODULE_FORBIDDEN",
-                400,
-                "Repository contains dirty .gitmodules, which is not supported for transfer.",
-            );
-        }
-
-        if (isEnvFile(segment)) {
-            throw new PeerTransferSourceError(
-                "GIT_SECRET_PATH",
-                403,
-                "Repository contains changes to an environment secret file, which cannot be transferred.",
-            );
-        }
-    }
-
-    if (isPortableSecretPath(`/${normalized}`)) {
-        throw new PeerTransferSourceError(
-            "GIT_SECRET_PATH",
-            403,
-            "Repository contains changes to a protected secret path, which cannot be transferred.",
-        );
-    }
-
-    const baseLower = segments[segments.length - 1]!.toLowerCase();
-
-    if (
-        SENSITIVE_BASENAMES.has(baseLower) ||
-        SENSITIVE_EXTENSIONS.some((ext) => baseLower.endsWith(ext))
-    ) {
-        throw new PeerTransferSourceError(
-            "GIT_SECRET_PATH",
-            403,
-            "Repository contains changes to a sensitive configuration or credential file, which cannot be transferred.",
-        );
-    }
 
     if (app.secrets.blocked("read", { path: normalized }, repoRoot) !== undefined) {
         throw new PeerTransferSourceError(
@@ -1444,9 +1731,10 @@ function parseAndVerifyRawDiff(app: PocketApp, repoRoot: string, rawOut: string)
             );
         }
 
-        const allowedModes = new Set(["000000", "100644", "100755"]);
-
-        if (!allowedModes.has(oldMode) || !allowedModes.has(newMode)) {
+        if (
+            (oldMode !== "000000" && !ALLOWED_TRANSFER_GIT_MODES.has(oldMode)) ||
+            (newMode !== "000000" && !ALLOWED_TRANSFER_GIT_MODES.has(newMode))
+        ) {
             throw new PeerTransferSourceError(
                 "GIT_UNSUPPORTED",
                 400,
@@ -1504,6 +1792,25 @@ function assertNoBinaryInNumstat(
     }
 
     return out;
+}
+
+function computeGitStatusHash(
+    headSha: string,
+    branch: string,
+    statusRaw: string,
+    diffPatch: string,
+): string {
+    return createHash("sha256")
+        .update(
+            JSON.stringify({
+                headSha,
+                branch,
+                statusRaw,
+                diffPatch,
+            }),
+            "utf8",
+        )
+        .digest("hex");
 }
 
 async function inspectSourceGitState(
@@ -1597,7 +1904,7 @@ async function inspectSourceGitState(
         );
     }
 
-    if (!SHA1_HEX_RE.test(headSha)) {
+    if (!TRANSFER_SHA1_HEX_RE.test(headSha)) {
         throw new PeerTransferSourceError(
             "GIT_UNSUPPORTED",
             400,
@@ -1605,7 +1912,7 @@ async function inspectSourceGitState(
         );
     }
 
-    const branch = sanitizePeerOneLine(rawBranch, 120);
+    const branch = sanitizePeerOneLine(rawBranch, MAX_TRANSFER_BRANCH_LENGTH);
 
     if (branch === "") {
         throw new PeerTransferSourceError(
@@ -1822,17 +2129,7 @@ async function inspectSourceGitState(
         })
         .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 
-    const statusHash = createHash("sha256")
-        .update(
-            JSON.stringify({
-                headSha,
-                branch,
-                statusRaw,
-                diffPatch,
-            }),
-            "utf8",
-        )
-        .digest("hex");
+    const statusHash = computeGitStatusHash(headSha, branch, statusRaw, diffPatch);
 
     return {
         snapshot: Object.freeze({
@@ -1846,13 +2143,113 @@ async function inspectSourceGitState(
     };
 }
 
+async function inspectSourceGitAnchor(
+    canonicalCwd: string,
+    signal: AbortSignal | undefined,
+): Promise<
+    | { readonly ok: true; readonly headSha: string; readonly statusHash: string }
+    | { readonly ok: false; readonly reason: string }
+> {
+    signal?.throwIfAborted();
+
+    const dotGitStat = lstatSync(join(canonicalCwd, ".git"), { throwIfNoEntry: false });
+
+    if (dotGitStat === undefined) {
+        return { ok: false, reason: "Source folder is no longer a Git repository root." };
+    }
+
+    const eligibility = inspectEligibleLocalGitRepoRootSync(canonicalCwd);
+
+    if (!eligibility.eligible || !eligibility.hasHeadCommit) {
+        return { ok: false, reason: "Source Git repository is no longer eligible." };
+    }
+
+    let headRaw: string;
+
+    try {
+        headRaw = readFileSync(join(eligibility.gitDir, "HEAD"), "utf8").trim();
+    } catch {
+        return { ok: false, reason: "Source Git HEAD could not be read." };
+    }
+
+    if (!headRaw.startsWith("ref: refs/heads/")) {
+        return { ok: false, reason: "Source Git repository is now in detached HEAD state." };
+    }
+
+    for (const marker of IN_PROGRESS_GIT_MARKERS) {
+        if (lstatSync(join(eligibility.gitDir, marker), { throwIfNoEntry: false }) !== undefined) {
+            return {
+                ok: false,
+                reason: "Source Git repository now has an in-progress Git operation.",
+            };
+        }
+    }
+
+    let driverFlags: string[];
+
+    try {
+        driverFlags = await disableGitDriverFlags(canonicalCwd);
+    } catch {
+        return { ok: false, reason: "Source Git driver configuration could not be verified." };
+    }
+
+    signal?.throwIfAborted();
+
+    const runHardened = (args: readonly string[], maxBuffer = MAX_GIT_RAW_DIFF_BYTES) =>
+        git(canonicalCwd, [...driverFlags, ...args], {
+            hardened: true,
+            timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+            maxBuffer,
+        });
+
+    try {
+        const headSha = (
+            await runHardened(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        ).trim();
+        const rawBranch = (
+            await runHardened(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        ).trim();
+
+        if (!TRANSFER_SHA1_HEX_RE.test(headSha)) {
+            return { ok: false, reason: "Source Git HEAD SHA could not be verified." };
+        }
+
+        const branch = sanitizePeerOneLine(rawBranch, MAX_TRANSFER_BRANCH_LENGTH);
+
+        if (branch === "") {
+            return { ok: false, reason: "Source Git branch name could not be verified." };
+        }
+
+        signal?.throwIfAborted();
+
+        const statusRaw = await runHardened(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            MAX_GIT_STATUS_BYTES,
+        );
+        const diffPatch = await runHardened(
+            ["diff", ...DIFF_SAFE_FLAGS, "HEAD"],
+            HARD_TRANSFER_MAX_GIT_DIFF_BYTES + 64 * 1024,
+        );
+        const statusHash = computeGitStatusHash(headSha, branch, statusRaw, diffPatch);
+
+        return { ok: true, headSha, statusHash };
+    } catch (error) {
+        if (signal?.aborted) {
+            throw error;
+        }
+
+        return { ok: false, reason: "Source Git working tree could not be verified." };
+    }
+}
+
 /**
  * Compute the deterministic SHA-256 `confirmationHash` binding source identity, target peer link,
- * atomic concurrency anchor, and the exact bounded export payload.
+ * exact destination choices, atomic concurrency anchor, and the exact bounded export payload.
  */
 export function computePeerTransferConfirmationHash(input: {
     readonly source: PeerTransferSourceInfo;
     readonly target: PeerTransferTargetInfo;
+    readonly destination: PeerTransferDestinationChoice;
     readonly anchor: PeerTransferSourceAnchor;
     readonly exportPayload: PeerTransferExportPayload;
 }): string {
@@ -1869,9 +2266,17 @@ export function computePeerTransferConfirmationHash(input: {
             peerId: input.target.peerId,
             peerName: input.target.peerName,
         },
+        destination: {
+            folder: input.destination.folder,
+            model: input.destination.model,
+            includeGit: input.destination.includeGit,
+            thinking: input.destination.thinking ?? null,
+        },
         anchor: {
             lastEntryId: input.anchor.lastEntryId,
-            entryCount: input.anchor.entryCount,
+            oldestScannedEntryId: input.anchor.oldestScannedEntryId,
+            scannedEntryCount: input.anchor.scannedEntryCount,
+            historyWindowTruncated: input.anchor.historyWindowTruncated,
             metaUpdatedAt: input.anchor.metaUpdatedAt,
             gitHeadSha: input.anchor.gitHeadSha,
             gitStatusHash: input.anchor.gitStatusHash,
@@ -1929,33 +2334,56 @@ export async function preparePeerTransferSource(
         );
     }
 
+    const destination = validateDestinationChoice(input.destination);
     const bounds = resolveBounds(input.bounds);
-    const target = resolveTargetLink(app, input.targetLinkId);
+    const { target, linkAllowWorktree } = resolveTargetLink(app, input.targetLinkId, destination);
 
     input.signal?.throwIfAborted();
 
     // Ensure core secrets (owner token, auth.json, push.json, secret extension settings) are loaded.
     app.secrets.sync();
 
-    const atomic = await readAtomicIdleSnapshot(app, input.sessionId, input.signal);
-    const canonicalCwd = resolveCanonicalLocalCwd(atomic.meta.cwd);
     const redact = (text: string) => app.hidden.replace(text, input.sessionId);
+    const atomic = await readAtomicIdleSnapshot(
+        app,
+        input.sessionId,
+        bounds,
+        redact,
+        input.signal,
+        input.onScanPage,
+    );
+    const canonicalCwd = resolveCanonicalLocalCwd(atomic.meta.cwd);
     const redactedRawTitle = redact(atomic.meta.title ?? "New session");
 
     assertNoLikelySecret(redactedRawTitle, "session title");
 
-    const title = sanitizePeerOneLine(redactedRawTitle, 120) || "New session";
+    const title = sanitizePeerOneLine(redactedRawTitle, MAX_TRANSFER_TITLE_LENGTH) || "New session";
 
     assertNoLikelySecret(title, "session title");
 
     const transcript = buildPortableTranscript(atomic.rawEntriesDesc, redact, bounds);
-    const gitState = await inspectSourceGitState(
-        app,
-        input.sessionId,
-        canonicalCwd,
-        bounds,
-        input.signal,
-    );
+    let gitState: GitInspectionResult;
+
+    if (!destination.includeGit) {
+        gitState = { snapshot: null, statusHash: null };
+    } else {
+        gitState = await inspectSourceGitState(
+            app,
+            input.sessionId,
+            canonicalCwd,
+            bounds,
+            input.signal,
+        );
+
+        if (gitState.snapshot !== null && !linkAllowWorktree) {
+            throw new PeerTransferSourceError(
+                "GIT_WORKTREE_GRANT_REQUIRED",
+                403,
+                "Target peer link must grant git worktree permission (allowWorktree) to transfer Git repository state.",
+            );
+        }
+    }
+
     const source: PeerTransferSourceInfo = Object.freeze({
         sessionId: input.sessionId,
         title,
@@ -1964,7 +2392,9 @@ export async function preparePeerTransferSource(
     });
     const anchor: PeerTransferSourceAnchor = Object.freeze({
         lastEntryId: atomic.lastEntryId,
-        entryCount: atomic.totalEntryCount,
+        oldestScannedEntryId: atomic.oldestScannedEntryId,
+        scannedEntryCount: atomic.scannedEntryCount,
+        historyWindowTruncated: atomic.historyWindowTruncated,
         metaUpdatedAt: atomic.meta.updatedAt,
         gitHeadSha: gitState.snapshot?.headSha ?? null,
         gitStatusHash: gitState.statusHash,
@@ -1978,6 +2408,7 @@ export async function preparePeerTransferSource(
     const confirmationHash = computePeerTransferConfirmationHash({
         source,
         target,
+        destination,
         anchor,
         exportPayload,
     });
@@ -1994,18 +2425,25 @@ export async function preparePeerTransferSource(
     const included: PeerTransferIncludedSummary = Object.freeze({
         title,
         entryCount: transcript.entries.length,
-        totalEntriesInSession: atomic.totalEntryCount,
+        scannedEntryCount: atomic.scannedEntryCount,
+        recentWindowOnly: atomic.historyWindowTruncated,
         truncatedOlderEntries: transcript.counts.olderPortableEntries,
         transcriptBytes: transcript.transcriptBytes,
         git: includedGit,
     });
     const excludedCarriers: string[] = [...ALWAYS_EXCLUDED_CARRIERS];
 
+    if (atomic.historyWindowTruncated) {
+        excludedCarriers.push("older_unscanned_history");
+    }
+
     if (transcript.counts.olderPortableEntries > 0) {
         excludedCarriers.push("older_transcript_entries");
     }
 
-    if (gitState.snapshot === null) {
+    if (!destination.includeGit) {
+        excludedCarriers.push("git_state_excluded_by_choice");
+    } else if (gitState.snapshot === null) {
         excludedCarriers.push("git_state_not_a_repository");
     }
 
@@ -2017,10 +2455,321 @@ export async function preparePeerTransferSource(
     return Object.freeze({
         source,
         target,
+        destination,
         anchor,
         confirmationHash,
         included,
         excluded,
         exportPayload,
+    });
+}
+
+function validateExpectedAnchor(raw: unknown): PeerTransferSourceAnchor {
+    if (!isPlainRecord(raw)) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected source anchor must be an object.",
+        );
+    }
+
+    if (
+        raw.lastEntryId !== null &&
+        (typeof raw.lastEntryId !== "number" ||
+            !Number.isSafeInteger(raw.lastEntryId) ||
+            raw.lastEntryId < 1)
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor lastEntryId must be null or a positive integer.",
+        );
+    }
+
+    if (
+        raw.oldestScannedEntryId !== null &&
+        (typeof raw.oldestScannedEntryId !== "number" ||
+            !Number.isSafeInteger(raw.oldestScannedEntryId) ||
+            raw.oldestScannedEntryId < 1)
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor oldestScannedEntryId must be null or a positive integer.",
+        );
+    }
+
+    if (
+        typeof raw.scannedEntryCount !== "number" ||
+        !Number.isSafeInteger(raw.scannedEntryCount) ||
+        raw.scannedEntryCount < 0
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor scannedEntryCount must be a non-negative integer.",
+        );
+    }
+
+    if (typeof raw.historyWindowTruncated !== "boolean") {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor historyWindowTruncated must be a boolean.",
+        );
+    }
+
+    if (
+        typeof raw.metaUpdatedAt !== "number" ||
+        !Number.isSafeInteger(raw.metaUpdatedAt) ||
+        raw.metaUpdatedAt < 0
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor metaUpdatedAt must be a non-negative integer.",
+        );
+    }
+
+    if (
+        raw.gitHeadSha !== null &&
+        (typeof raw.gitHeadSha !== "string" || !TRANSFER_SHA1_HEX_RE.test(raw.gitHeadSha))
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor gitHeadSha must be null or a 40-character hex SHA.",
+        );
+    }
+
+    if (
+        raw.gitStatusHash !== null &&
+        (typeof raw.gitStatusHash !== "string" || !SHA256_HEX_RE.test(raw.gitStatusHash))
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Expected anchor gitStatusHash must be null or a 64-character hex SHA-256.",
+        );
+    }
+
+    return raw as unknown as PeerTransferSourceAnchor;
+}
+
+/**
+ * Drift-safe post-transfer source archiving helper for server A.
+ * Archives (`meta.archived = true` in `SessionsDoc`) ONLY when the source session is still
+ * eligible, idle, undeleted, and matches `expectedAnchor` across entries, metadata, and Git state.
+ * Never deletes the source session.
+ */
+export async function archiveTransferredSourceSession(
+    app: PocketApp,
+    input: ArchiveTransferredSourceSessionInput,
+): Promise<ArchiveTransferredSourceSessionResult> {
+    assertLiveUnscopedOwner(app, input.user);
+
+    if (
+        typeof input.sessionId !== "number" ||
+        !Number.isSafeInteger(input.sessionId) ||
+        input.sessionId < 1
+    ) {
+        throw new PeerTransferSourceError(
+            "INVALID_INPUT",
+            400,
+            "Source session id must be a positive integer.",
+        );
+    }
+
+    const expectedAnchor = validateExpectedAnchor(input.expectedAnchor);
+
+    input.signal?.throwIfAborted();
+
+    const cid = input.sessionId as unknown as ConversationId;
+    const key = String(input.sessionId);
+    const readContext =
+        input.signal === undefined
+            ? BACKGROUND_CONTEXT
+            : withAbortSignal(input.signal, BACKGROUND_CONTEXT);
+    const subject = app.peerSessionSubject(cid);
+
+    if (subject.isSubagentOrInternal || app.parentOf(cid) !== undefined) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Subagent or internal conversations cannot be archived as transferred sessions.",
+        });
+    }
+
+    if (subject.removed || !subject.exists) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session no longer exists.",
+        });
+    }
+
+    if (subject.isPip || subject.isWorkspace || subject.peerOrigin !== undefined) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session is no longer eligible.",
+        });
+    }
+
+    const [sessionsSnap, deletedSnap] = await Promise.all([
+        app.harness.snapshot(SessionsDoc, readContext),
+        app.harness.snapshot(DeletedDoc, readContext),
+    ]);
+
+    if (deletedSnap?.items[key] !== undefined) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session has been removed.",
+        });
+    }
+
+    const preMeta = sessionsSnap?.items[key];
+
+    if (preMeta === undefined) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session not found.",
+        });
+    }
+
+    if (
+        preMeta.pip !== undefined ||
+        workspaceScheme(preMeta.cwd) !== undefined ||
+        preMeta.peerSandbox !== undefined ||
+        hasPeerOriginLineage(sessionsSnap?.items ?? {}, key, preMeta)
+    ) {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session is no longer eligible.",
+        });
+    }
+
+    let canonicalCwd: string;
+
+    try {
+        canonicalCwd = resolveCanonicalLocalCwd(preMeta.cwd);
+    } catch {
+        return Object.freeze({
+            archived: false,
+            drifted: true,
+            reason: "Source session folder is no longer accessible.",
+        });
+    }
+
+    if (expectedAnchor.gitHeadSha !== null) {
+        const gitAnchor = await inspectSourceGitAnchor(canonicalCwd, input.signal);
+
+        if (!gitAnchor.ok) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: gitAnchor.reason,
+            });
+        }
+
+        if (gitAnchor.headSha !== expectedAnchor.gitHeadSha) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: "Source Git HEAD changed since transfer preview.",
+            });
+        }
+
+        if (
+            expectedAnchor.gitStatusHash === null ||
+            gitAnchor.statusHash !== expectedAnchor.gitStatusHash
+        ) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: "Source Git working tree changed since transfer preview.",
+            });
+        }
+    }
+
+    try {
+        await app.harness.commit(async (tx) => {
+            const [sessionsDoc, deletedDoc] = await Promise.all([
+                tx.doc(SessionsDoc),
+                tx.doc(DeletedDoc),
+            ]);
+
+            if (deletedDoc.items[key] !== undefined) {
+                throw new ArchiveDriftSentinel("Source session has been removed.");
+            }
+
+            const meta = sessionsDoc.items[key];
+
+            if (meta === undefined) {
+                throw new ArchiveDriftSentinel("Source session not found.");
+            }
+
+            if (
+                meta.pip !== undefined ||
+                workspaceScheme(meta.cwd) !== undefined ||
+                meta.peerSandbox !== undefined ||
+                hasPeerOriginLineage(sessionsDoc.items, key, meta)
+            ) {
+                throw new ArchiveDriftSentinel("Source session is no longer eligible.");
+            }
+
+            if (meta.cwd !== preMeta.cwd) {
+                throw new ArchiveDriftSentinel(
+                    "Source session folder changed since transfer preview.",
+                );
+            }
+
+            if (meta.updatedAt !== expectedAnchor.metaUpdatedAt) {
+                throw new ArchiveDriftSentinel(
+                    "Source session metadata changed since transfer preview.",
+                );
+            }
+
+            const latestId = await tx.latestEntryId(cid);
+            const actualLastEntryId =
+                latestId === undefined ? null : (latestId as unknown as number);
+
+            if (actualLastEntryId !== expectedAnchor.lastEntryId) {
+                throw new ArchiveDriftSentinel(
+                    "Source session received new entries since transfer preview.",
+                );
+            }
+
+            try {
+                await assertSessionIdleInTx(app, tx, cid);
+            } catch (error) {
+                if (error instanceof PeerTransferSourceError && error.code === "SOURCE_NOT_IDLE") {
+                    throw new ArchiveDriftSentinel(error.message);
+                }
+
+                throw error;
+            }
+
+            // Archive ONLY — never delete the source session.
+            meta.archived = true;
+        }, readContext);
+    } catch (error) {
+        if (error instanceof ArchiveDriftSentinel) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: error.reason,
+            });
+        }
+
+        throw error;
+    }
+
+    return Object.freeze({
+        archived: true,
+        drifted: false,
     });
 }
